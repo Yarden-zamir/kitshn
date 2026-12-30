@@ -98,6 +98,8 @@ export function answerProofs(
   candidate?: { row: Row; leaf: string; session: string | null },
   /** Hears that a recorded yes waits for Cloudflare (`checkProof`). It counts here, and must not release anything. */
   away?: () => void,
+  /** The candidate may wait for Cloudflare too. Only for what is missing, and never for an answer. */
+  planned = false,
 ) {
   const missing = new Map<string, VerificationRow>();
   const proofs = new Map<string, Verification>();
@@ -133,7 +135,7 @@ export function answerProofs(
     function accept(id: string | undefined, a = own) {
       if (!id) return false;
       try {
-        const proof = checkProof(s, a, id, fresh ? undefined : away);
+        const proof = checkProof(s, a, id, fresh && !planned ? undefined : away);
         if (methods[proof.method] !== method.id) return false;
         proofs.set(id, a);
         if (once) {

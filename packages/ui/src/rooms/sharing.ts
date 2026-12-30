@@ -24,6 +24,24 @@ import { gateOf, type DiffChip } from "./impact.ts";
 import type { Call, RoomsSource } from "./source.ts";
 
 type Access = BuiltinOutput<"state.access">;
+/** The share as the Worker compares it (`reviewedWire`), without what only its page adds, such as its conditions in full. */
+export const comparedWire = (wire: Wire): Wire => {
+  const { id, who, level, ops, needsPasskey, asks, endsAt } = wire;
+  const fields = {
+    id,
+    who,
+    level,
+    ops,
+    needsPasskey,
+    asks,
+    endsAt,
+    ...(wire.self === false && { self: false as const }),
+  };
+  return wire.targetKind === "room"
+    ? { ...fields, targetKind: "room", targetId: wire.targetId }
+    : { ...fields, targetKind: "card", targetId: wire.targetId };
+};
+
 export type Lookup = Extract<Access, { kind: "card" | "room" }>;
 export type Impact = Extract<Access, { kind: "direct" | "approval" | "caller-proof" }>;
 export type ReadAccess = NonNullable<RoomsSource["access"]>;

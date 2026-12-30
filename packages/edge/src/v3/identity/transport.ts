@@ -55,11 +55,23 @@ export interface RequestActions {
   signedChallenge(response: RequestResponse, providerId: string): CheckChallenge | null | undefined;
   attest(response: RequestResponse, providerId: string, jwt: string): Promise<boolean>;
 }
+/** What an answer of this person still has to prove. */
+export interface Need {
+  readonly rowId: string;
+  readonly action: "approve" | "deny";
+  readonly requirements: readonly { readonly id: string; readonly maxAgeMs: number }[];
+}
 export interface RequestTransport {
-  prepare?(): Promise<void>;
+  /** `ahead`: starts the look at the passkey login, and does not wait for it. */
+  prepare?(ahead?: boolean): Promise<void>;
   deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
-  list(actor: Session, opened?: string): readonly RequestView[];
+  /** `opened`: these too, when they are over. `needs` hears what each answer that this person can give has to prove. */
+  list(
+    actor: Session,
+    opened?: readonly string[],
+    needs?: (requestId: string, need: Need) => void,
+  ): readonly RequestView[];
   /**
    * What the page of each request shows this Member, for many requests at once. null: they may not open it. It writes
    * nothing. `session`: the login that reads, when it is known.

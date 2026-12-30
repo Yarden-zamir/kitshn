@@ -188,7 +188,6 @@ import {
   cardPort,
   isGraphGated,
   type KernelCall,
-  kernelRequirements,
   portOf,
   portRequires,
   lookOps,
@@ -446,6 +445,7 @@ import {
   namedGraph,
   findLeaf,
   graphForProof,
+  requirementsOf,
   reviewGraph,
   loadGraph,
   madeByInvite,
@@ -1658,7 +1658,13 @@ function mayKnow(
   op: "wire.set" | "wire.delete",
   now: number,
 ): boolean {
-  const requirements = [{ ...asTarget(getWire(graph, wireId)), level: "control", op } as const];
+  const requirements = [
+    {
+      ...asTarget(getWire(op === "wire.delete" ? reviewGraph(graph) : graph, wireId)),
+      level: "control",
+      op,
+    } as const,
+  ];
   if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
   if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
   // Their own share covers it, and needs several approvals.
@@ -1683,7 +1689,7 @@ function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string
   if (call.op === "wire.share" && sharedAlready(graph, call.input) === null) return null;
   if (call.op === "wire.set" && call.input.wireId !== null && !graph.wires.has(call.input.wireId))
     return null;
-  const made = requests.made(caller, { op: call.op, hash, requirements: kernelRequirements(ordinary, call) });
+  const made = requests.made(caller, { op: call.op, hash, requirements: requirementsOf(ordinary, call) });
   if (call.op !== "wire.set" || made === null) return made;
   const { wireId: _, ...asked } = call.input;
   const wire = graph.wires.get((made as { wireId: WireId }).wireId);
@@ -1739,7 +1745,7 @@ async function run(
       if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
         throw new OpFailure("not-found", `No wire ${wireId}`);
     }
-    checkCaller(map, caller, { requirements: kernelRequirements(map, call) }, now);
+    checkCaller(map, caller, { requirements: requirementsOf(map, call) }, now);
   }
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
@@ -1862,7 +1868,7 @@ async function run(
       askableVerdict(
         graph,
         { caller: caller.memberId, passkey: caller.passkey },
-        kernelRequirements(graph, call),
+        requirementsOf(graph, call),
         [],
         now,
         call.op === "wire.share" ? shareGrant(call.input) : undefined,
@@ -1889,12 +1895,14 @@ async function run(
   if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
     const guard = reviewed["reviewedWire"];
     const id = call.input.wireId;
+    // The end of a share holds for each one, also one that the ordinary graph leaves out (`requirementsOf`).
+    const known = call.op === "wire.delete" ? reviewGraph(graph) : graph;
     const current =
       id === null
         ? null
         : holdsTopRoom(graph, caller.memberId, READ_MAP, now)
-          ? graph.wires.get(id)
-          : visibleGraph(graph, caller.memberId, now).wires.find((wire) => wire.id === id);
+          ? known.wires.get(id)
+          : visibleGraph(known, caller.memberId, now).wires.find((wire) => wire.id === id);
     if (
       !isRecord(guard) ||
       guard["viewerId"] !== caller.memberId ||
@@ -1911,7 +1919,7 @@ async function run(
   }
   // A view passes on no more than it holds either, also by a share that its person may give.
   if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
-    const requirements = kernelRequirements(graph, call);
+    const requirements = requirementsOf(graph, call);
     for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
       checkCaller(graph, caller, { requirements, grant }, now);
   }
@@ -2015,7 +2023,7 @@ async function run(
     : [];
   /** What the call itself needs. Whoever approves the page can lend the caller what the view needs, as they lend the domain. */
   const needed = (of: Exclude<typeof call, { op: "change.undo" }>) =>
-    kernelRequirements(
+    requirementsOf(
       graph,
       draft && of.op === "card.create"
         ? { op: of.op, input: { ...draft, capabilities: { workload: draft.capabilities.workload! } } }
@@ -2456,8 +2464,14 @@ async function run(
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
+  const receivers =
+    planned?.wires.map(({ who }) => who) ??
+    undoes?.patch.flatMap(({ table, before }) =>
+      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
+    );
   const asked = {
     ...request,
+    receivers,
     ...(oneOnly ? { oneOnly } : {}),
     // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
@@ -3304,7 +3318,7 @@ const checkCaller = (
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
   if (call.op !== "pause.set") return false;
-  const requirements = kernelRequirements(graph, call);
+  const requirements = requirementsOf(graph, call);
   const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, [], now);
   return rule.verdict === "run" || passkeyRuns(graph, memberId, rule, { requirements }, now);
 };
@@ -5220,6 +5234,7 @@ export interface Describing {
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
+  receivers?: AskSpec["receivers"];
   gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   /** Where else the call can name an address (`plainAddresses`). */
@@ -5362,6 +5377,7 @@ export function describeAsk(
       ? { applies: true }
       : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(ask.receivers?.length ? { receivers: ask.receivers } : {}),
     ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(typed.length > 0 ? { typed } : {}),
@@ -8228,7 +8244,6 @@ function execute(
     }
     case "wire.delete": {
       const { wireId } = call.input;
-      editableWire(sql, wireId);
       writer.wire(wireId, null);
       return { changeId: done(`wire.delete ${wireId}`) };
     }
