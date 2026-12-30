@@ -188,10 +188,23 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 
 **Private packages can end up in the cache.** Other workflows, including pull requests from forks, may restore the default branch’s cache. Leaving `npm-cache` off preserves the defaults of `setup-node`. It can still cache downloads automatically when `packageManager` or `devEngines.packageManager` in `package.json` names npm.
 
-1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. The first production run of each new app asks an owner once. The request names the repository and shows the Room, the machine, the keys and each suggested Wire. If a Wire names an email address, only an approver who manages all Members reads whether somebody here has it. A yes creates the app and gives the repository `control` of that app only. After a no, a push does not ask again: start the run again by hand, or change what the recipe asks for. A configured GitHub App with access to the repository restarts the approved run, as soon as the run has ended. The page of the approved request says so. If kitshn cannot start it, or without the App, the page links the run on GitHub so that you can start it there.
+1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. The first production run of each new app asks an owner once. The request names the repository and shows the Room, the machine, the keys and each suggested Wire. If a Wire names an email address, only an approver who manages all Members reads whether somebody here has it. A yes creates the app and gives the repository `control` of that app only. [After a no](#after-a-no), a push does not ask again. A configured GitHub App with access to the repository restarts the approved run, as soon as the run has ended. The page of the approved request says so. If kitshn cannot start it, or without the App, the page links the run on GitHub so that you can start it there.
 2. Deploy production first, from a branch that may: read [which branches and tags deploy](#choose-which-branches-and-tags-deploy).
 3. To name another approver, or to let a repository deploy new apps without a question, give its Member `repo:<owner/name>` a `control` Wire for `deploy.ensure_card` on the Room, with or without an approver. To deploy without a question, an app with an address also needs `use` on its domain, and one on a machine needs `control` of that machine.
 4. Check the Room’s inherited Wires before the first deploy. In a public Room, new content may be public immediately. For private review first, pick a restricted Room and grant public view only after verification. Check the workflow run’s attempts before rerunning an approved deploy. If an automatic retry has started, follow that attempt. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. A preview never runs the `crons` of a Worker and gets none of the `proxies` of the app. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+
+### After a no
+
+An owner said no to a new app, to the builds of a recipe, or to an app on a machine that was connected again. Then no run of the workflow asks the same again, however it started and however long ago that was. The workflow says on which day it was, and one of these goes on:
+
+- **Let it ask again:** an owner opens **Who** on the map, selects the Member of the repository and presses **Let it ask again**. In a terminal, send the command that the workflow prints: `kitshn op deploy.ask_again '{"request":"<id>"}'`. The ID is also in `noes` of `kitshn state --json`. This gives nothing by itself: the next run asks, and somebody has to say yes.
+- **Change what the recipe needs,** such as another address, share, machine or trigger. That is another question. These are not: a new commit, another command of a build or of an Action, what a trigger sends along, the name of a key, or a time limit.
+
+Everybody who sees that Member in Who sees that there is a no. The button is for who controls the top Room, also with an approval. What the repository asked for is for who also reads the whole map.
+
+Deleting the Member does not end a no: the next run of the repository brings the Member back, and the no with it.
+
+A share of the repository can name a person who decides instead of an owner. With combined approvals, their no to builds, or to a machine that was connected again, holds in the same way. After their no to a new app, the next run asks them again.
 
 ### Choose which branches and tags deploy
 
@@ -202,7 +215,7 @@ The setting needs a card that is linked to the repository, and the link needs th
 1. On the map, open a card, such as the one of the app, and choose **Add capability → GitHub repository**. kitshn then takes the default branch that the repository has at GitHub, also if it is `master` or has another name.
 2. In the row **Repository** you see **Branches and tags that deploy**. Choose **Change** and write one name on each line, such as `main`, `release/*` or `tag v*`.
 
-You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for whose previews ask nobody. Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again. Whoever may not change the setting also cannot delete the last card that holds it. After a rename at GitHub everything stays, and the next change takes the new name.
+You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for [who may start previews and builds](#choose-who-may-start-previews-and-builds). Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again. Whoever may not change the setting also cannot delete the last card that holds it. After a rename at GitHub everything stays, and the next change takes the new name.
 
 `kitshn show <card>` shows the value. The command line can change it too, with full Git names. It replaces the whole list:
 
@@ -215,6 +228,16 @@ The recipe can narrow this further: a push deploys an app only from its `branch`
 **A tag runs without the GitHub environment `prod`.** Only a run on the default branch gets it. So the reviewers that you set for `prod` are not asked before a tag deploys.
 
 **With `DEPLOY_REPOSITORIES`** the Worker names one branch for a repository, and the card shows it. Nothing deploys while the two name different branches. Change the card on the map, or the Worker secret in Cloudflare.
+
+### Choose who may start previews and builds
+
+Everybody who can push to the repository may start one, until you say something else. In the row **Repository** of the card, choose **Change** beside **Who may start previews and builds**. You need the same rights as for the branches, and each setting leaves the other one as it is.
+
+- **Only the owner** also takes the people that you name with their GitHub names, and whoever kitshn knows as an owner from its setup. Nobody else starts one, such as Dependabot, another bot or somebody else who can push. If an organization owns the repository, add your own name too. A bot cannot be named.
+- **Never these people** counts before everything else.
+- It counts for a [preview](#deploy-with-github-actions) of a pull request, and for [the builds of its commits](commit-builds.md) on your machines. For a build, whoever opened the pull request and whoever pushed to it both have to pass. A push to a branch without a pull request still builds.
+- The preview of anybody else waits until somebody allows its run in **Health**. Their build starts nothing, also no `fallback`, and puts no check of kitshn on the commit. If a branch requires that check, such a pull request cannot merge. The checks that GitHub runs itself do not change.
+- Somebody who passes can still have to say yes once for [the preview of a pull request](approval-details.md).
 
 ### Deploy one folder at a time
 

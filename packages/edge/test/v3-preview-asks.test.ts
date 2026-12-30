@@ -2,7 +2,8 @@
 // "once" covers one push.
 import { describe, expect } from "vitest";
 import { evaluateRule, type CardId, type JsonObject, type MemberId } from "@kitshn/core";
-import { getCard, putCard, putValue, putWire } from "../src/v3/db/store.ts";
+import { getCard, putCard, putMeta, putValue, putWire } from "../src/v3/db/store.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
@@ -246,6 +247,36 @@ const recipe = (f: Fixture, previews: object | null) =>
     cards: { site: "site" },
   } as never);
 const USUAL = { hostname: "site-pr-{pr}.example.com" };
+describe("a read of a run of a pull request", () => {
+  const read = (f: Fixture, who: object) => f.as(who, "jobs.list", { cardId: "site" });
+  const main = { ...REPO, oidcRunId: "9" };
+  scenario("asks nobody where the share needs two people", async (f) => {
+    start(f);
+    expect(await read(f, push(1))).toMatchObject({ ok: false, error: { code: "refused" } });
+  });
+  scenario("asks one person, for that pull request alone", async (f) => {
+    start(f);
+    f.sql.exec("DELETE FROM wires WHERE id='shops'");
+    f.grant("garden", "shop", { id: "asks", asks: "owner" });
+    f.changed();
+    const asked = await read(f, push(1));
+    expect(asked, JSON.stringify(asked)).toMatchObject({
+      identityRequest: true,
+      askId: expect.any(String),
+    });
+    const lines = (await f.view("owner", asked.askId!))!.decision!.lines.map(({ text }) => text);
+    expect(lines).toContain("The code of pull request 5 gets the answer.");
+    // Another pull request and the main branch ask for themselves.
+    const others = [await read(f, push(2, 6)), await read(f, main)];
+    expect(new Set([asked, ...others].map(({ askId }) => askId)).size).toBe(3);
+    await f.approve("owner", asked.askId);
+    expect((await read(f, push(2, 6))).ok).toBe(false);
+    expect((await read(f, main)).ok).toBe(false);
+    expect(await read(f, push(1))).toMatchObject({ ok: true });
+    expect((await read(f, push(1))).ok).toBe(false);
+    expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+  });
+});
 describe("the address of a preview whose repository needs no approval", () => {
   const at = (pr: number, hostname: string) => ({ pr, hostname });
   const lines = async (f: Fixture, askId: string) =>
@@ -513,4 +544,24 @@ describe("other terms, by a share for this one operation", () => {
       ops: ["deploy.preview_ensure"],
     });
   });
+});
+
+scenario("a read that asks nobody after the start leaves the yes to an older one", async (f) => {
+  f.unshare();
+  f.grant("garden", "bot", { id: "asks", asks: "owner" });
+  const turn = (on: boolean) => {
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
+    f.flags.enabled = on;
+    f.changed();
+  };
+  const job = (jobId: string) => f.op("bot", "jobs.get", { cardId: "site", jobId });
+  turn(false);
+  const { askId } = await job("a");
+  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
+  f.advance(1000);
+  turn(true);
+  expect(await job("b")).toMatchObject({ ok: false, error: { code: "refused" } });
+  // It runs on its yes, and only then finds out that there is no such Job.
+  expect(await job("a")).toMatchObject({ error: { code: "not-found" } });
 });

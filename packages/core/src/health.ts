@@ -87,6 +87,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "edge_plugin_off",
   "daemon_legacy",
   "client_old",
+  "approvals_wait",
   "usage_quota",
   "usage_anomaly",
 ] as const;

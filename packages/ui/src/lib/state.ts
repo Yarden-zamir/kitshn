@@ -13,6 +13,7 @@ import {
   type CardAlerts,
   type CardId,
   type OpenLook,
+  type OwnerNo,
   type CardHealth,
   type CardIssue,
   type Member,
@@ -38,6 +39,8 @@ export interface KernelState {
   readonly siteStorageBound?: boolean;
   /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
   readonly canSwitchIdentity?: boolean;
+  /** When kitshn changed over to combined approvals by itself, for a viewer who was here before. */
+  readonly changedOver?: number;
   readonly emptySites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
@@ -85,6 +88,8 @@ export interface KernelState {
    * does not send it.
    */
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
+  /** What owners said no to, on the Members of repositories that the viewer sees. Missing: nothing. */
+  readonly noes?: readonly OwnerNo[];
   /** The runs that wait for a machine and the apps that are closed. An older Worker sends none. */
   readonly waits?: import("@kitshn/core/client").CardWaits;
 }
@@ -140,6 +145,8 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (body.returned !== undefined && !RETURNED_STATES.some((state) => state === body.returned))
     throw new Error(`${where}: invalid returned state`);
+  if (body.changedOver !== undefined && typeof body.changedOver !== "number")
+    throw new Error(`${where}: changedOver is not a time`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")
@@ -151,6 +158,8 @@ export function decodeState(body: unknown): KernelState {
     (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
   )
     throw new Error(`${where}: invalid recipe cards`);
+  if (body.noes !== undefined && !(Array.isArray(body.noes) && body.noes.every(isRecord)))
+    throw new Error(`${where}: invalid noes`);
   if (body.storesRevision !== undefined && typeof body.storesRevision !== "string")
     throw new Error(`${where}: invalid stores revision`);
   if (body.cardIssues !== undefined && !isCardIssues(body.cardIssues))

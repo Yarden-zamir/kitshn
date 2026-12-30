@@ -202,6 +202,7 @@ function Installation(props: SettingsPanelProps & { readonly onInfrastructure: (
           cardName={props.cardName}
           onBackups={props.onBackups}
           onInspectPlugins={props.onInspectPlugins}
+          onReload={reload}
         />
       )}
     </>

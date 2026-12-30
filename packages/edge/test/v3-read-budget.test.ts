@@ -1,3 +1,4 @@
+import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -31,6 +32,7 @@ import { Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
+import { MOVE_KEY } from "../src/v3/kernel/identity-move.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { AccessTable } from "../../daemon/src/v3/grants.ts";
 import { type Policy, V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
@@ -60,6 +62,8 @@ const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
 const owner = { verifier: "person", externalId: "owner@example.com", passkey: false, preview: false };
 const config = { allowInPreviews: false };
 function seed(sql: SqlStorage, n: number) {
+  // Its first alarm wrote this down once, long ago (kernel/identity-move.ts).
+  store.putMeta(sql, MOVE_KEY, JSON.stringify({ due: Date.now() + 60 * DAY }));
   for (let i = 1; i < 21; i++) store.putRoom(sql, { id: "room" + i, name: "Room " + i, parentRoomId: null });
   store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
   store.putMember(sql, {
@@ -1860,7 +1864,7 @@ async function measure(state: DurableObjectState, n: number) {
     loadGraph(db); // Rebuild the snapshot once for the changed graph.
     const sweep = trackSql(db);
     const batch = state.storage.transactionSync(() => store.pruneHistory(sweep.sql, now + DAY));
-    expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
+    expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - HISTORY_KEPT.changes) });
     const { rowsRead, rowsWritten } = sweep.cost();
     costs.retention = { rowsRead, rowsWritten };
     // budget/socket-quiet: a frame from a daemon after hibernation pays for the wake, so the daemon sends none

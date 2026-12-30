@@ -331,6 +331,10 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       // `oauth.disconnect <memberId> <name>`: the Member is gone, so its name comes from the summary.
       if (parts.length >= 3) return ["Disconnected ", parts.slice(2).join(" ")];
       break;
+    case "diagnostics.set_history":
+      // `diagnostics.set_history <historySteps>`.
+      if (parts.length > 1) return [`Changed how long History stays: ${parts.slice(1).join(" ")}`];
+      break;
     case "oauth.set":
       if (parts.length === 2) return [`Turned connected apps ${parts[1]}`];
       break;
@@ -350,6 +354,11 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
           "Deleted Member ",
           resolveKey("member", parts[1]!, graph) ?? (parts.slice(2).join(" ") || parts[1]!),
         ];
+      break;
+    case "deploy.ask_again":
+      // `deploy.ask_again <memberId> <app>`.
+      if (parts.length >= 3)
+        return ["Let ", memberPart(parts[1]!), ` ask again for ${parts.slice(2).join(" ")}`];
       break;
     case "pause.set":
       // `pause.set <mode> <who approved it>…`. An entry from before that has no mode.

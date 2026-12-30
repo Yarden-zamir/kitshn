@@ -55,6 +55,8 @@ export const TABLE_FATES = {
   asks: "never",
   run_restarts: "never",
   deploy_starts: "never",
+  /** As the requests. Another kitshn makes other hashes of what a recipe asks for, so no question would match. */
+  app_noes: "never",
   passes: "never",
   secrets: "never",
   offline_drops: "never",
@@ -108,6 +110,8 @@ export const META_FATES = {
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
   oauth_apps: "moves",
+  /** What a person said last: a "no" keeps kitshn from turning combined approvals on by itself. */
+  "identity-stays-off": "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
@@ -119,6 +123,8 @@ export const META_FATES = {
   /** The folder of the copies on a machine, and which machine that is: it comes back under its own card. */
   installation_id: "moves",
   copies_machine: "moves",
+  /** How long an owner wants to keep History. */
+  history_kept: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
   /** What an owner said about the plan of the account. */
@@ -134,6 +140,7 @@ export const META_FATES = {
   stores_revision: "again",
   alarm_settings: "again",
   history_retention_due: "again",
+  asks_pruned_to: "again",
   operation_usage: "again",
   usage_state: "again",
   outdated_calls: "again",
@@ -169,6 +176,10 @@ export const META_FATES = {
   "site-hook-client:*": "never",
   /** Turning identity on checks the live passkey login, so an owner does it again. */
   "identity-switch": "never",
+  "identity-off-asked": "never",
+  "identity-move": "never",
+  "identity-move-bookmark": "never",
+  "identity-moved": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
   "gateway-review:*": "never",

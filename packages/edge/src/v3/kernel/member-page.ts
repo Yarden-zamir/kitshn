@@ -40,7 +40,7 @@ import { approvalsOf, permission, requirementsOf } from "./asks.ts";
 import { movedLogin, type RowPatch } from "./changes.ts";
 import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
-import { holdsTopRoom } from "./top-room.ts";
+import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
 
 type Members = ReadonlyMap<MemberId, Member>;
@@ -85,6 +85,8 @@ export type Sees = (target: Target) => boolean;
 /** What everybody who reads a page may know: which places, and the map with the names and addresses that they see. */
 export interface Reads {
   readonly sees: Sees;
+  /** Whether they all read the whole map. */
+  readonly map: boolean;
   readonly shown: (graph: Graph) => Graph;
 }
 export function readsOf(
@@ -102,6 +104,7 @@ export function readsOf(
   const manages = leaves.length > 0 && leaves.every((leaf) => holdsTopRoom(graph, leaf, "member.set", now));
   return {
     sees: allSee(graph, readers, now),
+    map: leaves.length > 0 && leaves.every((leaf) => holdsTopRoom(graph, leaf, READ_MAP, now)),
     shown: (map) =>
       manages ? map : namedGraph(shownGraph(map, readers, now), askNames(sql, graph, readers, now, caller)),
   };

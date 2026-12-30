@@ -535,6 +535,18 @@ describe("the GitHub App", () => {
   });
 });
 
+it("says what kitshn waits for before it changes over, and nothing else", () => {
+  const found = (approvalsWait: HealthInput["approvalsWait"]) =>
+    only("approvals_wait", healthIssues(input({ approvalsWait: approvalsWait ?? null })));
+  expect(found({ text: "Update these machines first: studio.", stops: true })).toMatchObject([
+    { when: "later", text: "kitshn waits with a change. Update these machines first: studio." },
+  ]);
+  expect(found({ text: "Give one person control.", stops: false })).toMatchObject([
+    { when: "later", text: "kitshn changes over soon. Give one person control." },
+  ]);
+  expect(found(null)).toEqual([]);
+});
+
 it("names each person who still calls with an old program, for an owner", () => {
   const [one, two] = [...input().graph.members.values()];
   const found = (oldPrograms: HealthInput["oldPrograms"]) =>
@@ -556,7 +568,7 @@ it("names each person who still calls with an old program, for an owner", () => 
       when: "later",
       name: two!.name,
       text: "Uses an old Kitshn Desktop. Update kitshn there.",
-      fix: { label: "Download" },
+      fix: { label: "Download", href: "https://github.com/Yarden-zamir/kitshn/releases/latest" },
     },
   ]);
   expect(found(null)).toEqual([]);

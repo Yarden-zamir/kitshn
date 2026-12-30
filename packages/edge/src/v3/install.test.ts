@@ -30,6 +30,7 @@ import {
   MIGRATED_SECRETS,
   migratedRoutes,
 } from "./install.fixture.ts";
+import { OFF_ENDS } from "./kernel/identity-switch.ts";
 import { stampSums } from "../../scripts/release.ts";
 import { buildRelease, releaseFolder } from "./local-cloudflare.fixture.ts";
 
@@ -1197,6 +1198,27 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
       { name: "KITSHN_V3_RECONCILE", text: "0", type: "secret_text" },
       { name: "ACCESS_PASSKEY_AUD", text: aud(`${HOST}/op/passkey`), type: "secret_text" },
     ]);
+  });
+});
+
+describe("combined approvals off, for a map that does not open", { timeout: 30_000 }, () => {
+  const off = { KITSHN_APPROVALS_OFF: "1" };
+  it("says what ends, and gives the Worker a new value", () => {
+    const { run, plain } = bootstrap(migratedRoutes, off);
+    expect(run.status, run.stderr).toBe(0);
+    for (const line of OFF_ENDS) expect(run.stdout).toContain("  - " + line);
+    expect(plain.get("KITSHN_APPROVALS_OFF")).toMatch(/^\d{10}$/);
+  });
+  it("asks once on a terminal, and writes nothing without that word", () => {
+    const { run, calls } = bootstrap(migratedRoutes, off, "no\n");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("nothing changed. Combined approvals stay as they are.");
+    expect(calls.filter(({ method }) => method !== "GET")).toEqual([]);
+  });
+  it("leaves the value out of every other run", () => {
+    const { run, plain } = bootstrap(migratedRoutes);
+    expect(run.stdout).not.toContain("combined approvals");
+    expect(plain.has("KITSHN_APPROVALS_OFF")).toBe(false);
   });
 });
 

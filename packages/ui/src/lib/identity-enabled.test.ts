@@ -2,7 +2,7 @@ import { MEMBER_HEADER } from "@kitshn/core/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { noteServerIdentity } from "./identity-enabled.ts";
 import { KernelReadError, readJson } from "./kernel.ts";
-import { reloadView, resetReload } from "./reload.ts";
+import { reloadView, resetReload, watchPage } from "./reload.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -33,6 +33,8 @@ it("learns it from any answer of the map, also a good one", async () => {
       async () => new Response("{}", { status, headers: { "Kitshn-Identity": server } }),
     );
   page(false);
+  answers(200, "off");
+  await readJson("/api/state");
   answers(403, "on");
   await expect(readJson("/api/state")).rejects.toBeInstanceOf(KernelReadError);
   expect(reloadView().reason).toBe("rules");
@@ -44,6 +46,46 @@ it("learns it from any answer of the map, also a good one", async () => {
   answers(200, "on");
   await readJson("/api/state");
   expect(reloadView().reason).toBe("rules");
+});
+
+it("reloads a page at once that shows nothing yet, and asks when that did not help", () => {
+  const load = vi.fn();
+  sessionStorage.clear();
+  page(false);
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { reload: load } }));
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { querySelector: () => null, hidden: false }));
+  const stop = watchPage(load);
+  expect(reasonAfter("on")).toBeNull();
+  expect(load).toHaveBeenCalledTimes(1);
+  resetReload();
+  expect(reasonAfter("on")).toBe("rules");
+  expect(load).toHaveBeenCalledTimes(1);
+  stop();
+  sessionStorage.clear();
+});
+
+it("takes a page for blank until the map or its request is there, not after any other answer", async () => {
+  const reload = vi.fn();
+  const reads = async (path: string) => {
+    page(false);
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { querySelector: () => null }));
+    sessionStorage.clear();
+    const stop = watchPage(reload);
+    vi.stubGlobal("fetch", async () => new Response("{}"));
+    await readJson(path);
+    noteServerIdentity("on");
+    stop();
+    return reloadView().reason;
+  };
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { reload } }));
+  expect(await reads("/api/asks/one")).toBe("rules");
+  expect(await reads("/api/state")).toBe("rules");
+  expect(reload).not.toHaveBeenCalled();
+  expect(await reads("/api/asks/pending")).toBeNull();
+  expect(await reads("/api/asks/mine")).toBeNull();
+  expect(await reads("/api/plugins")).toBeNull();
+  expect(reload).toHaveBeenCalledTimes(3);
+  sessionStorage.clear();
 });
 
 it("knows a login without a Member by its mark, and keeps the words of any other refusal", async () => {

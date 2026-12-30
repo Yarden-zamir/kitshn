@@ -1,3 +1,4 @@
+import { APP_NOES, FIRST_NOES } from "./noes-schema.ts";
 import { createHash } from "node:crypto";
 import {
   ACTIVE_JOB_STATES,
@@ -405,6 +406,7 @@ export const TABLES = {
     restart TEXT NOT NULL CHECK (json_valid(restart)),
     due INTEGER GENERATED ALWAYS AS (json_extract(restart,'$.due')) VIRTUAL
   ) STRICT`,
+  app_noes: APP_NOES,
   deploy_starts: `CREATE TABLE IF NOT EXISTS deploy_starts (
     card_id TEXT PRIMARY KEY, job TEXT NOT NULL, op TEXT NOT NULL, caller TEXT NOT NULL, plan TEXT NOT NULL, live TEXT, approval TEXT,
     state TEXT NOT NULL CHECK (state IN ('staging','activating')),
@@ -859,8 +861,8 @@ const BUDGET_INDEXES = [
   "passes_job ON passes(job_id)",
   // A card that goes looks for the cards that run on it. Without this it reads all cards.
   "cards_place ON cards(place_id) WHERE place_id IS NOT NULL",
-  // Asks stay for good, so without these History reads all of them for each step back (kernel/history.ts), and a call
-  // that asks reads each approval of its caller (kernel/asks.ts).
+  // Requests stay as long as changes, and some longer. Without these History reads all of them for each step back
+  // (kernel/history.ts), and a call that asks reads each approval of its caller (kernel/asks.ts).
   `asks_created ON asks(created_at DESC,id DESC) WHERE ${NEWEST_FIRST}`,
   `asks_unapproved ON asks(created_at DESC,id DESC) WHERE ${UNAPPROVED_ASKS}`,
   "asks_approved_call ON asks(caller,shape,args_hash) WHERE state='approved'",
@@ -922,6 +924,7 @@ export type Addition =
  */
 export const ADDITIONS: readonly Addition[] = [
   OLD_OAUTH_TABLES,
+  ...FIRST_NOES,
   ...Object.values(TABLES),
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',

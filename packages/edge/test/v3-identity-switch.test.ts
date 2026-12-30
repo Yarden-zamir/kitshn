@@ -1,3 +1,10 @@
+import { fateOfMeta } from "../src/v3/db/moves.ts";
+import { endReturn, putReturned } from "../src/v3/kernel/closed.ts";
+import { Copies } from "../src/v3/kernel/copies.ts";
+import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
+import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
+import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -16,12 +23,13 @@ import {
 import { canonicalJson } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, expect, it, vi } from "vitest";
+import { describe, afterEach, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
 import { pauseModeOf } from "../src/v3/kernel/op.ts";
 import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
 import {
   addMemberEdge,
+  deleteMeta,
   deleteWire,
   getAsk,
   getMeta,
@@ -311,12 +319,22 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     readyAt: null,
     blockers: [],
     offEnds: [],
+    moves: true,
+    movesAt: null,
     suspendedWires: 0,
   });
   const started = await f.set(true);
   expect(started).toEqual({
     ok: true,
-    data: { state: "starting", readyAt: expect.any(Number), blockers: [], offEnds: [], suspendedWires: 0 },
+    data: {
+      state: "starting",
+      readyAt: expect.any(Number),
+      blockers: [],
+      offEnds: [],
+      moves: false,
+      movesAt: null,
+      suspendedWires: 0,
+    },
   });
   const readyAt = started.ok ? started.data.readyAt! : 0;
   // A retry keeps the deadline.
@@ -1336,10 +1354,13 @@ scenario(
           "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
         ),
         line.change(
-          "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+          "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals.",
         ),
         line.change(
           "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+        ),
+        line.change(
+          "A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.",
         ),
         line.change(
           "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
@@ -1389,7 +1410,10 @@ scenario("only a person with a passkey can approve that an agent turns it on", a
   putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "pad" as MemberId });
   const asBot = (enabled = true) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
   // No person could answer this request.
-  expect(await asBot()).toMatchObject({ ok: false, error: { code: "passkey" } });
+  expect(await asBot()).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("No person can approve") },
+  });
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
   for (const id of ["pad", "sam"]) addMemberEdge(f.sql, "crew", id);
   putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "crew" as MemberId });
@@ -2208,3 +2232,1024 @@ for (const approved of [false, true])
       expect(after.grants).toEqual([]);
     },
   );
+
+describe("kitshn moves over by itself", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const copies = () => {
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+    return vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  };
+  /** The local runtime has no history. */
+  const history = (f: Awaited<ReturnType<typeof fixture>>, answer: () => Promise<string>) =>
+    Object.assign(f.storage, { getCurrentBookmark: answer });
+  const noted = (f: Awaited<ReturnType<typeof fixture>>) =>
+    JSON.parse(getMeta(f.sql, BOOKMARK_KEY) ?? "null") as { at: number; bookmark: string } | null;
+  const alarm = async (f: Awaited<ReturnType<typeof fixture>>, ms = 0) => {
+    f.advance(ms);
+    await f.map.alarm();
+  };
+  const state = async (f: Awaited<ReturnType<typeof fixture>>) => (await f.status()).state;
+  const waits = (f: Awaited<ReturnType<typeof fixture>>) => moveWaits(f.sql, Date.now())?.text ?? null;
+
+  scenario("a day after the update, with a copy first, and nobody is asked", async (f) => {
+    const kept = copies();
+    f.machines.set("away", null);
+    putCard(f.sql, place("away"));
+    await alarm(f);
+    await alarm(f, DAY - 60_000);
+    expect([await state(f), kept.mock.calls.length]).toEqual(["off", 0]);
+    expect((await f.status()).moves).toBe(true);
+    kept.mockImplementation(async () => expect(identitySwitchState(f.sql)).toBe("off"));
+    await alarm(f, 2 * 60_000);
+    expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 1]);
+    await alarm(f, DRAIN_MS);
+    expect(await state(f)).toBe("on");
+    expect(f.history()).toEqual([
+      "Turned on combined approvals and trusted devices",
+      "Started turning on combined approvals and trusted devices",
+    ]);
+    expect(f.sql.exec("SELECT DISTINCT member FROM changes").toArray()).toEqual([{ member: "kitshn" }]);
+    expect(moveDue(f.sql)).toBeNull();
+  });
+  scenario("no copy, no move: it says so and tries the next day", async (f) => {
+    const kept = copies().mockRejectedValueOnce(new Error("no storage"));
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual([
+      "off",
+      "kitshn could not keep a copy of itself. Look at Settings, Copies.",
+    ]);
+    await alarm(f, 60 * MINUTE);
+    expect(kept).toHaveBeenCalledTimes(1);
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual(["starting", null]);
+  });
+  scenario("waits for an old machine, and names it", async (f) => {
+    copies();
+    f.machines.set("box", false);
+    putCard(f.sql, place("box"));
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual([
+      "off",
+      expect.stringContaining("Update these machines first"),
+    ]);
+    f.machines.set("box", true);
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("a silent Cloudflare is worth a word only after two days", async (f) => {
+    copies();
+    await alarm(f);
+    f.live.down = true;
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual(["off", null]);
+    for (let day = 0; day < 2; day++) await alarm(f, DAY);
+    expect(waits(f)).toEqual(expect.any(String));
+    f.live.down = false;
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("a Pause holds it up without a word", async (f) => {
+    copies();
+    await alarm(f);
+    await f.op("pause.set", { paused: true });
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual(["off", null]);
+    await f.op("pause.set", { paused: false });
+    await alarm(f, 60 * MINUTE);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("never again once somebody turned it off, also in the middle of the start", async (f) => {
+    copies();
+    await alarm(f);
+    await alarm(f, DAY);
+    expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+    for (let day = 0; day < 3; day++) await alarm(f, DAY);
+    expect([await state(f), moveDue(f.sql), waits(f)]).toEqual(["off", null, null]);
+    expect((await f.status()).moves).toBe(false);
+    // A person still can.
+    await f.turnOn();
+    expect(await state(f)).toBe("on");
+  });
+  /** As a version before the move left it. */
+  const forget = (f: Awaited<ReturnType<typeof fixture>>) => deleteMeta(f.sql, MOVE_KEY);
+  for (const [what, act] of [
+    ["turned it off", async (f) => (await f.turnOn(), void (await f.set(false)))],
+    ["cancelled the start", async (f) => (await f.set(true), void (await f.set(false)))],
+  ] as [string, (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>][])
+    for (const history of [true, false])
+      scenario(
+        `never where somebody ${what} before this version, ${history ? "by" : "without"} its History`,
+        async (f) => {
+          copies();
+          await act(f);
+          forget(f);
+          if (!history) f.sql.exec("DELETE FROM changes");
+          expect((await f.status()).moves).toBe(false);
+          for (let day = 0; day < 3; day++) await alarm(f, DAY);
+          expect([await state(f), moveDue(f.sql), (await f.status()).moves]).toEqual(["off", null, false]);
+        },
+      );
+  scenario("a start that failed before this version is no no", async (f) => {
+    copies();
+    await f.set(true);
+    f.live.session = "24h";
+    await alarm(f, DRAIN_MS);
+    f.live.session = "10m";
+    forget(f);
+    expect([await state(f), (await f.status()).moves]).toEqual(["off", true]);
+    await alarm(f);
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("History names kitshn and the installer", async (f) => {
+    copies();
+    await alarm(f);
+    await alarm(f, DAY);
+    await alarm(f, DRAIN_MS);
+    offByInstaller(f.storage, "value", Date.now());
+    const read = async (path: string) => (await f.fetchAs("owner", path)).json<any>();
+    const { items } = await read("/api/history?category=all");
+    const of = (list: any[], name: string) => list.map((each) => each[name]);
+    const names = ["The installer", "kitshn", "kitshn"];
+    const changes = items.filter((each: any) => each.kind === "change");
+    expect(of(changes, "actorName")).toEqual(names);
+    expect(
+      of(
+        await Promise.all(changes.map(({ changeId }: any) => read(`/api/changes/${changeId}`))),
+        "memberName",
+      ),
+    ).toEqual(names);
+    expect(of((await read("/api/changes")).changes, "memberName")).toEqual(names);
+  });
+  for (const needsPasskey of [false, true])
+    scenario(
+      `an owner whose passkey does not work opens the map after the move, and gets back${needsPasskey ? " by the installer, where their share needs one" : ""}`,
+      async (f) => {
+        copies();
+        putWire(f.sql, { ...admin, needsPasskey });
+        await alarm(f);
+        await alarm(f, DAY);
+        await alarm(f, DRAIN_MS);
+        expect(identitySwitchState(f.sql)).toBe("on");
+        const map = await f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+        expect([map.status, await map.text()]).toEqual([200, expect.stringContaining('"rooms"')]);
+        const off = await f.op("identity.set", { enabled: false }, { passkey: false });
+        expect(off.ok).toBe(!needsPasskey);
+        if (needsPasskey) offByInstaller(f.storage, "value", Date.now());
+        expect(identitySwitchState(f.sql)).toBe("off");
+      },
+    );
+  scenario("somebody turns it on, and off for good, while the copy goes into the storage", async (f) => {
+    const kept = copies();
+    kept.mockImplementation(async () => {
+      await f.set(true);
+      await f.set(false);
+    });
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), moveDue(f.sql)]).toEqual(["off", null]);
+  });
+  scenario("a start that ends without success tries again the next day", async (f) => {
+    copies();
+    await alarm(f);
+    await alarm(f, DAY);
+    f.live.session = "24h";
+    await alarm(f, DRAIN_MS);
+    expect(await state(f)).toBe("off");
+    f.live.session = "10m";
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario(
+    "a new kitshn starts at once, without a copy, and tries again in an hour if it cannot",
+    async (f) => {
+      const kept = copies();
+      moveAtOnce(f.sql, Date.now());
+      f.live.session = "24h";
+      await alarm(f);
+      expect([await state(f), waits(f)]).toEqual(["off", expect.any(String)]);
+      f.live.session = "10m";
+      await alarm(f, 60 * MINUTE);
+      expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 0]);
+    },
+  );
+  for (const [what, stop, goOn] of [
+    [
+      "a wrong passkey login",
+      async (f) => void (f.live.session = "24h"),
+      async (f) => void (f.live.session = "10m"),
+    ],
+    [
+      "a Pause",
+      async (f) => void (await f.op("pause.set", { paused: true })),
+      async (f) => void (await f.op("pause.set", { paused: false })),
+    ],
+  ] as [
+    string,
+    (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
+    (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
+  ][])
+    scenario(`a kitshn that was new weeks ago keeps a copy first, after ${what}`, async (f) => {
+      const kept = copies();
+      moveAtOnce(f.sql, Date.now());
+      await stop(f);
+      await alarm(f);
+      await alarm(f, 14 * DAY);
+      await goOn(f);
+      await alarm(f, DAY);
+      expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 1]);
+    });
+  scenario("without a storage it moves too, and notes the point right before the start", async (f) => {
+    const kept = copies();
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(false);
+    history(f, async () => {
+      expect(await state(f)).toBe("off");
+      return "0000-before";
+    });
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), kept.mock.calls.length, waits(f)]).toEqual(["starting", 0, null]);
+    expect(noted(f)).toEqual({ at: expect.any(Number), bookmark: "0000-before" });
+  });
+  scenario("without the history of Cloudflare it moves as well, and notes nothing", async (f) => {
+    copies();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    history(f, () => Promise.reject(new Error("internal error")));
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), noted(f)]).toEqual(["starting", null]);
+  });
+});
+
+describe("kitshn never moves where a person said off", () => {
+  type F = Awaited<ReturnType<typeof fixture>>;
+  const DAY = 24 * 60 * MINUTE;
+  const kept = () => {
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+    return vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  };
+  const days = async (f: F, n = 3) => {
+    await f.map.alarm();
+    for (let day = 0; day < n; day++) {
+      f.advance(DAY);
+      await f.map.alarm();
+    }
+    return identitySwitchState(f.sql);
+  };
+  /** As a version left it that did not know of the move. */
+  const forget = (f: F) => f.sql.exec("DELETE FROM meta WHERE key IN ('identity-move','identity-stays-off')");
+  scenario("with a version from before this one", async (f) => {
+    kept();
+    await f.turnOn();
+    await f.set(false);
+    forget(f);
+    expect(await days(f)).toBe("off");
+  });
+  scenario("as they cancelled a start with a version from before this one", async (f) => {
+    kept();
+    await f.set(true);
+    await f.set(false);
+    forget(f);
+    expect(await days(f)).toBe("off");
+  });
+  scenario("with an older version, after this one had begun the day", async (f) => {
+    kept();
+    await f.map.alarm();
+    const begun = getMeta(f.sql, "identity-move")!;
+    await f.turnOn();
+    await f.set(false);
+    forget(f);
+    putMeta(f.sql, "identity-move", begun);
+    expect(await days(f)).toBe("off");
+    expect((await f.status()).moves).toBe(false);
+  });
+  scenario("with the installer, before kitshn moved", async (f) => {
+    kept();
+    await f.map.alarm();
+    offByInstaller(f.storage, "1", Date.now());
+    expect(await days(f)).toBe("off");
+  });
+  scenario("with a call, before kitshn moved", async (f) => {
+    kept();
+    await f.map.alarm();
+    expect(await f.set(false)).toMatchObject({ ok: true });
+    expect(await days(f)).toBe("off");
+  });
+  scenario("before kitshn came back from a copy", async (f) => {
+    kept();
+    await f.turnOn();
+    await f.set(false);
+    // What a copy leaves out (`META_FATES`).
+    for (const { key } of f.sql.exec<{ key: string }>("SELECT key FROM meta").toArray())
+      if (fateOfMeta(key) === "never") f.sql.exec("DELETE FROM meta WHERE key=?", key);
+    expect(await days(f)).toBe("off");
+  });
+  scenario("but once they turn it on by hand, that no is over", async (f) => {
+    kept();
+    await f.set(true);
+    await f.set(false);
+    await f.turnOn();
+    expect(getMeta(f.sql, "identity-stays-off")).toBe("0");
+  });
+});
+describe("around the move", () => {
+  type F = Awaited<ReturnType<typeof fixture>>;
+  const DAY = 24 * 60 * MINUTE;
+  const step = async (f: F, ms = 0) => {
+    f.advance(ms);
+    await f.map.alarm();
+  };
+  const moves = async (f: F) => {
+    await step(f);
+    await step(f, DAY);
+    await step(f, DRAIN_MS);
+    expect(identitySwitchState(f.sql)).toBe("on");
+  };
+  const line = async (f: F, who: string) =>
+    (
+      await (
+        await f.fetchAs(who, "/api/state", { headers: { "Kitshn-Identity": "1" } })
+      ).json<{ changedOver?: number }>()
+    ).changedOver;
+  scenario("the map tells everybody who was here before, for four weeks, and nobody else", async (f) => {
+    putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, level: "view" });
+    await moves(f);
+    expect([await line(f, "owner"), await line(f, "sam")]).toEqual([expect.any(Number), expect.any(Number)]);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "kim@example.com",
+      body: {},
+    });
+    putWire(f.sql, { ...admin, id: "kim", who: "kim" as MemberId });
+    expect(await line(f, "kim")).toBeUndefined();
+    f.advance(28 * DAY);
+    expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("the map says nothing after a person turned it on", async (f) => {
+    await f.turnOn();
+    expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("the map of a new kitshn says nothing", async (f) => {
+    moveAtOnce(f.sql, Date.now());
+    await step(f);
+    // No machine ever had other rules, so nothing has to end first.
+    await step(f, 1);
+    expect(identitySwitchState(f.sql)).toBe("on");
+    expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("a new kitshn that has a machine already waits for its old rules to end", async (f) => {
+    f.machines.set("box", true);
+    putCard(f.sql, place("box"));
+    moveAtOnce(f.sql, Date.now());
+    await step(f);
+    await step(f, 1);
+    expect(identitySwitchState(f.sql)).toBe("starting");
+    await step(f, DRAIN_MS);
+    expect(identitySwitchState(f.sql)).toBe("on");
+  });
+  scenario("not now, before the move: it says when, takes the no, and History has it once", async (f) => {
+    await step(f);
+    expect((await f.status()).movesAt).toBeGreaterThan(Date.now());
+    await f.set(false);
+    await f.set(false);
+    expect(await f.status()).toMatchObject({ state: "off", moves: false, movesAt: null });
+    expect(f.history()).toEqual(["Keeps combined approvals and trusted devices off"]);
+  });
+  scenario("a start that failed is no no, also once History forgot it", async (f) => {
+    await step(f);
+    await step(f, DAY);
+    f.live.session = "24h";
+    await step(f, DRAIN_MS);
+    f.live.session = "10m";
+    f.sql.exec("DELETE FROM changes");
+    expect((await f.status()).moves).toBe(true);
+    await step(f, DAY);
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+  scenario(
+    "an owner whose every control needs a passkey hears of it before, and it stops nothing",
+    async (f) => {
+      await step(f);
+      expect(moveWaits(f.sql, Date.now())).toBeNull();
+      putWire(f.sql, { ...admin, needsPasskey: true });
+      f.sql.exec("UPDATE meta SET value='other' WHERE key='graph_revision'");
+      expect(moveWaits(f.sql, Date.now())).toMatchObject({ stops: false });
+      await step(f, DAY);
+      expect(identitySwitchState(f.sql)).toBe("starting");
+    },
+  );
+  scenario("the day begins at Resume after a copy came back, also for a new kitshn", async (f) => {
+    moveAtOnce(f.sql, Date.now());
+    const returned = {
+      madeAt: 1,
+      returnedAt: 1,
+      seal: "",
+      filesGone: true,
+      address: "",
+      sameAccount: true,
+      checked: true,
+      before: null,
+      ownKeys: true,
+      combinedApprovals: "on" as const,
+      owners: [{ id: "owner", wire: null, was: "person" as const }],
+      named: [],
+      leftovers: { closed: [], done: true },
+      sitesChecked: true,
+      resumedAt: null,
+      settled: false,
+    };
+    putReturned(f.sql, returned);
+    for (let day = 0; day < 3; day++) await step(f, DAY);
+    expect([identitySwitchState(f.sql), moveDue(f.sql)]).toEqual(["off", null]);
+    endReturn(f.sql, Date.now());
+    await step(f);
+    await step(f, DAY - MINUTE);
+    expect(identitySwitchState(f.sql)).toBe("off");
+    await step(f, 2 * MINUTE);
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+  for (const push of ["arrives", "fails"])
+    scenario(
+      `a reminder that is due with it ${push}, and the move is on time and leaves its rows`,
+      async (f) => {
+        putCard(f.sql, place("box"));
+        putCard(f.sql, place("shed"));
+        const keys = { p256dh: "p", auth: "a" };
+        writeDevices(f.sql, "owner", [{ id: "phone", endpoint: "phone", keys, label: null, createdAt: 1 }]);
+        const map = f.map as unknown as {
+          deliverPush(targets: unknown, message: { title: string }): Promise<unknown>;
+          nextAlarm(sql: SqlStorage, now: number, due: null): number;
+        };
+        const titles: string[] = [];
+        vi.spyOn(map, "deliverPush").mockImplementation(async (_targets, { title }) => {
+          titles.push(title);
+          if (push === "fails") throw new Error("The push service is away.");
+        });
+        await step(f);
+        const due = moveDue(f.sql)!;
+        const rang = { at: due - 6 * 60 * MINUTE, times: 3, rank: 0 };
+        const later = { ...rang, until: due + DAY };
+        const quiet = () => JSON.parse(getMeta(f.sql, "notify_quiet")!) as { owner: Record<string, object> };
+        const things = { "machine:box": { ...rang, until: due }, "machine:shed": later };
+        putMeta(f.sql, "notify_quiet", JSON.stringify({ owner: things }));
+        putMeta(f.sql, "notify_quiet_hours:owner", "6");
+        // Both wait for the same alarm.
+        expect(map.nextAlarm(f.sql, Date.now(), null)).toBeLessThanOrEqual(due);
+        await step(f, due - Date.now() - 1000);
+        expect([identitySwitchState(f.sql), titles]).toEqual(["off", []]);
+        await step(f, 1000);
+        expect(identitySwitchState(f.sql)).toBe("starting");
+        expect(titles).toEqual(["box is still offline"]);
+        await step(f, DRAIN_MS);
+        expect(identitySwitchState(f.sql)).toBe("on");
+        expect(quiet().owner).toMatchObject({ "machine:box": { done: true }, "machine:shed": later });
+        expect(getMeta(f.sql, "notify_quiet_hours:owner")).toBe("6");
+        // It rang once, and the next one comes after the move as before.
+        await step(f, DAY - DRAIN_MS);
+        // The daily look at GitHub takes a wake for itself.
+        await step(f);
+        expect(titles).toEqual(["box is still offline", "shed is still offline"]);
+      },
+    );
+  describe("with a request that is open", () => {
+    const person = (f: F, id: string) =>
+      putMember(f.sql, {
+        kind: "leaf",
+        id,
+        verifier: "person",
+        externalId: `${id}@example.com`,
+        body: { name: id },
+      });
+    /** Sam manages the groups, and sees nothing of the garden. Kim is in no group yet. */
+    const crew = (f: F) => {
+      person(f, "kim");
+      putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+      putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+      putCard(f.sql, card("menu", { roomId: "garden" }));
+      const wire = (id: string, more: object) => putWire(f.sql, { ...admin, id, ...more } as never);
+      wire("manages", { who: "sam", ops: ["member.set", "change.undo"] });
+      wire("crew", { who: "crew", targetId: "garden", level: "view" });
+    };
+    const joins = (f: F, memberIds = ["kim"]) =>
+      f.op(
+        "member.set",
+        { kind: "set", memberId: "crew", name: "Crew", memberIds },
+        { person: "sam", passkey: false },
+      );
+    /** Five minutes before the move. A request ends after a day. */
+    const almost = async (f: F) => {
+      await step(f);
+      await step(f, DAY - 5 * MINUTE);
+    };
+    const goesOver = async (f: F) => {
+      await step(f, 5 * MINUTE);
+      await step(f, DRAIN_MS);
+      expect(identitySwitchState(f.sql)).toBe("on");
+    };
+    const inCrew = (f: F) =>
+      loadGraph(f.sql)
+        .leavesOf.get("crew" as MemberId)!
+        .has("kim" as MemberId);
+
+    scenario("an owner says yes after it to somebody who gives more than they hold", async (f) => {
+      crew(f);
+      await almost(f);
+      const { askId } = approve(await joins(f));
+      await goesOver(f);
+      expect(await joins(f)).toMatchObject({ ok: false, askId });
+      expect(inCrew(f)).toBe(false);
+      expect(await f.op("ask.answer", approve({ ok: false, askId }))).toMatchObject({ ok: true });
+      expect(await joins(f)).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+    });
+    scenario("an owner said yes before it, and the change runs after it", async (f) => {
+      crew(f);
+      await almost(f);
+      const asked = await joins(f);
+      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+      await goesOver(f);
+      expect(inCrew(f)).toBe(false);
+      expect(await joins(f)).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+      // The yes was for one time.
+      expect(await joins(f, [])).toMatchObject({ ok: true });
+      expect(await joins(f)).toMatchObject({ ok: false, askId: expect.any(String) });
+    });
+    for (const first of ["before", "after"])
+      scenario(`a person says yes ${first} it to the address of a preview`, async (f) => {
+        crew(f);
+        putMember(f.sql, {
+          kind: "leaf",
+          id: "shop",
+          verifier: "repo",
+          externalId: "acme/shop",
+          body: { name: "acme/shop", repoId: "777" },
+        });
+        const wire = { id: "shop", who: "shop", targetKind: "card", targetId: "site" };
+        putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+        putWire(f.sql, { ...admin, ...wire } as never);
+        await almost(f);
+        putWire(f.sql, {
+          ...admin,
+          ...wire,
+          id: "zone",
+          targetId: "zone-example_com",
+          level: "use",
+        } as never);
+        const push = async (run: number, pr = 5) => {
+          const caller = {
+            verifier: "repo",
+            externalId: "acme/shop",
+            preview: false,
+            passkey: false,
+            oidcRepoId: "777",
+            oidcActor: "owner",
+            oidcOwner: "acme",
+            oidcHeadRef: "feat/a",
+            oidcEvent: "pull_request",
+            oidcRef: `refs/pull/${pr}/merge`,
+            oidcPr: pr,
+            oidcRunId: String(run),
+            oidcRunAttempt: "1",
+          };
+          const sent = await f.map.fetch(
+            new Request(origin + "/op/deploy.preview_ensure", {
+              method: "POST",
+              headers: { "content-type": "application/json", [CALLER_HEADER]: JSON.stringify(caller) },
+              body: JSON.stringify({ cardId: "site", pr, hostname: `cart-${pr}.example.com` }),
+            }),
+          );
+          return sent.json<Answer>();
+        };
+        const asked = await push(1);
+        const yes = async () =>
+          expect(await f.op("ask.answer", approve(asked)), JSON.stringify(asked)).toMatchObject({ ok: true });
+        if (first === "before") await yes();
+        await goesOver(f);
+        if (first === "after") {
+          expect(await push(1)).toMatchObject({ ok: false, askId: approve(asked).askId });
+          await yes();
+        }
+        expect(await push(1)).toMatchObject({ ok: true });
+        // It holds for each push until the pull request closes, and for no other one.
+        expect(await push(2)).toMatchObject({ ok: true });
+        expect(await push(3)).toMatchObject({ ok: true });
+        expect(await push(4, 6)).toMatchObject({ ok: false, askId: expect.any(String) });
+      });
+    scenario(
+      "an owner whose control needs a passkey proves it with the yes, and then the change runs",
+      async (f) => {
+        crew(f);
+        await moves(f);
+        putWire(f.sql, { ...admin, needsPasskey: true });
+        const asked = await joins(f);
+        const answer = (passkey: boolean) => f.op("ask.answer", approve(asked), { person: "owner", passkey });
+        expect(await answer(false)).toMatchObject({ ok: false });
+        expect(await answer(true)).toMatchObject({ ok: true });
+        expect(await joins(f)).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      },
+    );
+    scenario("an approver proves a passkey where only their own access needs one", async (f) => {
+      crew(f);
+      await moves(f);
+      person(f, "lee");
+      putWire(f.sql, { ...admin, id: "manages", who: "sam", ops: ["member.set"], asks: "lee" } as never);
+      putWire(f.sql, { ...admin, id: "lee", who: "lee", ops: ["member.set"] } as never);
+      putWire(f.sql, { ...admin, id: "lees", who: "lee", targetId: "garden", needsPasskey: true } as never);
+      const asked = await joins(f);
+      const answer = (passkey: boolean) => f.op("ask.answer", approve(asked), { person: "lee", passkey });
+      expect(await answer(false)).toMatchObject({ ok: false });
+      expect(await joins(f)).toMatchObject({ ok: false, askId: approve(asked).askId });
+      expect(await answer(true)).toMatchObject({ ok: true });
+      expect(await joins(f)).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+    });
+    /** Crew gets more than the request says, so nobody approves that by it. */
+    const more = (f: F) => {
+      putWire(f.sql, { ...admin, id: "more", who: "crew", targetId: "garden" } as never);
+    };
+    for (const when of ["said yes before it", "had not answered yet"])
+      scenario(`an owner ${when}, and what it gives changed: the next request is a new one`, async (f) => {
+        crew(f);
+        await almost(f);
+        const old = approve(await joins(f)).askId;
+        if (when === "said yes before it")
+          expect(await f.op("ask.answer", approve({ ok: false, askId: old }))).toMatchObject({ ok: true });
+        await goesOver(f);
+        more(f);
+        const next = await joins(f);
+        const { askId } = approve(next);
+        expect(askId).not.toBe(old);
+        expect(getAsk(f.sql, askId as AskId)).toBeNull();
+        expect(inCrew(f)).toBe(false);
+        // The page of the old one leads to the new one, and nobody can approve the old one any more.
+        const page = await (
+          await f.fetchAs("owner", "/api/asks/" + old)
+        ).json<{ state: string; newer: string }>();
+        expect(page).toMatchObject({ state: "expired", newer: askId });
+        expect(await joins(f)).toMatchObject({ ok: false, askId });
+        expect(await f.op("ask.answer", approve(next))).toMatchObject({ ok: true });
+        expect(await joins(f)).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      });
+    scenario("a repeated call with one request ID finds its request before and after it", async (f) => {
+      crew(f);
+      await almost(f);
+      const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+      const send = async (id: string) =>
+        (
+          await f.fetchAs("sam", "/op/member.set", {
+            method: "POST",
+            body: JSON.stringify(input),
+            headers: { "x-kitshn-request-id": id },
+          })
+        ).json<Answer>();
+      const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
+      const asked = await send(one);
+      const { askId } = approve(asked);
+      expect(await send(one)).toMatchObject({ ok: false, askId });
+      await goesOver(f);
+      expect(await send(one)).toMatchObject({ ok: false, askId });
+      expect(await send(two)).toMatchObject({ ok: false, askId });
+      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+      expect(await send(one)).toMatchObject({ ok: true });
+      // It ran once, and its repeat reads the same answer.
+      expect(await send(one)).toMatchObject({ ok: true });
+      expect(f.history().filter((each) => each.startsWith("member.set"))).toHaveLength(1);
+    });
+    scenario(
+      "a repeated call goes on with the new request, where the older one ended after it",
+      async (f) => {
+        crew(f);
+        await almost(f);
+        const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+        const id = crypto.randomUUID();
+        const send = async () =>
+          (
+            await f.fetchAs("sam", "/op/member.set", {
+              method: "POST",
+              body: JSON.stringify(input),
+              headers: { "x-kitshn-request-id": id },
+            })
+          ).json<Answer>();
+        const old = approve(await send()).askId;
+        await goesOver(f);
+        more(f);
+        const next = await send();
+        expect(approve(next).askId).not.toBe(old);
+        expect(await send()).toMatchObject({ ok: false, askId: approve(next).askId });
+        expect(await f.op("ask.answer", approve(next))).toMatchObject({ ok: true });
+        expect(await send()).toMatchObject({ ok: true });
+        expect(await send()).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      },
+    );
+    scenario("an off after it ends a request to an owner", async (f) => {
+      crew(f);
+      await moves(f);
+      const { askId } = approve(await joins(f));
+      expect(await f.set(false)).toMatchObject({ ok: true });
+      const read = await f.op("ask.read", { askId }, { person: "sam", passkey: false });
+      expect(read).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("Somebody turned combined approvals off") },
+      });
+      expect(approve(await joins(f)).askId).not.toBe(askId);
+      expect(inCrew(f)).toBe(false);
+    });
+    scenario("the Undo of a change from before it asks an owner where the change itself would", async (f) => {
+      crew(f);
+      expect(
+        await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] }),
+      ).toMatchObject({ ok: true });
+      const gone = (await joins(f, [])) as unknown as { data: { changeId: string } };
+      await moves(f);
+      const undo = () =>
+        f.op("change.undo", { changeId: gone.data.changeId }, { person: "sam", passkey: false });
+      const asked = await undo();
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(inCrew(f)).toBe(false);
+      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+      expect(await undo()).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+    });
+    scenario(
+      "a share that several people approve counts before it already, and kitshn does not start it by itself",
+      async (f) => {
+        crew(f);
+        person(f, "lee");
+        await f.turnOn();
+        f.share(
+          combined(["owner", "lee"], { id: "pair", who: "crew", level: "control", targetId: "garden" }),
+        );
+        deleteWire(f.sql, "crew");
+        // As after a copy came back: the share is there, and nobody turned anything off.
+        f.sql.exec("DELETE FROM changes");
+        deleteMeta(f.sql, IDENTITY_SWITCH_KEY);
+        deleteMeta(f.sql, "identity-stays-off");
+        deleteMeta(f.sql, MOVE_KEY);
+        f.sql.exec("UPDATE meta SET value='other' WHERE key='graph_revision'");
+        expect(await f.status()).toMatchObject({ state: "off", moves: false, suspendedWires: 1 });
+        const asked = await joins(f);
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+        expect(inCrew(f)).toBe(false);
+        // And kitshn never starts such a share by itself. A person does.
+        await step(f);
+        for (let day = 0; day < 3; day++) {
+          await step(f, DAY);
+          await step(f, DRAIN_MS);
+        }
+        expect(identitySwitchState(f.sql)).toBe("off");
+        expect(moveWaits(f.sql, Date.now())).toEqual({
+          stops: true,
+          text: 'These shares came back with a copy, need several approvals and give nothing now: "Crew in Garden". kitshn does not start them by itself. If they are right, turn on combined approvals in Settings.',
+        });
+        await f.turnOn();
+        expect(await f.status()).toMatchObject({ state: "on" });
+      },
+    );
+  });
+});
+describe("what nobody expects", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const kept = () => {
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+    return vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  };
+  scenario("an error after the copy makes no copy each minute", async (f) => {
+    const copies = kept();
+    await f.map.alarm();
+    f.sql.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key='identity-switch' BEGIN SELECT RAISE(ABORT, 'full'); END",
+    );
+    f.advance(DAY);
+    for (let i = 0; i < 6; i++) {
+      await f.map.alarm();
+      f.advance(MINUTE);
+    }
+    expect([identitySwitchState(f.sql), copies.mock.calls.length]).toEqual(["off", 1]);
+    f.sql.exec("DROP TRIGGER full");
+    f.advance(DAY);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+  scenario("Health says why the last step did not work", async (f) => {
+    kept();
+    await f.map.alarm();
+    f.advance(DAY);
+    await f.map.alarm();
+    f.live.session = "24h";
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("off");
+    expect(moveWaits(f.sql, Date.now())?.text).toContain("installer");
+  });
+  scenario("a new kitshn whose passkey login comes a moment later tries again in an hour", async (f) => {
+    kept();
+    moveAtOnce(f.sql, Date.now());
+    f.live.session = "24h";
+    await f.map.alarm();
+    f.live.session = "10m";
+    f.advance(60 * MINUTE);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+});
+
+describe("a share whose approver is no person", () => {
+  const DAY = 24 * 60 * MINUTE;
+  type Kitshn = Awaited<ReturnType<typeof fixture>>;
+  const text = (names: string) =>
+    `No person can approve what these shares ask for: ${names}. With combined approvals an agent cannot approve. Name a person as the approver, or change the share.`;
+  const garden = (f: Kitshn) => {
+    putRoom(f.sql, { id: "garden", name: "Garden" } as never);
+    const login = (id: string, verifier: string, body: object = {}) =>
+      putMember(f.sql, {
+        kind: "leaf",
+        id,
+        verifier,
+        externalId: verifier === "person" ? id + "@example.com" : id + "-client",
+        body: { name: id, ...body },
+      } as never);
+    login("helper", "token");
+    login("second", "token");
+    login("lee", "person");
+    login("visitor", "person", { guest: true });
+  };
+  const group = (f: Kitshn, id: string, ...members: string[]) => {
+    putMember(f.sql, { kind: "set", id, body: { name: id } } as never);
+    for (const each of members) addMemberEdge(f.sql, id as never, each as never);
+  };
+  const asks = (f: Kitshn, approver: string, more: object = {}) =>
+    putWire(f.sql, {
+      ...admin,
+      id: "asks",
+      targetId: "garden",
+      who: "bot",
+      asks: approver,
+      ...more,
+    } as never);
+  const changed = (f: Kitshn) =>
+    f.sql.exec("UPDATE meta SET value=? WHERE key='graph_revision'", crypto.randomUUID());
+  const held = async (f: Kitshn) => {
+    changed(f);
+    return codes(await f.status()).includes("approvers");
+  };
+  const cases: [string, boolean, (f: Kitshn) => void][] = [
+    ["an agent alone", true, (f) => asks(f, "helper")],
+    ["a group of agents", true, (f) => (group(f, "crew", "helper", "second"), asks(f, "crew"))],
+    ["a group with one person", false, (f) => (group(f, "crew", "helper", "lee"), asks(f, "crew"))],
+    [
+      "a group in a group, with a person",
+      false,
+      (f) => {
+        group(f, "inner", "lee");
+        group(f, "crew", "helper", "inner");
+        asks(f, "crew");
+      },
+    ],
+    ["an empty group", true, (f) => (group(f, "crew"), asks(f, "crew"))],
+    ["a guest", true, (f) => asks(f, "visitor")],
+    ["a person", false, (f) => asks(f, "lee")],
+    ["everyone", false, (f) => asks(f, "everyone")],
+    ["a share that has ended", false, (f) => asks(f, "helper", { endsAt: Date.now() - 1000 })],
+    ["a share that ends later", true, (f) => asks(f, "helper", { endsAt: Date.now() + 90 * DAY })],
+    ["a share that asks nobody", false, (f) => asks(f, null as never)],
+  ];
+  for (const [what, stops, make] of cases)
+    scenario(`${what}: ${stops ? "holds it back" : "goes on"}`, async (f) => {
+      garden(f);
+      make(f);
+      expect(await held(f)).toBe(stops);
+      expect((await f.set(true)).ok).toBe(!stops);
+    });
+  for (const [what, stops, approvers, who = "bot", self = true] of [
+    ["two people", false, ["owner", "lee"]],
+    ["a person and an agent", true, ["owner", "helper"]],
+    ["one person and a group with the same person and an agent", true, ["lee", "crew"]],
+    [
+      "one group whose only person has the share, and may not approve for themselves",
+      true,
+      ["crew"],
+      "lee",
+      false,
+    ],
+    ["the same where they may", false, ["crew"], "lee"],
+  ] as [string, boolean, string[], string?, boolean?][])
+    scenario(`approvals of ${what}: ${stops ? "holds it back" : "goes on"}`, async (f) => {
+      garden(f);
+      group(f, "crew", "helper", "lee");
+      await f.turnOn();
+      f.share(combined(approvers, { id: "pair", level: "control", who: who as MemberId }, false, self));
+      await f.set(false);
+      expect(await held(f)).toBe(stops);
+      expect((await f.set(true)).ok).toBe(!stops);
+    });
+  for (const [what, right, stops] of [
+    ["who holds nothing there", null, true],
+    ["who needs a yes for it themselves", { asks: "owner" }, true],
+    ["who holds only a part of it", { ops: ["room.rename"] }, true],
+    ["who holds it with a passkey", { needsPasskey: true }, false],
+    ["who holds it", {}, false],
+  ] as [string, object | null, boolean][])
+    scenario(
+      `an agent that can answer, and a person ${what}: ${stops ? "holds it back" : "goes on"}`,
+      async (f) => {
+        garden(f);
+        group(f, "crew", "helper", "lee");
+        asks(f, "crew");
+        const gives = { ...admin, targetId: "garden" };
+        putWire(f.sql, { ...gives, id: "helpers", who: "helper" as MemberId });
+        if (right) putWire(f.sql, { ...gives, id: "lees", who: "lee" as MemberId, ...right });
+        expect(await held(f)).toBe(stops);
+      },
+    );
+  scenario("an agent that may only ask to turn it on reads no name of a share", async (f) => {
+    garden(f);
+    asks(f, "helper", { who: "lee" });
+    putWire(f.sql, { ...admin, id: "bots", who: "bot" as MemberId, asks: "owner" as MemberId });
+    changed(f);
+    const refused = await f.op("identity.set", { enabled: true }, { person: "bot", passkey: false });
+    expect(JSON.stringify(refused)).toContain("No person can approve what some shares ask for.");
+    expect(JSON.stringify(refused)).not.toContain("Garden");
+    expect(JSON.stringify(await f.set(true))).toContain("lee in Garden");
+  });
+  scenario("nor when such a share comes after the yes to its request", async (f) => {
+    garden(f);
+    putWire(f.sql, { ...admin, id: "bots", who: "bot" as MemberId, asks: "owner" as MemberId });
+    changed(f);
+    const turn = () => f.op("identity.set", { enabled: true }, { person: "bot", passkey: false });
+    expect(await f.op("ask.answer", approve(await turn()))).toMatchObject({ ok: true });
+    asks(f, "helper", { who: "lee" });
+    changed(f);
+    const refused = JSON.stringify(await turn());
+    expect(refused).toContain("No person can approve what some shares ask for.");
+    expect(refused).not.toContain("Garden");
+    expect(identitySwitchState(f.sql)).toBe("off");
+  });
+  scenario(
+    "an approver whose Member somebody removes: kitshn refuses that while the share needs them",
+    async (f) => {
+      garden(f);
+      asks(f, "lee");
+      changed(f);
+      expect(await f.op("member.delete", { memberId: "lee" })).toMatchObject({
+        ok: false,
+        error: { code: "invalid" },
+      });
+      expect(await held(f)).toBe(false);
+    },
+  );
+  scenario("the last person leaves the group of a share", async (f) => {
+    garden(f);
+    group(f, "crew", "helper", "lee");
+    asks(f, "crew");
+    expect(await held(f)).toBe(false);
+    expect(await f.op("member.delete", { memberId: "lee" })).toMatchObject({ ok: true });
+    expect(await held(f)).toBe(true);
+  });
+  scenario(
+    "kitshn waits, Health and Settings name it from the first hour, and it moves after a change",
+    async (f) => {
+      vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+      const copies = vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+      garden(f);
+      asks(f, "helper");
+      changed(f);
+      await f.map.alarm();
+      const waits = { stops: true, text: text('"bot in Garden"') };
+      expect(moveWaits(f.sql, Date.now())).toEqual(waits);
+      expect((await f.status()).blockers).toEqual([{ code: "approvers", message: waits.text }]);
+      for (let day = 0; day < 3; day++) {
+        f.advance(DAY + MINUTE);
+        await f.map.alarm();
+        expect(identitySwitchState(f.sql)).toBe("off");
+      }
+      expect(copies).not.toHaveBeenCalled();
+      expect(moveWaits(f.sql, Date.now())).toEqual(waits);
+      asks(f, "lee");
+      changed(f);
+      expect(moveWaits(f.sql, Date.now())).toBeNull();
+      f.advance(DAY + MINUTE);
+      await f.map.alarm();
+      f.advance(DRAIN_MS);
+      await f.map.alarm();
+      expect(identitySwitchState(f.sql)).toBe("on");
+    },
+  );
+  scenario("a share that comes during the two minutes ends the start", async (f) => {
+    garden(f);
+    changed(f);
+    expect(await f.set(true)).toMatchObject({ ok: true });
+    asks(f, "helper");
+    changed(f);
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("off");
+  });
+});

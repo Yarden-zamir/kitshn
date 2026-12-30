@@ -20,6 +20,7 @@ import {
   type ChangeDetail,
   type HistoryAskItem,
   type HistoryItem,
+  type HistoryKept,
 } from "@kitshn/core/history";
 import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
@@ -384,3 +385,7 @@ export const JOB_VERB: Readonly<Record<string, string>> = {
   "ports.connect": "Connected to",
   session: "Opened a Session on",
 };
+
+/** The end of History and of Activity: what kitshn does not keep any longer. */
+export const keptLine = ({ days, jobDays, changes }: HistoryKept) =>
+  `kitshn keeps changes and requests for ${days} days, Jobs for ${jobDays}, and at most the newest ${changes.toLocaleString("en")} changes. An owner can change that in Settings.`;

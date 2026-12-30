@@ -81,6 +81,30 @@ kitshn op copies.recovery_key '{}' --passkey
 
 The terminal gives the key only while [combined approvals](combined-approvals.md) are off.
 
+## Keep History longer or shorter
+
+kitshn deletes what is over after some time. The end of **History** says for how long your kitshn keeps it:
+
+| What | Default |
+| --- | --- |
+| Changes, and requests for an approval | 90 days |
+| Jobs | 30 days |
+| The newest changes at most, whatever their age | 5,000 |
+
+To change that, open **Settings → This installation → Keeps History for 90 days** and choose **Change…**. In a terminal, name only what you change:
+
+```sh
+kitshn op diagnostics.set_history '{"days":365,"jobDays":60,"changes":20000}'
+```
+
+You need control of the top Room. Whoever holds it with an approval asks those people first, and so does an agent.
+
+- **A shorter time deletes for good.** What is older goes within some days. Undo works only for a change that is still there. Every owner gets a message on each device with notifications: who did it, from what to what.
+- **The last 7 days always stay,** whatever the number of changes says, and no time can be shorter. The same call can come back for that long, and kitshn then looks for what it did.
+- **A longer time brings nothing back that is gone.** There is no most. A longer History takes more space in the database of kitshn. Search, Undo and the diagnosis of a card read each change that is there, and the free plan of Cloudflare allows 5 million read rows a day.
+- **Some things stay longer, because kitshn still reads them:** the request behind a share that stands, behind the live version of a page, and behind a release that is not done. A Job stays while it runs, and the one of a backup stays as long as that backup. The way back from before a restore leaves the list with its Job. If an approver changed what the first deploy of an app asked for, such as a share or the Room, that answer stays until a later one takes its place, because the next first deploy goes by it. [A no](deploy-app.md#after-a-no) stays too, and an owner can take it back.
+- **A request that several people decided** keeps only its page after a week: who asked, for what, who approved it and how it ended. In that week the same call can still come back and needs the rest. After that nobody reads the rest.
+
 ## Bring kitshn back from a copy
 
 Use this when the Worker, its data or the whole Cloudflare account is gone. You need three things:
@@ -135,7 +159,7 @@ On Linux, `XDG_DATA_HOME` of the service moves the folder. Inside is one folder 
    | A webhook without a token | Choose **New token** and give the address and the token to the service that calls the Action. The token shows only once. |
    | A secret without a value | Open the card and type it again. `(preview)` stands behind a value for previews. |
    | A Site without files | Publish it again. |
-   | Combined approvals are off | [Turn them on](combined-approvals.md) again. Until then, shares that need them give nothing. |
+   | Combined approvals are off | kitshn [turns them on](combined-approvals.md) by itself about a day after Resume, unless somebody turned them off before. If the copy has shares that need them, those give nothing, and an owner turns them on. |
 
 7. This kitshn has a recovery key of its own. Save it under **Settings → Copies**, and [export a new copy](infrastructure.md#keep-a-copy-of-kitshn). Keep the earlier key as long as you keep an earlier copy. The machine that kept the copies goes on in the same folder once it is connected again.
 
