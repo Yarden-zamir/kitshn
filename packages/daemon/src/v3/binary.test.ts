@@ -320,13 +320,6 @@ describe.each([
     expect(result.stderr).toMatch(hint);
   });
 
-  it.each(["store", "erase"])("accepts Git's %s callback with --write", async (action) => {
-    const result = await invoke(executable, ["git-cred", "--write", action]);
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.calls).toEqual([]);
-    expect(result.stdout).toBe("");
-  });
-
   it.each(["deploy --app web", "--app web deploy"])("%s requests approval for web alone", async (line) => {
     const result = await invoke(executable, line);
     expect(result.code, result.stderr).toBe(3);

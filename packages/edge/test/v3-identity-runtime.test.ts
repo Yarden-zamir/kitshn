@@ -521,11 +521,11 @@ scenario(
     expect(await commit()).toEqual({ state: "committed" });
     expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
     expect(
-      sql.exec("SELECT member,summary,patch FROM changes WHERE summary='sharing.update'").toArray(),
+      sql.exec("SELECT member,summary,patch FROM changes WHERE summary GLOB 'wire.set *'").toArray(),
     ).toEqual([
       {
         member: "jo",
-        summary: "sharing.update",
+        summary: `wire.set ${proposal.wires[0]!.id} on card:app`,
         patch: JSON.stringify([{ table: "wires", id: proposal.wires[0]!.id, before: null }]),
       },
     ]);
@@ -1250,7 +1250,7 @@ scenario(
       await (await jo.post("sharing/status", { requestId }, { "cf-access-jwt-assertion": renewed })).json(),
     ).toEqual({ state: "committed" });
     expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
-    expect(sql.exec("SELECT 1 FROM changes WHERE summary='sharing.update'").toArray()).toHaveLength(1);
+    expect(sql.exec("SELECT 1 FROM changes WHERE summary GLOB 'wire.set *'").toArray()).toHaveLength(1);
   },
 );
 
@@ -2483,15 +2483,23 @@ scenario(
   },
 );
 scenario(
-  "ordinary clients refuse to edit a combined share, and deletion of its Room removes it",
+  "ordinary clients end a combined share and do not edit it, and deletion of its Room removes it",
   async ({ sql, grant, admin }) => {
-    const { body } = await grant([approval, verification]);
-    const { id } = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!;
+    const share = async () => {
+      const { body } = await grant([approval, verification]);
+      return (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
+    };
+    const ended = await share();
+    expect(await (await admin.legacy("/op/wire.delete", { wireId: ended })).json()).toMatchObject({
+      ok: true,
+    });
+    expect(sql.exec("SELECT 1 FROM wire_requirements").toArray()).toEqual([]);
+    expect(sql.exec("SELECT 1 FROM wires WHERE id=?", ended).toArray()).toEqual([]);
+    const id = await share();
     const refused = {
       ok: false,
       error: { code: "invalid", message: expect.stringContaining("under Share") },
     };
-    expect(await (await admin.legacy("/op/wire.delete", { wireId: id })).json()).toMatchObject(refused);
     const { needsPasskey, asks, level, ops, endsAt } = owner;
     const plain = {
       wireId: id,

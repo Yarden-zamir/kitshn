@@ -189,21 +189,30 @@ export class Requests {
       check(requirements.length > 0 && requirements.length <= 64 && requirements.every((r) => !!r.id));
       const holder = this.authority.holder?.(origin.caller);
       // What a page asks for its visitor has places of its own (`askedTooOften`).
-      const { full } = this.sql
-        .exec<{ full: number }>(
-          `SELECT
+      const isFull = () =>
+        this.sql
+          .exec<{ full: number }>(
+            `SELECT
         EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND ${WAITS_STILL} LIMIT 1 OFFSET ?2)
         OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND ${WAITS_STILL}
           AND json_extract(frozen,'$.page') IS NULL LIMIT 1 OFFSET ?4) AND ?5 IS NULL
         AS full`,
-          now,
-          OPEN_REQUESTS - (holder ? 0 : FOR_PEOPLE) - (ask.op === "pause.set" ? 0 : FOR_A_PAUSE) - 1,
+            now,
+            OPEN_REQUESTS - (holder ? 0 : FOR_PEOPLE) - (ask.op === "pause.set" ? 0 : FOR_A_PAUSE) - 1,
+            origin.caller,
+            ask.op === "pause.set" ? OPEN_FOR_ONE : OPEN_FOR_ONE - 1,
+            ask.page ?? null,
+          )
+          .one().full === 1;
+      if (isFull()) {
+        // One that nobody can answer any more takes no place, though nobody looked at it since.
+        const own = this.sql.exec<{ id: string }>(
+          "SELECT id FROM request_parents WHERE closed IS NULL AND caller=?",
           origin.caller,
-          ask.op === "pause.set" ? OPEN_FOR_ONE : OPEN_FOR_ONE - 1,
-          ask.page ?? null,
-        )
-        .one();
-      allow(full === 0, { reason: "too-many-requests" });
+        );
+        for (const { id } of own.toArray()) this.refresh(this.load(id, now));
+        allow(!isFull(), { reason: "too-many-requests" });
+      }
       const rows = requirements.map(({ id, kind, label }) => ({
         id,
         kind,
@@ -462,6 +471,8 @@ export class Requests {
     actor: Actor,
     now: number,
     own?: (review: Review) => Pick<RequestView, "login">,
+    /** Hears each answer that this person can give, in the same look. */
+    can?: (review: Review, row: Row, action: RequestAction) => void,
   ): RequestView | null {
     return this.storage.transactionSync(() => {
       const snapshot = this.refresh(this.load(id, now));
@@ -471,6 +482,7 @@ export class Requests {
       const mine = actor.leaf === review.origin.caller;
       const rows = review.rows.map((row) => {
         const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
+        for (const action of choices) can?.(review, row, action);
         return {
           id: row.id,
           kind: row.kind,

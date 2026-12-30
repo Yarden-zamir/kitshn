@@ -143,10 +143,6 @@ const LINES: Readonly<Record<string, string>> = {
   "vault get 0": "vault get @ KEY",
   "vault set 0": "vault set @ KEY",
   "vault delete 0": "vault delete @ KEY",
-  "clip --to": "clip --to @",
-  "clip --card": "clip --card @",
-  "paste --from": "paste --from @",
-  "paste --card": "paste --card @",
   "ssh-agent --target": "ssh-agent --target @ -- ssh-add -l",
   "ssh-agent list --target": "ssh-agent list --target @",
 };
@@ -160,7 +156,6 @@ const MORE = [
   "logs @",
   "stats @ --kind place",
   "jobs @ j-1",
-  "clip --clear --card @",
 ];
 
 const places = specsOf("app")
@@ -258,7 +253,6 @@ const cli = async (words: readonly string[]) => {
       yield new TextEncoder().encode("text");
     },
     login: { read: async () => null, write: async () => "none" },
-    vaultKeychain: null,
   });
   return out;
 };
@@ -273,7 +267,7 @@ it.each([
     line,
     kind: line.includes("--secrets")
       ? ("store" as const)
-      : /^clip|place$/.test(line)
+      : line.endsWith("place")
         ? ("machine" as const)
         : ("card" as const),
   })),

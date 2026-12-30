@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { connectText, newMachineKey, openJoin, signText } from "@kitshn/core/machine";

@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { noteRefusal } from "../src/v3/plan-limit.ts";
 import { publishSeed } from "./kernel.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
@@ -874,6 +875,23 @@ describe("GET /api/installation", () => {
     expect((await read(object)).body.newest).toBe("0123456789ab");
     expect((await read(object)).body.newest).toBe("0123456789ab");
     expect(calls).toBe(1);
+  });
+
+  it.each([
+    [200, 100, true],
+    [200, 200, false],
+    [100, 200, false],
+    // A release from before the time was there is the older one. A build without it claims nothing.
+    [200, undefined, true],
+    [undefined, 100, false],
+  ])("says whether the build that runs is newer: %s over %s", async (mine, at, ahead) => {
+    const object = await seed();
+    await answer(object, (async () => Response.json({ revision, at })) as unknown as typeof fetch);
+    await runInDurableObject(stub(object), (instance) => {
+      const deployment = { version: "ba9876543210", host: "kit.example.com", zone: null, at: mine };
+      Object.assign(instance, { deployment: () => deployment });
+    });
+    expect((await read(object)).body.ahead).toBe(ahead);
   });
 
   it.each([

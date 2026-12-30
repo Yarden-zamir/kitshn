@@ -108,6 +108,7 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
+  FIRST_TILES,
   PRIVATE_ROOM_ID,
   previewOf,
   DEPLOY_SET_ID,
@@ -187,9 +188,9 @@ import {
   cardPort,
   isGraphGated,
   type KernelCall,
-  kernelRequirements,
   portOf,
   portRequires,
+  startRequires,
   lookOps,
   lookLevel,
   isLook,
@@ -404,6 +405,7 @@ import {
   type ViewNeeds,
   noNeeds,
   viewGivesNoMore,
+  viewHolds,
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
@@ -444,6 +446,7 @@ import {
   namedGraph,
   findLeaf,
   graphForProof,
+  requirementsOf,
   reviewGraph,
   loadGraph,
   madeByInvite,
@@ -561,6 +564,8 @@ export interface Caller {
   readonly passkeyAt?: number;
   /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
   readonly lately?: true;
+  /** The trusted device that gave that passkey. Missing: Cloudflare took it. */
+  readonly device?: string;
   /** The page of this login verifies its person in place, where the call needs a passkey. */
   readonly verifies?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
@@ -632,6 +637,7 @@ const NARROWER = {
   unnamed: false,
   passkey: false,
   passkeyAt: false,
+  device: false,
   lately: false,
   verifies: false,
   passkeyUnchecked: false,
@@ -1221,7 +1227,12 @@ async function runUnshown(
       caller = {
         ...caller,
         ...(identity.login && { verifies: true as const }),
-        ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
+        ...(identity.parentId || command?.asked
+          ? { passkey: false }
+          : // The request that kitshn sends again says itself what its caller proved.
+            caller.onlyOn && caller.passkey
+            ? {}
+            : byPasskey(identity, name)),
       };
     let outcome = await run(caller);
     const { result } = outcome;
@@ -1351,7 +1362,7 @@ async function lookFirst(
   // Most reads need nobody, and the rest of this costs rows.
   if (reads(before) === "run") return null;
   // Until this ran, a share that needs a verification counts as not there.
-  await combined.prepare();
+  await combined.prepare(name);
   const graph = loadGraph(storage.sql);
   const card = graph.cards.get(cardId as CardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
@@ -1473,8 +1484,14 @@ function byPasskey({ sessions, login }: OperationRequest, name: string) {
       (row) => row.kind === "verification" && !row.methods.includes(methods[proof.method]),
     );
   if ([...reviewGraph(graph).wires].some(refuses)) return { passkey: false };
-  return { passkey: true, passkeyAt: proof.at, lately: true as const };
+  return latelyBy(proof);
 }
+const latelyBy = ({ at, device }: NonNullable<ReturnType<typeof provedLately>>) => ({
+  passkey: true,
+  passkeyAt: at,
+  lately: true as const,
+  ...(device !== null && { device }),
+});
 
 /**
  * A call of a person that needs a passkey, from a program that has none. The person verifies on a device of theirs, and
@@ -1532,7 +1549,7 @@ async function verifyFirst(
   if (!gated?.id || !proof) return refusal;
   storage.transactionSync(() => gated.use(now));
   command?.startAnew();
-  return run({ ...caller, passkey: true, passkeyAt: proof.at, lately: true });
+  return run({ ...caller, ...latelyBy(proof) });
 }
 
 async function dispatch(
@@ -1656,7 +1673,13 @@ function mayKnow(
   op: "wire.set" | "wire.delete",
   now: number,
 ): boolean {
-  const requirements = [{ ...asTarget(getWire(graph, wireId)), level: "control", op } as const];
+  const requirements = [
+    {
+      ...asTarget(getWire(op === "wire.delete" ? reviewGraph(graph) : graph, wireId)),
+      level: "control",
+      op,
+    } as const,
+  ];
   if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
   if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
   // Their own share covers it, and needs several approvals.
@@ -1681,7 +1704,7 @@ function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string
   if (call.op === "wire.share" && sharedAlready(graph, call.input) === null) return null;
   if (call.op === "wire.set" && call.input.wireId !== null && !graph.wires.has(call.input.wireId))
     return null;
-  const made = requests.made(caller, { op: call.op, hash, requirements: kernelRequirements(ordinary, call) });
+  const made = requests.made(caller, { op: call.op, hash, requirements: requirementsOf(ordinary, call) });
   if (call.op !== "wire.set" || made === null) return made;
   const { wireId: _, ...asked } = call.input;
   const wire = graph.wires.get((made as { wireId: WireId }).wireId);
@@ -1737,7 +1760,7 @@ async function run(
       if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
         throw new OpFailure("not-found", `No wire ${wireId}`);
     }
-    checkCaller(map, caller, { requirements: kernelRequirements(map, call) }, now);
+    checkCaller(map, caller, { requirements: requirementsOf(map, call) }, now);
   }
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
@@ -1839,7 +1862,7 @@ async function run(
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
     (isLocalCall(call) && !pausesAlone(loadGraph(storage.sql), call, caller, now)) ||
     call.op === "machine.join"
-      ? plugins.combined?.()?.prepare()
+      ? plugins.combined?.()?.prepare(call.op)
       : null,
   ]);
   const replay = plugins.command?.replay();
@@ -1860,7 +1883,7 @@ async function run(
       askableVerdict(
         graph,
         { caller: caller.memberId, passkey: caller.passkey },
-        kernelRequirements(graph, call),
+        requirementsOf(graph, call),
         [],
         now,
         call.op === "wire.share" ? shareGrant(call.input) : undefined,
@@ -1887,12 +1910,14 @@ async function run(
   if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
     const guard = reviewed["reviewedWire"];
     const id = call.input.wireId;
+    // The end of a share holds for each one, also one that the ordinary graph leaves out (`requirementsOf`).
+    const known = call.op === "wire.delete" ? reviewGraph(graph) : graph;
     const current =
       id === null
         ? null
         : holdsTopRoom(graph, caller.memberId, READ_MAP, now)
-          ? graph.wires.get(id)
-          : visibleGraph(graph, caller.memberId, now).wires.find((wire) => wire.id === id);
+          ? known.wires.get(id)
+          : visibleGraph(known, caller.memberId, now).wires.find((wire) => wire.id === id);
     if (
       !isRecord(guard) ||
       guard["viewerId"] !== caller.memberId ||
@@ -1909,7 +1934,7 @@ async function run(
   }
   // A view passes on no more than it holds either, also by a share that its person may give.
   if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
-    const requirements = kernelRequirements(graph, call);
+    const requirements = requirementsOf(graph, call);
     for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
       checkCaller(graph, caller, { requirements, grant }, now);
   }
@@ -2013,7 +2038,7 @@ async function run(
     : [];
   /** What the call itself needs. Whoever approves the page can lend the caller what the view needs, as they lend the domain. */
   const needed = (of: Exclude<typeof call, { op: "change.undo" }>) =>
-    kernelRequirements(
+    requirementsOf(
       graph,
       draft && of.op === "card.create"
         ? { op: of.op, input: { ...draft, capabilities: { workload: draft.capabilities.workload! } } }
@@ -2454,10 +2479,17 @@ async function run(
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
+  const receivers =
+    planned?.wires.map(({ who }) => who) ??
+    undoes?.patch.flatMap(({ table, before }) =>
+      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
+    );
   const asked = {
     ...request,
+    receivers,
     ...(oneOnly ? { oneOnly } : {}),
-    ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
+    // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
+    ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
       : {}),
@@ -3301,7 +3333,7 @@ const checkCaller = (
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
   if (call.op !== "pause.set") return false;
-  const requirements = kernelRequirements(graph, call);
+  const requirements = requirementsOf(graph, call);
   const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, [], now);
   return rule.verdict === "run" || passkeyRuns(graph, memberId, rule, { requirements }, now);
 };
@@ -4081,7 +4113,7 @@ async function runPlugin(
   if (keepsPasskey) {
     if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
     if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
-    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
+    const { passkeyAt: _at, lately: _lately, device: _device, ...rest } = caller;
     caller = { ...rest, passkey: false };
   }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
@@ -4095,13 +4127,13 @@ async function runPlugin(
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
     // Until this ran, a share that needs a verification counts as not there.
-    await combined?.prepare();
+    await combined?.prepare(name);
     return { rule, combined };
   };
   const several =
     op.asksFor && !call.requirements.length && !asksNobody(name, caller) ? plugins.combined?.() : null;
   if (several) {
-    await several.prepare();
+    await several.prepare(name);
     const requirements = op.asksFor!(call.input, pluginCaller(caller)).map((need) => ({
       ...need,
       op: need.op ?? name,
@@ -4117,12 +4149,30 @@ async function runPlugin(
   // A workflow run asks for each read by itself, so it reads the data at the level of its share as well.
   if (isLook(name) && looksIntoData(name) && caller.oidcRunId !== undefined) {
     const combined = plugins.combined?.();
-    await combined?.prepare();
+    await combined?.prepare(name);
     const graph = loadGraph(storage.sql);
     const [need] = call.requirements;
     const card = need && graph.cards.get(need.targetId as CardId);
     const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
     if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
+  }
+  if (op.wants) {
+    const reached = async () => {
+      const { rule, combined } = await ruled();
+      return (
+        rule.verdict !== "refuse" ||
+        ("passkeyHelps" in rule && rule.passkeyHelps) ||
+        !!combined?.readers(caller.memberId, call.requirements)
+      );
+    };
+    const wants = (await reached()) ? await op.wants(call.input, pluginCaller(caller)) : null;
+    if (wants) {
+      const plain = call;
+      const [{ level }] = wants.needs as readonly [Requirement];
+      const requirements = wants.needs.map((need) => ({ ...need, op: name }));
+      call = { ...plain, requirements, wanted: { level, unready: wants.unready } };
+      if (!(await reached())) call = plain;
+    }
   }
   if (!op.starts) {
     if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
@@ -4339,6 +4389,7 @@ async function runPrepared(
     () => null,
     (error: unknown) => ({ error }),
   );
+  if (call.wanted?.unready) unready ??= { error: call.wanted.unready };
   const parts = combined?.partsBy
     ? reached(call.requirements.map((need) => ({ ...need, op: combined.partsBy! })))
     : false;
@@ -4692,9 +4743,20 @@ async function runPrepared(
             : OWN_SHARES,
       notInPerson(caller) ? null : plugins.identityRequest?.login,
     ),
+    ...(call.wanted ? { level: call.wanted.level } : {}),
     now,
     body: plugins.body,
     ...(start ? { start } : {}),
+    ...(caller.view
+      ? {
+          viewHolds: (level: Level) => {
+            const id = gated.id ?? reads;
+            const how = { asked: id ? ofRequest(id)?.forView : undefined, looks: call.op.read !== undefined };
+            const needs = call.requirements.map((need) => ({ ...need, level }));
+            return viewHolds(loadGraph(sql), caller, needs, now, how);
+          },
+        }
+      : {}),
   };
   const output = await withJob(storage, graph, caller, call, started?.at ?? now, plugins, start, () =>
     plugins.registry.run(call, context),
@@ -4911,11 +4973,16 @@ function pluginAskText(
     : askText(renderText(call.op.ask, rawInput, {}), []);
 }
 
-function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
+function targetLabel(
+  graph: Graph,
+  viewer: MemberId,
+  target: Target & Pick<Requirement, "unnamed">,
+  now: number,
+): string {
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : targetKey(target);
+    return card && isZoneCard(card) ? "a domain that you do not see" : (target.unnamed ?? targetKey(target));
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
@@ -5187,6 +5254,7 @@ export interface Describing {
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
+  receivers?: AskSpec["receivers"];
   gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   /** Where else the call can name an address (`plainAddresses`). */
@@ -5329,6 +5397,7 @@ export function describeAsk(
       ? { applies: true }
       : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(ask.receivers?.length ? { receivers: ask.receivers } : {}),
     ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(typed.length > 0 ? { typed } : {}),
@@ -7272,6 +7341,9 @@ function undoRequirements(
       }
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
+        // A Screen that comes back as the start takes that from the one of now, as a call does.
+        if (entry.capability === "screen")
+          again.push(...startRequires(graph, entry.cardId as CardId, entry.before?.config));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
         if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId)) {
           const card = graph.cards.get(entry.cardId as CardId)!;
@@ -7439,6 +7511,47 @@ const givesAccess = (op: string) =>
 // ── The ops ─────────────────────────────────────────────────────────────────
 
 /**
+ * `access/view`: whatever changes a Screen, one stays, and exactly one is the start. A new one comes for the last that goes.
+ * The one that a change names as the start takes that from the one before, in the same change.
+ */
+function screenStays(sql: SqlStorage, writer: Writer): void {
+  const touched = writer.patch.flatMap((entry) =>
+    entry.table === "card_capabilities" && entry.capability === "screen" ? [entry] : [],
+  );
+  if (touched.length === 0) return;
+  const screens = store.screenConfigs(sql);
+  const starts = (config: JsonObject | undefined) => config?.["start"] === true;
+  if (screens.size > 0) {
+    const named = touched.findLast(
+      ({ cardId, before }) => starts(screens.get(cardId)) && !starts(before?.config),
+    );
+    const ids = [...screens.keys()];
+    const start = named?.cardId ?? ids.find((id) => starts(screens.get(id))) ?? ids[0];
+    for (const [id, { start: old, ...config }] of screens)
+      if ((old === true) !== (id === start))
+        writer.capability(id, "screen", {
+          config: id === start ? { ...config, start: true } : config,
+          grantedBy: null,
+        });
+    return;
+  }
+  const id = `screen-${crypto.randomUUID()}`;
+  writer.card(id, {
+    id,
+    placeId: null,
+    roomId: PRIVATE_ROOM_ID,
+    name: "Screen",
+    icon: null,
+    notes: "",
+    links: [],
+    tags: [],
+    capabilities: {
+      screen: { version: 1, config: { tiles: FIRST_TILES, start: true }, grantedBy: null },
+    },
+  });
+}
+
+/**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
  */
@@ -7457,6 +7570,7 @@ export function commit(
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
+  screenStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
@@ -8172,7 +8286,6 @@ function execute(
     }
     case "wire.delete": {
       const { wireId } = call.input;
-      editableWire(sql, wireId);
       writer.wire(wireId, null);
       return { changeId: done(`wire.delete ${wireId}`) };
     }

@@ -33,6 +33,8 @@ A new key in a store, or another version of the app, asks again. A new value of 
 
 ## Open a connection
 
+**A share with a machine,** with an agent on it or with a group that holds it, is for the computer that the machine was when somebody asked. If somebody connects the machine again or deletes it before the share exists, the request ends, and the same call asks again. Shares that the machine has already stay.
+
 **An app that asks through its machine,** such as T3 Code, asks one person. Through a share that needs several approvals nobody can connect it. Then an owner can, or somebody whose share asks one person at most.
 
 **Terminals and other connections.** `kitshn ssh`, `kitshn forward`, `kitshn connect` and `kitshn jobs attach` ask once. For an hour, you can then open the same thing as often as you like: the same user of the machine, the same port or the same Job. If somebody connects the machine again, all that is open for an hour there asks anew. Whoever works in a terminal could copy the key of the machine. If you doubt that, connect the machine again: the copy ends at once.

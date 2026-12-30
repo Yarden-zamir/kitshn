@@ -10,7 +10,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import * as store from "../src/v3/db/store.ts";
 import { workerMetadata } from "../src/v3/plugins/cf-worker.ts";
 import { cardPrefix } from "../src/v3/plugins/files.ts";
-import { dropKey } from "../src/v3/plugins/drops.ts";
+import { dropKey } from "../src/v3/kernel/drops.ts";
 import { siteFilePrefix } from "../src/v3/kernel/site-file.ts";
 import { revisionPrefix, pruneAt } from "../src/v3/kernel/release-store.ts";
 import {

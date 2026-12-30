@@ -13,18 +13,29 @@ import {
   PRIVATE_ROOM_ID,
   roomTarget,
   screenTiles,
+  startScreenId,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import {
+  getCard,
+  getLayout,
+  pruneHistory,
+  putCard,
+  putMember,
+  putMeta,
+  putWire,
+} from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { commit } from "../src/v3/kernel/op.ts";
 import { arranges } from "../src/v3/kernel/screens.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
-import { type Fixture, scenario, settings, TWO } from "./two-approvals.ts";
+import { DAY, type Fixture, scenario, settings, TWO } from "./two-approvals.ts";
 
 const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
   runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), (_, { storage }) =>
@@ -333,7 +344,7 @@ describe("a Screen", () => {
     expect(hall("jo")).toMatchObject({ views: ["map"], first: null });
   });
 
-  scenario("forgets the tiles of one that is gone only when another one comes", async (f) => {
+  scenario("a deleted one comes back with its places, until History forgets it", async (f) => {
     const make = async () => {
       const made = await f.op("owner", "card.create", {
         name: "S",
@@ -341,25 +352,37 @@ describe("a Screen", () => {
         placeId: null,
         capabilities: { screen: {} },
       });
-      const screen = made.data.cardId as string;
-      const tiles = { rooms: { garden: { x: 1, y: 0, cols: 4 } } };
-      await f.onPage("owner", null, "/api/layout", { screen, tiles }, { method: "PUT" });
-      return screen;
+      return made.data.cardId as string;
     };
-    const kept = () =>
-      f.sql
-        .exec<{ scope: string }>("SELECT scope FROM ui_layout")
-        .toArray()
-        .map((row) => row.scope);
-    const one = await make();
+    const save = (screen: string, x: number) =>
+      f.onPage(
+        "owner",
+        null,
+        "/api/layout",
+        { screen, tiles: { rooms: { garden: { x, y: 0, cols: 4 } } } },
+        { method: "PUT" },
+      );
+    const home = first(f);
+    const [one, two] = [await make(), await make()];
+    expect(await save(home, 5)).toMatchObject({ ok: true });
+    await save(one, 17);
+    const before = getLayout(f.sql, one);
+    expect(before).toMatchObject({ rooms: { garden: { x: 17 } } });
     const gone = await f.op("owner", "card.delete", { cardId: one });
-    expect(kept()).toContain(one);
+    // The first save of another Screen takes nothing away.
+    await save(two, 32);
     expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
-    const two = await make();
-    expect(kept()).toEqual(expect.arrayContaining([one, two]));
+    expect(getLayout(f.sql, one)).toEqual(before);
     await f.op("owner", "card.delete", { cardId: one });
-    await make();
-    expect(kept()).not.toContain(one);
+    const clean = (at: number) => {
+      f.sql.exec("DELETE FROM meta WHERE key='history_retention_due'");
+      pruneHistory(f.sql, at);
+    };
+    clean(Date.now() + DAY);
+    expect(getLayout(f.sql, one)).toEqual(before);
+    clean(Date.now() + 91 * DAY);
+    expect(getLayout(f.sql, one)).toBeNull();
+    for (const kept of [FIRST_TILES, two]) expect(getLayout(f.sql, kept), kept).not.toBeNull();
   });
 
   scenario("stays while it is the only one, and another one goes and comes back", async (f) => {
@@ -391,6 +414,217 @@ describe("a Screen", () => {
     expect(screens(f.sql).map((each) => each.id)).toEqual(["display"]);
     expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
     expect(screens(f.sql)).toHaveLength(2);
+  });
+
+  scenario("a new one comes when an Undo takes the last one away", async (f) => {
+    const old = first(f);
+    // An older kitshn made the other one the start without a word in that change about this one.
+    f.sql.exec("UPDATE card_capabilities SET config=? WHERE card_id=?", '{"tiles":"map"}', old);
+    f.changed();
+    const fresh = await f.op("owner", "card.create", {
+      name: "Kitchen",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { screen: { start: true } },
+    });
+    expect(await f.op("owner", "card.delete", { cardId: old })).toMatchObject({ ok: true });
+    const undo = await f.op("owner", "change.undo", { changeId: fresh.data.changeId });
+    expect(undo).toMatchObject({ ok: true });
+    const [made, ...more] = screens(f.sql);
+    expect(more).toEqual([]);
+    expect(made).toMatchObject({ name: "Screen", capabilities: { screen: { config: { start: true } } } });
+    // Everybody can place tiles on it, and it holds the places from the first start.
+    expect(screenTiles(made!)).toBe(FIRST_TILES);
+    const tiles = { rooms: { garden: { x: 3, y: 0, cols: 4 } } };
+    const put = { screen: made!.id, tiles };
+    expect(await f.onPage("owner", null, "/api/layout", put, { method: "PUT" })).toMatchObject({ ok: true });
+    // History names it, and an Undo of the Undo brings the other one back.
+    const change = await f.onPage("owner", null, `/api/changes/${undo.data.changeId}`, undefined, {
+      method: "GET",
+    });
+    expect(JSON.stringify(change)).toContain(made!.id);
+  });
+});
+
+describe("the Screen that devices start with", () => {
+  const starting = ({ sql }: Fixture) =>
+    screens(sql).flatMap(({ id, capabilities }) =>
+      capabilities.screen!.config["start"] === true ? [id] : [],
+    );
+  const make = async (f: Fixture, name: string, screen: object = {}, who = "owner") => {
+    const made = await f.op(who, "card.create", {
+      name,
+      roomId: "garden",
+      placeId: null,
+      capabilities: { screen },
+    });
+    return { ...made, id: made.data?.cardId as string, changeId: made.data?.changeId as string };
+  };
+  const set = (f: Fixture, cardId: string, config: object, more: object = {}, who = "owner") =>
+    f.op(who, "card.set_capability", { cardId, capability: "screen", config, ...more });
+
+  scenario("is exactly one, whoever names it, and the other one keeps its settings", async (f) => {
+    const old = first(f);
+    const [wall, hall] = [await make(f, "Wall"), await make(f, "Hall", { views: ["map", "list"] })];
+    expect(starting(f)).toEqual([old]);
+    // Somebody chose a view on the old one since the page of the other person read it.
+    expect(await set(f, old, { views: ["list"], first: "list", start: true })).toMatchObject({ ok: true });
+    const chosen = await set(f, wall.id, { start: true });
+    expect(starting(f)).toEqual([wall.id]);
+    expect(stateOf(f, "owner").screens).toContainEqual(
+      expect.objectContaining({ id: old, tiles: FIRST_TILES, views: ["list"], first: "list", start: false }),
+    );
+    // Undo gives it back, and so does an Undo of the Undo.
+    const undo = await f.op("owner", "change.undo", { changeId: chosen.data.changeId });
+    expect(undo).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([old]);
+    expect(await f.op("owner", "change.undo", { changeId: undo.data.changeId })).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+    // Also a new one can be it at once.
+    const fresh = await make(f, "Kitchen", { start: true });
+    expect(starting(f)).toEqual([fresh.id]);
+    expect(await f.op("owner", "change.undo", { changeId: fresh.changeId })).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+    expect(screens(f.sql).map(({ id }) => id)).toContain(hall.id);
+  });
+
+  scenario("becomes one again with the next change where two or none say so", async (f) => {
+    const old = first(f);
+    const [wall, hall] = [await make(f, "Wall"), await make(f, "Hall")];
+    const say = (...ids: string[]) => {
+      for (const { id } of screens(f.sql))
+        f.sql.exec(
+          "UPDATE card_capabilities SET config=json_patch(config, ?) WHERE card_id=? AND capability='screen'",
+          JSON.stringify({ start: ids.includes(id) ? true : null }),
+          id,
+        );
+      f.changed();
+    };
+    // What a device shows before that change, it shows after it.
+    for (const ids of [[old, wall.id], []]) {
+      say(...ids);
+      const shown = startScreenId(screens(f.sql));
+      expect(await set(f, hall.id, { views: ids.length > 0 ? ["map"] : ["list"] })).toMatchObject({
+        ok: true,
+      });
+      expect(starting(f)).toEqual([shown]);
+    }
+    say(old, wall.id);
+    expect(await set(f, hall.id, { start: true })).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([hall.id]);
+  });
+
+  scenario("goes with the change that names another one, so nothing is left without", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall", { start: true });
+    expect(await f.op("owner", "card.delete", { cardId: old })).toMatchObject({ ok: true });
+    // The one from before is gone, so there is nobody to give it back to.
+    expect(await f.op("owner", "change.undo", { changeId: wall.changeId })).toMatchObject({ ok: false });
+    expect(starting(f)).toEqual([wall.id]);
+    // One change that takes the start away and names another one, as an Undo or a clean-up can write it.
+    const hall = await make(f, "Hall");
+    f.storage.transactionSync(() => {
+      const writer = new Writer(f.sql);
+      writer.card(wall.id, null);
+      const { config } = getCard(f.sql, hall.id)!.capabilities.screen!;
+      writer.capability(hall.id, "screen", { config: { ...config, start: true }, grantedBy: null });
+      commit(f.sql, writer, "owner" as MemberId, `card.delete Wall ${wall.id}`, Date.now(), null);
+    });
+    expect(starting(f)).toEqual([hall.id]);
+  });
+
+  scenario("needs control of the one from before, and names it to nobody who does not see it", async (f) => {
+    const old = first(f);
+    f.shareAll([{ id: "jo", targetId: "garden", who: "jo", level: "control", requirements: [] }]);
+    const wall = await make(f, "Wall", {}, "jo");
+    expect(wall).toMatchObject({ ok: true });
+    for (const no of [
+      await set(f, wall.id, { start: true }, {}, "jo"),
+      await make(f, "Other", { start: true }, "jo"),
+    ]) {
+      expect(no.ok).toBe(false);
+      const says = JSON.stringify(no);
+      expect(says).toContain("control on a Screen that you do not see");
+      for (const hidden of [old, '"Screen"', PRIVATE_ROOM_ID, "Private"]) expect(says).not.toContain(hidden);
+    }
+    expect(starting(f)).toEqual([old]);
+    // Whoever types an ID hears that one back, as for every card.
+    expect(await set(f, old, { start: true }, {}, "jo")).toMatchObject({
+      error: { message: `Refused: needs control on card:${old}.` },
+    });
+    f.shareAll([
+      { id: "jo", targetId: "garden", who: "jo", level: "control", requirements: [] },
+      { id: "o", targetKind: "card", targetId: old, who: "jo", level: "control", requirements: [] },
+    ]);
+    expect(await set(f, wall.id, { start: true }, {}, "jo")).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+  });
+
+  scenario("stays where it is when an Undo brings back another one that said so too", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall");
+    f.sql.exec(
+      "UPDATE card_capabilities SET config=json_set(config, '$.start', json('true')) WHERE card_id=?",
+      wall.id,
+    );
+    f.changed();
+    f.shareAll([{ id: "jo", targetId: "garden", who: "jo", level: "control", requirements: [] }]);
+    const gone = await f.op("jo", "card.delete", { cardId: wall.id });
+    expect(starting(f)).toEqual([old]);
+    const undo = { changeId: gone.data.changeId };
+    expect(await f.op("jo", "change.undo", undo)).toMatchObject({
+      error: { message: expect.stringContaining("control on a Screen that you do not see") },
+    });
+    expect(starting(f)).toEqual([old]);
+    expect(await f.op("owner", "change.undo", undo)).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+  });
+
+  scenario("says to whoever approves the change which one loses it", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall");
+    const requirements = [{ kind: "approval", memberId: "owner", self: true }];
+    f.shareAll([
+      { id: "share", targetId: "garden", level: "control", requirements },
+      { id: "o", targetKind: "card", targetId: old, level: "control", requirements },
+    ]);
+    const { askId } = await set(f, wall.id, { start: true }, {}, "bot");
+    expect((await f.view("owner", askId!))!.effects).toContain(
+      "Needs the right to change the settings of Screen. Devices that chose no Screen show it no longer.",
+    );
+    await f.approve("owner", askId);
+    expect(await set(f, wall.id, { start: true }, {}, "bot")).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+  });
+
+  scenario("is chosen by an owner whose share needs a passkey, who proves it once", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall");
+    const passkey = [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: null }];
+    f.shareAll([
+      { id: "admin", targetId: KITSHN_ROOM_ID, who: "owner", level: "control", requirements: passkey },
+    ]);
+    const input = { cardId: wall.id, capability: "screen", config: { start: true } };
+    expect(await set(f, wall.id, { start: true })).toMatchObject({ error: { code: "passkey" } });
+    expect(starting(f)).toEqual([old]);
+    const chosen = await f.onPage("owner", null, "/op/card.set_capability", input, { passkey: true });
+    expect(chosen).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+    const undo = { changeId: chosen.data.changeId };
+    expect(await f.onPage("owner", null, "/op/change.undo", undo, { passkey: true })).toMatchObject({
+      ok: true,
+    });
+    expect(starting(f)).toEqual([old]);
+  });
+
+  scenario("refuses an old page that would write over what somebody set since", async (f) => {
+    const old = first(f);
+    const version = getCard(f.sql, old)!.capabilities.screen!.version;
+    expect(await set(f, old, { views: ["list"], start: true }, { version })).toMatchObject({ ok: true });
+    expect(await set(f, old, { views: ["map"], start: true }, { version })).toMatchObject({
+      error: { message: expect.stringContaining("changed these settings in the meantime") },
+    });
+    expect(stateOf(f, "owner").screens).toMatchObject([{ views: ["list"] }]);
   });
 });
 

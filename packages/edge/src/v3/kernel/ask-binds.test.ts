@@ -19,11 +19,11 @@ describe("what a request is bound to", () => {
   });
 
   it("covers the bytes of every upload, which no request holds", () => {
-    // The input names the SHA-256 (`drop_offline`, `upload_add`), or the approved plan of the deploy does.
+    // The input names the SHA-256 (`upload_add`), or the approved plan of the deploy does.
     expect(
       Object.keys(all)
         .filter((name) => all[name]!.body === "bytes")
         .sort(),
-    ).toEqual(["cf-app.assets_upload", "files.drop_offline", "release.upload", "site.upload_add"]);
+    ).toEqual(["cf-app.assets_upload", "release.upload", "site.upload_add"]);
   });
 });

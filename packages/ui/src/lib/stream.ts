@@ -1,6 +1,7 @@
 // The streams that the Session viewer shows: live logs and the output of Jobs. A source reads lines from one place
 // (a Session, the spool of a Job, a Cloudflare tail) and ends once, with the reason. `sessionStream` gets a Pass from
 // an op, opens its Session, and gets a new Pass when the connection drops.
+import { ASKED } from "./op.ts";
 import { isRecord } from "@kitshn/core/client";
 import type { SessionGrant } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
@@ -41,17 +42,17 @@ export type StreamSource = (handlers: StreamHandlers) => () => void;
 
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Splits text chunks into whole lines; the last part waits for the rest of its line. Blank lines drop. */
+/** Splits text chunks into whole lines; the last part waits for the rest of its line. The text stays as it came. */
 export function lineSplitter(onLine: (text: string) => void) {
   let rest = "";
   return {
     push(chunk: string) {
       const parts = (rest + chunk).split("\n");
       rest = parts.pop() ?? "";
-      for (const part of parts) if (part.trim() !== "") onLine(part.trimEnd());
+      for (const part of parts) onLine(part);
     },
     flush() {
-      if (rest.trim() !== "") onLine(rest.trimEnd());
+      if (rest !== "") onLine(rest);
       rest = "";
     },
   };
@@ -69,7 +70,7 @@ export function refusalEnd(
   if ("askId" in result)
     return {
       kind: "asked",
-      text: `${what} wait for an approval. Start again once someone approves the request.`,
+      text: `${ASKED} Once somebody approved it, start ${what.toLowerCase()} again.`,
       askId: result.askId,
     };
   if (result.error.code === "passkey")
