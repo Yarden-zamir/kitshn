@@ -190,7 +190,7 @@ function FixButton(props: FixProps & { readonly fix: Fix; readonly onStatus: (st
 const outcome = (result: PluginOpResult, done: string): ReactNode =>
   !result.ok && "askId" in result ? (
     <a href={`/ask/${encodeURIComponent(result.askId)}`} target="_blank" rel="noreferrer">
-      Waits for an approval ↗
+      Asked for an approval ↗
     </a>
   ) : (
     (resultNotice(result) ?? done)
