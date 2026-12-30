@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
 import { dailyLimit, limitResponse, noteRefusal } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
+import { notePasskeyTrust } from "./identity/passkey-trust.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
 import { identitySwitchedOn, type Blocker } from "./kernel/identity-switch.ts";
@@ -336,15 +337,21 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   private observedPasskey?: AccessPolicy;
   /** The live passkey policy of this installation, or null while a setting that it needs is missing. */
   private passkeyAccess(): AccessPolicy | null {
+    return audTags(this.env.ACCESS_PASSKEY_AUD).length === 1 ? this.passkeyLook() : null;
+  }
+  /** The same during a move to another address, where kitshn looks at the account alone. */
+  private passkeyLook(): AccessPolicy | null {
     const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
-    if (audiences.length !== 1) return null;
+    if (audiences.length === 0) return null;
     if (!this.observedPasskey) {
       if (!this.env.CLOUDFLARE_API_TOKEN || !this.env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
         return null;
       this.observedPasskey = new AccessPolicy(
         policyInventory(tokenApi(this.env.CLOUDFLARE_API_TOKEN), this.env.CLOUDFLARE_ACCOUNT_ID),
         this.env.KITSHN_HOST,
-        audiences[0]!,
+        audiences.length === 1 ? audiences[0]! : null,
+        Date.now,
+        (provider, now) => notePasskeyTrust(this.ctx.storage.sql, provider, now),
       );
     }
     return this.observedPasskey;
@@ -380,7 +387,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         return problems;
       },
       passkeyPolicy: async (): Promise<Blocker | null> => {
-        const policy = this.passkeyAccess();
+        const policy = this.passkeyLook();
         // `setup` names the missing setting.
         if (policy === null) return null;
         const waited = new AbortController();
@@ -398,7 +405,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               ? {
                   code: "passkey-account",
                   message:
-                    'Cloudflare can take the second step of a sign-in provider in place of the passkey, so kitshn takes no passkey now. In Cloudflare Zero Trust, turn off "Use identity provider MFA" in the MFA settings of Access, or run the kitshn installer again.',
+                    'Cloudflare can take the second step of a sign-in provider in place of the passkey, so kitshn takes no passkey now. In Cloudflare Zero Trust, turn off "Use identity provider MFA" under Access controls, Access settings, Allow multi-factor authentication (MFA).',
                 }
               : {
                   code: "passkey-policy",
@@ -410,7 +417,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             return {
               code: "passkey-token",
               message:
-                'The Cloudflare token of kitshn may not read the MFA settings of the account, so kitshn takes no passkey now. Give the token "Account > Access: Organizations, Identity Providers, and Groups > Read".',
+                'Cloudflare does not let the token of kitshn read how the account asks for a passkey, so kitshn takes no passkey now. The token has to be valid, with the rights "Account > Access: Organizations, Identity Providers, and Groups > Read" and "Account > Access: Apps and Policies > Read".',
             };
           return {
             code: "passkey-policy-unknown",

@@ -179,6 +179,8 @@ export const META_FATES = {
   /** Turning identity on checks the live passkey login, so an owner does it again. */
   "identity-switch": "never",
   "identity-off-asked": "never",
+  /** The logins of here, and the account of here. */
+  "passkey-trust": "never",
   "identity-move": "never",
   "identity-move-bookmark": "never",
   "identity-moved": "never",

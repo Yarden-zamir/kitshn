@@ -146,7 +146,7 @@ export interface InstallationRead {
    */
   readonly approvalsWait: { readonly text: string; readonly stops: boolean } | null;
   /** Why no passkey counts now, and what an owner does about it. */
-  readonly passkeyLogin: string | null;
+  readonly passkeyLogin: { readonly text: string; readonly at: "account" | "token" | "app" } | null;
   /** The address from before a move, and the last call to it. null: there is none, or nobody called since kitshn counts. */
   readonly oldAddress: { readonly host: string; readonly usedAt: number | null } | null;
   /** The copies of kitshn itself (kernel/copies.ts). */

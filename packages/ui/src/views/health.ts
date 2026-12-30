@@ -1438,7 +1438,7 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
 const SEATS: Fix = {
   kind: "link",
   label: "Open the users",
-  href: "https://one.dash.cloudflare.com/?to=/:account/team-resources/users",
+  href: "https://one.dash.cloudflare.com",
 };
 
 const SEATS_ADVICE = look(
@@ -1604,29 +1604,38 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
     });
   });
 
+const PASSKEY_AT = {
+  account: ["Open Cloudflare", "https://one.dash.cloudflare.com"],
+  token: ["Open the API tokens", "https://dash.cloudflare.com/?to=/:account/api-tokens"],
+  app: ["Open Cloudflare", "https://one.dash.cloudflare.com"],
+} as const;
 /** Whatever needs a passkey waits for this, also the approvals. */
-const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] =>
-  passkeyLogin
-    ? [
-        issue({
-          id: "passkey:login",
-          kind: "passkey_login",
-          when: "now",
-          icon: "key",
-          name: "Passkeys do not count",
-          text: passkeyLogin,
-          detail: "Shares without a passkey work as before. kitshn looks again within a minute.",
-          facts: [],
-          advice: look(
-            "Do what the text above says, in Cloudflare.",
-            "kitshn takes passkeys again within a minute, and this entry goes.",
-          ),
-          cardId: null,
-          fix: { kind: "link", label: "Open Cloudflare", href: "https://one.dash.cloudflare.com" },
-        }),
-      ]
-    : [];
-
+const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
+  if (!passkeyLogin) return [];
+  const [label, href] = PASSKEY_AT[passkeyLogin.at];
+  return [
+    issue({
+      id: "passkey:login",
+      kind: "passkey_login",
+      when: "now",
+      icon: "key",
+      name: "Passkeys do not count",
+      text: passkeyLogin.text,
+      detail:
+        "Shares that need no passkey work as before." +
+        (passkeyLogin.at === "account"
+          ? " A Site or an app behind a passkey still opens: there Cloudflare decides alone."
+          : ""),
+      facts: [],
+      advice: look(
+        "Do what the text above says, in Cloudflare.",
+        "Wait a minute and open Health again. This entry is gone then, and each person confirms with their passkey anew.",
+      ),
+      cardId: null,
+      fix: { kind: "link", label, href },
+    }),
+  ];
+};
 /** What to do before kitshn changes over by itself. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait

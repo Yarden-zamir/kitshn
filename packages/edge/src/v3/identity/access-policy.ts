@@ -8,7 +8,7 @@ type Listings = Pick<CfApiClient, "listAccessApps" | "listAccessPolicies"> & {
   /** The Zero Trust organization of the account, which holds what counts for all of its applications. */
   account(): Promise<unknown>;
 };
-/** The token of kitshn may not read the account. Trying again does not help. */
+/** Cloudflare does not take the token of kitshn for this. Trying again does not help. */
 class Unreadable extends Error {}
 
 /**
@@ -80,7 +80,11 @@ function bounded(host: string, audience: string, apps: readonly App[], policies:
 
 /** How many API reads one observation takes from the budget of a request. */
 export const POLICY_READS = 3;
-export function policyInventory(api: Api, account: string): Listings {
+export function policyInventory(plain: Api, account: string): Listings {
+  const api: Api = (...call) =>
+    plain<never>(...call).catch((error: unknown) => {
+      throw error instanceof CfApiError && [401, 403].includes(error.status) ? new Unreadable() : error;
+    });
   async function list<T extends { id?: string }>(kind: string) {
     const { result, result_info: info } = await api<{
       result: T[];
@@ -102,10 +106,7 @@ export function policyInventory(api: Api, account: string): Listings {
   return {
     listAccessApps: () => list<App>("apps"),
     listAccessPolicies: () => list<Policy>("policies"),
-    account: () =>
-      api<unknown>("GET", "/accounts/" + account + "/access/organizations").catch((error: unknown) => {
-        throw error instanceof CfApiError && error.status === 403 ? new Unreadable() : error;
-      }),
+    account: () => api<unknown>("GET", "/accounts/" + account + "/access/organizations"),
   };
 }
 
@@ -113,23 +114,28 @@ export function policyInventory(api: Api, account: string): Listings {
 // mark existing requests stale. A successful observation of drift does.
 export class AccessPolicy {
   private observation?: { until: number; confirmed: boolean; provider: boolean };
-  /** The last look failed because the token of kitshn may not read the account. */
+  /** The last look failed because Cloudflare does not take the token of kitshn for it. */
   unreadable = false;
   private pending: Promise<void> | undefined;
   private retryAt = 0;
   constructor(
     private readonly client: Listings,
     private readonly host: string,
-    private readonly audience: string,
+    /** null: a move to another address has two passkey applications, so only the account is compared. */
+    private readonly audience: string | null,
     private readonly now: () => number = Date.now,
+    /** Told by each look that has an answer. */
+    private readonly found: (provider: boolean, now: number) => void = () => {},
   ) {}
   possible() {
     // Preserve possible choices until a successful observation disproves them.
-    return this.observation?.confirmed ?? true;
+    return !this.unreadable && (this.observation?.confirmed ?? true);
   }
+  /** Without an answer nobody can tell. An outage ends by itself, and a token that Cloudflare does not take does not. */
+  private unknown = () =>
+    new Refused({ reason: this.unreadable ? "passkey-unconfirmed" : "provider-unreachable" });
   confirmed() {
-    if (!this.observation || this.observation.until <= this.now())
-      throw new Refused({ reason: "provider-unreachable" });
+    if (!this.observation || this.observation.until <= this.now()) throw this.unknown();
     return this.observation.confirmed;
   }
   /** Whether the account takes the second step of a sign-in provider for the passkey, by the last look. */
@@ -137,7 +143,7 @@ export class AccessPolicy {
   async prepare() {
     const now = this.now();
     if (this.observation && now < this.observation.until) return;
-    if (now < this.retryAt) throw new Refused({ reason: "provider-unreachable" });
+    if (now < this.retryAt) throw this.unknown();
     this.pending ??= this.observe(now).finally(() => {
       this.pending = undefined;
     });
@@ -154,13 +160,15 @@ export class AccessPolicy {
       if (apps.length >= 1000 || policies.length >= 1000)
         throw new Refused({ reason: "provider-unreachable" });
       const provider = takesProviderMfa(account);
-      const confirmed = !provider && bounded(this.host, this.audience, apps, policies);
+      this.found(provider, this.now());
+      const confirmed =
+        !provider && (this.audience === null || bounded(this.host, this.audience, apps, policies));
       this.observation = { until: start + 60_000, confirmed, provider };
       this.unreadable = false;
     } catch (error) {
       this.unreadable = error instanceof Unreadable;
       this.retryAt = this.now() + 5_000;
-      throw new Refused({ reason: "provider-unreachable" });
+      throw this.unknown();
     }
   }
 }

@@ -561,10 +561,14 @@ describe("the GitHub App", () => {
 });
 
 it("says at once why no passkey counts, with the way to Cloudflare", () => {
-  const found = (passkeyLogin: string | null) => only("passkey_login", healthIssues(input({ passkeyLogin })));
-  expect(found("Turn that off.")).toMatchObject([
-    { when: "now", text: "Turn that off.", fix: { kind: "link", label: "Open Cloudflare" } },
-  ]);
+  const found = (passkeyLogin: HealthInput["passkeyLogin"]) =>
+    only("passkey_login", healthIssues(input({ passkeyLogin: passkeyLogin ?? null })));
+  const [account] = found({ text: "Turn that off.", at: "account" });
+  expect(account).toMatchObject({ when: "now", text: "Turn that off.", fix: { label: "Open Cloudflare" } });
+  expect(account!.detail).toContain("there Cloudflare decides alone");
+  const [token] = found({ text: "Give it that right.", at: "token" });
+  expect(token).toMatchObject({ fix: { href: expect.stringContaining("api-tokens") } });
+  expect(token!.detail).not.toContain("Cloudflare decides");
   expect(found(null)).toEqual([]);
 });
 
