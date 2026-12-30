@@ -6952,6 +6952,21 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       await answers(first, second);
       expect(await read()).toBe("site");
     }
+    // A maintenance page brings an icon of its own.
+    const notice = `<link rel="icon" href="data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg'/>")}">`;
+    const shown = async () =>
+      (await request(object, "ana", "/api/cards/app/favicon")).headers.get("content-type");
+    for (const [status, type] of [
+      [503, "image/png"],
+      [200, "image/svg+xml"],
+    ] as const) {
+      await answers(
+        () => new Response(html(notice)().body, { status, headers: { "content-type": "text/html" } }),
+        none,
+      );
+      expect(await read()).toBe("site");
+      expect(await shown()).toBe(type);
+    }
     await answers(html(""), none);
     expect(await read()).toBeNull();
 
