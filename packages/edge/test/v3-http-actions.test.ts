@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {

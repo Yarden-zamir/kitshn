@@ -13,6 +13,7 @@ import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { object, site, sqlOf } from "./site-files.ts";
 import { kernel, made, op, person, setPause, v3Env, wire } from "./worker.ts";
+import { until } from "./wait.ts";
 
 beforeEach(() => stubAccessCerts());
 afterEach(async () => {
@@ -97,10 +98,6 @@ const history = () =>
       .toArray()
       .map(({ summary }) => summary),
   );
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(check()).toBe(true);
-};
 const status = async (answer: Promise<Response>) => {
   const { status, body } = await answer;
   await body?.cancel();

@@ -20,7 +20,10 @@ const finish = vi.fn();
 let watch = watchMapRequests("kim", vi.fn(), finish);
 afterEach(() => watch.close());
 
-function setup(retry: (() => Promise<{ ok: true; data: null }>) | null, goesOn = false) {
+function setup(
+  retry: (() => Promise<{ ok: true; data: null }>) | null,
+  goesOn: boolean | (() => void) = false,
+) {
   finish.mockClear();
   watch = watchMapRequests("kim", vi.fn(), finish);
   const closed = vi.fn();
@@ -106,6 +109,22 @@ it("says so when the page does not hear about the request any more", async () =>
   expect(screen.getByText(/does not hear about the request any more/)).toBeTruthy();
   expect(buttons()).toEqual(["Close"]);
 });
+
+it.each([false, true])(
+  "does the next step of its dialog once the change went out, unless somebody left it: %s",
+  async (left) => {
+    const next = vi.fn();
+    const { send } = setup(sends(), next);
+    await act(send);
+    await act(() => watch.update(view("pending")));
+    expect(next).not.toHaveBeenCalled();
+    if (left) fireEvent.click(screen.getByText("Keep it"));
+    await act(() => watch.update(view("ready")));
+    expect(next).toHaveBeenCalledTimes(left ? 0 : 1);
+    // Nobody reads that all is done while a step is left.
+    expect(finish.mock.calls.flat().includes("Change applied.")).toBe(left);
+  },
+);
 
 it("leaves a dialog alone that has steps of its own", async () => {
   const { send } = setup(sends(), true);
