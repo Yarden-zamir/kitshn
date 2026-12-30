@@ -244,9 +244,8 @@ function Connected({
     let failed = false;
     async function collect(response: RequestResponse, requirement?: unknown) {
       try {
-        const note = await proof(response, requirement);
+        await proof(response, requirement);
         failed = false;
-        return note;
       } catch (error) {
         failed = true;
         throw error;
@@ -305,8 +304,7 @@ function Connected({
       if (choice.purpose === "access") client.passkeyAt = Date.now();
       return { choice, active };
     }
-    /** Gives what the person should know about it. */
-    async function proof(response: RequestResponse, requirement?: unknown): Promise<string> {
+    async function proof(response: RequestResponse, requirement?: unknown): Promise<void> {
       const { choice, active } = await choose(response, requirement).catch((error: unknown) => {
         throw new NotSent(error);
       });
@@ -322,7 +320,6 @@ function Connected({
         const challenge = await early.get(key);
         // It signs once.
         early.delete(key);
-        const at = client.passkeyAt;
         try {
           await answerProved(
             client,
@@ -336,17 +333,14 @@ function Connected({
           client.passkeyAt = 0;
           // Nothing was recorded, so the same answer goes out once more, after the window.
           if (choice.earlier) return proof(response, requirement);
-          throw error instanceof Refusal ? error : new NotSent(error);
+          throw error;
         }
         try {
           localStorage.setItem(WAY_KEY, choice.purpose);
         } catch {
           // A browser without room for it must not lose the answer.
         }
-        if (choice.earlier)
-          return `Your passkey of ${new Date(at).toLocaleTimeString(undefined, { timeStyle: "short" })} counted.`;
       }
-      return "";
     }
     return {
       ...client.account,
@@ -415,7 +409,7 @@ function Connected({
       },
       verify: async (response) => {
         try {
-          return await collect(response);
+          await collect(response);
         } finally {
           proving.delete(response.requestId);
           client.invalidate();
@@ -430,9 +424,9 @@ function Connected({
           const proved = new Set<string>();
           for (;;) {
             try {
-              if (next !== undefined) return await collect(response, next);
-              check((await client.send("respond", { response, viewer }, signal)).accepted === true);
-              return "";
+              if (next !== undefined) await collect(response, next);
+              else check((await client.send("respond", { response, viewer }, signal)).accepted === true);
+              return;
             } catch (error) {
               if (!(error instanceof Refusal) || error.reason !== "verify-first") throw error;
             }

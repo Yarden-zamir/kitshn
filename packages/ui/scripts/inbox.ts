@@ -580,9 +580,6 @@ if (!args.shots && !args.measure)
         await approve("b");
         assert.equal(world.passkeys, late === "counts" ? 1 : 2, late);
         assert.deepEqual(world.answered, ["a", "b"], "each one once");
-        const counted = page.getByText(/Your passkey of .* counted\./);
-        if (late === "counts") await counted.waitFor();
-        else assert.equal(await counted.count(), 0);
       },
     );
 // On a slow line, each call that waits for another one is time in front of the person.

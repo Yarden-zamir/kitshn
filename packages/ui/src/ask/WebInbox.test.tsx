@@ -58,7 +58,8 @@ function routes(overrides: Record<string, () => unknown> = {}) {
     const custom = overrides[path];
     if (custom) {
       const value = await custom();
-      if (value instanceof Response) return value;
+      if (value instanceof Response || (value as Response).type === "opaqueredirect")
+        return value as Response;
       return Response.json(value);
     }
     if (path === "/api/identity/refresh") return Response.json(login);
@@ -238,7 +239,11 @@ it("drops a disconnected session and never replays a delayed answer after closin
 });
 
 /** The calls of one press on Approve, up to the answer that kitshn took, and what was open before the first one. */
-async function pressed(overrides: Record<string, () => unknown>, needs: readonly object[] = []) {
+async function pressed(
+  overrides: Record<string, () => unknown>,
+  needs: readonly object[] = [],
+  says?: RegExp,
+) {
   const calls = routes({
     "/api/identity/inbox": () => ({ ...inbox, needs, devices }),
     ...overrides,
@@ -249,6 +254,7 @@ async function pressed(overrides: Record<string, () => unknown>, needs: readonly
   calls.mockClear();
   await press("Approve");
   await waitFor(() => expect(calls.mock.calls.map(([path]) => path)).toContain("/api/identity/inbox"));
+  if (says) await screen.findByText(says);
   view.unmount();
   const paths = calls.mock.calls.map(([path]) => path.replace(/^.*identity\//, ""));
   return { before, after: paths.slice(0, paths.indexOf("inbox")) };
@@ -312,7 +318,6 @@ describe("a passkey login that this page saw in the last ten minutes", () => {
     await press("Approve");
     await waitFor(() => expect(sent()).toBe(1));
     await screen.findByText(/You approved/);
-    expect(screen.queryByText(/counted/)).toBeNull();
     first.unmount();
     expect(vi.mocked(op.identityLogin)).toHaveBeenCalledTimes(1);
     vi.mocked(op.identityLogin).mockClear();
@@ -326,15 +331,14 @@ describe("a passkey login that this page saw in the last ten minutes", () => {
   }
   const loginOf = () => ({ person, expiresAt: Date.now() + 600000 });
 
-  it("sends the answer without a window, and says that it counted", async () => {
+  it("sends the answer without a window", async () => {
     const { sent } = await second([accepts]);
-    await screen.findByText(/You approved\. Your passkey of .* counted\./);
+    await screen.findByText(/You approved/);
     expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([1, 0]);
   });
   it("opens the window first once it is nearly over", async () => {
     const { sent } = await second([accepts], 9 * 60_000);
     await screen.findByText(/You approved/);
-    expect(screen.queryByText(/counted/)).toBeNull();
     expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([1, 1]);
   });
   it.each([
@@ -344,7 +348,6 @@ describe("a passkey login that this page saw in the last ten minutes", () => {
   ])("opens the window late and sends it once more where %s", async (_, answer) => {
     const { sent } = await second([answer, accepts]);
     await screen.findByText(/You approved/);
-    expect(screen.queryByText(/counted/)).toBeNull();
     expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([2, 1]);
   });
   it("shows the button at once where the browser blocks the late window", async () => {
@@ -374,6 +377,13 @@ describe("a passkey login that this page saw in the last ten minutes", () => {
     await screen.findByText(/Nothing was sent/);
     expect(sent()).toBe(2);
   });
+});
+
+it("says that nothing was sent where the login at Cloudflare ended", async () => {
+  devices = [];
+  const stopped = () => ({ type: "opaqueredirect", status: 0 }) as Response;
+  const { after } = await pressed({ "/api/identity/respond": stopped }, [], /^Nothing was sent/);
+  expect(after).toEqual(["respond"]);
 });
 
 it("fetches the challenge of a key as the request comes on screen, and none for anybody without a key", async () => {

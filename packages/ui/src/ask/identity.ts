@@ -153,7 +153,7 @@ export class NotSent extends Error {
   }
 }
 /** Cloudflare asks for a login before it lets the call through, so kitshn never got it. */
-class LoginNeeded extends Error {}
+class LoginNeeded extends NotSent {}
 /** Whether only a new passkey login helps, and the call with the old one recorded nothing. */
 export const needsPasskey = (error: unknown) =>
   error instanceof LoginNeeded ||
@@ -180,7 +180,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     redirect: "manual",
     signal,
   });
-  if (isRedirectResponse(result)) throw new LoginNeeded("Cloudflare asks for a login.");
+  if (isRedirectResponse(result)) throw new LoginNeeded();
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"), result.ok);
   if ([401, 403, 409].includes(result.status)) {

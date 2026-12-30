@@ -77,8 +77,6 @@ export interface RequestPromptProps {
   readonly below?: ReactNode;
   /** What the person just did. It leads the sentence that says what happens now. */
   readonly notice?: string;
-  /** One more sentence after what happened. */
-  readonly note?: string;
 }
 
 export const YOU_APPROVED = "You approved.";
@@ -343,7 +341,7 @@ function Review(props: RequestPromptProps) {
       ? `Waiting for ${listed(others)}.`
       : null;
   const outcome = ended ?? waits;
-  const said =
+  const text =
     outcome !== null
       ? props.notice === "You denied it." && request.state === "denied"
         ? "You denied it, so nothing happened."
@@ -351,7 +349,6 @@ function Review(props: RequestPromptProps) {
       : submission === "sent"
         ? (props.notice ?? "Checking what happens now…")
         : null;
-  const text = said && [said, props.note].filter(Boolean).join(" ");
   const back = props.onTakeBack && !disowning && endsByCaller(request, now) && (
     <TakeBack approved={approvals.some((row) => row.answered)} act={props.onTakeBack} />
   );
