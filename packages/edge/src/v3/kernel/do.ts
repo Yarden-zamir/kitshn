@@ -614,7 +614,7 @@ import {
   reminders,
   type PushBatch,
 } from "./parity.ts";
-import { Quiet, nextQuietEnd, ringing } from "./quiet.ts";
+import { Quiet, nextQuietEnd, quietHours, ringing } from "./quiet.ts";
 import {
   pushTopic,
   sendPush,
@@ -1819,14 +1819,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "card.alerts", cardId: card.id }, to: { card: card.id } }]);
   }
 
-  /** Tells whoever controls the card and did not hear of it yet that one of its Actions fails. */
+  /** Tells whoever controls the card that one of its Actions fails: once, or each time if they chose that in Settings. */
   private pushFailingAction(card: Card, actionName: string, action: Actions[string]): void {
     const sql = this.ctx.storage.sql;
     this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
       const batch = actionFailingPush(sql, pushGraph(sql), card, actionName, action, Date.now());
       if (batch === null) return;
       const who = [...new Set(batch.targets.map(({ viewer }) => viewer))];
-      const fresh = new Set(tellOnce(sql, card.id, actionName, action, who));
+      // Whoever chose "Each time" hears of each failing run, so nobody has to remember that they heard.
+      const each = who.filter((viewer) => quietHours(sql, viewer) === 0);
+      const once = who.filter((viewer) => !each.includes(viewer));
+      const fresh = new Set([...each, ...tellOnce(sql, card.id, actionName, action, once)]);
       const targets = batch.targets.filter(({ viewer }) => fresh.has(viewer));
       if (targets.length > 0)
         await this.sendRinging((quiet, now) =>

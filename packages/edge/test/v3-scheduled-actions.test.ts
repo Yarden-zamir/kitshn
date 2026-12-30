@@ -586,9 +586,9 @@ describe("scheduled Actions", () => {
     expect(await runWith("never", 1)).toEqual([]);
     expect(await scheduleRow(box.app)).toMatchObject({ consecutiveFailures: 1, tells: null });
     expect(await runWith(null, 0)).toEqual([]);
-    // Without a word it tells of a failure, once.
+    // Without a word it tells of a failure.
     expect(await runWith(null, 1)).toEqual(["https://push.example.com/sched-push"]);
-    expect(await runWith(null, 1)).toEqual([]);
+    expect(await runWith(null, 1)).toEqual(["https://push.example.com/sched-push"]);
     expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "failing" });
     box.socket?.close(1000);
   });

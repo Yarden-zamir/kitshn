@@ -223,7 +223,7 @@ Each row also keeps the health of its Action: `lastStatus` (`ok`, `failing`, or 
 Each person who controls the card gets a push on their devices when an Action there fails by itself, whoever set it up: "The Action Test the API token on Cloudflare keys is failing". It names the titles only, never the error.
 
 - **When:** a command rings at its first failure, also when its machine lost the run. An `http` Action rings when it becomes `failing`. A run that is skipped because the Member who defined the Action lost access, or that kitshn cannot start, counts as a failure too.
-- **How often:** once for each person, and once more after their quiet time if it still fails (6 hours unless they change it in **Settings → Notifications**). Then nothing until a run passed, or somebody changed the Action.
+- **How often:** once for each person, and once more after their quiet time if it still fails (6 hours unless they change it in **Settings → Notifications**). Then nothing until a run passed, or somebody changed the Action. Whoever chose **Each time** there hears of each failing run.
 - **Who could not hear the first failure** hears at the next one: whoever ended a mute, turned on notifications or got `control` since.
 - **A machine that never confirms a start:** kitshn does not know whether the run started, so it waits for the machine. The next runs are skipped as `skipped:running` meanwhile. After one or two days the run counts as lost.
 - **Before anything fails,** the card says who hears. It also says when nobody would, because nobody who controls it has notifications on a device.

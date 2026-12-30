@@ -918,6 +918,32 @@ describe("who hears that an Action fails by itself", () => {
     expect(await tells(object, "ana")).toMatchObject({ anybody: false });
   });
 
+  it("tells whoever chose Each time of each failing run, and the others once", async () => {
+    const object = await people();
+    const quiet = await worker.fetch(
+      new Request("https://kit.example.com/api/notifications/quiet", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headersOf(object, "bob") },
+        body: '{"hours":0}',
+      }),
+      testEnv,
+    );
+    expect(quiet.status).toBe(200);
+    // The first one is a blip, which rings nobody.
+    upstream(status(502), status(502), status(502), status(502), status(200));
+    const runs: string[][] = [];
+    for (let run = 0; run < 5; run++) {
+      await tick(object);
+      runs.push(await heard(object));
+      if (run === 1) {
+        const told = await inDb(object, (sql) => sql.exec("SELECT told FROM action_schedules").one()["told"]);
+        // Nothing to remember for bob.
+        expect(JSON.parse(told as string)).toMatchObject({ who: ["ana"] });
+      }
+    }
+    expect(runs).toEqual([[], [`ana: ${FAILS}`, `bob: ${FAILS}`], [`bob: ${FAILS}`], [`bob: ${FAILS}`], []]);
+  });
+
   it("pushes nothing with notify never, and the card still says that it fails", async () => {
     const object = await people({ ...verify, notify: "never" });
     expect(await tells(object, "ana")).toBeNull();
