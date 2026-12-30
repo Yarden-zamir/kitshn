@@ -54,6 +54,7 @@ async function show(
                 github: [],
                 oldPrograms: [],
                 approvalsWait: null,
+                passkeyLogin: null,
                 oldAddress: null,
                 ...read,
               },

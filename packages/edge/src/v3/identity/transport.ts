@@ -9,6 +9,7 @@ import type { SignedOut } from "../kernel/openers.ts";
 import type { PastPage } from "../requests/past.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
+import { passkeyTrustedFrom } from "./passkey-trust.ts";
 import { Sessions, type Session, type Authority, steady } from "./session.ts";
 
 type Submission =
@@ -94,6 +95,7 @@ export function transport(storage: DurableObjectStorage, bindings: IdentityBindi
   const sessions = new Sessions(storage, {
     ...bindings,
     passkeyPolicyConfirmed: () => bindings.passkeyPolicyConfirmed(),
+    passkeyTrustedFrom: () => passkeyTrustedFrom(sql),
     person(email, issued) {
       if (issued < signedOutAt(sql)) return null;
       const member = leafIdOf(sql, "person", email);
