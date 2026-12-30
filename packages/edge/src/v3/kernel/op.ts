@@ -3938,11 +3938,8 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
-  // A script of the Site can press its button too, so that needs the shares of whoever presses and of who set it up.
-  if (op.ownPage && !caller.siteButton && isPerson(loadGraph(storage.sql), caller.memberId)) {
-    if (caller.view) throw refused({ reason: "view-asks-its-page", op: name });
-    call = { ...call, requirements: [] };
-  }
+  // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
+  if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };

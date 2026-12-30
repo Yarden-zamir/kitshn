@@ -180,27 +180,29 @@ describe("a call from outside", () => {
     });
   });
 
-  scenario("needs no share for a person on their own page", async (f) => {
+  scenario("needs a share for a person too, who can ask for it", async (f) => {
     agent(f, null);
-    f.sql.exec("DELETE FROM wires WHERE who='jo' AND id<>'none'");
-    putWire(f.sql, {
-      id: "jo-sees",
-      targetKind: "card",
-      targetId: "site",
-      who: "jo",
-      level: "view",
-      ops: null,
-      asks: null,
-      needsPasskey: false,
-      endsAt: null,
-    } as never);
+    f.sql.exec("DELETE FROM wires WHERE who IN ('jo', 'kim')");
+    const share = { targetKind: "card", who: "jo", ops: null, asks: null, needsPasskey: false, endsAt: null };
+    putWire(f.sql, { ...share, id: "jo-sees", targetId: "site", level: "view" } as never);
     // The Screen that a page starts with, whose card they do not see.
     const start = startScreen(loadGraph(f.sql).cards.values())!.id;
     const got = await pageOf(f, "jo", { screen: start });
-    const mine = await call(f, "screen.open", { ...open, cardId: start }, "jo");
-    expect(mine, JSON.stringify(mine)).toMatchObject({ ok: true, data: { result: "opened" } });
+    const mine = (who = "jo") => call(f, "screen.open", { ...open, cardId: start }, who);
+    const refused = await mine();
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toContain("use on card:" + start);
+    putWire(f.sql, { ...share, id: "jo-asks", targetId: start, level: "use", asks: "owner" } as never);
+    f.changed();
+    const asked = (await mine()) as unknown as { readonly askId?: string };
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(got).toHaveLength(0);
+    await f.approve("owner", asked.askId);
+    expect(await mine()).toMatchObject({ ok: true, data: { result: "opened" } });
     expect(got).toHaveLength(1);
-    expect(await call(f, "screen.open_any", { ...open, on: "all" }, "jo")).toMatchObject({ ok: false });
+    // An owner holds it already.
+    await pageOf(f, "owner", { screen: start });
+    expect(await mine("owner")).toMatchObject({ ok: true, data: { result: "opened" } });
   });
 
   scenario("opens something for an event, and no page is no failure of the event", async (f) => {
@@ -228,7 +230,6 @@ describe("a call from outside", () => {
           "screen.open",
           open,
         ) as unknown as Promise<Opened>;
-      // A script of the app can press it, so being the person is not enough here.
       f.sql.exec("DELETE FROM wires WHERE who='jo'");
       const share = {
         targetKind: "card",
@@ -317,11 +318,11 @@ scenario("names nobody and no card that its caller does not see", async (f) => {
     open: { cardId: SCREEN },
   })) as unknown as { data: { pages: object[] } };
   expect(answer.data.pages).toEqual([{ device: "computer", inFront: true, result: "opened" }]);
-  // A person needs no share here, so a card that they do not see is like one that is not there.
+  // As every operation, it says that a hidden card is out of reach, and not whether that is a Screen.
   putCard(f.sql, card("hall", { roomId: "shed", capabilities: { screen: {} } } as never));
-  for (const cardId of ["box", "hall", "nope"])
+  for (const cardId of ["box", "hall"])
     for (const open of [{ history: "all" }, { cardId: "api" }, { memberId: "jo" }])
       expect(await call(f, "screen.open", { cardId, open }, "kim")).toMatchObject({
-        error: { code: "not-found", message: `No card ${cardId}.` },
+        error: { code: "refused", message: `Refused: needs use on card:${cardId}.` },
       });
 });

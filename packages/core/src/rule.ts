@@ -166,8 +166,9 @@ export function portRequires(
 export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
 /**
- * What everybody may do on their own page: select, open and search there. It gives nobody access to anything, so no Wire on
- * the Screen says it. The Wires of a view still say whether it may.
+ * What a person does by hand on the page before them: select, open and search. That never reaches kitshn. Where a view does
+ * it for them, only the Wires of the view say whether it may, because its person acts on the page itself. Whoever calls it
+ * from outside needs a Wire on the Screen, a person too.
  */
 const ON_OWN_PAGE: ReadonlySet<string | null> = new Set([
   "screen.read",

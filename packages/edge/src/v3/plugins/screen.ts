@@ -95,8 +95,8 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
   function check(caller: MemberId, screen: CardId, does: ScreenDoes): void {
     const { cards } = config.graph();
     const card = cards.get(screen);
-    // A person needs no share on their own page. So this comes before everything else that could tell a card that they do
-    // not see from one that is not there. Everybody has the Screen that a page starts with.
+    // This comes before everything else that could tell a card that the caller does not see from one that is not there.
+    // Everybody has the Screen that a page starts with.
     if (!card || (startScreen(cards.values()) !== card && !config.seesTarget(caller, cardTarget(screen))))
       throw missing(`card ${screen}`);
     if (screenOf(card) === null)
@@ -178,7 +178,7 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
       { ...cardTarget(cardId), level },
     ],
   });
-  const mine = { read: "rule", ownPage: true, reachesPage: true, after: READS, ...onScreen("use") } as const;
+  const mine = { read: "rule", reachesPage: true, after: READS, ...onScreen("use") } as const;
 
   return {
     kind: "screen",
