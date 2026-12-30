@@ -17,7 +17,7 @@ interface ViewNavProps {
     readonly views: readonly ViewEntry[];
     readonly current: ViewEntry;
     readonly choose: (id: string) => void;
-    /** The Screens that this device can show, and the one that it shows. */
+    /** The Screens that this device can show, first the one that a new device shows, and the one that it shows. */
     readonly screens: readonly ScreenShown[];
     readonly screen: ScreenShown | undefined;
     readonly onScreen: (id: CardId) => void;
@@ -39,7 +39,9 @@ interface ViewNavProps {
 export function ViewNav({ rooms, home, current, onSelect, inbox, health, disabled }: ViewNavProps) {
   const [choice, setChoice] = useState<MenuAnchor | null>(null);
   // With one Screen there is nothing to tell apart.
-  const onScreen = rooms.screens.length > 1 && rooms.screen ? ` · ${screenName(rooms.screen)}` : "";
+  const named = rooms.screens.length > 1 ? rooms.screen : undefined;
+  // A phone has room for one name. On the Screen that a new device shows, that is the view. Another one says which it is.
+  const usual = named === undefined || named.id === rooms.screens[0]!.id;
   return (
     <nav className="view-nav" aria-label="Views">
       {VIEW_IDS.map((id) => {
@@ -60,7 +62,7 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
               aria-current={current === "map" ? "page" : undefined}
               aria-haspopup={current === "map" ? "menu" : undefined}
               aria-expanded={current === "map" ? choice !== null : undefined}
-              aria-label={rooms.current.name + onScreen + (current === "map" ? ", choose a view" : "")}
+              aria-label={`${rooms.current.name}${named ? ` · ${screenName(named)}` : ""}${current === "map" ? ", choose a view" : ""}`}
               onClick={() => {
                 const box = home.current!.getBoundingClientRect();
                 if (current !== "map") onSelect(id);
@@ -75,10 +77,9 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
               </span>
               <span className="view-tab-label">
                 <span className="view-tab-name">
-                  {/* A phone has room for one name, and the icon says which view it is. */}
-                  <span className={cx(onScreen !== "" && "view-tab-view")}>{rooms.current.name}</span>
-                  {onScreen !== "" && <span className="view-tab-view"> · </span>}
-                  {rooms.screen && onScreen !== "" && screenName(rooms.screen)}
+                  <span className={cx(!usual && "view-tab-wide")}>{rooms.current.name}</span>
+                  {named && <span className="view-tab-wide"> · </span>}
+                  {named && <span className={cx(usual && "view-tab-wide")}>{screenName(named)}</span>}
                 </span>
                 {current === "map" && <Icon name="down" />}
               </span>

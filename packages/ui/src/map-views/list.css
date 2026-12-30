@@ -744,7 +744,7 @@ body:has(.list-bar) {
   }
 }
 @media (max-width: 720px) {
-  .view-tab-view {
+  .view-tab-wide {
     display: none;
   }
 }
