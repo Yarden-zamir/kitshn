@@ -110,6 +110,9 @@ function nameFailed(failed: ReturnType<typeof failedTests>) {
   for (const { test, error } of failed.slice(0, MOST_NAMES)) console.log(`${clip(test)}\n    ${clip(error)}`);
 }
 
+/** A test ran out of time, as Vitest and `bun test` say it. */
+const OUT_OF_TIME = /^(?:\w*Error: )?(?:Test|Hook) timed out in |^this test timed out after /;
+
 /** Exit 75 gives the commit to the next machine (checks.sh). */
 const NOT_HERE = 75;
 const seconds = (since: number) => `${Math.round((performance.now() - since) / 1000)} s`;
@@ -121,12 +124,17 @@ const seconds = (since: number) => `${Math.round((performance.now() - since) / 1
 export async function runAll(
   names: readonly string[],
   all = parts,
-  machine = () => ({ load: Math.round(loadavg()[0]!), processors: availableParallelism() }),
+  /** `lately`: the highest load on average over the last minute, 5 or 15 minutes. */
+  machine = () => ({
+    load: Math.round(loadavg()[0]!),
+    lately: Math.round(Math.max(...loadavg())),
+    processors: availableParallelism(),
+  }),
 ) {
   const began = performance.now();
   const waiting = [...names];
   const alone = names.length === 1;
-  const failed: { name: string; end: string; log: string }[] = [];
+  const failed: { name: string; end: string; log: string; lately: number }[] = [];
   const start = machine();
   let free = Math.max(
     ...names.map((name) => all[name]!.takes),
@@ -156,7 +164,7 @@ export async function runAll(
             .split("\n")
             .filter((line) => !line.startsWith("::"))
             .slice(-30);
-          failed.push({ name, end: end.join("\n"), log });
+          failed.push({ name, end: end.join("\n"), log, lately: machine().lately });
         }
         console.log(`${code === 0 ? "passed" : "FAILED"}  ${name}  ${seconds(since)}`);
         resolve(more());
@@ -184,10 +192,19 @@ export async function runAll(
   for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);
   // At a high load a failure can say more about the Mac than about the commit, in too many words to know them all. So the
   // next machine decides. The static checks wait for nothing, so their failure is one.
+  // The load at the end can be low again, so for tests that all ran out of time the load while their part ran counts too.
   const { load, processors } = machine();
-  const busy = failed.length > 0 && load > processors && failed.every(({ name }) => name !== "static");
+  const ranOut = (log: string) => {
+    const errors = failedTests(log).map(({ error }) => error);
+    return errors.length > 0 && errors.every((error) => OUT_OF_TIME.test(error));
+  };
+  const busyWith = failed.map(({ log, lately }) => (ranOut(log) ? Math.max(load, lately) : load));
+  const busy =
+    failed.length > 0 &&
+    busyWith.every((each) => each > processors) &&
+    failed.every(({ name }) => name !== "static");
   const says = busy
-    ? `This Mac got too busy (load ${load}, ${processors} processors).`
+    ? `This Mac got too busy (load ${Math.max(...busyWith)}, ${processors} processors).`
     : failed.length === 0
       ? ""
       : `These parts failed: ${failed.map(({ name }) => name).join(", ")}.`;
