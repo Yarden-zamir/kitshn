@@ -1318,6 +1318,27 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           id,
         )
         .toArray().length > 0,
+    /**
+     * Whether the newest yes to this new app gave it no shares (`once`). It counts also when the caller needs nobody any
+     * more, for as long as kitshn keeps the request or its page in History.
+     */
+    leftOut: (caller: MemberId, cardId: CardId) =>
+      sessions.sql
+        .exec<{ out: number }>(
+          `SELECT coalesce(json_extract(a.decision,'$.without')='shares',0) AS out, p.expires_at AS at
+              FROM request_parents p JOIN request_operation_refs r ON r.parent=p.id JOIN request_answers a ON a.parent=p.id
+              WHERE p.caller=?1 AND json_extract(r.projection,'$.review.op')=?2
+                AND json_extract(r.projection,'$.review.app.cardId')=?3 AND json_extract(a.decision,'$.action')='approve'
+            UNION ALL SELECT coalesce(json_extract(e.value,'$.without')='shares',0), p.expires_at
+              FROM past_requests p, json_each(p.page,'$.rows') e
+              WHERE json_extract(p.page,'$.caller')=?1 AND json_extract(p.page,'$.op')=?2
+                AND json_extract(p.page,'$.target')='card:'||?3 AND json_extract(e.value,'$.answered')
+            ORDER BY at DESC, out DESC LIMIT 1`,
+          caller,
+          MAKES_APP,
+          cardId,
+        )
+        .toArray()[0]?.out === 1,
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql

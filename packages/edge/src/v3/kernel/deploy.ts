@@ -2597,6 +2597,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               writeTime,
               skipped,
             ).map(({ wire }) => wire);
+            if (wires.length > 0 && several?.leftOut(caller.memberId, cardId)) {
+              wires = [];
+              skipped.push("the shares: an approver approved this once");
+            }
           }
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);
