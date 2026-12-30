@@ -68,7 +68,6 @@ import {
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
-import { refusalSentence } from "@kitshn/core";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
