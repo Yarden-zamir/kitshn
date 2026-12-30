@@ -320,7 +320,10 @@ function ActionDetails({
         <span className="card-panel-row">
           <Tag tone="coral">{`Failing · ${view.consecutiveFailures} in a row`}</Tag>
           <ProblemMark cardId={cardId} />
-          {view.lastError !== null && <span className="ops-meta card-ops-wrap">{view.lastError}</span>}
+          {/* The row above says why already where no request ever let it run (`approvalText`). */}
+          {view.lastError !== null && view.approval?.request !== "" && (
+            <span className="ops-meta card-ops-wrap">{view.lastError}</span>
+          )}
         </span>
       )}
       {action.http !== null && (

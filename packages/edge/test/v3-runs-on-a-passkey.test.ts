@@ -230,3 +230,37 @@ scenario("without combined approvals it is refused, and nothing changes", async 
     ok: true,
   });
 });
+
+scenario(
+  "the hook and the webhook of a Site take calls after one passkey, until the share goes",
+  async (f) => {
+    ready(f, "with a passkey");
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    for (const [key, value] of Object.entries({ URL: "https://hooks.example.org/in", CI: "ci-token" }))
+      expect(
+        await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false }),
+      ).toMatchObject({ ok: true });
+    const from = (key: string) => ({ storeId: "vault", key });
+    const active = {
+      collections: { notes: {} },
+      hooks: { contact: { target: { kind: "external", urlStore: from("URL") }, delivery: "queue" } },
+      inbound: {
+        ci: { auth: { secretStore: from("CI") }, target: { kind: "collection", collection: "notes" } },
+      },
+    };
+    const set = () => f.own("kim", "site.configure", { cardId: "site", active });
+    const works = async () => [
+      (await f.site().resolveHook("site", "contact", false)).ok,
+      await f.site().inboundSecretMatches("site", "ci", "ci-token"),
+    ];
+    const asked = await set();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await kimVerifies(f, asked.askId!);
+    const done = await set();
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    expect(await works()).toEqual([true, true]);
+    f.sql.exec("DELETE FROM wires WHERE id='kims'");
+    f.changed();
+    expect(await works()).toEqual([false, false]);
+  },
+);

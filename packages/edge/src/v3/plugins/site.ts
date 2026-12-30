@@ -417,6 +417,16 @@ export function sitePlugin(config: SiteConfig): Plugin {
         },
         several: {
           find: () => Promise.resolve({}),
+          runsLater({ cardId, active, again }, memberId) {
+            const rests: NonNullable<OnApprovals["rests"]> = new Map();
+            try {
+              withGrants(cardId, active ?? storedOf(cardId), memberId, undefined, { rests, again });
+            } catch {
+              // The call itself says why it cannot work, to whoever may know.
+              return [];
+            }
+            return [...rests.values()].flat();
+          },
           pageFor({ cardId, active, again }, { memberId }) {
             const graph = config.graph();
             const card = graph.cards.get(cardId);

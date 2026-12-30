@@ -1661,7 +1661,7 @@ describe("an Active Site hook", () => {
     });
     expect([stepUp.error?.code, stepUp.error?.message]).toEqual([
       "refused",
-      expect.stringContaining("without an Ask or passkey"),
+      expect.stringContaining("Nothing was changed: this would run by itself"),
     ]);
     await wire("app-config", leaves.bob, "use");
     expect((await asBob("site.configure", input)).ok).toBe(true);
