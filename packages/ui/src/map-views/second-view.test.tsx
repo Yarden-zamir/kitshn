@@ -3,7 +3,6 @@
 import {
   buildGraph,
   type CardId,
-  type ViewTiles,
   type ViewTilesPatch,
   type MemberId,
   type RoomId,

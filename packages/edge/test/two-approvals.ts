@@ -405,7 +405,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       await worker.fetch(
         new Request(origin + path, {
           method,
-          body,
+          ...(body === null ? {} : { body }),
           headers: {
             "content-type": "application/json",
             "cf-access-jwt-assertion": await accessToken(

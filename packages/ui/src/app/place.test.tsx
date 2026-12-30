@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
-import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import { App } from "./App.tsx";
 
 beforeEach(() => {

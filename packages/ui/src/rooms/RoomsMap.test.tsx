@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { UI_PREFS_KEY, writeUiPrefs } from "../lib/prefs.ts";
 import { demoRoomsSource, DEMO_SCREEN } from "./demo.ts";
-import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, ROOM_GRID } from "./grid.ts";
+import { CELL_H, CELL_W, GAP, ROOM_GRID } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
 import { BY_MAP } from "../map-views/view-fixture.ts";
 

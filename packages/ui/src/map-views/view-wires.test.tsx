@@ -366,7 +366,7 @@ describe("what a view reads", () => {
     expect(cut.cards.size).toBe(cards.length);
     // The settings of a card belong to the card. Whoever sees it reads them, and so does its view.
     const text = JSON.stringify([
-      ...[...cut.cards.values()].map(({ capabilities: _, ...card }) => card),
+      ...[...cut.cards.values()].map((card) => ({ ...card, capabilities: {} })),
       ...cut.wires.values(),
       ...cut.members.values(),
     ]);

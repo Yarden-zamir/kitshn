@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
-import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
+import { type Layout } from "./grid.ts";
 import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());

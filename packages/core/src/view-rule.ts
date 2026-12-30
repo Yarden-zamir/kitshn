@@ -50,10 +50,11 @@ export function viewHalf(graph: Graph, call: ViewCall, now: number): Run | Ask |
 
 function halfOf(
   graph: Graph,
-  { view: _, page: at, grant, ...request }: ViewCall,
+  call: ViewCall,
   one: Pick<CallRequest, "caller" | "passkey">,
   now: number,
 ): Run | Ask | Refuse {
+  const { page: at, grant, ...request } = call;
   const page: PageOfCall = { ...at, person: request.caller, passkey: request.passkey };
   const rule = evaluateRule(graph, { ...request, ...one, page }, now);
   return grant && rule.verdict !== "refuse" ? giving(graph, one, grant, page, rule, now) : rule;
