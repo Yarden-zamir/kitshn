@@ -176,6 +176,12 @@ body,
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
 }
+.view-no-reads > .btn {
+  justify-self: center;
+  max-width: 100%;
+  margin-top: 6px;
+  white-space: normal;
+}
 .top-menu {
   gap: 6px;
 }

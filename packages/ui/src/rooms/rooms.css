@@ -1524,6 +1524,24 @@ button.chip:hover .chip-tag {
   transform: translate(1px, 1px);
   box-shadow: none;
 }
+/* The views of kitshn, folded: they give nobody access. */
+.matrix-views {
+  padding: 5px 10px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.matrix-views > summary {
+  cursor: pointer;
+  font-size: 0.76rem;
+  font-weight: 700;
+  border-radius: var(--r-ctl);
+}
+.matrix-views > summary > .muted {
+  margin-left: 6px;
+  font-weight: 500;
+}
+.matrix-views > .tier-chips {
+  padding: 6px 0 2px;
+}
 .matrix-foot {
   margin: 0;
   padding: 5px 10px;
