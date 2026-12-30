@@ -20,7 +20,7 @@ import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   ACCOUNTS_GONE,
   AUTO_SETS,
-  BUILT_IN_CAPABILITIES,
+  WRITTEN_CAPABILITIES,
   CARD_TAGS,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
@@ -77,7 +77,7 @@ const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${co
 const cardCapabilitiesTable = (name: string) =>
   `CREATE TABLE IF NOT EXISTS ${name} (
     card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
+    capability TEXT NOT NULL CHECK (capability IN (${sqlList(WRITTEN_CAPABILITIES)})
       OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     ${json("config")} CHECK (json_type(config) = 'object'),

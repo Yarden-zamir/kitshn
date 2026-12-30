@@ -4868,7 +4868,7 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
           ? []
           : said("card.set_data", { cardId, ...Object.fromEntries(fields.map((key) => [key, card[key]])) })),
         ...(same(was.tags, card.tags) ? [] : said("card.set_tags", { cardId, tags: card.tags })),
-        ...([...keys] as CapabilityKey[]).flatMap((capability) => {
+        ...([...keys] as OpInput<"card.set_capability">["capability"][]).flatMap((capability) => {
           const [old, back] = [was, card].map((each) => capabilityConfig(each, capability));
           if (same(old, back)) return [];
           return back
