@@ -92,7 +92,7 @@ import { timeRests } from "./site-go-back.ts";
 import { timeChangeOf } from "../plugins/site-time.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
-import { resolveRunOn } from "./placement.ts";
+import { findCardByRepoKey, resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks, endOf } from "./looks.ts";
 import { noteNo } from "./noes.ts";
@@ -414,6 +414,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // Somebody made the app meanwhile, as another card.
+      const [repoId, ...key] = projection.newApp?.key.split(":") ?? [];
+      if (!started && op === MAKES_APP && repoId && findCardByRepoKey(graph, repoId, key.join(":")))
+        return null;
       // The page names the machine, and new apps may not go there any more.
       const { place = PLACE_EDGE_ID } = projection.review;
       if (!started && place !== PLACE_EDGE_ID) {
