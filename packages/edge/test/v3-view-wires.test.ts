@@ -431,3 +431,36 @@ describe("what the page hears of a view", () => {
     expect(JSON.stringify(heard)).not.toMatch(/shed|hidden|jo/);
   });
 });
+
+describe("what somebody said yes to through one view", () => {
+  const NAME = { cardId: "site", name: "New" };
+  scenario("counts for no other view, whose share asks somebody else", async (f) => {
+    f.shareAll([
+      { id: "kim", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [] },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("kim")] },
+      { id: LIST, targetId: KITSHN_ROOM_ID, who: LIST, requirements: [approval("jo")] },
+    ]);
+    const rename = { to: "card.set_data", input: NAME };
+    const { askId } = await send(f, "owner", MAP, rename);
+    await f.approve("kim", askId!);
+    const other = await send(f, "owner", LIST, rename);
+    expect(other.askId).toEqual(expect.any(String));
+    expect(other.askId).not.toBe(askId);
+    expect(getCard(f.sql, "site")?.name).not.toBe("New");
+    expect(await send(f, "owner", MAP, rename)).toMatchObject({ ok: true });
+  });
+
+  scenario("a look inside that a person has opens no reads for a view that has to ask", async (f) => {
+    f.grant("garden", "kim", { asks: "jo" });
+    f.changed();
+    const read = { to: "jobs.list", input: { cardId: "app" } };
+    const { askId } = await send(f, "kim", null, read);
+    await f.approve("jo", askId!);
+    expect(await send(f, "kim", null, read)).toMatchObject({ ok: true });
+    f.grant("garden", "kim", { id: "outright" });
+    f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("owner")] }]);
+    expect(await send(f, "kim", null, read)).toMatchObject({ ok: true });
+    expect(await send(f, "kim", MAP, read)).toMatchObject({ ok: false });
+  });
+});
