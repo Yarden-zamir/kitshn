@@ -108,6 +108,7 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
+  FIRST_TILES,
   PRIVATE_ROOM_ID,
   previewOf,
   DEPLOY_SET_ID,
@@ -404,6 +405,7 @@ import {
   type ViewNeeds,
   noNeeds,
   viewGivesNoMore,
+  viewHolds,
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
@@ -2457,7 +2459,8 @@ async function run(
   const asked = {
     ...request,
     ...(oneOnly ? { oneOnly } : {}),
-    ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
+    // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
+    ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
       : {}),
@@ -4124,6 +4127,24 @@ async function runPlugin(
     const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
     if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
   }
+  if (op.wants) {
+    const reached = async () => {
+      const { rule, combined } = await ruled();
+      return (
+        rule.verdict !== "refuse" ||
+        ("passkeyHelps" in rule && rule.passkeyHelps) ||
+        !!combined?.readers(caller.memberId, call.requirements)
+      );
+    };
+    const wants = (await reached()) ? await op.wants(call.input, pluginCaller(caller)) : null;
+    if (wants) {
+      const plain = call;
+      const [{ level }] = wants.needs as readonly [Requirement];
+      const requirements = wants.needs.map((need) => ({ ...need, op: name }));
+      call = { ...plain, requirements, wanted: { level, unready: wants.unready } };
+      if (!(await reached())) call = plain;
+    }
+  }
   if (!op.starts) {
     if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
     return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
@@ -4339,6 +4360,7 @@ async function runPrepared(
     () => null,
     (error: unknown) => ({ error }),
   );
+  if (call.wanted?.unready) unready ??= { error: call.wanted.unready };
   const parts = combined?.partsBy
     ? reached(call.requirements.map((need) => ({ ...need, op: combined.partsBy! })))
     : false;
@@ -4692,9 +4714,20 @@ async function runPrepared(
             : OWN_SHARES,
       notInPerson(caller) ? null : plugins.identityRequest?.login,
     ),
+    ...(call.wanted ? { level: call.wanted.level } : {}),
     now,
     body: plugins.body,
     ...(start ? { start } : {}),
+    ...(caller.view
+      ? {
+          viewHolds: (level: Level) => {
+            const id = gated.id ?? reads;
+            const how = { asked: id ? ofRequest(id)?.forView : undefined, looks: call.op.read !== undefined };
+            const needs = call.requirements.map((need) => ({ ...need, level }));
+            return viewHolds(loadGraph(sql), caller, needs, now, how);
+          },
+        }
+      : {}),
   };
   const output = await withJob(storage, graph, caller, call, started?.at ?? now, plugins, start, () =>
     plugins.registry.run(call, context),
@@ -7438,6 +7471,28 @@ const givesAccess = (op: string) =>
 
 // ── The ops ─────────────────────────────────────────────────────────────────
 
+/** `access/view`: whatever change takes the last Screen away brings a new one, as at the first start, in the same change. */
+function screenStays(sql: SqlStorage, writer: Writer): void {
+  const touched = writer.patch.some(
+    (entry) => entry.table === "card_capabilities" && entry.capability === "screen",
+  );
+  if (!touched || store.hasScreen(sql)) return;
+  const id = `screen-${crypto.randomUUID()}`;
+  writer.card(id, {
+    id,
+    placeId: null,
+    roomId: PRIVATE_ROOM_ID,
+    name: "Screen",
+    icon: null,
+    notes: "",
+    links: [],
+    tags: [],
+    capabilities: {
+      screen: { version: 1, config: { tiles: FIRST_TILES, start: true }, grantedBy: null },
+    },
+  });
+}
+
 /**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
@@ -7457,6 +7512,7 @@ export function commit(
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
+  screenStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
