@@ -466,7 +466,10 @@ it("refuses a new Wire that names only accounts, and says why", async () => {
   const on = { targetKind: "room", targetId: roomId, ...more };
   const refused = {
     ok: false,
-    error: { code: "invalid", message: expect.stringContaining("kitshn has no accounts and no proxies any more") },
+    error: {
+      code: "invalid",
+      message: expect.stringContaining("kitshn has no accounts and no proxies any more"),
+    },
   };
   const ops = ["accounts.use.max", "event:accounts.*"];
   expect(await op("wire.set", { ...on, wireId: null, who: "everyone", ops })).toMatchObject(refused);
