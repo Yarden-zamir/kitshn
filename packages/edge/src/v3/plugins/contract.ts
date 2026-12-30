@@ -257,6 +257,8 @@ export interface OpContext {
   readonly asksAtPage?: boolean;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */
   readonly body: ReadableStream<Uint8Array> | null;
+  /** Only through a view: whether the view holds this level on the targets of the call too. */
+  readonly viewHolds?: (level: Level) => boolean;
   /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
   readonly start?: Start;
 }

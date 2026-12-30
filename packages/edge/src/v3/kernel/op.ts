@@ -403,6 +403,7 @@ import {
   type ViewNeeds,
   noNeeds,
   viewGivesNoMore,
+  viewHolds,
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
@@ -4664,6 +4665,16 @@ async function runPrepared(
     now,
     body: plugins.body,
     ...(start ? { start } : {}),
+    ...(caller.view
+      ? {
+          viewHolds: (level: Level) => {
+            const id = gated.id ?? reads;
+            const how = { asked: id ? ofRequest(id)?.forView : undefined, looks: call.op.read !== undefined };
+            const needs = call.requirements.map((need) => ({ ...need, level }));
+            return viewHolds(loadGraph(sql), caller, needs, now, how);
+          },
+        }
+      : {}),
   };
   const output = await withJob(storage, graph, caller, call, started?.at ?? now, plugins, start, () =>
     plugins.registry.run(call, context),

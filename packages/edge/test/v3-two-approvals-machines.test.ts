@@ -6048,6 +6048,83 @@ describe("a look into the data of a Site", () => {
     expect(await rows(f, "open")).toMatchObject(asks);
   });
 
+  describe("through a view", () => {
+    const through = (f: Fixture, name: string, input: object, who = "jo") =>
+      f.onPage(who, "view:map", "/op/" + name, { cardId, ...input });
+    const shown = async (f: Fixture, who?: string) => {
+      const seen: Record<string, unknown> = {};
+      for (const collection of ["secret", "own", "open"]) {
+        const read = await through(f, "site.rows_list", { collection }, who);
+        seen[collection] = read.ok ? read.data.rows.length : read.error?.code;
+      }
+      return seen;
+    };
+    const removes = (f: Fixture, id = "own") =>
+      through(f, "site.rows_mutate", { collection: "own", action: "delete", id });
+    const view = (f: Fixture, wire: { level: string; ops?: readonly string[]; asks?: string }) => {
+      f.sql.exec(
+        "UPDATE wires SET level=?, ops=?, asks=? WHERE id='view:map'",
+        wire.level,
+        wire.ops ? JSON.stringify(wire.ops) : null,
+        wire.asks ?? null,
+      );
+      f.changed();
+    };
+    const ALL = { secret: 1, own: 1, open: 1 };
+    const FEW = { secret: "refused", own: 0, open: 1 };
+
+    scenario("reads and changes rows at the level of the view", async (f) => {
+      await withData(f);
+      for (const ops of [undefined, ["site.rows_list", "site.rows_mutate"]]) {
+        view(f, { level: "control", ...(ops && { ops }) });
+        expect(await shown(f)).toEqual(ALL);
+        view(f, { level: "use", ...(ops && { ops }) });
+        expect(await shown(f)).toEqual(FEW);
+        expect(await removes(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+      }
+      const mine = { collection: "own", action: "create", id: "jos", data: { text: "by jo" } };
+      expect(await through(f, "site.rows_mutate", mine)).toMatchObject({ ok: true });
+      expect(await shown(f)).toEqual({ ...FEW, own: 1 });
+      expect(await removes(f, "jos")).toMatchObject({ ok: true });
+      view(f, { level: "control" });
+      expect(await removes(f)).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("gives the person no more than they hold", async (f) => {
+      await withData(f);
+      f.grant("garden", "kim", { id: "use", level: "use" });
+      f.changed();
+      expect(await shown(f, "kim")).toEqual(FEW);
+    });
+
+    scenario("does not count what the view would have to ask for", async (f) => {
+      await withData(f);
+      view(f, { level: "control", asks: "owner" });
+      f.sql.exec(
+        `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+         SELECT 'view:use', target_kind, target_id, who, 'use', NULL, 0, NULL, NULL FROM wires WHERE id='view:map'`,
+      );
+      f.changed();
+      expect(await shown(f)).toEqual(FEW);
+      expect(await removes(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("keeps what somebody approved for the view", async (f) => {
+      await withData(f);
+      f.shareAll([
+        { id: "view:map", targetId: KITSHN_ROOM_ID, who: "view:map", requirements: [approval("owner")] },
+        { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      ]);
+      const asked = await removes(f);
+      expect(asked).toMatchObject(asks);
+      await f.approve("owner", asked.askId);
+      expect(await removes(f)).toMatchObject({ ok: true });
+      expect(await count(f, "own", "owner")).toBe(0);
+    });
+  });
+
   scenario("ends with End, with the share, and never comes together with the logs", async (f) => {
     await withData(f);
     expect(await look(f, ["site.rows_list", "jobs.list"])).toMatchObject({
