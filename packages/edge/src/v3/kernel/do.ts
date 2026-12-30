@@ -538,6 +538,7 @@ import {
 } from "./graph.ts";
 import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
+import { readsAsOwner } from "./owners.ts";
 import { policyMap } from "../sharing/map.ts";
 import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
@@ -6545,8 +6546,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     if (this.returned !== null) return "waits";
     if (!this.returnOpen) return undefined;
-    const owners = checkK105(loadGraph(sql), now);
-    if (!owners.ok || !owners.owners.includes(memberId)) return undefined;
+    if (!readsAsOwner(sql, memberId, now)) return undefined;
     const state = returnState(this.reviewSource());
     this.returnOpen = state !== undefined || returnedCopy(sql)?.settled === false;
     return state;
@@ -8400,7 +8400,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       let messageFor = (_viewer: MemberId | undefined) => message;
       if (connection !== undefined && "placeId" in event) {
         // Each viewer gets the part of it that they may know.
-        const known = audience.unattended();
+        const known = audience.mapped();
         const connectionFor = this.connectionsFor(event.placeId as CardId, connection, now);
         messageFor = (viewer) => {
           if (viewer === undefined) return message;
