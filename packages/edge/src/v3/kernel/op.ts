@@ -2444,9 +2444,17 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const receivers =
     planned?.wires.map(({ who }) => who) ??
-    undoes?.patch.flatMap(({ table, before }) =>
-      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
-    );
+    undoes?.patch.flatMap(({ table, before }) => {
+      if (table === "wires") return before?.who ?? [];
+      if (table !== "members" || before === null) return [];
+      const { member, memberIds } = before;
+      // An agent that comes back has no Member until then, and the one of its machine is always there.
+      const machine =
+        member.kind === "leaf" && member.verifier === "place"
+          ? findLeaf(graph, "place", member.externalId.split("/")[0]!)
+          : null;
+      return machine === null ? memberIds : [...memberIds, machine];
+    });
   const asked = {
     ...request,
     receivers,

@@ -746,8 +746,10 @@ test("asks nobody for a change that cannot work, and everybody for one that give
     cards: [{ cardId: "app", fromRoomId: "garden" }],
   };
   const share = { who: "jo", level: "view", ops: null, needsPasskey: false, asks: null, endsAt: null };
-  for (const wires of [[share], []])
-    expect(pending(await call("organize.createRoomAndMove", { ...room, wires }))).toEqual(expect.any(String));
+  for (const wires of [[share], []]) {
+    const plan = { ...room, wires, requestId: crypto.randomUUID() };
+    expect(pending(await call("organize.createRoomAndMove", plan))).toEqual(expect.any(String));
+  }
 });
 
 test("names a Room and a person only when both people may see them", async (f) => {
