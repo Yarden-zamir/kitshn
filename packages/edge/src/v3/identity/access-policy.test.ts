@@ -134,21 +134,56 @@ it("sees a change of the account within a minute, in both directions", async () 
   expect(observer.confirmed()).toBe(true);
 });
 it("tells a token that may not read the account from an outage, and trusts no passkey in either case", async () => {
-  for (const [status, unreadable] of [
+  for (const [status, unreadable, what = "organizations"] of [
     [403, true],
+    [401, true],
+    [401, true, "apps"],
+    [403, true, "policies"],
+    [404, false],
+    [429, false],
     [500, false],
   ] as const) {
     const paths: string[] = [];
     const inventory = policyInventory(async <T>(_: string, path: string) => {
       paths.push(path);
-      if (path.endsWith("/access/organizations")) throw new CfApiError(status, "no");
+      if (path.includes("/access/" + what)) throw new CfApiError(status, "no");
       const row = path.includes("/access/apps") ? app : policy;
       return { result: [{ ...row, id: "p" }], result_info: { page: 1, count: 1, total_count: 1 } } as T;
     }, "account");
     const observer = new AccessPolicy(inventory, host, app.aud);
     await expect(observer.prepare()).rejects.toThrow(Refused);
     expect(observer.unreadable).toBe(unreadable);
-    expect(() => observer.confirmed()).toThrow(Refused);
+    // Whoever answers hears that waiting helps, or that an owner has to do something. No new request asks for a passkey.
+    const reason = unreadable ? "passkey-unconfirmed" : "provider-unreachable";
+    for (const ask of [() => observer.confirmed(), () => observer.prepare()])
+      await expect((async () => ask())()).rejects.toMatchObject({ refusal: { reason } });
+    expect(observer.possible()).toBe(!unreadable);
     expect(paths).toHaveLength(POLICY_READS);
   }
+});
+it("looks at the account alone while two passkey applications exist, and tells each answer", async () => {
+  const { client } = fixture();
+  let time = 0;
+  const found: [boolean, number][] = [];
+  const observer = new AccessPolicy(
+    client,
+    host,
+    null,
+    () => time,
+    (...each) => found.push(each),
+  );
+  client.listAccessApps.mockResolvedValue([]);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+  client.account.mockResolvedValueOnce({ mfa_config: { ...limits, amr_matching_enabled: true } });
+  time = 60_000;
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(false);
+  client.account.mockRejectedValueOnce(Error("offline"));
+  time = 120_000;
+  await expect(observer.prepare()).rejects.toThrow(Refused);
+  expect(found).toEqual([
+    [false, 0],
+    [true, 60_000],
+  ]);
 });

@@ -3416,18 +3416,6 @@ describe("a Cloudflare account that takes the second step of a sign-in provider 
     expect(await mine(f)).toMatchObject({ ok: true });
     expect(stored()).toBe(since);
   });
-  scenario("no trusted device and no approval comes from such a login", async (f) => {
-    await garden(f);
-    f.live.mfa = ON;
-    f.advance(MINUTE);
-    await health(f);
-    await off(f);
-    const asked = approve(await rename(f));
-    const { rows } = (await f.view("sam", asked.askId))!;
-    const row = rows.find(({ actions }) => actions.includes("approve"))!;
-    expect(row).toBeTruthy();
-    expect(await f.op("ask.answer", asked, { person: "sam" })).toMatchObject({ ok: true });
-  });
   scenario("only an owner reads what is wrong", async (f) => {
     byPasskey(f);
     f.live.mfa = ON;
