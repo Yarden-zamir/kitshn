@@ -113,6 +113,8 @@ export const META_FATES = {
   /** What a person said last: a "no" keeps kitshn from turning combined approvals on by itself. */
   "identity-stays-off": "moves",
   recovery_key_seen: "moves",
+  /** So a share that somebody removed does not come back with a copy. */
+  default_shares: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
    * another ID, so every block ends and nobody finds their own rows again.
@@ -138,6 +140,7 @@ export const META_FATES = {
   graph_snapshot: "again",
   policy_epoch: "again",
   stores_revision: "again",
+  store_revisions: "again",
   alarm_settings: "again",
   history_retention_due: "again",
   asks_pruned_to: "again",

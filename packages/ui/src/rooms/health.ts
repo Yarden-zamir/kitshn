@@ -46,8 +46,9 @@ export const HEALTH_BADGES: Readonly<Record<CardProblem, HealthBadge | null>> = 
 };
 
 /**
- * The badge of the alerts of a card (`cardAlerts` of `/api/state`): coral when a key expired or a check (an Action that
- * starts on its own, such as the test of a key) is failing, amber when a key only expires soon.
+ * The badge of the alerts of a card (`cardAlerts` of `/api/state`): a key that expired or expires
+ * soon, or a check (an Action that starts on its own, such as the test of a key) that fails. All of it can wait, as in
+ * Health, because the card itself still runs.
  */
 export function alertBadge(alerts: CardAlerts): HealthBadge {
   const parts = [
@@ -57,8 +58,8 @@ export function alertBadge(alerts: CardAlerts): HealthBadge {
   ];
   const text = `${parts.join(", ")}.`;
   const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  if (alerts.expired > 0) return { label: "Key expired", short: "KEY", tone: "coral", text: sentence };
-  if (alerts.failing > 0) return { label: "Check failing", short: "FAIL", tone: "coral", text: sentence };
+  if (alerts.expired > 0) return { label: "Key expired", short: "KEY", tone: "warning", text: sentence };
+  if (alerts.failing > 0) return { label: "Check failing", short: "FAIL", tone: "warning", text: sentence };
   return { label: "Key expiring", short: "KEY", tone: "warning", text: sentence };
 }
 

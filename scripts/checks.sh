@@ -109,7 +109,7 @@ profile='(version 1)
   (global-name "com.apple.pasteboard.1"))'
 
 # Runs a command in the fence. It may write to the folders $1 and $2. `env -i` drops all variables of the service of
-# kitshn. The checks give way to all other work.
+# kitshn. The checks give way to all other work. `KITSHN_FENCED`: a test that cannot work in here leaves itself out.
 fenced() {
   local pnpm="$1" browsers="$2"
   shift 2
@@ -117,7 +117,7 @@ fenced() {
     -D HOME="$home" -D CACHE="$cache" -D PNPM="$pnpm" -D BROWSERS="$browsers" -D USER_TMP="$user_tmp" \
     -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" -D OBJECTS="$objects" \
     env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
-    GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
+    KITSHN_FENCED=1 GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
     PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
     "$@"
 }

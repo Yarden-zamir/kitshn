@@ -3,8 +3,10 @@ import { demoGraph } from "../demo.ts";
 import type { CardId, RoomId } from "@kitshn/core/client";
 import { onLateAnswer } from "../../lib/map-requests.ts";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { domainList, failed, fakeOps, storageCheck } from "../../panels/infrastructure.testkit.ts";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { callPluginOp, refusedAs } from "../../lib/plugin-op.ts";
 import { DropFailed } from "./deploy.ts";
 import { DropDialog } from "./DropDialog.tsx";
 import type { DropCandidate, DropMachine, DropOps } from "./types.ts";
@@ -244,6 +246,68 @@ describe("DropDialog", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it("offers the next step of a refusal as a button, and keeps what somebody typed until it can go on", async () => {
+    const needs = {
+      what: "You may not use the domain of lunch.example.org here yet.",
+      where: "https://home.example.com/",
+      next: "Make the same call again.",
+      call: { op: "zones.lend", input: { hostname: "lunch.example.org" } },
+    };
+    const run = vi
+      .fn(async () => ({ cardIds: ["c1" as CardId] }))
+      .mockRejectedValueOnce(refusedAs("Ask for it with zones.lend.", failed("refused", "", needs) as never));
+    const { user, onDone } = setup([choice({ needsInput: ["hostname"], run })]);
+    const { answers, calls } = fakeOps({ "zones.lend": { ok: false, askId: "ask-1" } });
+    await user.type(screen.getByRole("textbox", { name: "Address" }), "lunch.example.org");
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    expect(await screen.findByText(needs.what)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("zones.lend");
+    expect(calls).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Fix this" }));
+    const link = await screen.findByRole("link", { name: /^See the request/ });
+    expect(link.getAttribute("href")).toBe("/ask/ask-1");
+    expect(calls.at(-1)).toMatchObject({ op: "zones.lend", input: needs.call.input, noAsk: false });
+    answers["zones.lend"] = { ok: true, data: {} };
+    await user.click(screen.getByRole("button", { name: "Go on" }));
+    expect(await screen.findByText("Done. You can go on now.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hostname: "lunch.example.org" }),
+      expect.anything(),
+    );
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("never shows the name of an operation in the message of a refusal with a next step", async () => {
+    const needs = { what: "You may not use this domain.", where: "https://a.example/", next: "Again." };
+    fakeOps({ "zones.lend": failed("refused", "You may not use this domain. Ask with zones.lend.", needs) });
+    expect(await callPluginOp("zones.lend" as never, {})).toMatchObject({
+      error: { message: needs.what, needs },
+    });
+  });
+
+  it("links the place of a step that kitshn cannot do, also of the step that the button runs into", async () => {
+    const elsewhere = {
+      what: "The account has no such domain.",
+      where: "https://dash.cloudflare.com/?to=/:account/domains",
+      next: "Then try again.",
+    };
+    const needs = { ...elsewhere, what: "No domain yet.", call: { op: "zones.lend", input: {} } };
+    const run = vi.fn().mockRejectedValue(refusedAs("No.", failed("refused", "", needs) as never));
+    const { user } = setup([choice({ optionalInput: ["hostname"], run })]);
+    fakeOps({ "zones.lend": failed("refused", "No domain.", elsewhere) });
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    await user.click(await screen.findByRole("button", { name: "Fix this" }));
+    expect(await screen.findByText(elsewhere.what)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /dash\.cloudflare\.com/ }).getAttribute("href")).toBe(
+      elsewhere.where,
+    );
+    expect(screen.queryByRole("button", { name: "Fix this" })).toBeNull();
+    // Another address is another question.
+    await user.type(screen.getByRole("textbox", { name: /^Address/ }), "a");
+    expect(screen.queryByText(elsewhere.what)).toBeNull();
+  });
+
   it("refuses a bad address and an out-of-range port", async () => {
     const run = vi.fn(async () => ({ cardIds: [] }));
     const { user } = setup([
@@ -295,21 +359,14 @@ it("returns from a storage test to the same Room, address, audience and name wit
   const user = userEvent.setup();
   const site = choice({ id: "files:site", label: "Site", optionalInput: ["hostname"] });
   const open = "open" as RoomId;
-  const response = (storage: string) =>
-    Response.json({
-      revision: "initial",
-      checked: Date.now(),
-      zones: [],
-      available: [],
-      affected: [],
-      worker: "readable",
-      bucket: "present",
-      storage,
-    });
-  const send = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(response("readable"))
-    .mockResolvedValueOnce(response("verified"));
+  const fake = fakeOps({
+    "domains.list": domainList(),
+    "storage.check": storageCheck({ storage: "readable" }),
+    "storage.test": () => {
+      fake.answers["storage.check"] = storageCheck({ storage: "verified", verifiedAt: 1 });
+      return { ok: true, data: { verifiedAt: 1 } };
+    },
+  });
   render(
     <DropDialog
       roomId={ROOM}
@@ -332,7 +389,7 @@ it("returns from a storage test to the same Room, address, audience and name wit
   await user.type(screen.getByLabelText("Address (optional)"), "lunch.garden.example");
   await user.click(screen.getByText("Review Site storage"));
   await user.click(await screen.findByText("Test upload"));
-  expect(send.mock.calls[1]?.[0]).toBe("/op/passkey/infrastructure");
+  expect(fake.sent()).toMatchObject([{ op: "storage.test" }]);
   await user.click(await screen.findByText("Return to draft"));
   expect(screen.getByText(/Everyone can view/)).toBeTruthy();
   expect(site.run).not.toHaveBeenCalled();
@@ -345,17 +402,17 @@ it("returns from a storage test to the same Room, address, audience and name wit
 
 it("keeps the draft blocked when another member must ask an owner", async () => {
   const site = choice({ id: "files:site", label: "Site" });
-  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ problem: "owner" }, { status: 403 }));
+  fakeOps({ "domains.list": failed("approval"), "storage.check": failed("approval") });
   const { user } = setup([{ ...site, unavailable: "Check storage", afterStorageRepair: site }]);
   await user.click(screen.getByText("Review Site storage"));
-  await screen.findByText(/Ask an owner/);
+  await screen.findAllByRole("button", { name: "Ask" });
   expect(screen.queryByText("Cloudflare permissions")).toBeNull();
   await user.click(screen.getByText("Keep draft"));
   expect(screen.getByText("Deploy Site").hasAttribute("disabled")).toBe(true);
   expect(site.run).not.toHaveBeenCalled();
 });
 
-it("retains existing suggestions after an owner refusal and only offers repair on the selected upload", async () => {
+it("keeps the suggestions for somebody who sees no domains, and offers repair only on the selected upload", async () => {
   const site = choice({
     id: "files:site",
     label: "Site",
@@ -363,17 +420,15 @@ it("retains existing suggestions after an owner refusal and only offers repair o
     suggestHostnames: (_, zones = ["garden.example"]) => zones.map((z) => "lunch." + z),
   });
   const worker = choice({ id: "worker", label: "Worker" });
-  vi.spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ problem: "owner", bound: true }, { status: 403 }))
-    .mockResolvedValueOnce(Response.json({ problem: "owner" }, { status: 403 }));
+  fakeOps({ "domains.list": failed("approval"), "storage.check": storageCheck({ storage: "verified" }) });
   const { user } = setup([worker, { ...site, unavailable: "Check storage", afterStorageRepair: site }]);
   expect(screen.queryByText("Review Site storage")).toBeNull();
   await user.click(screen.getByRole("button", { name: /Site Unavailable/ }));
   await user.click(screen.getByText("Review Site storage"));
-  await screen.findByText(/Storage is connected/);
+  await screen.findByText("Verified");
   await user.click(screen.getByText("Return to draft"));
   await user.click(screen.getByText("Publishing domains"));
-  await screen.findByText(/Ask an owner/);
+  await screen.findByRole("button", { name: "Ask" });
   await user.click(screen.getByText("Return to draft"));
   expect(screen.getByRole("button", { name: "Use lunch.garden.example" })).toBeTruthy();
   expect(site.run).not.toHaveBeenCalled();
@@ -381,17 +436,7 @@ it("retains existing suggestions after an owner refusal and only offers repair o
 
 it("keeps a verified repair on native dialog dismissal", async () => {
   const site = choice({ id: "files:site", label: "Site" });
-  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    Response.json({
-      checked: 1,
-      storage: "verified",
-      zones: [],
-      available: [],
-      affected: [],
-      bucket: "present",
-      worker: "readable",
-    }),
-  );
+  fakeOps({ "domains.list": domainList(), "storage.check": storageCheck({ storage: "verified" }) });
   const { user } = setup([{ ...site, unavailable: "Check storage", afterStorageRepair: site }]);
   await user.click(screen.getByText("Review Site storage"));
   await screen.findByText("Verified");
@@ -421,11 +466,9 @@ it("uses only live visible Zone Cards and the current storage binding after a ma
   view.rerender(<DropDialog {...props} storageBound graph={original} />);
   expect(screen.queryByText("Review Site storage")).toBeNull();
   const user = userEvent.setup();
-  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    Response.json({ problem: "owner", bound: true }, { status: 403 }),
-  );
+  fakeOps({ "domains.list": failed("approval"), "storage.check": failed("approval") });
   await user.click(screen.getByText("Publishing domains"));
-  await screen.findByText(/add the publishing domain/);
+  await screen.findByText("Storage is connected.");
   view.rerender(<DropDialog {...props} storageBound graph={buildGraph(source)} />);
   (screen.getByRole("dialog") as HTMLDialogElement).close();
   expect(await screen.findByRole("button", { name: "Use lunch.example.com" })).toBeTruthy();

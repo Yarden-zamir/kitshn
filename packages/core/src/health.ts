@@ -58,6 +58,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "app_health",
   "app_drift",
   "app_missing",
+  "env_blocked",
   "key_expired",
   "key_expiring",
   "wire_expiring",
@@ -96,6 +97,21 @@ export const BUILT_IN_ISSUE_KINDS = [
 export const ISSUE_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,39}(?:\.[a-z][a-z0-9_-]{0,39})?$/;
 export const CARD_ISSUE_MAX_PER_CARD = 8;
 export const CARD_ISSUE_DETAIL_MAX = 200;
+/** What a plugin says that somebody can do: this many steps of this length, and one command. */
+export const CARD_ISSUE_STEPS_MAX = 3;
+export const CARD_ISSUE_STEP_MAX = 160;
+export const CARD_ISSUE_COMMAND_MAX = 200;
+/** The advice of all issues of one card together, as UTF-8 JSON. The longest single advice in any script fits. */
+export const CARD_ISSUE_ADVICE_BYTES = 2048;
+
+/**
+ * The advice of a plugin for its own problem. It is the text of a stranger: kitshn shows it with the name of the plugin,
+ * never as its own, and never runs the command.
+ */
+export interface CardIssueAdvice {
+  readonly steps: readonly string[];
+  readonly command?: string | null;
+}
 
 /**
  * One active issue reported for a card by a built-in manager or external plugin (`card-issue` / `card-issue-sync`),
@@ -109,6 +125,8 @@ export interface CardIssue {
   readonly since: number;
   readonly expiresAt?: number | null;
   readonly detail?: string | null;
+  /** Only of a plugin. What a machine reports about itself has the advice of kitshn. */
+  readonly advice?: CardIssueAdvice | null;
 }
 
 /** Build a viewer mute key for Health ignoring: global (`<kind>`) or per-card (`<kind>@<cardId>`). */

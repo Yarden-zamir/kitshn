@@ -16,9 +16,9 @@ export type Asked =
     };
 
 const IDLE: Asked = { at: "idle" };
-const BY_HAND = "Press Show once somebody approved.";
 
-export function useAskedRead() {
+/** `byHand`: what the person does after the yes, where this page does not hear about the request. */
+export function useAskedRead(byHand = "Press Show once somebody approved.") {
   const [asked, setAsked] = useState<Asked>(IDLE);
   /** The read of this place, until its answer is there or somebody stops it. */
   const latest = useRef<{
@@ -70,10 +70,10 @@ export function useAskedRead() {
           const link = `/ask/${encodeURIComponent(askId)}${combined ? "?request=1" : ""}`;
           // An ordinary request is in no list that this page follows. There, not to be listed would mean that it ended.
           const follow = combined ? watch : undefined;
-          const waits = (text: string, byHand = false) => {
-            if (holds()) setAsked({ at: "waits", link, text, byHand, stop: reset });
+          const waits = (text: string, alone = false) => {
+            if (holds()) setAsked({ at: "waits", link, text, byHand: alone, stop: reset });
           };
-          if (!follow) return waits(`Waiting for approval. ${BY_HAND}`, true);
+          if (!follow) return waits(`Waiting for approval. ${byHand}`, true);
           waits("Waiting for approval.");
           mine.unfollow = follow(askId, {
             retry: null,
@@ -81,7 +81,7 @@ export function useAskedRead() {
               waits,
               ready: () => holds() && send(true),
               closed: () => over(() => onProblem(new Error("The request ended without all approvals."))),
-              lost: () => waits(`This page does not hear about the request any more. ${BY_HAND}`, true),
+              lost: () => waits(`This page does not hear about the request any more. ${byHand}`, true),
             },
           });
         },

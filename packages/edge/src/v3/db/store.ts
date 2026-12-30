@@ -79,8 +79,13 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 // ── meta ──────────────────────────────────────────────────────────────────────
 
-/** Changes with each write of a value. */
+/** Changes with each write of a value, of any card. An approval that read values holds only while it stays. */
 export const STORES_REVISION_KEY = "stores_revision";
+/**
+ * The same for each card, as a record by card ID. An open page reads the env of the apps again when a card that they take
+ * keys from has another one, and not for each write anywhere (`storesRevision` in kernel/state.ts).
+ */
+export const STORE_REVISIONS_KEY = "store_revisions";
 /** Last UTC day each source called a built-in operation on this installation. */
 export const OPERATION_USAGE_KEY = "operation_usage";
 /**
@@ -550,13 +555,23 @@ export const linksTo = (
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
   forgetWaiting(sql);
-  // A machine takes its last report with it.
+  // A machine takes its last report with it, and a card with values their revision.
   sql.exec(
     `UPDATE meta SET value = (SELECT json_group_object(r.key, json(r.value)) FROM json_each(meta.value) r WHERE r.key <> ?1)
-      WHERE key = ?2 AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
+      WHERE key IN (?2, ?3) AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
     id,
     LAST_REPORTS_KEY,
+    STORE_REVISIONS_KEY,
   );
+};
+
+export const storeRevisions = (sql: SqlStorage): Readonly<Record<string, string>> =>
+  JSON.parse(getMeta(sql, STORE_REVISIONS_KEY) ?? "{}") as Record<string, string>;
+/** Somebody wrote or deleted a value of a card. */
+export const valueWritten = (sql: SqlStorage, cardId: string): void => {
+  const revision = crypto.randomUUID();
+  putMeta(sql, STORES_REVISION_KEY, revision);
+  putMeta(sql, STORE_REVISIONS_KEY, JSON.stringify({ ...storeRevisions(sql), [cardId]: revision }));
 };
 
 // ── capability_sync ───────────────────────────────────────────────────────────
@@ -1169,28 +1184,36 @@ export function deferRetention(sql: SqlStorage, now: number) {
 
 /**
  * Run inside the alarm transaction. At most four batches per rolling day, including across restarts. `also`: another
- * clean-up at the same time, which says whether it left something.
+ * clean-up at the same time, which says whether it left something. `lost`: hears of each open Job that it gave up.
  */
-export function pruneHistory(sql: SqlStorage, now: number, also?: () => boolean) {
+export function pruneHistory(
+  sql: SqlStorage,
+  now: number,
+  also?: () => boolean,
+  lost?: (jobId: string) => void,
+) {
   if (Number(getMeta(sql, RETENTION)) > now) return;
   const more = also?.() === true;
   // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
   // The list of states is the condition of the index `jobs_active`, so SQLite reads only the open Jobs.
-  sql.exec(
+  const never = sql.exec<{ id: string }>(
     // It stays unknown whether one of them started after all.
     `UPDATE jobs SET state='lost', ended_at=?, progress=json_set(coalesce(progress,'{}'),'$.unconfirmed',json('true'))
-     WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='queued' AND created_at < ?`,
+     WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='queued' AND created_at < ?
+     RETURNING id`,
     now,
     now - DAY,
   );
   // A command whose machine never reported its end, a day after its caller gave up on it.
-  sql.exec(
+  const silent = sql.exec<{ id: string }>(
     `UPDATE jobs SET state='lost', ended_at=?
      WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='running'
-       AND json_extract(progress,'$.unreported') < ?`,
+       AND json_extract(progress,'$.unreported') < ?
+     RETURNING id`,
     now,
     now - DAY,
   );
+  for (const { id } of [...never.toArray(), ...silent.toArray()]) lost?.(id);
   const kept = historyKept(sql);
   const jobs = pruneJobs(sql, now, kept);
   const changes = pruneChanges(sql, now, kept);

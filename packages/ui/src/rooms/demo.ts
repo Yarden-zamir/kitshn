@@ -236,6 +236,10 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
       severity: "warning",
       since: now - 2 * HOUR,
       detail: "The camera card has 8% of its storage left.",
+      advice: {
+        steps: ["Move the recordings that you want to keep.", "Let the camera keep fewer days."],
+        command: "camera-cli storage --by-day",
+      },
     },
   ],
 });
@@ -1309,6 +1313,7 @@ export function demoRoomsSource({
   // A new demo map starts a new Ask queue, which `/ask/<askId>?demo=1` shares (demo-queue.ts).
   resetDemoQueue();
   const askSource = { ...demoSource({ moves: withMoves }), requests: demoRequests() };
+  const issueMutes = demoIssueMutes(wait);
   const jobs = {
     ...demoJobs(wait),
     async update(...[placeId, jobIds]: Parameters<JobsSource["update"]>): ReturnType<JobsSource["update"]> {
@@ -1626,7 +1631,7 @@ export function demoRoomsSource({
       },
     },
     panels: withIssueMutes(
-      demoIssueMutes(wait),
+      issueMutes,
       demoPanelsSource({
         wait,
         changeGraphs: (changeId) => log.find((entry) => entry.id === changeId) ?? null,
@@ -1666,7 +1671,7 @@ export function demoRoomsSource({
     apps: demoAppOps(wait, () => snapshot.graph),
     jobs,
     runAction,
-    actionSchedules: demoActionSchedules(wait, jobs.runs),
+    actionSchedules: demoActionSchedules(wait, jobs.runs, issueMutes),
     events: demoEvents(wait, Date.now(), paused),
     stores,
     recipes: demoRecipes(wait),

@@ -115,6 +115,7 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestedFor, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
+import { isNewDomain, ofDomain } from "./domain-needs.ts";
 import { type Hides, publicName, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
 import {
   STARTS_WITH_CALL,
@@ -799,6 +800,29 @@ export const typedFor = (
 };
 
 /**
+ * Whoever asked for a new app does not learn from their own request whether kitshn has its domain. Whoever decides reads
+ * the lines, so they read this too.
+ */
+function domainStaysHidden(
+  graph: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  viewer: MemberId | undefined,
+  now: number,
+) {
+  return (
+    spec.op === "deploy.ensure_card" &&
+    viewer === ask.caller &&
+    decisionDetails(graph, ask, spec, viewer, now).effects.length === 0 &&
+    // Somebody who can approve their own request may give the domain, so they read all of it.
+    approvalProblem(graph, ask, viewer, now) !== null
+  );
+}
+/** For how long they asked. A new domain is only for once, and that would tell the domain apart. */
+export const durationFor = (...of: Parameters<typeof domainStaysHidden>) =>
+  of[2].oneUse && !domainStaysHidden(...of) ? "once" : of[2].requestedDuration;
+
+/**
  * The Ask as the Approval UI reads it, with the names it shows, so `/ask/<askId>` renders without `/api/state`. Only
  * the caller and the approvers read it. A Member, card or Room that is gone shows its id. When the Ask carries
  * `placeCriteria`, matching machines are resolved LIVE from the current graph and machine status so a machine added to
@@ -859,6 +883,15 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     }
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
+  const hides = domainStaysHidden(graph, ask, spec, viewer, now);
+  /** Whoever sees the domain knows that it is here. */
+  const sees = (need: Requirement) =>
+    !isNewDomain(spec.op, need) &&
+    (holdsTopRoom(graph, viewer!, READ_MAP, now) ||
+      effectiveAudience(graph, asTarget(need), now).grants.some(({ leafId }) =>
+        leavesOf(graph, viewer!).has(leafId),
+      ));
+  const told = (need: Requirement) => !hides || !ofDomain(graph, spec.op, need) || sees(need);
   /** For names only. What the request is bound to comes from `graph`. */
   const shown = viewer === undefined ? graph : shownGraph(graph, viewer, now);
   const view = {
@@ -868,7 +901,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         ? displayReview(graph, ask, spec, now)
         : null,
     // The approver of a page can also allow new versions for a day, so once is not the only choice.
-    oneUse: spec.oneUse === true && spec.publish === undefined,
+    oneUse: spec.oneUse === true && spec.publish === undefined && !hides,
     lasting: spec.lasting === true,
     newVersions: spec.publish !== undefined,
     id: ask.id,
@@ -881,8 +914,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     op: spec.op,
     text: spec.text,
     spots: spec.spots ?? [],
-    requirements: spec.requirements,
-    pending: spec.pending,
+    requirements: spec.requirements.filter(told),
+    pending: spec.pending.filter(({ requirement }) => told(requirement)),
     pendingGrants:
       viewer === undefined || viewer === ask.caller
         ? []
@@ -913,7 +946,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     roomName: roomId === null ? null : (room?.name ?? roomId),
     intent: spec.intent,
     labels: spec.labels ?? null,
-    requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
+    requestedDuration: durationFor(graph, ask, spec, viewer, now),
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     /** Only a machine that finished its join is among `choices`. */
     lan: spec.placeCriteria?.lan === true,

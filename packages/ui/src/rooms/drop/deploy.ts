@@ -28,7 +28,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import { filesPage, isPublished, markdownPage, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
 import { type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
-import { callPluginOp, pluginData, PluginOpRefused } from "../../lib/plugin-op.ts";
+import { callPluginOp, pluginData, PluginOpRefused, refusedAs } from "../../lib/plugin-op.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
 import { MAX_DROP_FILES } from "./normalize.ts";
@@ -128,14 +128,14 @@ async function createCard(
     placeId,
     capabilities,
   });
-  if (!created.ok) throw new PluginOpRefused(refusalOf(created));
+  if (!created.ok) throw refusedAs(refusalOf(created), created);
   made.cards.push(created.data.cardId);
   return created.data.cardId;
 }
 
 async function createFolder(ops: DropOps, made: Made, parentRoomId: RoomId, name: string): Promise<RoomId> {
   const created = await ops.kernel("room.create", { name, parentRoomId });
-  if (!created.ok) throw new PluginOpRefused(refusalOf(created));
+  if (!created.ok) throw refusedAs(refusalOf(created), created);
   made.folder = created.data.roomId;
   return created.data.roomId;
 }
@@ -488,7 +488,7 @@ async function step<T>(
   if (result.ok) return next(result.data);
   if ("error" in result) {
     if (result.error.unconfirmed || result.error.code === "internal") throw uncertain(result.error.message);
-    throw new PluginOpRefused(result.error.message);
+    throw refusedAs(result.error.message, result);
   }
   const { askId } = result;
   const limit = result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "";

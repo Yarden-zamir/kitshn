@@ -111,4 +111,6 @@ export interface CardAlerts {
   readonly expiring: number;
   readonly expired: number;
   readonly failing: number;
+  /** The names of the Actions that `failing` counts. */
+  readonly actions?: readonly string[];
 }

@@ -6,6 +6,8 @@ import { keepsItsAddress } from "../kernel/preview-address.ts";
 import { eachEnds, RUNS_STAY } from "../kernel/standing-page.ts";
 import { withEvents, type Brought, type BroughtEvent } from "../kernel/brought-events.ts";
 import {
+  cardTarget,
+  type Requirement,
   asRow,
   type ThingFacts,
   leftOut,
@@ -46,7 +48,7 @@ import { parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
 import { WorkerFiles, checkedUpload, manifestOf } from "./worker-files.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
-import type { HostClaimant } from "../kernel/zones.ts";
+import type { HostClaim, HostClaimant } from "../kernel/zones.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
 import {
   CardIdSchema,
@@ -196,7 +198,11 @@ export interface CfAppConfig {
     cardId: CardId,
     hostnames: readonly string[],
     claimant?: HostClaimant,
+    /** Who reads the refusal. Missing: the claimant. */
+    viewer?: MemberId,
   ) => void;
+  /** `use` on the card of the domain of each address that the card does not hold yet. */
+  readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
   /** Called after a deploy succeeds to persist `script`, `hostnames`, and upgrade `site.static` → `cf-app`. */
   readonly onDeploy?: (cardId: CardId, deployed: DeployedWorker) => void;
   /** The subscriptions that a deploy of this caller brings, where several people decide about them. */
@@ -455,6 +461,14 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     return { script: data.script ?? defaultScriptName(cardId), hostnames };
   }
 
+  /** Only a preview checks here who may use a domain. For any other app `requires` names it. */
+  function claimantOf(cardId: CardId, caller: PluginCaller): HostClaimant | undefined {
+    const previewOf = previewOfCard(config.cards.get(cardId));
+    if (previewOf === null) return undefined;
+    const { memberId, passkey = false } = caller;
+    return { memberId, passkey, op: "cf-app.deploy", now: Date.now(), previewOf };
+  }
+
   return {
     kind: "cf-app",
     cards: [
@@ -536,7 +550,17 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           observedVersion: Schema.optionalKey(Schema.String),
           upload: Schema.optionalKey(Schema.Array(Schema.Array(Schema.String))),
         }),
-        ...onCard("control"),
+        level: "control",
+        requires: ({ cardId, hostnames }) => [
+          { ...cardTarget(cardId), level: "control" },
+          // A preview borrows the domains of its app, so `starts` checks it.
+          ...(hostnames && previewOfCard(config.cards.get(cardId)) === null
+            ? // The registry adds the op itself, and refuses one that is named here.
+              (config.zoneRequirements?.({ cardId, hostnames }, "cf-app.deploy") ?? []).map(
+                ({ targetId, level }) => ({ ...cardTarget(targetId as CardId), level }),
+              )
+            : []),
+        ],
         job: "deploy",
         several: {
           find: () => Promise.resolve({}),
@@ -570,13 +594,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           const next = input.hostnames ?? hostnames;
           if (caller.preview) keepsItsAddress(config.cards.get(input.cardId), next);
           if (next.length > 0)
-            config.validateHostnames?.(input.cardId, next, {
-              memberId: caller.memberId,
-              passkey: caller.passkey ?? false,
-              op: "cf-app.deploy",
-              now: Date.now(),
-              previewOf: previewOfCard(config.cards.get(input.cardId)),
-            });
+            config.validateHostnames?.(input.cardId, next, claimantOf(input.cardId, caller), caller.memberId);
           if (input.kv?.length && config.kv === undefined)
             throw new PluginError("internal", "KV storage is not configured on this kitshn.");
           const files = input.assets?.files ?? [];
