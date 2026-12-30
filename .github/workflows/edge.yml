@@ -1,7 +1,8 @@
 name: kitshn v3
 
 # On main, publish changed inputs as edge-<sha12> and deploy that Worker through packages/edge/public/install in the
-# kitshn-edge environment. Only then mark that release as the latest, which every other installation takes (K-1203).
+# kitshn-edge environment. Every other installation takes the latest release, a build that supported-version.yml names
+# (K-1203).
 on:
   pull_request:
   push:
@@ -127,6 +128,7 @@ jobs:
       contents: read
       actions: read
       attestations: read
+      deployments: read
     steps:
       - *checkout
       - *pnpm
@@ -159,7 +161,7 @@ jobs:
             files=$(gh api "repos/$GH_REPO/compare/$last...$KITSHN_SHA" --jq '.files[].filename') || return 0
             # GitHub names at most 300 files.
             [ "$(wc -l <<< "$files")" -ge 300 ] ||
-              grep -Eq '^(site/|packages/edge/public/install|kitshn\.recipe\.ts$)' <<< "$files"
+              grep -Eq '^(site/|kitshn\.recipe\.ts$)' <<< "$files"
           }
           if changed; then echo "changed=true"; else echo "changed=false"; fi >> "$GITHUB_OUTPUT"
       - id: worker
@@ -236,9 +238,15 @@ jobs:
           echo "127.0.0.77 far-app.example.com far-t3.example.com" | sudo tee -a /etc/hosts
           sudo iptables -t nat -A OUTPUT -d 127.0.0.77 -p tcp --dport 443 -j REDIRECT --to-ports 8443
           sudo ss -ltnp 'sport = :443'
+      # A supported version is many builds older than this one, so the update starts from there.
+      - name: Get the daemon of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download -R Yarden-zamir/kitshn -p kitshn-linux-x64.gz -O - | gunzip > "$RUNNER_TEMP/supported"
       - run: pnpm --filter @kitshn/daemon run test src/v3/update-traffic.test.ts src/restart.test.ts src/kept.test.ts
         env:
           KITSHN_UPDATE_TRAFFIC: "1"
+          KITSHN_UPDATE_FROM: ${{ runner.temp }}/supported
           KITSHN_FAR_PORT: "8443"
       # K-603: it uses the tunnel service of kitshn, below the systemd of this user.
       - run: |
@@ -768,7 +776,7 @@ jobs:
             echo "The kitshn-edge environment holds nothing, so this repository deploys nothing."
             exit 0
           fi
-          # One that is lost must not let a release become the latest without a check.
+          # One that is lost must not let a build count as checked.
           for name in CLOUDFLARE_API_TOKEN KITSHN_HOST KITSHN_OWNER_EMAILS; do
             if [ -z "${!name}" ]; then echo "The kitshn-edge environment has no $name."; exit 1; fi
           done
@@ -806,7 +814,7 @@ jobs:
           done
           exit "$code"
       # A step of its own: edge-retry.yml starts "Deploy v3 Worker" again, and never this.
-      - name: The new version failed its check, so the latest release stays
+      - name: The new version failed its check
         if: steps.install.outputs.check
         shell: bash
         env:
@@ -816,76 +824,17 @@ jobs:
             3) what="kitshn went back. The previous version runs again." ;;
             *) what="kitshn did not go back, so look at the version that runs." ;;
           esac
-          echo "$what The step before this one says what failed. The latest release stays, so no other installation gets this version." |
+          echo "$what The step before this one says what failed. No supported version can come from this build." |
             tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
 
-  # Every other installation takes the latest release, so this one becomes it only after it works in ours. A repository
-  # without any deployment setting, such as a fork, deploys nothing and marks its release at once.
-  promote:
-    if: >-
-      !cancelled() && needs.check.result == 'success' && needs.publish.result == 'success' &&
-      needs.deploy.result == 'success' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [check, publish, deploy]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      attestations: read
-    steps:
-      - name: Mark this release as the latest
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KITSHN_SHA: ${{ needs.check.outputs.sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          FROM_MAIN: *from-main
-        run: |
-          eval "$FROM_MAIN"
-          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
-          test "$KITSHN_SHA" = "$GITHUB_SHA"
-          version="${KITSHN_SHA:0:12}"
-          verify_tag() {
-            local actual
-            actual=$(gh api "repos/$GH_REPO/git/ref/tags/$1" --jq .object.sha)
-            test "$actual" = "$KITSHN_SHA"
-          }
-          verify_tag "edge-$version"
-          gh release download "edge-$version" --dir published -p 'kitshn*' -p release.json -p SHA256SUMS
-          cd published
-          test -f kitshn-edge.tar.gz
-          from_main "edge-$version" "$KITSHN_SHA" .
-          # Never follow paths from the checksum file with a write token.
-          assets=(kitshn* release.json)
-          sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
-          bundled=$(tar -xOf kitshn-edge.tar.gz ./version)
-          test "$bundled" = "$version"
-          verify_tag "edge-$version"
-          # Never back to an older release. A repository without any latest release has nothing to compare with.
-          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>refused); then
-            order=$(gh api "repos/$GH_REPO/compare/$latest...$KITSHN_SHA" --jq .status)
-            if [[ "$order" != ahead && "$order" != identical ]]; then
-              echo "::error::The latest release $latest is not older than this one, so it stays."
-              exit 1
-            fi
-          else
-            grep -q 'HTTP 404' refused
-          fi
-          gh release edit "edge-$version" --prerelease=false --latest
-          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "edge-$version"
-
-  # The site serves the installer of this commit, which has to fit the latest release. So it goes out after that release,
-  # or at once if this commit needs none.
+  # The site waits for no release: its installers are those of the supported version (kitshn.recipe.ts).
   site:
     if: >-
       !cancelled() && vars.KITSHN_SERVER != '' && needs.plan.outputs.site == 'true' && needs.check.result == 'success' &&
-      (needs.promote.result == 'success' || needs.plan.outputs.release == 'false') &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [check, plan, promote]
+    needs: [check, plan]
     permissions:
       contents: read
       id-token: write

@@ -48,6 +48,7 @@ async function show(
               data: {
                 version: OLD,
                 newest: OLD,
+                ahead: false,
                 backups: [],
                 copies,
                 history: { kept: HISTORY_KEPT, changes: 1240, bytes: 12_400_000 },
@@ -100,8 +101,14 @@ describe("This installation", () => {
     const { section } = await show({ newest: NEW });
     await section.findByRole("button", { name: /^Not the newest version/ });
     expect(section.getByRole("link", { name: "What changed ↗" }).getAttribute("href")).toBe(
-      `https://github.com/Yarden-zamir/kitshn/compare/${OLD}...${NEW}`,
+      "https://github.com/Yarden-zamir/kitshn/blob/main/CHANGELOG.md",
     );
+  });
+
+  it("offers no older version to a newer build", async () => {
+    const { section } = await show({ newest: NEW, ahead: true });
+    expect(await section.findByRole("button", { name: /^Newer than the supported version/ })).toBeTruthy();
+    expect(section.queryByRole("link")).toBeNull();
   });
 
   it.each([
