@@ -102,7 +102,6 @@ const ScheduleViewSchema = Schema.Struct({
     }),
   ),
   approval: Schema.NullOr(ApprovalViewSchema),
-  stopped: Schema.Boolean,
 });
 
 const SHOWS = { cardId: TARGET, actions: allActions, append: addedAction, again: startedAgain };

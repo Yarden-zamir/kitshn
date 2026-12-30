@@ -105,7 +105,6 @@ export type AdapterOperations = {
             readonly by?: string;
           } | null;
         } | null;
-        readonly stopped: boolean;
       }>;
     };
   };

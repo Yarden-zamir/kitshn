@@ -135,10 +135,10 @@ for (const share of Object.keys(SHARES) as (keyof typeof SHARES)[])
         start.mockClear();
         await night(f);
         expect(start).toHaveBeenCalledTimes(1);
-        const { approval, stopped } = await row(f, cardId);
-        expect({ approval, stopped }).toMatchObject({
-          approval: { request: asked.askId, ended: null, people: 0 },
-          stopped: false,
+        expect((await row(f, cardId)).approval).toMatchObject({
+          request: asked.askId,
+          ended: null,
+          people: 0,
         });
       });
 
@@ -203,13 +203,13 @@ scenario("one from before stays stopped, says so, and starts with one passkey", 
   await night(f);
   expect(start).not.toHaveBeenCalled();
   expect(await row(f, "nas")).toMatchObject({
-    stopped: true,
-    lastError: expect.stringContaining("Start it again on its card"),
+    approval: { ended: { why: "share" } },
+    lastError: expect.stringContaining("Press Ask again on its card"),
   });
   await verified(f, { again: "backup" });
   await night(f);
   expect(start).toHaveBeenCalledTimes(1);
-  expect(await row(f, "nas")).toMatchObject({ stopped: false });
+  expect(await row(f, "nas")).toMatchObject({ approval: { ended: null } });
 });
 
 scenario("without combined approvals it is refused, and nothing changes", async (f) => {

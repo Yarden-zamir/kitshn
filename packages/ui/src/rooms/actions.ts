@@ -266,8 +266,6 @@ export interface ActionSchedule {
   readonly tells?: FailureTells | null | undefined;
   /** Who approved that it runs by itself, and how that ended. None: it needs no approval. */
   readonly approval?: ActionApproval | null;
-  /** It never runs by itself until somebody starts it again. Missing: an older kitshn. */
-  readonly stopped?: boolean;
 }
 /** Whoever controls the card gets the push. `anybody`: one of them has a device. `you`: whether that is the viewer. */
 export interface FailureTells {
@@ -328,6 +326,9 @@ export function approvalText(
       : `${people} ${people === 1 ? "person" : "people"}`;
     return `${words.runs}, approved by ${who} on ${dayOf(at)}`;
   }
+  // It rested on no request, so nobody noted when.
+  if (ended.at === 0 && ended.why === "share")
+    return `${words.over} Whoever set it up lost a right for it, or has it only with a passkey.`;
   if (ended.why === "copy") return `Its approvals are not in this copy. ${words.over}`;
   const who = ended.by == null ? null : nameOf(ended.by);
   const why =
@@ -357,7 +358,6 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
         lastError: textOrNull(value.lastError),
         tells: tellsOf(value.tells),
         approval: approvalOf(value.approval),
-        stopped: value.stopped === true,
       }
     : null;
 

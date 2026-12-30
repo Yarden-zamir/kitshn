@@ -166,7 +166,7 @@ export function CardActions(props: CardActionsProps) {
           { cardId: card.id, again: action.name },
           {
             done: `${action.title} runs by itself again.`,
-            asked: `${action.title} waits for its request. Once everybody answered it, press the button here once more, and it runs by itself.`,
+            asked: `${action.title} waits for approvals. After the last one, press Ask again once more, and it runs by itself.`,
           },
         ),
       );
@@ -299,7 +299,7 @@ function ActionDetails({
           {notify !== null && <Tag tone={action.notify === "never" ? "warning" : "plain"}>{notify}</Tag>}
         </span>
       )}
-      {view !== null && view.nextRunAt !== null && !view.approval?.ended && !view.stopped && (
+      {view !== null && view.nextRunAt !== null && !view.approval?.ended && (
         <span className="muted ops-meta">
           Next run {when(view.nextRunAt)}
           {view.lastOutcome !== null &&
@@ -316,19 +316,7 @@ function ActionDetails({
           onAgain={() => void standing.again(action)}
         />
       )}
-      {view?.stopped && !view.approval && (
-        <span className="card-panel-row action-standing">
-          <Tag tone="coral">Stopped</Tag>
-          <span className="ops-meta card-ops-wrap grow">
-            It does not run by itself: whoever set it up lost a right for it, or has it only with a passkey.
-            Start it again, and it runs as you.
-          </span>
-          <Button size="sm" disabled={standing.busy} onClick={() => void standing.again(action)}>
-            Start again
-          </Button>
-        </span>
-      )}
-      {view !== null && !view.stopped && view.lastStatus === "failing" && (
+      {view !== null && view.lastStatus === "failing" && (
         <span className="card-panel-row">
           <Tag tone="coral">{`Failing · ${view.consecutiveFailures} in a row`}</Tag>
           <ProblemMark cardId={cardId} />

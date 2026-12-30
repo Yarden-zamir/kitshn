@@ -690,22 +690,13 @@ describe("scheduled Actions", () => {
     expect(within(nightly).getByRole("button", { name: "End" })).toBeTruthy();
   });
 
-  it("offers one button for an Action that stopped without a request, and promises no next run", async () => {
-    const sent = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(Response.json({ ok: false, identityRequest: true, askId: "a1" }, { status: 202 }));
-    onTestFinished(() => sent.mockRestore());
-    renderOps({
-      card: nas,
-      graph: withNas,
-      now: NOW,
-      actionSchedules: async () => [row({ stopped: true, lastStatus: "failing", consecutiveFailures: 4 })],
-    });
+  it("offers one button for an Action that stopped without a request", async () => {
+    const approval = { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share", by: null } };
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
     const nightly = await screen.findByRole("listitem", { name: "Back up" });
-    expect(await within(nightly).findByText(/has it only with a passkey/)).toBeTruthy();
-    expect(within(nightly).queryByText(/^Next run|Failing/)).toBeNull();
-    await userEvent.click(within(nightly).getByRole("button", { name: "Start again" }));
-    expect(sentTo(sent, "/op/actions.configure")).toEqual({ cardId: "nas", again: "nightly" });
+    expect(await within(nightly).findByText(/^It does not run by itself.*only with a passkey/)).toBeTruthy();
+    expect(within(nightly).queryByText(/1970|^Next run/)).toBeNull();
+    expect(within(nightly).getByRole("button", { name: "Ask again" })).toBeTruthy();
   });
 
   it("says after a return from a copy that the approvals are not in it", async () => {

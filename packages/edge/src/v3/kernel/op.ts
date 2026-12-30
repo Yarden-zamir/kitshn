@@ -3177,10 +3177,13 @@ function asksNoOne(
  * Whether the caller holds what they set up only with their passkey. Each run comes without one, so their verification
  * goes into a request that the runs rest on, as the approvals of several people do (standing.ts).
  */
-const restsOnPasskey = (graph: Graph, caller: MemberId, needs: readonly Requirement[], now: number) => {
-  const verdict = (passkey: boolean) =>
-    evaluateRule(graph, { caller, passkey, requirements: needs }, now).verdict;
-  return needs.length > 0 && verdict(false) !== "run" && verdict(true) === "run";
+const restsOnPasskey = (sql: SqlStorage, { memberId }: Caller, { op, input }: PreparedCall, now: number) => {
+  const requirements = op.several?.runsLater?.(input, memberId) ?? [];
+  if (requirements.length === 0) return false;
+  const graph = loadGraph(sql);
+  const runs = (passkey: boolean) =>
+    evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict === "run";
+  return !runs(false) && runs(true);
 };
 
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
@@ -4024,13 +4027,21 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
+  const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
+  if (keepsPasskey) {
+    if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
+    if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
+    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
+    caller = { ...rest, passkey: false };
+  }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
   if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const rule = evaluateRule(loadGraph(storage.sql), asker, now);
-    const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const left =
+      rule.verdict === "refuse" && rule.reason === "missing" && (keepsPasskey || !rule.passkeyHelps);
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
     // Until this ran, a share that needs a verification counts as not there.
@@ -4220,14 +4231,7 @@ async function runPrepared(
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
   const { several: more } = call.op;
-  const later = () => more?.runsLater?.(call.input, caller.memberId) ?? [];
-  const keepsPasskey = restsOnPasskey(loadGraph(storage.sql), caller.memberId, later(), now);
-  if (keepsPasskey) {
-    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
-    caller = { ...rest, passkey: false };
-    if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
-    if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
-  }
+  const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&

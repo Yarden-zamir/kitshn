@@ -153,8 +153,6 @@ export interface ScheduleView {
   readonly tells: FailureTells | null;
   /** The people who approved that it runs by itself, and how that ended. Null: it needs none. */
   readonly approval: ApprovalView | null;
-  /** Nobody runs it any more: whoever set it up lost a right for it, or has it only with a passkey. `again` starts it. */
-  readonly stopped: boolean;
 }
 
 /** Failures in a row that make an Action `failing`: one 401 or 403 of an `http` Action, else 2 (flap protection). */
@@ -703,10 +701,15 @@ export function nextScheduleAt(sql: SqlStorage): number | null {
 export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => FailureTells): ScheduleView[] {
   const card = getCard(sql, cardId);
   const actions = card === null ? {} : actionsOf(card);
+  const holds = card && definerHolds(unattendedGraph(sql), card, Date.now());
   // Another Member can set it up again with an ordinary share, and then it carries no request.
   const approvalOf = (name: string) => {
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
-    return request === undefined ? null : approvalView(sql, request, name);
+    if (request !== undefined) return approvalView(sql, request, name);
+    // It needs one: whoever set it up does not hold alone what its runs need.
+    return !Object.hasOwn(actions, name) || holds!(name, actions[name]!)
+      ? null
+      : { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share" } as const };
   };
   const rows = sql
     .exec<{
@@ -724,7 +727,6 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => Fail
     }>("SELECT * FROM action_schedules WHERE card_id = ? ORDER BY action_name", cardId)
     .toArray();
   const told = rows.length === 0 ? null : tells();
-  const holds = rows.length === 0 ? null : definerHolds(unattendedGraph(sql), card!, Date.now());
   return rows.map((row) => ({
     actionName: row.action_name,
     schedule: row.schedule,
@@ -742,12 +744,11 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => Fail
         ? null
         : told,
     approval: approvalOf(row.action_name),
-    stopped: Object.hasOwn(actions, row.action_name) && !holds!(row.action_name, actions[row.action_name]!),
   }));
 }
 
 const LOST =
-  "It does not run by itself: whoever set it up lost a right for it, or has it only with a passkey. Start it again on its card.";
+  "It does not run by itself: whoever set it up lost a right for it, or has it only with a passkey. Press Ask again on its card.";
 
 /** How one run of an Action ended, for its health. */
 export interface ActionRunEnd {
