@@ -606,7 +606,8 @@ it("names each share that counts again since kitshn changed over, with a way to 
     {
       id: `counts:${wire.id}`,
       when: "later",
-      text: expect.stringContaining("gave nothing until kitshn changed over"),
+      text: expect.stringMatching(/ can (view|use|control) it again\.$/),
+      detail: expect.stringContaining("gave nothing until kitshn changed over"),
       fix: { kind: "card", cardId: wire.targetId },
     },
   ]);

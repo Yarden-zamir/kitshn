@@ -822,7 +822,9 @@ function permissionIssues(input: HealthInput): Issue[] {
         kind: "share_counts",
         when: "later",
         icon: "key",
-        text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it again, on the conditions of this share. It gave nothing until kitshn changed over.`,
+        text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it again.`,
+        detail:
+          "This share gave nothing until kitshn changed over to its new approvals. Now it gives what it says, on its conditions.",
         advice: access(
           "Decide whether this share may stay. Nothing is broken.",
           "If not, change or remove it under Access.",
