@@ -1,7 +1,7 @@
 // The Health view: one list of what needs somebody, "Fix now" first and "Can wait" below it, then what uses the free
 // plan. It never says that all is well when it could not check: a read that failed, or that only an owner may make,
 // says so.
-import type { CardId, Graph } from "@kitshn/core/client";
+import { isOwner, type CardId, type Graph } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
 import type { CloudflarePlan } from "@kitshn/core/usage";
@@ -17,7 +17,7 @@ import { MenuButton } from "../viewers/MenuButton.tsx";
 import { kindLabel, rulesHiding, type Issue, type Takeover } from "./health.ts";
 import { Responsible } from "./Responsible.tsx";
 import { IssueAction, whoFixes, type FixProps, type IssuePage, type Opened } from "./IssueAction.tsx";
-import { ProblemMark } from "./Problems.tsx";
+import { ProblemMark, WhatToDo } from "./Problems.tsx";
 import { Facts, Row } from "./Row.tsx";
 import { UsageSection } from "./UsageSection.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
@@ -67,7 +67,11 @@ export function HealthView(props: HealthViewProps) {
         <>
           {health.loading && <span className="label">Checking…</span>}
           {!snapshot.admin && (
-            <span className="muted view-note">Only owners see all machines and Cloudflare.</span>
+            <span className="muted view-note">
+              {isOwner(graph, snapshot.viewer, props.now)
+                ? "Your share needs an approval of somebody else, so not all machines and Cloudflare show here."
+                : "Only owners see all machines and Cloudflare."}
+            </span>
           )}
           {health.more > 0 && (
             <span className="muted view-note">
@@ -178,6 +182,7 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
   const card = issue.cardId === null ? undefined : graph.cards.get(issue.cardId);
   const { viewer, admin } = snapshot;
   const { mine } = whoFixes(issue, props);
+  const { gateOptions, health } = props;
   const connectAgain =
     issue.kind === "machine_offline" && card !== undefined ? props.onConnectAgain(card.id) : undefined;
   const ignore = (cardId: CardId | null) => void muting(props, [[issue.kind, cardId]], "forever");
@@ -209,6 +214,7 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
           </Button>
         </div>
       )}
+      <WhatToDo issue={issue} reader={{ graph, snapshot, now, gateOptions, version: health.version }} />
       <Facts facts={issue.facts} />
       {!mine && (
         <Responsible

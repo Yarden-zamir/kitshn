@@ -1,6 +1,6 @@
 // Who can fix a card or a machine: the people with full `control` on it (responsibility.ts), as chips, and whether the
 // viewer is one of them. A kitshn-wide issue (`target` null) is for an owner of kitshn.
-import type { Graph, MemberId, Target } from "@kitshn/core/client";
+import { isOwner, type Graph, type MemberId, type Target } from "@kitshn/core/client";
 import { Tag } from "../primitives/Tag.tsx";
 import { MemberChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { responsibilityFor } from "./responsibility.ts";
@@ -17,7 +17,7 @@ export function Responsible({
   readonly target: Target | null;
   readonly viewer: MemberId;
   readonly now: number;
-  /** The graph is the whole map (`snapshot.admin`): only then the viewer is an owner and the list is whole. */
+  /** The graph is the whole map (`snapshot.admin`): only then the list is whole. */
   readonly complete: boolean;
   readonly nav?: EntityNav | undefined;
 }) {
@@ -25,7 +25,7 @@ export function Responsible({
     return (
       <div className="view-responsible">
         <span className="label">Who can fix it</span>
-        {complete ? <Tag tone="accent">You · Owner</Tag> : <Tag>Owner</Tag>}
+        {isOwner(graph, viewer, now) ? <Tag tone="accent">You · Owner</Tag> : <Tag>Owner</Tag>}
       </div>
     );
   const responsibility = responsibilityFor(graph, target, viewer, now, complete);
@@ -41,7 +41,9 @@ export function Responsible({
         ))}
       {!responsibility.viewerCan && responsibility.people.length === 0 && (
         <span className="muted view-responsible-text">
-          {responsibility.complete ? "Nobody has full control." : "No contacts visible. Ask an owner."}
+          {responsibility.complete || isOwner(graph, viewer, now)
+            ? "Nobody has full control."
+            : "No contacts visible. Ask an owner."}
         </span>
       )}
     </div>

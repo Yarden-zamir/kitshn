@@ -33,6 +33,7 @@ import {
   siteFile,
   workloadDriver,
   resourceLogs,
+  isOwner,
 } from "@kitshn/core/client";
 import {
   Suspense,
@@ -270,56 +271,56 @@ const CLOCK_MS = 30_000;
 const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
 
-/** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
+/** The operational panels, in menu order. `owner`: only for an owner of kitshn. */
 const PANELS = {
   who: {
     section: "Workspace",
     label: "Who",
     icon: "people",
-    admin: false,
+    owner: false,
     keywords: "members people groups sets devices tokens repos machines everyone access",
   },
   history: {
     section: "Workspace",
     label: "History",
     icon: "clock",
-    admin: false,
+    owner: false,
     keywords: "changes undo jobs runs asks approvals audit",
   },
-  library: { section: "Workspace", label: "Library", icon: "file", admin: false, keywords: "files sites" },
+  library: { section: "Workspace", label: "Library", icon: "file", owner: false, keywords: "files sites" },
   backups: {
     section: "Workspace",
     label: "Backups",
     icon: "database",
-    admin: false,
+    owner: false,
     keywords: "restore snapshot jobs",
   },
   machines: {
     section: "System",
     label: "Machines",
     icon: "machine",
-    admin: true,
+    owner: true,
     keywords: "join add machine daemon connect again new computer lost stolen",
   },
   plugins: {
     section: "System",
     label: "Plugins",
     icon: "box",
-    admin: true,
+    owner: true,
     keywords: "plugins ops runtime daemon external edge",
   },
   ports: {
     section: "System",
     label: "Ports & repos",
     icon: "plug",
-    admin: false,
+    owner: false,
     keywords: "door port repo preview runs allow",
   },
   settings: {
     section: "System",
     label: "Settings",
     icon: "sliders",
-    admin: false,
+    owner: false,
     keywords:
       "push notifications mute snooze sign out everywhere preferences theme favicons snap grid runtime",
   },
@@ -329,7 +330,7 @@ const PANELS = {
     readonly section: string;
     readonly label: string;
     readonly icon: IconName;
-    readonly admin: boolean;
+    readonly owner: boolean;
     readonly keywords: string;
   }
 >;
@@ -960,12 +961,15 @@ export function App({
   const showUndo = undoesArrange || store.canUndo || topPending.undo !== null;
   const undoLabel = topPending.undo ? "Undoing…" : "Undo";
   const undoIcon = topPending.undo ? (topPending.undo.passkey ? "key" : "clock") : "undo";
-  const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const returned = snapshot?.returned;
   // It opens by itself, and stays open over Resume, so the owner sees what is left.
   // `copies.returned` answers only an owner, so anybody else keeps the ordinary Pause.
   const owns = ready !== null && snapshot !== null && ownsKitshn(ready, snapshot.viewer, now);
+  const ownerHere = ready !== null && snapshot !== null && isOwner(ready, snapshot.viewer, now);
+  const shownPanels = PANEL_NAMES.filter(
+    (name) => !PANELS[name].owner || snapshot?.admin === true || ownerHere,
+  );
   const cameBack = owns && returned === "waits";
   if (cameBack && returnOpen === null) setReturnOpen(true);
   /** Pause, Lockdown and Resume need control of the top Room, and nobody can ask to resume. */
@@ -3037,7 +3041,7 @@ function CardPanel({
           store={store}
           setup={{
             source,
-            admin: snapshot.admin,
+            owner: isOwner(graph, snapshot.viewer, now),
             reload: store.reload,
             open(target) {
               switch (target) {
@@ -3079,7 +3083,7 @@ function CardPanel({
           card={card}
           layout={layout}
           onLayout={onLayout}
-          saves={snapshot.admin}
+          saves={snapshot.screen?.arranges === true}
         />
         <CardOps
           key={linkedJob ?? ""}

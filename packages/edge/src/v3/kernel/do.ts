@@ -517,7 +517,15 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import {
+  cardTitle,
+  findLeaf,
+  loadGraph,
+  omittedWires,
+  readingGraph,
+  threadName,
+  wholeGraph,
+} from "./graph.ts";
 import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -2944,7 +2952,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private passkeyDoesNotCount(email: string, detail: string | null): Response {
     const { sql } = this.ctx.storage;
     const member = store.leafIdOf(sql, "person", email);
-    const owner = member !== null && holdsTopRoom(loadGraph(sql), member as MemberId, READ_MAP, Date.now());
+    const owner =
+      member !== null && holdsTopRoom(readingGraph(loadGraph(sql)), member as MemberId, READ_MAP, Date.now());
     return error(403, "refused", (owner && detail) || refusalSentence({ reason: "passkey-unconfirmed" }));
   }
 
@@ -7312,13 +7321,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === STATE_PATH || placesTiles || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
-      if (checkIds) return this.storeChecks(sql, graph, memberId, now, checkIds);
+      if (checkIds) return this.storeChecks(sql, readingGraph(graph), memberId, now, checkIds);
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return this.mapResponse(sql, graph, memberId, now);
+        return this.mapResponse(sql, readingGraph(graph), memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      return this.putLayout(request, graph, caller, now);
+      return this.putLayout(request, readingGraph(graph), caller, now);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
@@ -7369,12 +7378,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }),
       );
     }
+    // What a page of a person only reads. Their passkey stands before a change, and each of those is a call of its own.
+    const reads = request.method === "GET" && verifier === "person" ? readingGraph(graph) : graph;
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
       // A person who reads the whole map reads its plugins as `/api/state` and `/api/machines` do: on the plain login,
       // without a write. `/op/plugins.list` keeps the passkey rule of its Wire.
-      if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
-        return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
+      if (canReadState(reads, memberId) && holdsTopRoom(reads, memberId, "plugins.list", now))
+        return Response.json(listPlugins(this.introspectSource(), reads, memberId, now));
       // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
       this.recordOperation("plugins.list", tag.caller === "browser" ? "map" : "cli");
       const outcome = await this.op(caller, "plugins.list", {});
@@ -7383,7 +7394,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === DIAGNOSTICS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the diagnostics with GET.");
       // The Health view of the map, under the rule of `/api/plugins`. Agents and `/op/diagnostics.read` keep the op rule.
-      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+      if (!canReadState(reads, memberId) || !holdsTopRoom(reads, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
@@ -7391,13 +7402,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         );
       const source = this.introspectSource();
       return sampleSql(sql, "diagnostics.system", (measured, json) =>
-        json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
+        json(diagnoseSystem({ ...source, sql: measured }, reads, memberId, now)),
       );
     }
     if (path === USAGE_PATH || path === INSTALLATION_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read it with GET.");
       // For Health and Settings, under the rule of `/api/diagnostics`: a plain owner login reads it.
-      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+      if (!canReadState(reads, memberId) || !holdsTopRoom(reads, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
@@ -7423,12 +7434,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const site = siteRoute(path);
     if (site !== null) tag.card = site.cardId;
-    if (site !== null) return this.site(request, graph, caller, site, now);
+    if (site !== null) return this.site(request, reads, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
         checkSiteFiles: this.checkSiteFiles,
         sql,
-        graph,
+        graph: reads,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),

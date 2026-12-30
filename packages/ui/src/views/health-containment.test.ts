@@ -136,7 +136,8 @@ it("lists every machine whose SSH waits for its command in one place, each with 
   });
   expect(more).toEqual([]);
   expect(both).toMatchObject({ cardId: null, text: "SSH waits for one command on each of them." });
-  expect(both!.facts.map(([, command]) => command)).toEqual([
+  expect(both!.facts).toEqual([]);
+  expect(both!.advice.commands?.map(([, command]) => command)).toEqual([
     "kitshn run attic -- sudo -n /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
     "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
     expect.stringContaining('kitshn.exe" ssh install'),

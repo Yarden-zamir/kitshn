@@ -1,7 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, readingGraph } from "./graph.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   AT_PAGE,
@@ -116,7 +116,7 @@ export interface V3State {
   readonly views?: Readonly<Record<string, ViewSays>>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
-  /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
+  /** The viewer reads the whole map (`READ_MAP` on the top Room), so nothing is left out here. */
   readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
   readonly pendingAsksCount: number;
@@ -178,7 +178,7 @@ export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): Rea
   new Set(seenPart(sql, viewer, now).members.map(({ id }) => id));
 /** The Rooms and cards on the map of this Member, or of a view. */
 export const seenTargets = (sql: SqlStorage, viewer: MemberId, now: number) => {
-  const graph = loadGraph(sql);
+  const graph = readingGraph(loadGraph(sql));
   return holdsTopRoom(graph, viewer, READ_MAP, now)
     ? { rooms: [...graph.rooms.values()], cards: [...graph.cards.values()] }
     : seenPart(sql, viewer, now);

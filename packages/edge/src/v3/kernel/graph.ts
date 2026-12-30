@@ -319,6 +319,33 @@ export function namedGraph(
   return named;
 }
 
+/** Whether these conditions are only about the person themselves: they verify, and nobody else has to say yes. */
+export const onlyVerifies = (rows: readonly WireRequirement[]) =>
+  rows.every((row) => row.kind === "verification");
+const readings = new WeakMap<Graph, Graph>();
+/**
+ * The graph for a read of a person that changes nothing (`access/reads-without-proof`): also with a share whose only
+ * condition is their own passkey, whatever its window. A call that does something asks for that passkey, and never comes here.
+ */
+export function readingGraph(graph: Graph): Graph {
+  const known = readings.get(graph);
+  if (known) return known;
+  const more = [...reviewGraph(graph).wires.values()].filter(
+    ({ id }) => !graph.wires.has(id) && onlyVerifies(combinedRequirements(graph, id) ?? []),
+  );
+  const reading =
+    more.length === 0
+      ? graph
+      : buildGraph({
+          rooms: [...graph.rooms.values()],
+          cards: [...graph.cards.values()],
+          members: [...graph.members.values()],
+          wires: [...graph.wires.values(), ...more],
+        });
+  readings.set(graph, reading);
+  return reading;
+}
+
 /**
  * The graph for a passkey login that an Ask recorded at `provedAt`. The proof of a combined Wire ends after its window,
  * so an old one no longer opens that Wire. A Wire of the older kind asks for a passkey once, at the call or the answer.

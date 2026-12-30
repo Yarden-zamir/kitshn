@@ -1,6 +1,14 @@
 // What somebody can do about a problem, and the text of it that they can take to a terminal or to an agent. The advice
 // itself stands beside the text of each kind in health.ts.
-import type { Card, CardId, Graph, Level, MemberId, ViewAdvice } from "@kitshn/core/client";
+import {
+  isOwner,
+  type Card,
+  type CardId,
+  type Graph,
+  type Level,
+  type MemberId,
+  type ViewAdvice,
+} from "@kitshn/core/client";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
@@ -29,6 +37,8 @@ export interface Advice {
   /** Each short. They say what to look at, and never promise a repair. */
   readonly steps: Steps;
   readonly command: AdviceCommand | null;
+  /** The commands of several places, each with its name, in the place of the one command. */
+  readonly commands?: readonly (readonly [string, string])[];
 }
 /** Advice with no command that would help. */
 export const look = (...steps: Steps): Advice => ({ steps, command: null });
@@ -73,7 +83,7 @@ export function adviceFor(issue: Issue, reader: AdviceReader): Advice {
   const may =
     run?.caller === snapshot.viewer ||
     (run === null || run.needs === null
-      ? (who?.viewerCan ?? snapshot.admin)
+      ? (who?.viewerCan ?? isOwner(graph, snapshot.viewer, now))
       : card !== undefined &&
         cardOpGate(graph, snapshot.viewer, card, run.needs.level, run.needs.op, now, {
           ...gateOptions,
@@ -148,6 +158,7 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
       : [`The next lines are from the plugin ${advice.plugin} and not from kitshn. Check them first.`]),
     ...advice.steps.map((step, index) => `${index + 1}. ${step}`),
     ...(theirs ? ["The plugin also names a command. The note in kitshn shows it."] : []),
+    ...((advice.commands?.length ?? 0) > 1 ? ["The note in kitshn has the command of each place."] : []),
     ...(run && there ? [`Run this on ${cardFace(there).title} itself:`] : []),
   ]
     .map(comment)

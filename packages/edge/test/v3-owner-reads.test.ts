@@ -1,0 +1,120 @@
+// An owner whose share asks for their own passkey reads kitshn as before: the map, its Members and the pages of an owner,
+// with combined approvals and without. Each change still asks for the passkey. A share that somebody else has to approve
+// shows what it reaches, and nobody else gets more (`access/reads-without-proof`).
+import { isOwner, type MemberId, type WireRequirement } from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { deleteWire, getRoom, putWire } from "../src/v3/db/store.ts";
+import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
+import type { V3Env } from "../src/v3/worker.ts";
+import { type Fixture, approval, fixture } from "./two-approvals.ts";
+
+/** What the pages of an owner read, beside the map. */
+const PAGES = ["plugins", "diagnostics", "usage", "installation", "machines", "changes"].map(
+  (each) => `/api/${each}`,
+);
+const verifies = (maxAgeMs: number | null): WireRequirement =>
+  ({ kind: "verification", methods: ["access-passkey", "trusted-device"], maxAgeMs }) as WireRequirement;
+const top = { targetKind: "room", targetId: "kitshn", level: "control", ops: null, endsAt: null } as const;
+const again = (f: Fixture, requirements: readonly WireRequirement[]) => {
+  deleteWire(f.sql, "admin");
+  f.share(requirements, { id: "owns", who: "owner", targetId: "kitshn" });
+};
+/** Each shape that the share of an owner with a passkey can have. */
+const PASSKEY: Readonly<Record<string, (f: Fixture) => void>> = {
+  "from before combined approvals": (f) =>
+    putWire(f.sql, { ...top, id: "admin", who: "owner", needsPasskey: true, asks: null }),
+  "saved again since": (f) => again(f, [verifies(null)]),
+  "with a time of its own for the passkey": (f) => again(f, [verifies(300_000)]),
+};
+interface State {
+  readonly admin: boolean;
+  readonly members: readonly { readonly id: string }[];
+  readonly wires: readonly { readonly id: string }[];
+  readonly cards: readonly { readonly id: string }[];
+  readonly screens: readonly { readonly id: string; readonly arranges: boolean }[];
+}
+const inside = (on: boolean, share: (f: Fixture) => void, body: (f: Fixture) => Promise<void>) =>
+  runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
+    const f = await fixture(state);
+    f.flags.enabled = on;
+    // Somebody else keeps kitshn, so that the share of the owner can be any.
+    putWire(f.sql, { ...top, id: "kim-top", who: "kim", needsPasskey: false, asks: null });
+    share(f);
+    f.changed();
+    await body(f);
+  });
+const reads = (f: Fixture, who: string, path: string) =>
+  f.post(who, path, null, f.flags.enabled ? { "Kitshn-Identity": "1" } : {}, "GET");
+const map = async (f: Fixture, who: string) => (await reads(f, who, "/api/state")).json<State>();
+const pages = async (f: Fixture, who: string) =>
+  Promise.all(PAGES.map(async (path) => [path, (await f.post(who, path, null, {}, "GET")).status]));
+
+describe.each([
+  ["with combined approvals", true],
+  ["without combined approvals", false],
+])("%s", (_name, on) => {
+  it.each(Object.keys(PASSKEY))("an owner whose passkey share is %s reads what an owner reads", (shape) =>
+    inside(on, PASSKEY[shape]!, async (f) => {
+      const [mine, kims] = [await map(f, "owner"), await map(f, "kim")];
+      expect(mine.admin).toBe(true);
+      for (const part of ["members", "wires", "cards"] as const)
+        expect(mine[part].map(({ id }) => id)).toEqual(kims[part].map(({ id }) => id));
+      expect(await pages(f, "owner")).toEqual(PAGES.map((path) => [path, 200]));
+    }),
+  );
+
+  it.each(Object.keys(PASSKEY))("and changes nothing without the passkey: %s", (shape) =>
+    inside(on, PASSKEY[shape]!, async (f) => {
+      const before = f.sql.exec("SELECT count(*) AS n FROM changes").one()["n"];
+      for (const [name, input] of [
+        ["room.rename", { roomId: "garden", name: "Orchard" }],
+        ["wire.delete", { wireId: "kim-top" }],
+        ["member.delete", { memberId: "jo" }],
+        ["pause.set", { paused: true }],
+        ["identity.status", {}],
+      ] as const)
+        expect((await f.op("owner", name, input)).ok, name).toBe(false);
+      expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
+      expect(f.sql.exec("SELECT count(*) AS n FROM changes").one()["n"]).toBe(before);
+      expect([...loadGraph(f.sql).wires.keys()]).toContain("kim-top");
+    }),
+  );
+
+  it("an owner whose share somebody else approves sees every card, and not the pages of an owner", () =>
+    inside(
+      on,
+      (f) => again(f, [approval("jo")]),
+      async (f) => {
+        const [mine, kims] = [await map(f, "owner"), await map(f, "kim")];
+        expect(mine.admin).toBe(false);
+        expect(mine.cards.map(({ id }) => id)).toEqual(kims.cards.map(({ id }) => id));
+        expect(mine.members.length).toBeLessThan(kims.members.length);
+        expect((await f.post("owner", "/api/diagnostics", null, {}, "GET")).status).toBe(403);
+        // The pages still know who they are.
+        expect(isOwner(reviewGraph(loadGraph(f.sql)), "owner" as MemberId, Date.now())).toBe(true);
+      },
+    ));
+
+  it("whoever is no owner gets no more: a share of one Room with a passkey, and none at all", () =>
+    inside(
+      on,
+      (f) =>
+        putWire(f.sql, {
+          ...top,
+          id: "sams",
+          targetId: "garden" as never,
+          who: "jo",
+          needsPasskey: true,
+          asks: null,
+        }),
+      async (f) => {
+        const jos = await map(f, "jo");
+        expect(jos.admin).toBe(false);
+        expect(jos.wires.map(({ id }) => id)).not.toContain("kim-top");
+        expect(new Set((await pages(f, "jo")).map(([, status]) => status))).toEqual(new Set([403]));
+        expect(isOwner(reviewGraph(loadGraph(f.sql)), "jo" as MemberId, Date.now())).toBe(false);
+      },
+    ));
+});

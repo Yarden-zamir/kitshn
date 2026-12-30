@@ -148,7 +148,7 @@ export interface CardDisplaySettingsProps {
   readonly card: Card;
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
-  /** The viewer saves the shared layout (an admin). Otherwise the settings stay in this tab. */
+  /** The viewer places the tiles of this Screen for everybody. Otherwise the settings stay in this tab. */
   readonly saves: boolean;
 }
 
@@ -215,7 +215,9 @@ export function CardDisplaySettings({ graph, card, layout, onLayout, saves }: Ca
         />,
       )}
       {!saves && (
-        <p className="muted">Only an admin saves the map. Your display settings stay in this tab.</p>
+        <p className="muted">
+          These settings stay in this tab. Whoever has control of the Screen saves them for everybody.
+        </p>
       )}
     </section>
   );
