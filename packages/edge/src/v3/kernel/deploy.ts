@@ -33,7 +33,6 @@ import {
   cardHostnames,
   cardTarget,
   effectiveAudience,
-  evaluateRule,
   hasCapability,
   linksOf,
   type ChangeId,
@@ -90,6 +89,7 @@ import {
   withHostnames,
   DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";

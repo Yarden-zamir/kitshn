@@ -15,6 +15,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT } from "jose";
 import { expect, it } from "vitest";
+import { call, inside, looseRegistry, now, reason, setup } from "./every-operation.ts";
 import { inputs, samples, subscription } from "./op-inputs.ts";
 import { contracts } from "../scripts/operations.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
@@ -34,7 +35,6 @@ import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins
 import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
-const now = Date.now();
 const HOLDS = "You hold a share here";
 /** What kitshn says for a line of the list. */
 const limitOf = (op: string) => {
@@ -189,138 +189,6 @@ const OWN_REASON: Record<string, string> = {
   "ports.connect": "is no port workload",
 };
 
-function setup(storage: DurableObjectStorage, on = true) {
-  const { sql } = storage;
-  migrateV3(storage, "activate-identity");
-  if (on) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
-  for (const id of ["owner", "sam", "jo", "alice"])
-    putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
-  for (const id of ["r1", "r2"]) putRoom(sql, { id, name: id, parentRoomId: null });
-  putRoom(sql, { id: "f1", name: "f1", parentRoomId: "r1" });
-  for (const id of ["c1", "entry"]) putCard(sql, card(id, { roomId: "r1" }));
-  putCard(sql, card("m1", { roomId: "r1", capabilities: { place: {} } }));
-  const admin = { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", ops: null } as const;
-  putWire(sql, { ...admin, id: "admin", who: "owner", endsAt: null, asks: null, needsPasskey: false });
-  const share = (requirements: readonly WireRequirement[], scope: object = {}) =>
-    changeIdentity(
-      storage,
-      {
-        revision: identitySnapshot(sql).revision,
-        wires: [
-          {
-            ...admin,
-            endsAt: null,
-            id: "share",
-            who: "sam" as MemberId,
-            ...scope,
-            requirements,
-          },
-        ],
-      },
-      { extendedWrites: true, supported: () => true, authorize: () => true },
-    );
-  const unshare = () =>
-    changeIdentity(
-      storage,
-      { revision: identitySnapshot(sql).revision, wires: [{ id: "share", delete: true }] },
-      { extendedWrites: true, supported: () => true, authorize: () => true },
-    );
-  return { share, unshare };
-}
-
-/**
- * The contracts of every operation with input that needs no decoding, so a new operation needs a sample here only when
- * its requirements read more than a card. A handler refuses as `release.deploy` does, with a reason of its own.
- */
-function looseRegistry(storage: DurableObjectStorage): Registry {
-  const { adapters } = contracts(storage);
-  const { prepare, ...registry } = createRegistry([]);
-  const plugins = Object.entries(adapters) as unknown as [string, PluginOp][];
-  // Only a Site with data has a time to go back to. `v3-go-back-asks.test.ts` asks with a real one.
-  const time = { already: () => null, oneTimeReview: () => [] };
-  const ops = new Map(
-    plugins.map(([name, op]) => [name, { name, op: op.already ? { ...op, ...time } : op }]),
-  );
-  return {
-    ...registry,
-    ops,
-    prepare(name, input) {
-      const { op } = ops.get(name) ?? prepare(name, input);
-      // The Worker takes the target of a machine operation from its level, like `onCard`.
-      const needs: readonly Need[] = (op.requires ?? onCard(op.level).requires)(input as never);
-      return {
-        name,
-        op,
-        input,
-        requirements: needs.map((need) => ({ ...need, op: need.op === undefined ? name : need.op })),
-      };
-    },
-    run: () => Promise.reject(new PluginError("refused", "The handler has a reason of its own.")),
-  };
-}
-
-const runtime = {
-  exec: {
-    zone: "example.com",
-    host: "kit.example.com",
-    connected: () => true,
-    osUser: () => "kitshn",
-    sshAgain: () => null,
-    sshCertificate: async () => "cert",
-    update: () => ({ why: "open", since: 1, count: 1, open: [{ jobId: "j1" }] }),
-    closeForUpdate: () => true,
-  },
-  stats: { connected: () => true, stats: async () => ({}) },
-  events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
-} as unknown as Pick<PluginRun, "exec" | "stats" | "events">;
-
-const call = (
-  storage: DurableObjectStorage,
-  name: string,
-  input: unknown,
-  who = "sam",
-  ask = NO_ASK_HINT,
-  {
-    login,
-    oidcPr,
-    wrongRef,
-    ...plugins
-  }: Partial<PluginRun> & Pick<Caller, "login" | "oidcPr" | "wrongRef"> = {},
-): Promise<OpOutcome> =>
-  runOp(
-    storage,
-    {
-      memberId: who as MemberId,
-      plugin: null,
-      preview: oidcPr !== undefined,
-      ask,
-      passkey: false,
-      ...(login && { login }),
-      ...(oidcPr !== undefined && { oidcPr }),
-      ...(wrongRef && { wrongRef }),
-    },
-    name,
-    input,
-    now,
-    {
-      requestId: crypto.randomUUID(),
-      askKey: new Uint8Array(32),
-      registry: looseRegistry(storage),
-      body: null,
-      publish: () => {},
-      joinsMachines: true,
-      ...runtime,
-      ...plugins,
-    },
-  );
-const reason = ({ result }: OpOutcome) => (!result.ok && "error" in result ? result.error.message : "");
-
-const inside = (name: string, test: (storage: DurableObjectStorage) => Promise<void>) =>
-  it(name, () =>
-    runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), (_, state) =>
-      test(state.storage),
-    ),
-  );
 /** The refusal of every operation for the holder of the share. */
 async function everyRefusal(storage: DurableObjectStorage, plugins: Partial<PluginRun> = {}) {
   // Undo needs a change that exists.

@@ -2,7 +2,6 @@
 // They approve it once and see none of its runs, as for an Action (standing-page.ts).
 import {
   canonicalJson,
-  evaluateRule,
   line,
   namesCommit,
   namesItem,
@@ -26,6 +25,7 @@ import {
   lost,
   type Aftermath,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { concurrencyOf, oneChance } from "@kitshn/core/subscription-rules";
 import { coversNothing } from "./command-page.ts";
 import {

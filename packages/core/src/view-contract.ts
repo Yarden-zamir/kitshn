@@ -346,7 +346,15 @@ export type ViewAsk =
       readonly of: ViewSubject;
       readonly memberId: MemberId;
       readonly level: Level;
-    };
+    }
+
+  // --- everything else
+  /**
+   * Runs any operation of kitshn (`docs/reference/operations.md`), such as `place.stats` or `compose.restart`. It needs a
+   * share for exactly that operation, on what the call is about. The answer has its result, or says why there is none.
+   * A call that nobody pressed anything for asks nobody: one that needs an approval or a passkey then only says so.
+   */
+  | { readonly ask: "call"; readonly op: string; readonly input: unknown };
 
 /** One request. It names its Screen, also while there is only one. */
 export type ViewRequest = ViewAsk & { readonly screen: CardId };
@@ -413,13 +421,13 @@ export const VIEW_REQUESTS = {
   "delete-card": ["card.delete"],
   "delete-room": ["room.delete"],
   "give-access": ["wire.set"],
-} as const satisfies Readonly<Record<ViewAsk["ask"], readonly [ViewName, ...ViewName[]]>>;
+} as const satisfies Readonly<Record<Exclude<ViewAsk["ask"], "call">, readonly [ViewName, ...ViewName[]]>>;
 
-/** What a call with the name of a view can be. kitshn refuses every other one, so none runs without a look at the view. */
-export const VIEW_OPERATIONS: readonly string[] = [
-  ...new Set(Object.values(VIEW_REQUESTS).flat()),
-  "organize.createRoomAndMove",
-].filter((name) => !Object.hasOwn(SCREEN_LEVELS, name));
+export const isViewAsk = (ask: string): ask is ViewAsk["ask"] =>
+  ask === "call" || Object.hasOwn(VIEW_REQUESTS, ask);
+/** The names that a request needs. A `call` has the name of its operation. */
+export const viewNames = (request: Pick<ViewAsk, "ask"> & { readonly op?: string }): readonly string[] =>
+  request.ask === "call" ? [request.op ?? ""] : VIEW_REQUESTS[request.ask];
 
 /**
  * What the frame leaves out of a request when the view may not do that part. The cards still move, the Folder that they
@@ -442,7 +450,11 @@ export type ViewAnswer =
   /** This frame does not know the request. */
   | "unknown"
   /** Somebody chose this entry of a menu. The frame does its own entries itself. */
-  | { readonly picked: string };
+  | { readonly picked: string }
+  /** What a `call` answered, as plain data. */
+  | { readonly result: unknown }
+  /** Why a `call` did not run, in words for a person. The frame shows them too, unless nobody pressed anything. */
+  | { readonly why: string };
 
 /** What a view that is part of kitshn gets. A view in another website gets `state` and sends `ViewRequest` by message. */
 export interface ViewProps {

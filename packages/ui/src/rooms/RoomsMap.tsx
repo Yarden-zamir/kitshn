@@ -12,6 +12,7 @@ import {
   type Room,
   type RoomId,
   type Target,
+  type ViewAnswer,
   type ViewAsk,
   type ViewMenuEntry,
   type ViewMove,
@@ -258,6 +259,10 @@ interface Ghost {
 }
 
 /** Pixels a press must travel before it counts as a drag. */
+/** The entry of a menu that somebody chose. */
+const pickedOf = (answer: ViewAnswer) =>
+  typeof answer === "object" && "picked" in answer ? answer.picked : null;
+
 const SLOP = 5;
 const TOUCH_SLOP = 8;
 /** The length of the one-shot `landed`, `bloomed` and `born` keyframes in rooms.css. */
@@ -2509,7 +2514,7 @@ function MapView(props: ViewProps) {
       nameHere: true,
       entries: [{ id: "focus", label: "Focus", before: "history" }],
     });
-    if (typeof answer === "object" && answer.picked === "focus") focusRoomById(room.id);
+    if (pickedOf(answer) === "focus") focusRoomById(room.id);
   };
   /** The menu of a Folder, with its window and the size of its tile. */
   const openFolderMenu = async (folder: Room, at: MenuAnchor) => {
@@ -2534,12 +2539,12 @@ function MapView(props: ViewProps) {
         },
       ],
     });
-    if (typeof answer !== "object") return;
-    const span = FOLDER_SIZE_PRESETS.find((each) => sizeKey(each) === answer.picked);
+    const picked = pickedOf(answer);
+    const span = FOLDER_SIZE_PRESETS.find((each) => sizeKey(each) === picked);
     if (span) onLayout((current) => resizeTile(graph, current, tile, span));
-    else if (answer.picked === "open") setOpenFolder((id) => (id === folder.id ? null : folder.id));
+    else if (picked === "open") setOpenFolder((id) => (id === folder.id ? null : folder.id));
     // It is no Folder any more.
-    else if (answer.picked === "room") setOpenFolder((id) => (id === folder.id ? null : id));
+    else if (picked === "room") setOpenFolder((id) => (id === folder.id ? null : id));
   };
   const openCanvasMenu = async (at: MenuAnchor) => {
     const answer = await ask({
@@ -2555,7 +2560,7 @@ function MapView(props: ViewProps) {
         { id: "who", label: "Who" },
       ],
     });
-    switch (typeof answer === "object" ? answer.picked : null) {
+    switch (pickedOf(answer)) {
       case "room":
         return tell({ ask: "new", what: "room", roomId: null });
       case "fit":

@@ -13,7 +13,6 @@ import {
   cardTarget,
   compileAccess,
   effectiveAudience,
-  evaluateRule,
   higherLevel,
   isFullGrant,
   siteName,
@@ -27,6 +26,7 @@ import {
   workloadDriver,
   capabilityConfig,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import {
   LOGIN_PASSKEY_PATH,
   LOGIN_PATH,

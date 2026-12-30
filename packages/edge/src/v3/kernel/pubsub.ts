@@ -25,7 +25,6 @@ import {
   deployingRepo,
   repoIdOf,
   eventOpName,
-  evaluateRule,
   isEventType,
   machinePlace,
   namesCommit,
@@ -61,6 +60,7 @@ import {
   type RunsWait,
   canonicalJson,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { readOnce } from "./operation-references.ts";
 import { approvedFor, countDropped, holdsNeed, type Approved } from "./standing.ts";
 import {

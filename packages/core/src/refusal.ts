@@ -336,7 +336,17 @@ const REASONS = {
     message: `Both you and "${view}" need an approval for this, and kitshn cannot ask for two at once.`,
     next: "Do it in a panel of kitshn. Then only your own is needed.",
   })),
-  "view-cannot-ask": says("No view can ask for this.", "Do it in a panel of kitshn."),
+  /** A route of kitshn that is no operation, and that no view names. */
+  "view-cannot-ask": says("This address takes no call of a view.", "Do it in a panel of kitshn."),
+  // After the reason of the operation itself, which knows only of the person.
+  "view-lacks-part": own<{ readonly view: string }>(({ view }) => ({
+    message: `"${view}" does not have every share that this needs.`,
+    next: "Do it in a panel of kitshn, or ask somebody with control to share the rest with the view.",
+  })),
+  "view-not-compared": own<{ readonly op: string }>(({ op }) => ({
+    message: `${op} names no share that it needs, so kitshn has nothing to compare with the shares of a view.`,
+    next: "Do it in a panel of kitshn, on the command line or with an agent.",
+  })),
   "view-takes-less": says(
     "A view can ask for one approval and for a passkey login at Cloudflare, and kitshn cannot check more for it yet.",
     "Leave the rest out. For a passkey, allow the one at Cloudflare and choose ten minutes or more.",

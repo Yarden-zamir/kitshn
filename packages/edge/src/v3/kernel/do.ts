@@ -122,6 +122,7 @@ import {
   type Requirement,
   REPEAT_HEADER,
   VIEW_HEADER,
+  refusalSentence,
   CLIENT_HEADER,
   MEMBER_HEADER,
   REQUEST_HEADER,
@@ -307,10 +308,10 @@ import {
   visibleConnection,
   canCheckRoute,
   type CardWaits,
-  evaluateRule,
   type MachineConnection,
   type AddressWait,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { openJobs, updateWait } from "./waits.ts";
 import { caPublicLine, machineCa, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
@@ -6715,6 +6716,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
+    // Only these ways look at the view that a call names. Any other one would answer as if no view had asked.
+    const ofView =
+      (postOp && !identityDispatch && !automated && !machineEvent && !infrastructureWrite) ||
+      path === LAYOUT_PATH ||
+      siteRoute(path) !== null;
+    if (request.headers.has(VIEW_HEADER) && !ofView)
+      return error(403, "refused", refusalSentence({ reason: "view-cannot-ask" }));
     // An open tab still sends the identity marker of its page.
     if (mapRead && !mapRuntime) return error(403, "refused", "Combined approvals are off. Reload the page.");
     const keepIdentity =

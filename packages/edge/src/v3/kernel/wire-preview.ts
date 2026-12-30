@@ -15,7 +15,6 @@ import {
   daemonGrants,
   effectiveAudience,
   evaluateAnswer,
-  evaluateRule,
   holdsGrant,
   isActive,
   isSelfReportedSet,
@@ -31,6 +30,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
 import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";

@@ -23,7 +23,7 @@ import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, use
 import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
-import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
+import { isPasskeyRefusal, OpTransportError, PlanLimitError, type PluginOpName } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -787,6 +787,21 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const run = <K extends OpName>(name: K, input: OpInput<K>, options?: BatchOptions) =>
     runCall({ name, input } as Call, options) as Promise<OpResult<K>>;
 
+  /**
+   * Any operation of kitshn, for a view. The map follows by its events, so nothing shows before the answer. `pressed`:
+   * somebody just did something. Without that, kitshn asks nobody for it, and the view alone hears why it did not run.
+   */
+  const operate = async (name: PluginOpName, input: unknown, view: MemberId, pressed: boolean) => {
+    const sent = source.operate?.(name, input, null, { view, interactive: pressed });
+    const result = await holdWhile(
+      (sent ?? Promise.reject(new Error("Nothing runs it here."))).catch(unreached),
+    );
+    const followed = "identityRequest" in result && mapRequestWatcher() !== undefined;
+    if (pressed && !result.ok && !followed) setNotice(resultNotice(result));
+    if (result.ok) setUndo((stack) => undoAfter(stack, { name, input } as Call, result as OpResult<OpName>));
+    return result;
+  };
+
   const undoLast = () => {
     const changeId = undo.at(-1);
     if (changeId !== undefined) void run("change.undo", { changeId });
@@ -910,6 +925,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     run,
     runCall,
     runBatch,
+    operate,
     undo: undoLast,
     undoChanges,
     canUndo: undo.length > 0,

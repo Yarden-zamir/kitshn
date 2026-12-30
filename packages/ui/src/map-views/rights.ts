@@ -11,6 +11,7 @@ import {
   refusalSentence,
   viewMay,
   viewMemberId,
+  viewNames,
   viewRefusal,
   cardTarget,
   roomTarget,
@@ -157,6 +158,9 @@ export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[
       return of({ op: "room.delete", input: { roomId: request.roomId } });
     case "give-access":
       return of(kernelCall(newWireCall(targetOf(request.of), request.memberId, request.level)));
+    // The kernel knows what each operation needs, and the page does not.
+    case "call":
+      return [];
     default:
       return onScreen(rights, VIEW_REQUESTS[request.ask]);
   }
@@ -179,7 +183,7 @@ function saysOf({ graph, snapshot, view }: Rights, needs: readonly Requirement[]
 export function viewRefusalOf(request: ViewAsk, rights: Rights, say = refusalSentence): string | null {
   const says = saysOf(rights, needsOf(request, rights));
   if (says === null || says.may === "run") return null;
-  const onPage = VIEW_REQUESTS[request.ask].every(isScreenName) && request.ask !== "place-tiles";
+  const onPage = viewNames(request).every(isScreenName) && request.ask !== "place-tiles";
   if (says.may !== "no") {
     if (!onPage) return null;
     const what = says.may === "passkey" ? "passkey" : "approval";
@@ -308,6 +312,8 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
     case "place-tiles":
     case "read-pages":
     case "check-env":
+    // The kernel looks at what it names.
+    case "call":
       return null;
   }
 }

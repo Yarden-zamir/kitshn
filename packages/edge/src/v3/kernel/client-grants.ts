@@ -4,7 +4,6 @@ import {
   canonicalJson,
   cardTarget,
   daemonGrants,
-  evaluateRule,
   externalCapability,
   hasCapability,
   holdsGrant,
@@ -23,6 +22,7 @@ import {
   type OpOutput,
   type WireId,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { askState } from "./ask-state.ts";

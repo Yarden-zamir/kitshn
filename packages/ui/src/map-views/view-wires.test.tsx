@@ -6,9 +6,10 @@ import {
   roomTarget,
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
-  VIEW_OPERATIONS,
   VIEW_REQUESTS,
   viewMemberId,
+  viewNames,
+  type AskId,
   type CardId,
   type Graph,
   type MemberId,
@@ -23,7 +24,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
 import { CLEAN } from "../rooms/lenses.ts";
-import type { LiveEvent, RoomsSnapshot } from "../rooms/source.ts";
+import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
 import { cutGraph } from "./cut.ts";
 import { ViewFrame } from "./frame.tsx";
@@ -35,7 +36,7 @@ beforeEach(() => {
   sessionStorage.clear();
 });
 
-const NAMES = [...VIEW_OPERATIONS, ...Object.keys(SCREEN_LEVELS)];
+const NAMES: readonly string[] = [...new Set(Object.values(VIEW_REQUESTS).flat()), "room.delete"];
 const FULL: ViewRight = { on: null, level: "control", ops: null, needsPasskey: false, asks: false };
 const without = (...names: readonly string[]): ViewRight => ({
   ...FULL,
@@ -84,8 +85,11 @@ const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: 
   "delete-card": { ask: "delete-card", cardId: MINECRAFT },
   "delete-room": { ask: "delete-room", roomId: GAMES },
   "give-access": { ask: "give-access", of, memberId: "dana" as MemberId, level: "view" },
+  call: { ask: "call", op: "place.stats", input: { cardId: "homelab" } },
 };
 const ALL = Object.values(REQUESTS);
+/** The kernel alone knows what an operation needs, and `check-env` reads what the page holds. */
+const WORKED_OUT = ALL.filter(({ ask }) => ask !== "call" && ask !== "check-env");
 
 const base = await demoRoomsSource({ latencyMs: 0, live: false }).load();
 const withRights = (snapshot: RoomsSnapshot, may: readonly ViewRight[]): RoomsSnapshot => ({
@@ -99,10 +103,9 @@ const rightsOf = (may: readonly ViewRight[], view: string | null = "map") => ({
 });
 
 describe("what a view may ask for", () => {
-  it.each(ALL)("says for $ask each name that its share needs", (request) => {
+  it.each(WORKED_OUT)("says for $ask each name that its share needs", (request) => {
     const needs = needsOf(request, rightsOf([FULL])).map(({ op }) => op);
-    if (request.ask === "check-env") return expect(needs).toEqual([]);
-    for (const name of VIEW_REQUESTS[request.ask])
+    for (const name of viewNames(request))
       expect(
         needs.some((op) => (name === "action.*" ? op!.startsWith("action.") : op === name)),
         name,
@@ -110,8 +113,8 @@ describe("what a view may ask for", () => {
     expect(viewRefusalOf(request, rightsOf([FULL]))).toBeNull();
   });
 
-  for (const request of ALL)
-    for (const name of request.ask === "check-env" ? [] : VIEW_REQUESTS[request.ask])
+  for (const request of WORKED_OUT)
+    for (const name of viewNames(request))
       it(`stops ${request.ask} without ${name}, names the view, and leaves the List and the person alone`, () => {
         const rights = rightsOf([without(name)]);
         expect(viewRefusalOf(request, rights)).toMatch(/"View: Map" may not/);
@@ -156,6 +159,8 @@ async function page(first: readonly ViewRight[] = [FULL]) {
     return subscribe(onEvent, onLive);
   });
   const call = vi.spyOn(source, "call");
+  const operate = vi.fn<NonNullable<RoomsSource["operate"]>>(async () => ({ ok: true, data: { load: 3 } }));
+  Object.assign(source, { operate });
   const seen: { state?: ViewState; ask?: ViewProps["ask"]; notice?: unknown; opened: unknown[] } = {
     opened: [],
   };
@@ -226,21 +231,18 @@ async function page(first: readonly ViewRight[] = [FULL]) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
   const names = () => call.mock.calls.map(([name]) => name);
-  return { seen, tell, start, share, names, call };
+  return { seen, tell, start, share, names, call, operate };
 }
 
 describe("the frame", () => {
-  it.each(ALL.filter(({ ask }) => ask !== "check-env"))(
-    "refuses $ask without its share, sends nothing, and says why",
-    async (request) => {
-      const { tell, seen, names } = await page([without(...VIEW_REQUESTS[request.ask])]);
-      expect(await tell(request)).toBe("refused");
-      expect(names()).toEqual([]);
-      expect(seen.opened).toEqual([]);
-      if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
-      else expect(seen.notice).toMatch(/"View: Map" may not/);
-    },
-  );
+  it.each(WORKED_OUT)("refuses $ask without its share, sends nothing, and says why", async (request) => {
+    const { tell, seen, names } = await page([without(...viewNames(request))]);
+    expect(await tell(request)).toBe("refused");
+    expect(names()).toEqual([]);
+    expect(seen.opened).toEqual([]);
+    if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
+    else expect(seen.notice).toMatch(/"View: Map" may not/);
+  });
 
   it("sends each change under the name of the view", async () => {
     const { tell, call } = await page();
@@ -264,6 +266,58 @@ describe("the frame", () => {
     const cardIds = seen.state!.cards.filter(({ roomId }) => roomId === PREVIEWS).map(({ id }) => id);
     expect(await tell({ ask: "move-cards", cardIds, roomId: SITES })).toBe("done");
     expect(names().at(-1)).toBe("room.delete");
+  });
+});
+
+describe("any operation", () => {
+  /** Whether somebody pressed something a moment ago, as the browser says it. */
+  const pressed = (isActive: boolean) =>
+    vi.spyOn(navigator, "userActivation", "get").mockReturnValue({ isActive, hasBeenActive: true });
+  beforeEach(() => {
+    if (!("userActivation" in navigator))
+      Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => undefined });
+  });
+
+  it("goes out under the name of the view, and its result comes back", async () => {
+    const { tell, operate } = await page();
+    pressed(true);
+    expect(await tell(REQUESTS.call)).toEqual({ result: { load: 3 } });
+    expect(operate).toHaveBeenCalledWith("place.stats", { cardId: "homelab" }, null, {
+      view: MAP,
+      interactive: true,
+    });
+  });
+
+  it("says why it did not run, to the view and to the person", async () => {
+    const { tell, operate, seen } = await page();
+    pressed(true);
+    const message = 'You may do this, but "View: Map" may not.';
+    operate.mockResolvedValue({ ok: false, error: { code: "refused", message } });
+    expect(await tell(REQUESTS.call)).toEqual({ why: message });
+    expect(seen.notice).toContain(message);
+  });
+
+  it("asks nobody and shows nothing while nobody presses anything", async () => {
+    const { tell, operate, seen } = await page();
+    pressed(false);
+    operate.mockResolvedValue({ ok: false, error: { code: "approval", message: "This needs an approval." } });
+    expect(await tell(REQUESTS.call)).toEqual({ why: "This needs an approval." });
+    expect(operate.mock.calls[0]![3]).toMatchObject({ interactive: false });
+    expect(seen.notice).toBeNull();
+  });
+
+  it("waits for an approval, and takes no name that is no operation", async () => {
+    const { tell, operate } = await page();
+    pressed(true);
+    operate.mockResolvedValue({
+      ok: false,
+      askId: "ask-1" as AskId,
+    });
+    expect(await tell(REQUESTS.call)).toBe("waits");
+    operate.mockClear();
+    for (const op of ["../api/state", "passkey/pause.set", "state", ""])
+      expect(await tell({ ask: "call", op, input: {} })).toBe("unknown");
+    expect(operate).not.toHaveBeenCalled();
   });
 });
 

@@ -29,7 +29,6 @@ import {
   targetKey,
   workloadIngress,
   addressNoteText,
-  evaluateRule,
   type AddressNote,
   type Ask as AskVerdict,
   type Run,
@@ -47,6 +46,7 @@ import {
   type WireGrant,
   type Wire,
   type WireId,
+  evaluateRule,
 } from "@kitshn/core";
 import { canText } from "./asks.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";

@@ -12,7 +12,6 @@ import {
   callerLeaves,
   childrenOf,
   cardTarget,
-  evaluateRule,
   covers,
   effectiveAudience,
   fillKeyRefs,
@@ -51,6 +50,7 @@ import {
   viewRights,
   type ViewRight,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Schema } from "effect";
 import type { PolicyMap } from "../sharing/map.ts";
 import type { SiteMeta } from "../shared/reads.ts";

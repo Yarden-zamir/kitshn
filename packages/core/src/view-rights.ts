@@ -20,6 +20,7 @@ import {
   type Target,
 } from "./model.ts";
 import type { Requirement } from "./rule.ts";
+import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { coversScope } from "./rule-scope.ts";
 import { VIEW_LEFT_OUT, VIEW_REQUESTS } from "./view-contract.ts";
 
@@ -28,7 +29,7 @@ export interface ViewRight {
   /** Where, with all that is in it. null: everywhere. */
   readonly on: Target | null;
   readonly level: Level;
-  /** Of the names that a view can ask for (`VIEW_REQUESTS`). null: all of them. */
+  /** The operations of kitshn and the names of the page that it covers. null: all of them. */
   readonly ops: readonly string[] | null;
   readonly needsPasskey: boolean;
   /** Somebody says yes first. It does not say who. */
@@ -41,6 +42,7 @@ const NAMES: readonly string[] = [
   ...new Set([
     ...Object.values(VIEW_REQUESTS).flat(),
     ...Object.values(VIEW_LEFT_OUT).flatMap((parts) => Object.values(parts)),
+    ...Object.keys(OPERATION_LEVELS),
   ]),
 ];
 

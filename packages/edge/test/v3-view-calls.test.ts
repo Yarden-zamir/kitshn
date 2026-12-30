@@ -1,0 +1,211 @@
+// `access/through-view`: a view may call any operation, and only its shares decide. So every operation has to look at
+// them before it does anything. This walks through the whole registry: a new one is checked here by itself, and fails until
+// it looks at the view, or says that it has nothing to compare.
+import { type MemberId } from "@kitshn/core";
+import { describe, expect } from "vitest";
+import { contracts } from "../scripts/operations.ts";
+import { call, inside, looseRegistry, reason, setup } from "./every-operation.ts";
+import { inputs, key } from "./op-inputs.ts";
+import { type Fixture, scenario } from "./two-approvals.ts";
+import { getCard, putCard, putJob } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+
+const MAP = "view:map" as MemberId;
+const SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+const COMPARES_NOTHING = "names no share that it needs, so kitshn has nothing to compare";
+const OF_THE_VIEW = /"View: Map" (may not|does not have)/;
+
+/** The operations that no view calls, by the cause. One that names a share by now fails here. */
+const NOT_COMPARED = {
+  "finds what the caller made, connects or answers": [
+    ...["propose", "status", "disconnect", "review", "preview", "grant", "revoke"].map(
+      (op) => "client." + op,
+    ),
+    ...["list", "review", "grant", "deny", "disconnect"].map((op) => "oauth." + op),
+    ...["read", "answer", "cancel"].map((op) => "ask." + op),
+    "command.status",
+  ],
+  "shows whatever its caller sees": [
+    "state.read",
+    "state.access",
+    "secrets.list",
+    "secrets.names",
+    "deploy.context",
+    "deploy.recipe_list",
+    "deploy.recipe_read",
+    "state.readiness",
+  ],
+  "depends on who set it up, or runs later as its caller": [
+    ...["create", "update", "replace", "delete", "end"].map((op) => "subscriptions." + op),
+    ...["cancel", "replay"].map((op) => "deliveries." + op),
+  ],
+  "takes only a machine": [
+    "events.publish",
+    ...["claim", "heartbeat", "credentials", "report", "stopped", "complete"].map((op) => "deliveries." + op),
+  ],
+  "takes only an owner in person": [
+    "machines",
+    "keep_on",
+    "returned",
+    "list",
+    "make",
+    "read",
+    "recovery_key",
+  ].map((op) => "copies." + op),
+  "works out what it needs from the files of the deploy": [
+    "deploy.ensure_card",
+    ...["deploy", "revise", "upload", "bundle", "activate", "cancel", "inspect", "missing"].map(
+      (op) => "release." + op,
+    ),
+  ],
+};
+
+/** Every operation once, through the Map. */
+async function everyAnswer(storage: DurableObjectStorage) {
+  const rename = await call(storage, "room.rename", { roomId: "r2", name: "Shed" }, "owner");
+  if (!rename.result.ok) throw new Error(JSON.stringify(rename.result));
+  // What some of them look at before they come to any share.
+  const restart = { title: "Restart", level: "use", run: ["true"] };
+  const app = { workload: { driver: "port", port: 8080, protocol: "http" }, actions: { restart } };
+  putCard(storage.sql, card("c1", { roomId: "r1", placeId: "m1", capabilities: app } as never));
+  const job = { kind: "exec.run", caller: "sam", progress: null, summary: null, createdAt: 1 } as const;
+  putJob(storage.sql, { ...job, id: "j1", cardId: "c1", placeId: "m1", state: "running" });
+  const checked = { op: "wire.delete", input: { wireId: "admin" } };
+  const all: Record<string, unknown> = {
+    ...inputs,
+    "action.run": { cardId: "c1", action: "restart", key },
+    "change.undo": rename.result.data,
+    "exec.ssh": { cardId: "m1", sshPublicKey: SSH_KEY, key },
+    "state.readiness": { _passive: true, call: checked },
+  };
+  const ran: string[] = [];
+  const registry = looseRegistry(storage);
+  const spied = {
+    ...registry,
+    run: (prepared: Parameters<typeof registry.run>[0], context: Parameters<typeof registry.run>[1]) => {
+      ran.push(prepared.name);
+      return registry.run(prepared, context);
+    },
+  };
+  const kept = () =>
+    JSON.stringify(
+      ["cards", "rooms", "members", "wires", "changes", "jobs", "asks"].map((table) =>
+        storage.sql.exec(`SELECT * FROM ${table} ORDER BY rowid`).toArray(),
+      ),
+    );
+  const answers = new Map<string, string>();
+  const changed: string[] = [];
+  for (const name of Object.keys(contracts(storage).all)) {
+    const before = kept();
+    const outcome = await call(storage, name, all[name] ?? { cardId: "c1" }, "owner", undefined, {
+      registry: spied,
+      view: MAP,
+    });
+    answers.set(name, outcome.result.ok ? "ran" : reason(outcome));
+    if (kept() !== before) changed.push(name);
+  }
+  return { answers, ran, changed };
+}
+
+describe("every operation of kitshn", () => {
+  inside("looks at the shares of a view before it does anything", async (storage) => {
+    setup(storage);
+    storage.sql.exec("DELETE FROM wires WHERE who=?", MAP);
+    const { answers, ran, changed } = await everyAnswer(storage);
+    expect(answers.size).toBeGreaterThan(190);
+    const unseen = [...answers].filter(
+      ([, said]) => !OF_THE_VIEW.test(said) && !said.includes(COMPARES_NOTHING),
+    );
+    expect(unseen).toEqual([]);
+    expect(ran).toEqual([]);
+    expect(changed).toEqual([]);
+  });
+
+  inside("goes on through a view that may do everything, or has nothing to compare", async (storage) => {
+    setup(storage);
+    const { answers } = await everyAnswer(storage);
+    expect([...answers].filter(([, said]) => OF_THE_VIEW.test(said))).toEqual([]);
+    const none = [...answers].filter(([, said]) => said.includes(COMPARES_NOTHING)).map(([name]) => name);
+    expect(none.toSorted()).toEqual(Object.values(NOT_COMPARED).flat().toSorted());
+  });
+});
+
+describe("what a handler checks inside", () => {
+  /** The share of the Map, with these names. */
+  const only = (f: Fixture, ...ops: readonly string[]) =>
+    f.sql.exec("UPDATE wires SET ops=? WHERE id=?", JSON.stringify(ops), MAP);
+  const op = (f: Fixture, name: string, input: object, view: string | null = MAP, who = "owner") =>
+    f.onPage(who, view, "/op/" + name, input);
+  const data = (answer: object) => (answer as { readonly data?: unknown }).data;
+
+  scenario("gives a view no secret by an operation that reads more than its share names", async (f) => {
+    const secret = { cardId: "api", key: "TOKEN", value: "hush", preview: false };
+    expect(await op(f, "secrets.set", secret, null)).toMatchObject({ ok: true });
+    expect(
+      await op(f, "stores.set_bindings", { cardId: "app", bindings: { stores: ["api"] } }, null),
+    ).toMatchObject({ ok: true });
+    const env = { cardId: "app", env: { TOKEN: { kind: "secret", required: true } } };
+    const read = async (view: string | null) => data(await op(f, "stores.env", env, view));
+    expect(await read(null)).toMatchObject({ values: { TOKEN: "hush" } });
+    expect(await read(MAP)).toMatchObject({ values: { TOKEN: "hush" } });
+    only(f, "stores.env");
+    expect(await read(MAP)).toMatchObject({ values: {} });
+    only(f, "stores.env", "secrets.read.*");
+    expect(await read(MAP)).toMatchObject({ values: { TOKEN: "hush" } });
+    // The person at the page needs the right too.
+    expect(JSON.stringify(await op(f, "stores.env", env, MAP, "kim"))).not.toContain("hush");
+    expect(await op(f, "secrets.read", { cardId: "api", key: "TOKEN" })).toMatchObject({ ok: true });
+    only(f, "secrets.read.OTHER");
+    expect(await op(f, "secrets.read", { cardId: "api", key: "TOKEN" })).toMatchObject({
+      error: { code: "refused", message: expect.stringMatching(OF_THE_VIEW) },
+    });
+  });
+
+  scenario("lets a view set up nothing that later uses more than the view holds", async (f) => {
+    const nightly = { title: "Nightly", level: "use", run: ["true"], schedule: "0 3 * * *" };
+    const set = (view: string | null) =>
+      op(f, "actions.configure", { cardId: "app", actions: { nightly } }, view);
+    only(f, "actions.configure");
+    expect(await set(MAP)).toMatchObject({
+      error: { message: expect.stringContaining('"View: Map" does not have every share') },
+    });
+    expect(getCard(f.sql, "app" as never)!.capabilities).not.toHaveProperty("actions");
+    only(f, "actions.configure", "exec.run");
+    expect(await set(MAP)).toMatchObject({ ok: true });
+  });
+
+  scenario("lets a view give nobody access, whatever operation does it", async (f) => {
+    const proxy = { baseUrl: "https://api.example.com" };
+    putCard(f.sql, card("gate", { roomId: "garden", capabilities: { proxy } } as never));
+    const members = () => f.sql.exec("SELECT id FROM members").toArray().length;
+    const before = members();
+    const issue = (view: string | null) =>
+      op(f, "proxy.issue_token", { cardId: "gate", name: "laptop" }, view);
+    only(f, "proxy.issue_token");
+    expect(await issue(MAP)).toMatchObject({ error: { message: expect.stringMatching(OF_THE_VIEW) } });
+    expect(members()).toBe(before);
+    expect(await issue(null)).toMatchObject({ ok: true });
+  });
+
+  scenario("lets a view follow the Job of its person only with a share", async (f) => {
+    const job = { kind: "exec.run", caller: "owner", progress: null, summary: null, createdAt: 1 } as const;
+    putJob(f.sql, { ...job, id: "j1", cardId: "box", placeId: "box", state: "running" });
+    const read = (view: string | null) => op(f, "jobs.get", { cardId: "box", jobId: "j1" }, view);
+    only(f, "card.move");
+    expect(await read(null)).toMatchObject({ ok: true });
+    expect(await read(MAP)).toMatchObject({ error: { message: expect.stringMatching(OF_THE_VIEW) } });
+    only(f, "jobs.get");
+    expect(await read(MAP)).toMatchObject({ ok: true });
+  });
+
+  scenario("answers no view on an address that does not look at its shares", async (f) => {
+    const get = { method: "GET" };
+    for (const path of ["state", "history", "asks/mine", "asks/pending", "plugins", "sessions", "machines"])
+      expect(await f.onPage("owner", MAP, "/api/" + path, undefined, get), path).toMatchObject({
+        status: 403,
+        error: { message: expect.stringContaining("takes no call of a view") },
+      });
+    expect(await f.onPage("owner", MAP, "/mcp", { method: "tools/list" })).toMatchObject({ status: 403 });
+    expect(await f.onPage("owner", null, "/api/plugins", undefined, get)).toMatchObject({ status: 200 });
+  });
+});

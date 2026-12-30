@@ -7,7 +7,6 @@ import {
   coversScope,
   cardTarget,
   effectiveAudience,
-  evaluateRule,
   evaluateWireSet,
   everyoneViews,
   type AppKeeps,
@@ -18,6 +17,7 @@ import {
   type OfferedCard,
   type WireGrant,
 } from "@kitshn/core";
+import { evaluateRule } from "../kernel/acting.ts";
 import { cardTitle } from "../kernel/graph.ts";
 import { seesTarget } from "../kernel/state.ts";
 import { guestApproverProblem } from "../kernel/suggest.ts";

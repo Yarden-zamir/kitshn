@@ -4,9 +4,7 @@
 import {
   evaluateRule,
   isView,
-  opPatternCovers,
   refusalSentence,
-  VIEW_OPERATIONS,
   viewHalf,
   viewRefusal,
   type Ask,
@@ -15,29 +13,34 @@ import {
   type Requirement,
   type WireGrant,
 } from "@kitshn/core";
+import { NO_YES, type Through } from "./acting.ts";
 import { moreThanHeld } from "./gives.ts";
 import { OpFailure, refused } from "./op.ts";
 import { publicName } from "./shown-members.ts";
 
-/** Who acts, and through which view. */
-export interface Through {
-  readonly memberId: MemberId;
-  readonly passkey: boolean;
-  readonly view?: MemberId | undefined;
-}
 export interface ViewNeeds {
   readonly requirements: readonly Requirement[];
   /** The share that the call makes. */
   readonly grant?: WireGrant | undefined;
 }
 
-/** No page waits here, so a share that asks the person at the page gives nothing yet. */
-const NO_YES = { id: "none", change: "none", yes: null } as const;
-
-/** An operation that no view asks for would run without a look at the view, so none does. */
-export function checkViewAsks({ view }: Pick<Through, "view">, op: string): void {
-  if (view !== undefined && !VIEW_OPERATIONS.some((name) => opPatternCovers(name, op)))
-    throw refused({ reason: "view-cannot-ask" });
+/**
+ * For a call that no gate looks at, because its handler checks the person itself or an earlier approval covers it.
+ * `requirements`: what the operation says that it needs. One that says nothing has nothing to compare, so no view runs it.
+ * `approved`: people said yes to this call through this view already.
+ */
+export function checkUngated(
+  graph: Graph,
+  through: Through,
+  op: string,
+  requirements: readonly Requirement[],
+  now: number,
+  approved = false,
+): void {
+  if (through.view === undefined) return;
+  if (requirements.length === 0) throw refused({ reason: "view-not-compared", op });
+  if (checkView(graph, through, { requirements }, now) !== null && !approved)
+    throw refused({ reason: "view-asks-too", view: publicName(graph, through.view) });
 }
 
 /**

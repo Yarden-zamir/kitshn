@@ -3,7 +3,7 @@
 // code and none of them holds a right of its own.
 import {
   VIEW_CONTRACT,
-  VIEW_REQUESTS,
+  isViewAsk,
   cardTarget,
   refusalMessage,
   roomTarget,
@@ -45,6 +45,7 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import type { PluginOpName } from "../lib/op.ts";
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import type { MovingRequest } from "../ask/use-identity.ts";
@@ -165,7 +166,10 @@ export interface FrameFacts {
   /** A Room that the page wants in view. `turn` rises each time. */
   readonly shown?: { readonly roomId: RoomId | null; readonly turn: number };
   readonly now: number;
-  readonly store: { readonly access?: ReturnType<typeof useRooms>["access"] } & Pick<
+  readonly store: {
+    readonly access?: ReturnType<typeof useRooms>["access"];
+    readonly operate?: ReturnType<typeof useRooms>["operate"];
+  } & Pick<
     ReturnType<typeof useRooms>,
     "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
   >;
@@ -255,6 +259,8 @@ const NO_LIST = [] as const;
 /** What came of a request. A refusal says why, or null when the person knows already: they said no, or read it. */
 type Answer = Exclude<ViewAnswer, "refused"> | { readonly refused: string | null };
 const TOLD: Answer = { refused: null };
+/** The name goes into an address, so nothing else may stand there. */
+const isOperation = (name: string): name is PluginOpName => /^[a-z][a-z0-9-]*(\.[A-Za-z0-9_-]+)+$/.test(name);
 /** What a view asks for by itself, as it draws. Nobody waits for it, so a refusal shows no message each time. */
 const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages", "check-env"]);
 const told = (answer: ViewAnswer): Answer => (answer === "refused" ? TOLD : answer);
@@ -986,6 +992,15 @@ export function ViewFrame({
       }
       case "give-access":
         return giveAccess(request.of, request.memberId, request.level, by);
+      case "call": {
+        const { op, input } = request;
+        if (!store.operate || !isOperation(op)) return "unknown";
+        // A view can ask by itself, such as each second. Only somebody who presses something gets a question from it.
+        const pressed = navigator.userActivation?.isActive !== false;
+        const result = await store.operate(op, input, by, pressed);
+        if (result.ok) return { result: result.data };
+        return "askId" in result ? "waits" : { why: result.error.message };
+      }
     }
   };
   /**
@@ -993,7 +1008,7 @@ export function ViewFrame({
    * the request comes from a menu or a dialog that was open for a while. And nothing is refused without a word.
    */
   const serve = async (sent: ViewRequest): Promise<ViewAnswer> => {
-    if (!Object.hasOwn(VIEW_REQUESTS, sent.ask)) return "unknown";
+    if (!isViewAsk(sent.ask)) return "unknown";
     const request = sent.ask === "read-pages" ? { ...sent, ...readablePages(sent, rights) } : sent;
     const named = request.ask === "rename-card" || request.ask === "rename-room";
     if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
@@ -1002,7 +1017,7 @@ export function ViewFrame({
         ? refusalOf(request, rights)
         : "This Screen is not here any more, so nothing changed.";
     const given = refused === null ? await answer(request) : { refused };
-    if (typeof given === "string" || "picked" in given) return given;
+    if (typeof given === "string" || !("refused" in given)) return given;
     if (given.refused !== null && !BY_ITSELF.has(request.ask)) store.setNotice(given.refused);
     return "refused";
   };

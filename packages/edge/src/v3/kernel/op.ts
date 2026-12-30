@@ -173,6 +173,8 @@ import {
   kernelAskContext,
   getWire,
   cardPort,
+  isGraphGated,
+  type KernelCall,
   kernelRequirements,
   portOf,
   portRequires,
@@ -370,7 +372,8 @@ import {
   standingBy,
   type Approved,
 } from "./standing.ts";
-import { checkView, checkViewAsks, viewGivesNoMore, viewStillMay } from "./through-view.ts";
+import { actAs, actingView } from "./acting.ts";
+import { checkUngated, checkView, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -1012,10 +1015,22 @@ export async function runOp(
   now: number,
   plugins: PluginRun | PassiveRun,
 ): Promise<OpOutcome> {
-  const outcome = await runUnshown(storage, caller, name, rawInput, now, plugins);
+  const outcome = await actAs(caller, async () => {
+    const said = await runUnshown(storage, caller, name, rawInput, now, plugins);
+    const through = actingView();
+    return through?.lacks ? withView(said, publicName(loadGraph(storage.sql), through.view)) : said;
+  });
   const { result } = outcome;
   if (result.ok || !("error" in result) || !result.error.message.includes("@")) return outcome;
   const message = shownRefusal(loadGraph(storage.sql), caller.memberId, result.error.message, now);
+  return { ...outcome, result: { ...result, error: { ...result.error, message } } };
+}
+
+/** A handler that refuses speaks of the person, who may do it. So this adds that the view may not. */
+function withView(outcome: OpOutcome, view: string): OpOutcome {
+  const { result } = outcome;
+  if (result.ok || !("error" in result) || result.error.message.includes(`"${view}"`)) return outcome;
+  const message = `${result.error.message} ${refusalSentence({ reason: "view-lacks-part", view })}`;
   return { ...outcome, result: { ...result, error: { ...result.error, message } } };
 }
 
@@ -1029,15 +1044,15 @@ async function runUnshown(
   plugins: PluginRun | PassiveRun,
 ): Promise<OpOutcome> {
   try {
-    checkViewAsks(caller, name);
     if ("identityRequest" in plugins && plugins.identityRequest && requestsPassive(rawInput, name))
       throw new OpFailure("refused", "Identity requests do not support passive discovery.");
     // Before receipts, gates, Jobs and even dynamic machine resolution. A readOnlyHint alone promises none of this.
     if ("passive" in plugins || requestsPassive(rawInput, name)) {
       if (!isRecord(rawInput) || rawInput["_passive"] !== true) throw invalid("_passive must be true.");
-      if (caller.plugin || caller.siteButton || caller.view || !plugins.registry.ops.get(name)?.op.passive)
+      if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
+      checkUngated(loadGraph(storage.sql), caller, name, call.requirements, now);
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
         caller: {
@@ -1227,8 +1242,11 @@ async function lookFirst(
   // One that is not there answers like one that the caller does not see, and the rule would name it.
   const before = loadGraph(storage.sql);
   if (!before.cards.has(cardId as CardId)) return null;
+  const needOf = (op: LookOp) => ({ ...cardTarget(cardId as CardId), level: lookLevel(op), op });
+  // Nobody is asked for what the view may not read.
+  checkView(before, caller, { requirements: [needOf(name)] }, now);
   const reads = (graph: Graph, passkey = true) => {
-    const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
+    const requirements = [needOf(name)];
     return evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now).verdict;
   };
   // Most reads need nobody, and the rest of this costs rows.
@@ -1264,7 +1282,15 @@ async function lookFirst(
         ?.toSorted() ?? null,
     );
   const own = reads(graph) === "ask" ? asked(name) : null;
-  const ops = own === null ? all : all.filter((op) => op === name || asked(name, op) === own);
+  const through = caller.view;
+  const forView = (op: LookOp) =>
+    op === name ||
+    through === undefined ||
+    evaluateRule(graph, { caller: through, passkey: caller.passkey, requirements: [needOf(op)] }, now)
+      .verdict === "run";
+  const ops = (own === null ? all : all.filter((op) => op === name || asked(name, op) === own)).filter(
+    forView,
+  );
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
   else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
@@ -1516,6 +1542,8 @@ function mayKnow(
   return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
 }
 
+const isKernelCall = (call: AnyCall): call is KernelCall & AnyCall => isGraphGated(call.op);
+
 /** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
 function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
   if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
@@ -1577,6 +1605,19 @@ async function run(
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
+  if (caller.view && call.op !== "change.undo") {
+    // Before anything of it answers. The gate looks again, with the share that it makes.
+    const map = loadGraph(storage.sql);
+    // These look at a record of their own, such as a request, and `client.grant` at the app that it connects.
+    if (!isKernelCall(call) || call.op === "client.grant")
+      throw refused({ reason: "view-not-compared", op: call.op });
+    if (call.op === "wire.set" || call.op === "wire.delete") {
+      const { wireId } = call.input;
+      if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
+        throw new OpFailure("not-found", `No wire ${wireId}`);
+    }
+    checkView(map, caller, { requirements: kernelRequirements(map, call) }, now);
+  }
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   if (call.op === "card.look_end") {
@@ -2338,7 +2379,6 @@ async function run(
     return storage.transactionSync(() => {
       gated.use(now);
       const outcome = write(used, gated.id);
-      if (caller.view && isLocalCall(call)) viewGivesNoMore(graph, loadGraph(sql), caller, now);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql));
@@ -3607,6 +3647,12 @@ async function runPlugin(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
+  if (caller.view) {
+    const { requirements } = plugins.registry.prepare(name, rawInput);
+    if (requirements.length === 0) throw refused({ reason: "view-not-compared", op: name });
+    // Before anybody is asked for a part of it, such as its computer.
+    checkView(loadGraph(storage.sql), caller, { requirements }, now);
+  }
   await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
@@ -4017,6 +4063,11 @@ async function runPrepared(
     call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
       ? call.op.asksPerson(call.input, pluginCaller(caller))
       : null;
+  if (unchecked || started || covered) {
+    // The people who approved the start of this deploy through the same view said yes to all of it.
+    const by = started?.approval ? operationReference(sql, started.approval)?.view : undefined;
+    checkUngated(graph, caller, name, call.requirements, now, by !== undefined && by === caller.view);
+  }
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -4119,6 +4170,9 @@ async function runPrepared(
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
     const at = Date.now();
+    const asked = gated.id ? operationReference(sql, gated.id)?.forView : undefined;
+    if (!started && !viewStillMay(current, caller, { requirements: call.requirements }, at, asked))
+      return false;
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
       return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;
@@ -6857,8 +6911,11 @@ export function commit(
     const k105 = checkK105(each, now);
     if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
   }
-  if (writer.before && gives !== null && typeof gives !== "string")
-    giveNoMore(writer.before, graph, gives, undoes !== null, now);
+  if (writer.before && gives !== null) {
+    if (typeof gives !== "string") giveNoMore(writer.before, graph, gives, undoes !== null, now);
+    const through = actingView();
+    if (through !== null) viewGivesNoMore(writer.before, graph, through, now);
+  }
   endAppsOfMovedLogins(sql, writer, caller, now);
   const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);

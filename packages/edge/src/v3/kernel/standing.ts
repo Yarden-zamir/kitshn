@@ -4,14 +4,8 @@
 import type { Giver } from "./gives.ts";
 import { STANDING } from "../db/identity-migration.ts";
 import type { Part } from "../requests/authority.ts";
-import {
-  canonicalJson,
-  evaluateRule,
-  scheduleWords,
-  type Graph,
-  type MemberId,
-  type Requirement,
-} from "@kitshn/core";
+import { canonicalJson, scheduleWords, type Graph, type MemberId, type Requirement } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { identityEnabled } from "../db/store.ts";
 import { changeReference, operationReference, readOnce, type Projection } from "./operation-references.ts";

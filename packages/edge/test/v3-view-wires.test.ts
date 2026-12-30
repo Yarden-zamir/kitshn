@@ -2,13 +2,13 @@
 // of the contract comes here from its own table, so a new one has to say what it calls, and is then checked too.
 import {
   AT_PAGE,
+  OPERATION_LEVELS,
   cardTarget,
   KITSHN_ROOM_ID,
   type MemberId,
   roomTarget,
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
-  VIEW_OPERATIONS,
   VIEW_REQUESTS,
   type ViewAsk,
 } from "@kitshn/core";
@@ -23,7 +23,11 @@ import { type Answer, approval, type Fixture, scenario } from "./two-approvals.t
 
 const MAP = "view:map";
 const LIST = "view:list";
-const NAMES = [...VIEW_OPERATIONS, ...Object.keys(SCREEN_LEVELS)];
+const NAMES = [
+  ...Object.values(VIEW_REQUESTS).flat(),
+  ...Object.keys(OPERATION_LEVELS),
+  ...Object.keys(SCREEN_LEVELS),
+];
 const screenOf = ({ sql }: Fixture) =>
   sql.exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'").one().id;
 /** The share of the Map, with these names. */
@@ -39,7 +43,7 @@ interface Call {
   readonly also?: readonly string[];
 }
 /** What each request of a view calls. \`page\`: it changes only the page, where the frame looks at the shares. */
-const CALLS: { readonly [Request in ViewAsk["ask"]]: "page" | ((f: Fixture) => Call) } = {
+const CALLS: { readonly [Request in keyof typeof VIEW_REQUESTS]: "page" | ((f: Fixture) => Call) } = {
   knows: "page",
   select: "page",
   lens: "page",
@@ -136,7 +140,10 @@ const refusedFor = (view: string) => ({
 const letThrough = ({ error }: Answer) => !/may not|does not have/.test(error?.message ?? "");
 
 describe("each right that somebody takes away from the Map", () => {
-  for (const [request, names] of Object.entries(VIEW_REQUESTS) as [ViewAsk["ask"], readonly string[]][]) {
+  for (const [request, names] of Object.entries(VIEW_REQUESTS) as [
+    keyof typeof VIEW_REQUESTS,
+    readonly string[],
+  ][]) {
     const call = CALLS[request];
     if (call === "page") continue;
     for (const name of names)
@@ -177,16 +184,7 @@ describe("each right that somebody takes away from the Map", () => {
     },
   );
 
-  scenario("covers no operation that a view cannot ask for, and no view that is not there", async (f) => {
-    for (const [op, input] of [
-      ["secrets.list", { cardId: "app" }],
-      ["wire.delete", { wireId: "jo" }],
-      ["pause.set", { paused: true }],
-      ["change.undo", { changeId: "1" }],
-      ["state.read", {}],
-      ["state.read", { _passive: true }],
-    ] as const)
-      expect(await send(f, "owner", MAP, { to: op, input }), op).toMatchObject({ ok: false });
+  scenario("covers no view that is not there", async (f) => {
     for (const view of ["view:gone", "owner", "everyone", "jo"])
       expect(await send(f, "owner", view, { to: "card.delete", input: { cardId: "site" } })).toMatchObject({
         error: { message: expect.stringContaining("This view is not here any more") },

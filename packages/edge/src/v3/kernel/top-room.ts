@@ -9,6 +9,7 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
+import { actingView } from "./acting.ts";
 
 /** The requirement of what only an owner does: `control` on the top Room, which every Room and card inherits. */
 export const onTopRoom = (op: string): Requirement => ({
@@ -31,8 +32,12 @@ export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: n
   );
 }
 
-export const holdsTopRoom = (graph: Graph, viewer: MemberId, op: string, now: number): boolean =>
-  topRoomGrants(graph, viewer, op, now).length > 0;
+/** For the person of a call through a view, the view has to hold it too (`acting.ts`). */
+export function holdsTopRoom(graph: Graph, viewer: MemberId, op: string, now: number): boolean {
+  const holds = (id: MemberId) => topRoomGrants(graph, id, op, now).length > 0;
+  const through = actingView();
+  return holds(viewer) && (through?.memberId !== viewer || holds(through.view));
+}
 
 /** The op whose holder on the top Room reads the whole map: every Room, card, Wire and Member. */
 export const READ_MAP = "state.read";

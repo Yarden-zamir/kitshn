@@ -62,7 +62,6 @@ import {
   cardPort,
   portRequires,
   atLeast,
-  evaluateRule,
   externalPluginOf,
   higherLevel,
   isOpName,
@@ -112,6 +111,7 @@ import {
   withHostnames,
   proxySlug,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Option, Schema } from "effect";
 import {
   HOSTNAME,

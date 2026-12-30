@@ -158,6 +158,8 @@ export interface RoomsSource {
   readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
   readonly release?: typeof callPluginOp;
+  /** Any operation of kitshn, for a view (`call` of its contract). */
+  readonly operate?: typeof callPluginOp;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Changes places on a Screen, for everybody. It never changes access. `view`: through which view somebody does it. */
   readonly saveTiles: (tiles: ViewTilesPatch, screen: CardId, view?: MemberId) => Promise<void>;
@@ -356,6 +358,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 export const httpRoomsSource: RoomsSource = {
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
   release: callPluginOp,
+  operate: callPluginOp,
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);

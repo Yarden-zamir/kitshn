@@ -32,7 +32,6 @@ import {
   askBinding,
   cardTarget,
   decodeExecOpInput,
-  evaluateRule,
   execOps,
   isExecOpName,
   showValue,
@@ -68,6 +67,7 @@ import {
   type SshAgain,
   sshAgainSteps,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Option, Schema } from "effect";
 import {
   RecipeActions,
@@ -91,6 +91,7 @@ import type { Found } from "../plugins/contract.ts";
 import { RequirementSchema, requirementsText, type AskSpec } from "./asks.ts";
 import { computerOf, connectedAgain } from "./same-computer.ts";
 import { checkView } from "./commit-checks.ts";
+import { checkUngated } from "./through-view.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, neverStarted, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
@@ -485,6 +486,8 @@ interface Plan {
   readonly op: string;
   /** Empty for the caller of a Job on `jobs.get`, `jobs.output` and `jobs.stop`: they need no Wire. */
   readonly requirements: readonly Requirement[];
+  /** What a view needs all the same, where its person needs nothing. */
+  readonly ofView?: readonly Requirement[];
   readonly text: AskText;
   /** The input that an approval binds (K-1714). */
   readonly bound: unknown;
@@ -604,6 +607,7 @@ async function runOnce(
   if (plan.requirements.length === 0) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
+    checkUngated(graph, caller, plan.op, plan.ofView ?? [], now);
   }
   if (approved !== null) {
     approved.recheck?.(graph);
@@ -1081,6 +1085,7 @@ function planOf(
       return {
         op,
         requirements: own ? [] : needed,
+        ofView: needed,
         text: askText(requirementsText(op, needed), []),
         bound: input,
         read: true,
@@ -1142,6 +1147,7 @@ function planOf(
         return {
           op,
           requirements,
+          ofView: [need(card.id, def.level, op)],
           text: textOf(input, card, [need(card.id, def.level, op)]),
           bound: input,
           read: op === "jobs.output",
@@ -1220,6 +1226,7 @@ function planOf(
       return {
         op,
         requirements,
+        ofView: [need(card.id, def.level, op)],
         text,
         bound: input,
         read: op === "jobs.output",

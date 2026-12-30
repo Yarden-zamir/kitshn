@@ -14,7 +14,6 @@ import {
   canonicalJson,
   hidesKey,
   cardTarget,
-  evaluateRule,
   secretReadOp,
   valueReadOp,
   previewOf,
@@ -29,6 +28,7 @@ import {
   PLACE_EDGE_ID,
   machinePlace,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import {
   actionProblems,
   isCommandAction,
