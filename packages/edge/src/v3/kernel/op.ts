@@ -4962,7 +4962,8 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : targetKey(target);
+    if (card && isZoneCard(card)) return "a domain that you do not see";
+    return target.targetId === KITSHN_ROOM_ID ? "the whole map. Ask an owner for it" : targetKey(target);
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);

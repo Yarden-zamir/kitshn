@@ -246,6 +246,26 @@ describe.each(["map", "list"])("the view %s, whose share asks first", (id) => {
       });
 });
 
+it("asks once for a move and the place of its tile", async () => {
+  const kernel = await realKernel();
+  kernel.asksFirst(viewMemberId("map"));
+  const { sent, seen } = await pageOf(kernel, "map");
+  const slots = [{ cardId: SITE, col: 2, row: 1, w: 2, h: 1 }];
+  const move = {
+    ask: "move-cards",
+    cardIds: [SITE],
+    roomId: SHED,
+    slots,
+    screen: seen.state!.screen,
+  } as const;
+  act(() => void seen.ask!(move));
+  const placed = () => sent.filter(({ to }) => to === "PUT /api/layout");
+  expect(await sayYes(() => placed().length > 0), JSON.stringify(sent)).toBe(1);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(placed().map(({ status, view }) => [status, view])).toEqual([[200, null]]);
+  expect(screen.queryByRole("button", { name: "Yes, do it" })).toBeNull();
+});
+
 describe.each(["map", "list"])("the view %s, with combined approvals on", (id) => {
   for (const [ask, [request, calls]] of Object.entries(ROWS) as [string, Row<ViewAsk["ask"]>][])
     it(`${ask}: ${calls.join(", ") || "stays on the page"}`, async () => {

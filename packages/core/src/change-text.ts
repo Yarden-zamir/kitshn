@@ -130,6 +130,10 @@ export function parseEntityText(text: string, graph: Graph): Segment[] {
   return out;
 }
 
+/** In place of an ID that says nothing to a person, for what is not on their map. */
+const unseen = (key: string) =>
+  key.startsWith("card:") ? "a card that is gone" : key.startsWith("room:") ? "a Room that is gone" : key;
+
 function parseExplicitKey(token: string, graph: Graph): RefToken | null {
   if (token.startsWith("card:")) return resolveKey("card", token.slice(5), graph);
   if (token.startsWith("room:")) return resolveKey("room", token.slice(5), graph);
@@ -324,7 +328,8 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       }
       break;
     case "room.rename":
-      if (parts.length >= 2) return ["Renamed ", roomPart(parts[1]!)];
+      if (parts.length >= 2)
+        return ["Renamed ", resolveKey("room", parts[1]!, graph) ?? unseen(`room:${parts[1]!}`)];
       break;
     case "room.delete":
       if (parts.length >= 3) return [`Deleted Room ${parts.slice(1, -1).join(" ")}`];
@@ -339,7 +344,7 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
     case "wire.set": {
       if (parts.length === 4 && parts[2] === "on") {
         const wire = graph.wires.get(parts[1]! as WireId);
-        const target = parseExplicitKey(parts[3]!, graph) ?? parts[3]!;
+        const target = parseExplicitKey(parts[3]!, graph) ?? unseen(parts[3]!);
         if (wire) return ["Granted ", memberPart(wire.who), ` ${wire.level.toUpperCase()} on `, target];
         return ["Updated access on ", target];
       }
@@ -349,7 +354,7 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       // `wire.share <card|room>:<id> <people> [<memberId>]`: one person goes by name, if the reader sees them.
       if (parts.length === 3 || parts.length === 4) {
         const one = parts[3] === undefined ? null : resolveKey("member", parts[3], graph);
-        const shared = ["Shared ", parseExplicitKey(parts[1]!, graph) ?? parts[1]!];
+        const shared = ["Shared ", parseExplicitKey(parts[1]!, graph) ?? unseen(parts[1]!)];
         if (one) return [...shared, " with ", one];
         return [...shared, ` with ${parts[2]} ${parts[2] === "1" ? "person" : "people"}`];
       }

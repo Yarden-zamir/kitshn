@@ -517,6 +517,10 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.checkSession,
   );
 
+/** Neither the answer nor its receipt came, so nobody can say what happened. */
+const NO_REPLY =
+  "kitshn did not answer, so this may have happened or not. Look at it before you do it again.";
+
 /**
  * Posts an op and checks the outer shape of its answer. The page stays until it answers, and the dialog that sent a
  * change stays open, so nobody misses a refusal or an answer that shows only once.
@@ -575,7 +579,7 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
       if ("confirmedWithoutResult" in recovered) throw new Error(recovered.confirmedWithoutResult);
       return recovered;
     }
-    throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
+    throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, NO_REPLY);
   } finally {
     release();
   }

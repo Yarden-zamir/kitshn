@@ -1,6 +1,6 @@
 import type { RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
-import { REQUEST_CLOSED, waitingChanges } from "./waiting.ts";
+import { REQUEST_CLOSED, REQUEST_DENIED, waitingChanges } from "./waiting.ts";
 
 /** `retry`: null for a call whose answer somebody must see, so they send it again themselves. */
 type Pending = {
@@ -196,7 +196,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         if (!exact || view.state !== "ready") {
           mine.end(id);
           inDialog(operation, (dialog) => dialog.close());
-          finish(REQUEST_CLOSED);
+          finish(view?.state === "denied" ? REQUEST_DENIED : REQUEST_CLOSED);
           continue;
         }
         const { retry } = operation;

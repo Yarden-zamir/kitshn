@@ -1006,7 +1006,10 @@ export function App({
     if (cardOpGate(ready, snapshot.viewer, linked, "control", "secrets.set", now, options).kind !== "deny") {
       setOpenCard(linked.id);
       setToAdd({ cardId: linked.id, keys: route.add });
-    }
+    } else
+      store.setNotice(
+        `This link asks for keys on ${cardFace(linked).title}. Only somebody with control there can add them.`,
+      );
     // The address names the card alone from here, so a reload or Back does not ask again.
     const plain = { view: route.view, cardId: route.cardId };
     setRoute(plain);
@@ -2122,7 +2125,6 @@ export function App({
             source={source}
             graph={ready}
             snapshot={snapshot}
-            layout={layout}
             onShow={showScreen}
             onSettings={openCardPanel}
             onClose={() => setNewScreen(false)}

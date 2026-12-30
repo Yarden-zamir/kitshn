@@ -256,6 +256,12 @@ export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
 export const leavesToPerson = (op: string, on: Target, rights: Rights): boolean =>
   ["run", "page"].includes(saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run");
 
+/** Whether the view asks the person at the page for this move and for its place too. Then one yes counts for both. */
+export function asksForBoth(request: ViewAsk, rights: Rights): boolean {
+  const asks = (needs: readonly Requirement[]) => saysOf(rights, needs)?.may === "page";
+  return asks(needsOf(request, rights)) && asks(onScreen(rights, ["screen.arrange"]));
+}
+
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
 export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
   unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
