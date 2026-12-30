@@ -187,8 +187,8 @@ export function startNow(
   source: IdentitySwitchSource,
   member: MemberId,
   policy: Blocker | null,
-  /** A new kitshn. Without a machine, no older rules have to end first. */
-  fresh = false,
+  /** No machine ever got rules, so none have to end first. */
+  alone = false,
 ): true {
   const { sql } = source.storage;
   // The leases end after the commit, so the time of the request would end the wait too early.
@@ -196,7 +196,6 @@ export function startNow(
   const blockers = moveBlockers(source, now, policy);
   if (blockers.length > 0) throw new Error(blockers.map(({ code }) => code).join());
   // `unleasedRetired`: every connected machine takes leased rules, and those of an offline one end while kitshn waits.
-  const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
     turnOn(sql, now);

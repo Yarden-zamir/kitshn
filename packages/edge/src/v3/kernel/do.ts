@@ -6454,12 +6454,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
   protected firstOwner = false;
+  /** This start filled the map with the examples of local development. */
+  protected demo = false;
   /** The first request waits for it, so that nobody sees the map change its rules a moment later. */
   private async freshOwner(): Promise<void> {
     if (!this.firstOwner) return;
     this.firstOwner = false;
-    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
-    await this.moveStep(Date.now());
+    const now = Date.now();
+    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, now));
+    await this.moveStep(now);
     await completeIdentitySwitch(this.identitySwitch(), Date.now()).catch((error: unknown) =>
       console.error("v3 identity start not completed", error),
     );
@@ -6472,6 +6475,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           ...this.identitySwitch(),
           bookmark: async () => storage.getCurrentBookmark(),
+          demo: this.demo,
         },
         now,
       );

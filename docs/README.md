@@ -50,6 +50,7 @@ Then open <http://localhost:8787>. You are an owner there without a login, becau
 
 - A change of the Worker loads by itself. While you work on the map, also run `pnpm --filter @kitshn/ui dev` and open <http://localhost:5173>, which shows each change at once. The first page there can take half a minute.
 - No machine is connected, so machines show as offline.
+- **Approvals work as on a real kitshn.** kitshn takes `DEV_IDENTITY` as the login and as the passkey, so it asks for none. To try a request, share something with **Partner** that asks you. Stop the server, start it with `DEV_IDENTITY=partner@example.com`, and make the call. Then start it as the owner again and approve.
 - The data stays in `packages/edge/.wrangler`. Stop the server and delete that folder to start again.
 
 CI starts the server with the same command: `pnpm --filter @kitshn/edge dev-start`.

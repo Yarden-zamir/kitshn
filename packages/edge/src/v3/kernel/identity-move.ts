@@ -4,7 +4,7 @@
 //   first alarm ──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //                     │
 //                     └── something is missing: the next hour again, and Health says what
-import { checkK105, isRecord, type Graph, type MemberId } from "@kitshn/core";
+import { checkK105, isMachineCard, isRecord, type Graph, type MemberId } from "@kitshn/core";
 import { getMeta, putMeta } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { awaitsResume } from "./closed.ts";
@@ -131,7 +131,8 @@ export function movedFor(sql: SqlStorage, viewer: MemberId, now: number): number
  * and moves without one. `bookmark` answers the point in the history of now.
  */
 export async function moveByItself(
-  source: IdentitySwitchSource & { bookmark(): Promise<string> },
+  /** `demo`: the machines of its map are made up, so none of them holds a rule. */
+  source: IdentitySwitchSource & { bookmark(): Promise<string>; readonly demo: boolean },
   now: number,
 ): Promise<void> {
   const { sql } = source.storage;
@@ -175,7 +176,8 @@ export async function moveByItself(
       return false;
     }
     if (bookmark !== null) putMeta(sql, BOOKMARK_KEY, JSON.stringify({ at: Date.now(), bookmark }));
-    return startNow(source, BY, policy, fresh);
+    const alone = fresh && (source.demo || ![...loadGraph(sql).cards.values()].some(isMachineCard));
+    return startNow(source, BY, policy, alone);
   });
   if (started) await source.changed();
 }
