@@ -4,6 +4,7 @@ import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   cardTarget,
+  ownWorkloadIngress,
   parseCardIcon,
   roomTarget,
   suppliedIcon,
@@ -33,6 +34,7 @@ import { gateOptionsOf } from "../rooms/impact.ts";
 import {
   ROOM_COLORS,
   directPublicTargetKeys,
+  lanDoors,
   litCardIds,
   orderedRooms,
   publicRoomIds,
@@ -79,6 +81,7 @@ export const withSites = (
   layout: Layout,
   pages: ViewState["facts"]["pages"],
   settings: Pick<ViewSettings, "favicons" | "livePreviews">,
+  levels: DrawnFacts["levels"],
 ): ViewState["cards"] =>
   cards.map((card) => {
     const own = graph.cards.get(card.id);
@@ -92,10 +95,12 @@ export const withSites = (
       settings,
       page.about,
     );
+    const live = body === "live" && levels.get(card.id)?.down !== true;
     return {
       ...card,
       icon: image === null ? card.icon : { ...card.icon, image },
-      preview: body === "live" || body === "image" ? body : null,
+      // Without the page, its picture. Without that, nothing takes the room for it.
+      preview: live ? "live" : body !== "art" && page.about.ogImage !== null ? "image" : null,
     };
   });
 
@@ -167,6 +172,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
   const publicRooms = publicRoomIds(graph, now);
   const publicTargets = directPublicTargetKeys(graph, now, publicRooms);
   const gates = gateOptionsOf(snapshot);
+  const lan = lanDoors(graph, now, snapshot.pauseMode);
 
   const top = topRooms(graph);
   const colors = new Map(
@@ -254,6 +260,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       isPublic: publicRooms.has(card.roomId) || publicTargets.has(targetKey(cardTarget(card.id))),
       isAlone: !lit.has(card.id),
       preview: null,
+      lan: lan.has(card.id) ? "everyone" : ownWorkloadIngress(card) === "lan" ? "only" : null,
       main: mainOf(card, address),
       pending: byTarget.get(targetKey(cardTarget(card.id))) ?? null,
     };
@@ -276,6 +283,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
         isPublic: false,
         isAlone: false,
         preview: null,
+        lan: null,
         main: null,
         pending: {
           kind: "new",

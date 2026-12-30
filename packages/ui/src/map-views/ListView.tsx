@@ -62,6 +62,11 @@ const HEALTH_WORD: Readonly<Record<ViewHealth, string>> = {
   unknown: "",
 };
 
+const LAN_WORDS = {
+  everyone: "open to everyone in the network of its machine",
+  only: "only in the network of its machine",
+} as const;
+
 const colorOf = (room: ViewRoom): CSSProperties =>
   room.color === null ? {} : ({ "--rc": `var(${ROOM_COLORS[room.color]})` } as CSSProperties);
 /** Not a Room, Folder or card that this tab makes just now: nobody can open or move that one yet. */
@@ -302,6 +307,7 @@ const Row = memo(function Row(props: RowProps) {
     pending?.label,
     card.running?.label,
     card.isPublic ? "public" : "",
+    card.lan === null ? "" : LAN_WORDS[card.lan],
   ].filter(Boolean);
   return (
     <li
@@ -340,12 +346,13 @@ const Row = memo(function Row(props: RowProps) {
           <span className="list-name" dir="auto">
             <Name name={card.name} find={find} />
           </span>
-          {(line !== "" || card.isPublic) && (
+          {(line !== "" || card.isPublic || card.lan !== null) && (
             <span className={cx("list-line", card.health === "problem" && "loud")}>
               {card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
               {card.isPublic && <Icon name="globe" />}
+              {card.lan !== null && <span className={cx("list-lan", card.lan)}>LAN</span>}
               <span className="clip" dir="auto">
-                {line === "" ? "Public" : line}
+                {line === "" ? (card.isPublic ? "Public" : LAN_WORDS[card.lan!]) : line}
               </span>
             </span>
           )}
@@ -1055,7 +1062,7 @@ export function ListView(props: ViewProps) {
                 pressed={kept.previews}
                 onClick={() => setKept((current) => ({ ...current, previews: !current.previews }))}
               >
-                {look.phone ? <Icon name="eye" /> : "Previews"}
+                {look.phone ? <Icon name="image" /> : "Previews"}
               </Button>
             </Tooltip>
           )}

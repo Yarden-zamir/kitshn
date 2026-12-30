@@ -1,6 +1,7 @@
 // A card's site, live in a frame or as its social preview. The frame sits under a click shield, so a click opens the
 // card, a drag moves the tile and a pinch zooms the map; a double-click (or Interact) hands the pointer to the site.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
@@ -20,8 +21,11 @@ const SANDBOX_UNLOCKED = `${SANDBOX} allow-downloads`;
 export const UNLOCK_TIP = "Double-click to use the site here";
 
 /**
- * The website itself. Locked, nobody can press or focus anything in it, and it downloads nothing. The page cannot take the
- * focus by itself either.
+ * The website itself. Locked, nobody can press or focus anything in it, and it downloads nothing. In Firefox a page can
+ * call `focus()` by itself, and `inert` stops that.
+ *
+ * It stands in a shadow tree, because the page of a view that a card brings can reach each other frame of the tab
+ * (`top.frames`). This person is signed in to this website, and a view must not send it anything.
  */
 export function SitePage({
   src,
@@ -34,9 +38,14 @@ export function SitePage({
   readonly unlocked?: boolean;
   readonly onLoad?: (() => void) | undefined;
 }) {
-  return (
+  const [root, setRoot] = useState<ShadowRoot | null>(null);
+  const host = useCallback((element: HTMLElement | null) => {
+    if (element) setRoot(element.shadowRoot ?? element.attachShadow({ mode: "open" }));
+  }, []);
+  const page = (
     <iframe
       src={src}
+      style={{ display: "block", width: "100%", height: "100%", border: 0 }}
       onLoad={onLoad}
       // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
       aria-label={`Live preview of ${title}`}
@@ -44,8 +53,12 @@ export function SitePage({
       loading="lazy"
       referrerPolicy="strict-origin-when-cross-origin"
       tabIndex={unlocked ? 0 : -1}
-      inert={!unlocked}
     />
+  );
+  return (
+    <div ref={host} className="site-page" inert={!unlocked}>
+      {root && createPortal(page, root)}
+    </div>
   );
 }
 

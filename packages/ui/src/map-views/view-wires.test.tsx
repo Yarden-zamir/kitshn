@@ -2,6 +2,7 @@
 // while another view still can. Each request comes from the table of the contract, so a new one has to say here what it is.
 import {
   buildGraph,
+  cardTarget,
   isMachineCard,
   PLACE_EDGE_ID,
   roomTarget,
@@ -288,7 +289,9 @@ describe("a view that asks its person", () => {
     const { tell, seen, names } = await page();
     act(() => pauseView(MAP));
     expect(screen.getByText(/^You paused the Map/)).toBeTruthy();
-    for (const request of WORKED_OUT.filter(({ ask }) => !["knows", "read-pages"].includes(ask)))
+    for (const request of WORKED_OUT.filter(
+      ({ ask }) => !["knows", "read-pages", "show-previews"].includes(ask),
+    ))
       expect(await tell(request), request.ask).toBe("refused");
     expect([names(), seen.opened]).toEqual([[], []]);
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Let it go on" })));
@@ -331,13 +334,54 @@ describe("a view that asks its person", () => {
   });
 });
 
+describe("the website of a card in a view", () => {
+  const at = { x: 0, y: 0, width: 160, height: 90 };
+  const large = (snapshot: RoomsSnapshot): RoomsSnapshot => ({
+    ...snapshot,
+    layout: { ...snapshot.layout, slots: { "card:riffle": { col: 0, row: 0, w: 3, h: 2 } } },
+  });
+  const drawn = () => document.querySelectorAll(".preview-layer .card-preview").length;
+  const both = { ask: "show-previews", previews: [DOCS, RIFFLE].map((cardId) => ({ cardId, at })) } as const;
+
+  it("shows where the view asks for it, by the choice for the Map, and goes when the view asks for others", async () => {
+    const { tell, seen } = await page([FULL], { from: large });
+    const previewOf = (id: CardId) => seen.state!.cards.find((card) => card.id === id)!.preview;
+    expect(previewOf(RIFFLE)).toBeNull();
+    await tell({ ask: "read-pages", cardIds: [DOCS, RIFFLE] });
+    await waitFor(() => expect([previewOf(RIFFLE), previewOf(DOCS)]).toEqual(["live", null]));
+    expect(await tell(both)).toBe("done");
+    expect(drawn()).toBe(1);
+    expect(await tell({ ask: "show-previews", previews: [] })).toBe("done");
+    expect(drawn()).toBe(0);
+  });
+
+  it("needs a share that reads the card, and nothing else", async () => {
+    const reads = { ...FULL, level: "view", ops: ["state.read"] } as const;
+    const { tell, share } = await page([{ ...reads, on: cardTarget(RIFFLE) }], { from: large });
+    expect(await tell({ ask: "show-previews", previews: [{ cardId: DOCS, at }] })).toBe("refused");
+    await tell({ ask: "read-pages", cardIds: [RIFFLE] });
+    expect(await tell(both)).toBe("done");
+    await waitFor(() => expect(drawn()).toBe(1));
+    await share([]);
+    expect(await tell(both)).toBe("refused");
+  });
+
+  it("goes with the right to read the card, and says of a hidden card the same as of none", async () => {
+    const some = { rooms: [GAMES], cards: [DOCS], members: [], wires: [] };
+    const { tell } = await page([FULL], { from: large, reads: some });
+    for (const cardId of [RIFFLE, "gone" as CardId])
+      expect(await tell({ ask: "show-previews", previews: [{ cardId, at }] })).toBe("refused");
+    expect(drawn()).toBe(0);
+  });
+});
+
 describe("the frame", () => {
   it.each(WORKED_OUT)("refuses $ask without its share, sends nothing, and says why", async (request) => {
     const { tell, seen, names } = await page([without(...viewNames(request))]);
     expect(await tell(request)).toBe("refused");
     expect(names()).toEqual([]);
     expect(seen.opened).toEqual([]);
-    if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
+    if (["knows", "read-pages", "show-previews"].includes(request.ask)) expect(seen.notice).toBeNull();
     else
       expect(seen.notice).toMatchObject({
         message: expect.stringMatching(/"View: Map" may not/),

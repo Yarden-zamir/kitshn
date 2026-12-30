@@ -118,6 +118,39 @@ describe("the icon of a row", () => {
   });
 });
 
+describe("the website of a card", () => {
+  const large = {
+    version: 1,
+    rooms: {},
+    windows: {},
+    display: {},
+    slots: { "card:riffle": { col: 0, row: 0, w: 3, h: 2 } },
+  };
+  const shown = () =>
+    [...document.querySelectorAll(".list-view .card-preview")].map(
+      (each) => each.closest("li")!.querySelector<HTMLElement>("[data-card]")!.dataset["card"],
+    );
+
+  it("shows below its row where the Map shows it, until this device hides them all", async () => {
+    localStorage.setItem("kitshn-layout-demo", JSON.stringify(large));
+    await renderApp();
+    await waitFor(() => expect(shown()).toEqual(["riffle"]));
+    await userEvent.click(screen.getByRole("button", { name: "Previews of websites" }));
+    expect(shown()).toEqual([]);
+    cleanup();
+    await renderApp();
+    const hidden = await screen.findByRole("button", { name: "Previews of websites" });
+    expect(hidden.getAttribute("aria-pressed")).toBe("false");
+    expect(shown()).toEqual([]);
+  });
+
+  it("offers no switch where no card shows its website", async () => {
+    await renderApp();
+    await waitFor(() => expect(row("riffle").querySelector(".list-icon img")).not.toBeNull());
+    expect(screen.queryByRole("button", { name: "Previews of websites" })).toBeNull();
+  });
+});
+
 describe("the switch", () => {
   it("shows the Rooms as Map or List, and keeps the choice on this device", async () => {
     await renderApp();

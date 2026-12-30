@@ -109,6 +109,30 @@ onState((state) => {
   }));
 });
 </script>`;
+/** The website of a card in a part that scrolls, with a button below it. */
+const PREVIEWS = `<!doctype html><style>body{margin:0}#list{margin:40px;height:300px;width:360px;overflow:auto}#at{margin:20px;height:180px;background:#eee}</style>
+<div id="list"><div id="at" data-preview="riffle"></div><p style="height:900px">long</p></div>
+<script type="module">
+import { onState, ask } from "/_kitshn/view.js";
+window.presses = 0;
+document.querySelector("#at").onclick = () => window.presses++;
+let read = false;
+onState(({ cards }) => {
+  if (!read) ask({ ask: "read-pages", cardIds: ["riffle"] });
+  read = true;
+  window.preview = cards.find(({ id }) => id === "riffle").preview;
+});
+</script>`;
+/** A website that wants the focus and starts a download. */
+const GREEDY = `<input id="field"><script>
+window.heard = [];
+addEventListener("message", ({ data }) => window.heard.push(data));
+for (const kind of ["pointerdown", "focus", "keydown"]) addEventListener(kind, () => window.heard.push(kind), true);
+setInterval(() => document.querySelector("#field").focus(), 50);
+const link = Object.assign(document.createElement("a"), { href: "data:application/zip,x", download: "x.zip" });
+document.body.append(link);
+link.click();
+</script>`;
 const example = (name: string) =>
   readFileSync(resolve(import.meta.dirname, `../../../examples/views/${name}/index.html`), "utf8");
 
@@ -139,13 +163,20 @@ async function withView(
         }),
       );
       localStorage.setItem("kitshn-theme", theme);
+      const slots = { "card:riffle": { col: 0, row: 0, w: 3, h: 2 } };
+      localStorage.setItem(
+        "kitshn-layout-demo-map",
+        JSON.stringify({ version: 1, rooms: {}, windows: {}, display: {}, slots }),
+      );
     },
     [view, dark ? "dark" : "light"] as const,
   );
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   // The apps of the demo map, which nobody serves.
-  await context.route(/^https:\/\/[a-z-]+\.example\.com\//, (route) => route.fulfill({ body: "app" }));
+  await context.route(/^https:\/\/[a-z-]+\.example\.com\//, (route) =>
+    route.fulfill({ contentType: "text/html", body: GREEDY }),
+  );
   await context.route(`https://${view}.example.com/**`, (route) =>
     new URL(route.request().url()).pathname === "/_kitshn/view.js"
       ? route.fulfill({ contentType: "text/javascript", body: VIEW_SCRIPT })
@@ -426,11 +457,67 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       }),
     ),
 
+    withView(browser, table(PREVIEWS), async (page) => {
+      const downloads: string[] = [];
+      page.on("download", (each) => downloads.push(each.suggestedFilename()));
+      const frame = await inView(page);
+      const drawn = page.locator(".preview-layer .card-preview");
+      await page.locator(".preview-layer iframe").waitFor({ state: "attached" });
+      const app = page.frames().find((each) => each.url().startsWith("https://riffle."))!;
+      const apart = async () => {
+        const [kitshn, own] = [await drawn.boundingBox(), await frame.locator("#at").boundingBox()];
+        return Math.max(
+          ...(["x", "y", "width", "height"] as const).map((each) => Math.abs(kitshn![each] - own![each])),
+        );
+      };
+      assert.ok((await apart()) < 1, `${name}: it stands where the page wants it`);
+      await frame.evaluate(() => (document.querySelector("#list")!.scrollTop = 60));
+      await page.waitForTimeout(300);
+      assert.ok((await apart()) < 1, `${name}: it scrolls along`);
+      const list = (await frame.locator("#list").boundingBox())!;
+      const inside = (await page.locator(".preview-layer > div").boundingBox())!;
+      assert.ok(inside.y >= list.y - 1, `${name}: it stays inside of the part that scrolls`);
+
+      // A press goes to the page of the view, and the website gets nothing: no press, no focus, no message, no download.
+      if (name === "chromium") {
+        await page.mouse.click(list.x + 100, list.y + 60);
+        // oxlint-disable-next-line typescript/no-explicit-any
+        assert.equal(await frame.evaluate(() => (window as any).presses), 1);
+      }
+      await page.waitForTimeout(300);
+      await page.keyboard.type("abc");
+      await page.waitForTimeout(200);
+      const windows = await frame.evaluate(() => {
+        const all: Window[] = [];
+        const add = (of: Window) => {
+          for (let at = 0; at < of.length; at++) {
+            all.push(of[at]!);
+            add(of[at]!);
+          }
+        };
+        add(top!);
+        for (const each of all) each.postMessage("from the view", "*");
+        return all.length;
+      });
+      assert.equal(windows, 2, `${name}: the view finds its own frame and page, and no other`);
+      await page.waitForTimeout(200);
+      // The first look into the website, also before a screenshot: Playwright runs code in each frame for one, which counts as a
+      // press there, and then a page may take the focus.
+      // oxlint-disable-next-line typescript/no-explicit-any
+      assert.deepEqual(await app.evaluate(() => (window as any).heard), []);
+      assert.deepEqual(downloads, []);
+      await shot(page, `${name}-preview`);
+
+      await frame.evaluate(() => (document.querySelector("#list")!.scrollTop = 600));
+      await drawn.waitFor({ state: "detached" });
+    }),
+
     withView(browser, { view: "second-map", html: example("map") }, async (page) => {
       await page.setViewportSize({ width: 1280, height: 1100 });
       const frame = await inView(page);
       const tile = (id: string) => frame.locator(`[data-card="${id}"]`);
       await tile("docs").waitFor();
+      await page.locator(".preview-layer iframe").waitFor({ state: "attached" });
       const roomOf = () =>
         page.evaluate(async () => {
           // oxlint-disable-next-line typescript/no-explicit-any

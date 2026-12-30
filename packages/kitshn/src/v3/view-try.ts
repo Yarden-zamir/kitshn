@@ -56,6 +56,7 @@ const card = (
   name: id,
   icon: { symbol: kind === "Machine" ? "server" : "globe", tint: null, text: null, image: null },
   preview: null,
+  lan: null,
   kind,
   health: "ok",
   wrong: null,

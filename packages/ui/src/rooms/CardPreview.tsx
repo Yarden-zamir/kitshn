@@ -11,32 +11,37 @@ export const MOST_LIVE = 6;
 /** Whoever scrolls past sees it for less than this, so nothing loads for them. */
 const SETTLE_MS = 300;
 
+/** One that is out of sight for this long gives its memory back. Before that, scrolling back shows it at once. */
+const AWAY_MS = 10_000;
+
 interface Place {
   seen: boolean;
   readonly run: (on: boolean) => void;
 }
 /** Those that run, and those that somebody sees and that wait for one of them to go. */
-const running: Place[] = [];
-const waiting: Place[] = [];
-const without = (all: Place[], place: Place) => {
-  const at = all.indexOf(place);
-  if (at !== -1) all.splice(at, 1);
+const running = new Set<Place>();
+const waiting = new Set<Place>();
+let soon: ReturnType<typeof setTimeout> | undefined;
+const stop = (place: Place) => {
+  if (running.delete(place)) place.run(false);
 };
-function fill(): void {
-  if (document.visibilityState === "hidden") return;
-  while (waiting.length > 0) {
-    if (running.length >= MOST_LIVE) {
-      // One that nobody sees stays only while no other one needs its place, so scrolling back shows it at once.
-      const gone = running.find(({ seen }) => !seen);
-      if (gone === undefined) return;
-      without(running, gone);
-      gone.run(false);
+/** Once for all that came and went in one scroll. */
+const share = () => {
+  soon ??= setTimeout(() => {
+    soon = undefined;
+    if (document.visibilityState === "hidden") return;
+    for (const next of waiting) {
+      if (running.size >= MOST_LIVE) {
+        const gone = [...running].find(({ seen }) => !seen);
+        if (gone === undefined) return;
+        stop(gone);
+      }
+      waiting.delete(next);
+      running.add(next);
+      next.run(true);
     }
-    const next = waiting.shift()!;
-    running.push(next);
-    next.run(true);
-  }
-}
+  });
+};
 
 /** Whether the page of this element may run now. */
 function useTurn(live: boolean) {
@@ -45,30 +50,32 @@ function useTurn(live: boolean) {
   useEffect(() => {
     if (!live) return;
     const place: Place = { seen: false, run: setOn };
-    let settle: ReturnType<typeof setTimeout> | undefined;
+    let next: ReturnType<typeof setTimeout> | undefined;
     const observer = new IntersectionObserver((entries) => {
       const seen = entries.at(-1)!.isIntersecting;
       if (seen === place.seen) return;
       place.seen = seen;
-      clearTimeout(settle);
-      if (!seen) without(waiting, place);
-      else if (!running.includes(place))
-        settle = setTimeout(() => {
-          waiting.push(place);
-          fill();
-        }, SETTLE_MS);
-      fill();
+      clearTimeout(next);
+      waiting.delete(place);
+      next = setTimeout(
+        () => {
+          if (!seen) stop(place);
+          else if (!running.has(place)) waiting.add(place);
+          share();
+        },
+        seen ? SETTLE_MS : AWAY_MS,
+      );
+      share();
     });
     observer.observe(box.current!);
-    document.addEventListener("visibilitychange", fill);
+    document.addEventListener("visibilitychange", share);
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", fill);
-      clearTimeout(settle);
-      without(waiting, place);
-      without(running, place);
-      setOn(false);
-      fill();
+      document.removeEventListener("visibilitychange", share);
+      clearTimeout(next);
+      waiting.delete(place);
+      stop(place);
+      share();
     };
   }, [live]);
   return { box, on: on && live };

@@ -2372,7 +2372,7 @@ body:has(.pick-bar) {
   overflow: hidden;
   background: #ffffff;
 }
-.site-frame iframe {
+.site-page {
   position: absolute;
   top: 0;
   left: 0;
@@ -2385,7 +2385,7 @@ body:has(.pick-bar) {
   position: absolute;
   inset: 0;
 }
-.site-frame.tile iframe {
+.site-frame.tile .site-page {
   width: 200%;
   height: 200%;
   transform: scale(0.5);
@@ -2395,7 +2395,7 @@ body:has(.pick-bar) {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
 }
-.site-frame.detail iframe {
+.site-frame.detail .site-page {
   width: 160%;
   height: 160%;
   transform: scale(0.625);

@@ -492,6 +492,18 @@
     background: var(--accent);
   }
 }
+.list-lan {
+  flex: none;
+  padding: 0 4px;
+  font: 700 0.65rem var(--mono);
+  color: #19191b;
+  background: var(--stone);
+  border: var(--bw) solid var(--border);
+  border-radius: 4px;
+  &.everyone {
+    background: var(--green);
+  }
+}
 .alone .list-icon:not(.list-check) {
   filter: grayscale(1);
 }

@@ -486,10 +486,12 @@ export function ViewFrame({
   );
   const { pages } = viewFacts;
   const cards = useMemo(
-    () => withSites(drawn.cards, graph, layout, pages, settings),
-    [drawn.cards, graph, layout, pages, settings],
+    () => withSites(drawn.cards, graph, layout, pages, settings, levels),
+    [drawn.cards, graph, layout, pages, settings, levels],
   );
   const [previews, setPreviews] = useState<PlacedPreviews>(NO_PREVIEWS);
+  /** Where the view itself is, when it asked for its previews. */
+  const [previewsOver, setPreviewsOver] = useState<Element | null>(null);
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
   const spotlight = isCard(facts.spotlight);
@@ -997,6 +999,7 @@ export function ViewFrame({
         return "done";
       case "show-previews":
         setPreviews(request.previews);
+        setPreviewsOver(viewBoxIn(frame.current!));
         return "done";
       case "move-cards": {
         const { cardIds, roomId, reason } = request;
@@ -1197,8 +1200,8 @@ export function ViewFrame({
         </div>
       )}
       <View state={cut} ask={ask} />
-      {previews.length > 0 && frame.current && (
-        <PreviewLayer previews={previews} state={cut} over={viewBoxIn(frame.current)} />
+      {previews.length > 0 && previewsOver && (
+        <PreviewLayer previews={previews} state={cut} over={previewsOver} />
       )}
       {outside.pill}
       {member.pill}

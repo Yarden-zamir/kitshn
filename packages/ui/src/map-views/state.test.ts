@@ -1,7 +1,7 @@
 // What crosses the contract of a view: plain data, in one order, with no name of anything else in a line.
 import { buildGraph, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { cardLevels } from "../rooms/card-level.ts";
+import { cardLevels, NO_LEVEL } from "../rooms/card-level.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
@@ -59,7 +59,7 @@ describe("withSites", () => {
         cards: graph.cards.map((card) => (card.id === id ? { ...card, icon } : card)),
       });
       const pages = { [id]: { address: "trek.example.com", state: "ready" as const, about } };
-      return withSites(cards, chosen, EMPTY_LAYOUT, pages, { favicons, livePreviews: true }).find(
+      return withSites(cards, chosen, EMPTY_LAYOUT, pages, { favicons, livePreviews: true }, new Map()).find(
         (card) => card.id === id,
       )!.icon.image;
     };
@@ -67,6 +67,58 @@ describe("withSites", () => {
     expect([shown(null, true), shown(null, false)]).toEqual([address, null]);
     expect([shown("favicon", false), shown("favicon", true, "fallback")]).toEqual([address, null]);
     expect(shown("emoji:🌱", true)).toBeNull();
+  });
+});
+
+describe("the preview of a card", () => {
+  it("is the page where the Map runs it, else its picture, else nothing", async () => {
+    const { graph } = await demoRoomsSource({ latencyMs: 0, live: false }).load();
+    const { cards } = await drawn();
+    const id = "riffle" as CardId;
+    const shown = (
+      about: { ogImage?: string; frameable?: boolean; description?: string },
+      { w = 3 as 2 | 3, h = 2 as 1 | 2, down = false, livePreviews = true, off = false } = {},
+    ) => {
+      const page = {
+        address: "riffle.example.com",
+        state: "ready" as const,
+        about: {
+          cardId: id,
+          url: "https://riffle.example.com/",
+          title: null,
+          description: null,
+          ogImage: null,
+          faviconUrl: null,
+          frameable: true,
+          frameReason: null,
+          checkedAt: 7,
+          ...about,
+        },
+      };
+      const layout = {
+        ...EMPTY_LAYOUT,
+        slots: { "card:riffle": { col: 0, row: 0, w, h } },
+        display: off ? { "card:riffle": { livePreview: "off", showDescription: "off" } as const } : {},
+      };
+      const settings = { favicons: true, livePreviews };
+      const levels = new Map([[id, down ? { ...NO_LEVEL, down: true as const } : NO_LEVEL]]);
+      return withSites(cards, buildGraph(graph), layout, { [id]: page }, settings, levels).find(
+        (card) => card.id === id,
+      )!.preview;
+    };
+    const ogImage = "https://riffle.example.com/og.png";
+    expect(shown({})).toBe("live");
+    expect(shown({}, { w: 2, h: 1 })).toBeNull();
+    expect(shown({ ogImage }, { livePreviews: false })).toBe("image");
+    expect(shown({ ogImage }, { off: true })).toBeNull();
+    // Its page answers nothing, or refuses each frame.
+    for (const [about, more] of [
+      [{}, { down: true }],
+      [{ frameable: false, description: "A reader" }, {}],
+    ] as const) {
+      expect(shown(about, more)).toBeNull();
+      expect(shown({ ...about, ogImage }, more)).toBe("image");
+    }
   });
 });
 
