@@ -2912,7 +2912,7 @@ describe("a person whose share needs a passkey, at a command line", () => {
     expect(await f.call("jobs.list", { cardId: "app" }, id, own)).toMatchObject({ ok: true });
     for (const [name, body] of [
       ["copies.list", {}],
-      ["identity.set", { enabled: true }],
+      ["oauth.set", { enabled: true }],
     ] as const)
       expect(await f.call(name, body, undefined, own), name).toMatchObject({
         ok: false,
