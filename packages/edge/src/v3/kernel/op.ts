@@ -179,6 +179,7 @@ import {
   getRoom,
   isOpName,
   leavesOf,
+  childrenAfter,
   childrenOf,
   kernelOps,
   kernelAskContext,
@@ -1612,6 +1613,11 @@ async function dispatch(
 
 function decode(name: string, rawInput: unknown): DecodedCall {
   if (!isOpName(name)) throw new OpFailure("not-found", `No op ${name}.`);
+  // Its caller may not see everybody in it, so a whole list would take the others out.
+  if (name === "member.set" && isRecord(rawInput) && ("memberIds" in rawInput || "leafIds" in rawInput))
+    throw invalid(
+      "member.set takes no memberIds or leafIds any more. Send add with who comes in and remove with who goes out. Whoever you leave out stays.",
+    );
   try {
     // The cast pairs `op` with the input type of the same name, which TypeScript cannot follow.
     return { op: name, input: decodeOpInput(name, rawInput) } as DecodedCall;
@@ -3621,7 +3627,7 @@ function decideCall(
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
-    const logins = input.kind === "identity" ? input.leafIds : [];
+    const logins = input.kind === "identity" ? (input.add ?? []) : [];
     if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
@@ -8258,19 +8264,22 @@ function memberSet(
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const guest = input.kind === "leaf" && isGuest(existing) && input.guest !== false;
   if (guest && input.verifier !== "person") throw invalid(`${publicName(graph, memberId)} ${GUEST_MESSAGE}.`);
+  const name = input.name ?? existing?.name;
+  if (name === undefined) throw invalid("A new group or account needs a name.");
+  const children = input.kind === "leaf" ? [] : childrenAfter(existing, input);
   const next: Member =
     input.kind === "leaf"
       ? {
           kind: "leaf",
           id: memberId,
-          name: input.name,
+          name,
           verifier: input.verifier,
           externalId: loginGiven(input, existing),
           ...(guest ? { guest } : {}),
         }
       : input.kind === "identity"
-        ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
-        : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+        ? { kind: "identity", id: memberId, name, leafIds: children }
+        : { kind: "set", id: memberId, name, memberIds: children };
   const view = childrenOf(next).find((id) => isView(graph.members.get(id)));
   if (view !== undefined) throw invalid(`${publicName(graph, view)} is a view, so it joins no group.`);
   if (next.kind === "identity") checkIdentityLeaves(graph, next);
@@ -8297,7 +8306,7 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
+  const body = { name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
   writer.member(memberId, {
     member:
       next.kind === "leaf"

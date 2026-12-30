@@ -133,7 +133,7 @@ describe("Member editor", () => {
     await userEvent.click(within(form).getByRole("button", { name: "Just create" }));
     expect(call).toHaveBeenCalledWith(
       "member.set",
-      expect.objectContaining({ kind: "set", name: "everyone", memberIds: ["family", "you"] }),
+      expect.objectContaining({ kind: "set", name: "everyone", add: ["family", "you"] }),
       { passkey: true },
     );
 

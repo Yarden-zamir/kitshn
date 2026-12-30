@@ -102,6 +102,17 @@ To keep a person after their shares end, an owner makes them a full Member. They
 kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
 
+## Change who is in a group
+
+In **Who**, select a group or an account to rename it, or to add and remove people. In a terminal, say only what changes:
+
+```sh
+kitshn op member.set '{"memberId":"family-id","kind":"set","add":["dana-id"],"remove":["sam-id"]}'
+kitshn op member.set '{"memberId":"family-id","kind":"set","name":"Family and friends"}'
+```
+
+What you leave out stays. A new name changes nobody, and `add` removes nobody. For an account, `kind` is `identity`.
+
 ## Share with a machine
 
 A machine can use a Card itself, for example a Card that its scripts call. Name it with `machine:` and its name or Card ID (`kitshn ls --kind machine`), as many as you want:

@@ -226,6 +226,9 @@ export const ApprovedRoomSchema = Schema.Union([
 export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
+const memberList = Schema.optionalKey(
+  Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+);
 
 /** A Member of `RunOnTarget` (model.ts): its id, or its name (any case). No control character. */
 const RunOnRef = Schema.String.check(Schema.isPattern(/^[^\p{Cc}]{1,120}$/u));
@@ -969,28 +972,27 @@ export const kernelOps = {
         guest: Schema.optionalKey(Schema.Literal(false)),
       }),
       Schema.Struct({
-        ...memberFields,
-        kind: Schema.Literal("identity"),
-        leafIds: Schema.Array(MemberId).check(Schema.isMaxLength(100), Schema.isUnique()),
-      }),
-      Schema.Struct({
-        ...memberFields,
-        kind: Schema.Literal("set"),
-        memberIds: Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+        memberId: Schema.NullOr(MemberId),
+        kind: Schema.Literals(["identity", "set"]),
+        /** A new one needs a name. Left out on an edit, the name stays. */
+        name: Schema.optionalKey(Name),
+        /** Who comes in and who goes out. Whoever the call leaves out stays, because its caller may not see them. */
+        add: memberList,
+        remove: memberList,
       }),
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
-    ask: { text: "{change}[ {memberId}] named {name}" },
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. For an identity or a set, name is its name, add who comes in and remove who goes out. What you leave out stays. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
+    ask: { text: "{change}[ {memberId}][ named {name}]" },
     shows: {
       memberId: leftOut(IN_EFFECTS),
       name: decides("Name"),
       kind: leftOut(IN_EFFECTS),
       verifier: leftOut(IN_EFFECTS),
       externalId: leftOut(IN_EFFECTS),
-      leafIds: leftOut(IN_EFFECTS),
-      memberIds: leftOut(IN_EFFECTS),
+      add: leftOut(IN_EFFECTS),
+      remove: leftOut(IN_EFFECTS),
       guest: leftOut(IN_EFFECTS),
       serviceTokenId: details("Access service token"),
     },

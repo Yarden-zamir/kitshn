@@ -620,7 +620,7 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
 const changes: Record<(typeof mapOperations)[number], object> = {
   "room.rename": { roomId: "garden", name: "Orchard" },
-  "member.set": { kind: "set", memberId: null, name: "Crew", memberIds: [] },
+  "member.set": { kind: "set", memberId: null, name: "Crew", add: [] },
   "member.delete": { memberId: "leavers" },
   "card.look": { cardId: "apple", ops: ["jobs.list"] },
   "card.look_end": { cardId: "apple", request: "r1" },

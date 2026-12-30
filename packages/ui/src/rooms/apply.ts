@@ -1,6 +1,7 @@
 // The pure effect of an op on a snapshot. It drives the optimistic UI (`useOptimistic`) and the demo backend,
 // so both show the same result. The Worker stays the source of truth: the map reloads after each op.
 import {
+  childrenAfter,
   EVERYONE_MEMBER_ID,
   GraphError,
   buildGraph,
@@ -237,8 +238,18 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
               ...(guest && { guest }),
             }
           : fields.kind === "identity"
-            ? { kind: "identity", id, name: fields.name, leafIds: fields.leafIds }
-            : { kind: "set", id, name: fields.name, memberIds: fields.memberIds };
+            ? {
+                kind: "identity",
+                id,
+                name: fields.name ?? before?.name ?? "",
+                leafIds: childrenAfter(before, fields),
+              }
+            : {
+                kind: "set",
+                id,
+                name: fields.name ?? before?.name ?? "",
+                memberIds: childrenAfter(before, fields),
+              };
       const known = graph.members.some((each) => each.id === id);
       return withGraph({
         members: known

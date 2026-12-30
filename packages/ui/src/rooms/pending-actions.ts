@@ -92,7 +92,7 @@ export function stepsOf(
         return [{ kind: "access", target, who: wire.who }];
       }
       case "member.set":
-        return [{ kind: "member", memberId: call.input.memberId, name: call.input.name }];
+        return [{ kind: "member", memberId: call.input.memberId, name: call.input.name ?? null }];
       case "member.delete":
         return [{ kind: "member", memberId: call.input.memberId, name: null }];
       case "pause.set":

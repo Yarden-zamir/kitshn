@@ -3,6 +3,7 @@
 // holds nobody else. So every reader of the graph, such as a machine, a page or Cloudflare, refuses all others, also a
 // reader that nobody thought of. `return.ts` brings the copy back and makes this record.
 import {
+  childrenAfter,
   AT_PAGE,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -164,8 +165,8 @@ export function takesAwayOnly(graph: Graph, call: { readonly op: string }): bool
     return (
       input.kind === "set" &&
       before?.kind === "set" &&
-      before.name === input.name &&
-      input.memberIds.every((id) => before.memberIds.includes(id))
+      (input.name === undefined || before.name === input.name) &&
+      childrenAfter(before, input).every((id) => before.memberIds.includes(id))
     );
   }
   const next = call.input;

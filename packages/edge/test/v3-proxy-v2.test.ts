@@ -352,7 +352,7 @@ describe("proxy tokens on /join/proxy", () => {
     );
     expect(extended.ok).toBe(false);
     // A token never joins a set.
-    const set = await op("member.set", { memberId: null, name: "s", kind: "set", memberIds: [memberId] });
+    const set = await op("member.set", { memberId: null, name: "s", kind: "set", add: [memberId] });
     expect(set.ok).toBe(false);
     // The token stops when its issuer no longer calls the proxy, and works again when they do.
     const erinWire = (await inDurable((sql) => loadGraph(sql))).wiresOn
