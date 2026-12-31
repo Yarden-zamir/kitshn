@@ -37,6 +37,8 @@ interface ViewNavProps {
   readonly onSelect: (view: ViewId) => void;
   /** Asks that wait for the viewer. */
   readonly inbox: number;
+  /** The login of this page is over, so more can wait than it knows. */
+  readonly unknown: boolean;
   /** Critical issues that the map snapshot shows (crashed apps, expired keys); the Health view finds the rest. */
   readonly health: number;
   readonly disabled: boolean;
@@ -52,7 +54,7 @@ export const EntryMark = ({ icon }: Pick<ViewEntry, "icon">) =>
     <Icon name={icon.symbol as IconName} />
   );
 
-export function ViewNav({ rooms, home, current, onSelect, inbox, health, disabled }: ViewNavProps) {
+export function ViewNav({ rooms, home, current, onSelect, inbox, unknown, health, disabled }: ViewNavProps) {
   const [choice, setChoice] = useState<MenuAnchor | null>(null);
   // With one Screen there is nothing to tell apart.
   const named = rooms.screens.length > 1 ? rooms.screen : undefined;
@@ -63,11 +65,13 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
       {VIEW_IDS.map((id) => {
         const count = id === "inbox" ? inbox : id === "health" ? health : 0;
         const name =
-          id === "inbox" && count > 0
-            ? `Inbox, ${count} waiting`
-            : id === "health" && count > 0
-              ? `Health, ${count} need attention`
-              : VIEWS[id].label;
+          id === "inbox" && unknown
+            ? "Inbox, your login ended"
+            : id === "inbox" && count > 0
+              ? `Inbox, ${count} waiting`
+              : id === "health" && count > 0
+                ? `Health, ${count} need attention`
+                : VIEWS[id].label;
         if (id === "map")
           return (
             <button
@@ -113,9 +117,9 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
           >
             <span className="view-tab-mark">
               <Icon name={VIEWS[id].icon} />
-              {count > 0 && (
+              {(count > 0 || (id === "inbox" && unknown)) && (
                 <span className={cx("badge", id === "health" && "badge-alert")} aria-hidden="true">
-                  {count > 99 ? "99+" : count}
+                  {id === "inbox" && unknown ? "!" : count > 99 ? "99+" : count}
                 </span>
               )}
             </span>

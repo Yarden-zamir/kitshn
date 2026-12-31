@@ -1518,6 +1518,11 @@ describe("while the list of shares and the map of the page do not fit", () => {
       check,
       nextMap,
       signInAgain,
+      over: () => {
+        const signIn = vi.fn();
+        view.rerender(page(snapshot, { client: null, login: "ended", trying: false, signIn }));
+        return signIn;
+      },
       /** Its sign-in failed. `trying`: the page tries that again by itself. */
       noLogin: (trying: boolean) => view.rerender(page(snapshot, { client: null, login: "offline", trying })),
       /** Something changed, and the check that follows goes wrong like this. */
@@ -1625,6 +1630,15 @@ describe("while the list of shares and the map of the page do not fit", () => {
     noLogin(false);
     expect(screen.getByRole("alert").textContent).toBe(failed);
     expect(screen.getByRole("button", { name: "Reconnect in Inbox" })).toBeTruthy();
+  });
+
+  it("says that the login ended, with the button that signs in, and nothing about a failure", async () => {
+    const { over } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    const signIn = over();
+    expect(screen.getByRole("alert").textContent).toBe("Your login ended. Sign in again.");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("reads who has access again after a read that failed, and stops after the last try", () =>

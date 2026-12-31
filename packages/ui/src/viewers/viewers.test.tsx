@@ -503,6 +503,29 @@ describe("Inbox", () => {
     expect(screen.getByText("Nothing waits for your answer.")).toBeTruthy();
   });
 
+  it.each([
+    ["ended", "Your login ended. Sign in again."],
+    ["other-account", "This browser has another account now. Sign in again."],
+    ["offline", "Could not connect to your requests."],
+    ["loading", "Connecting to requests…"],
+  ] as const)("never says that nothing waits while it does not know: %s", (state, text) => {
+    const signIn = vi.fn();
+    const nothing = { requests: [], asked: [], mine: [], fresh: [], count: 0, known: false };
+    render(
+      <InboxPanel
+        asks={[]}
+        identity={{ ...nothing, state, signIn } as never}
+        source={fakeSource([]).source}
+        graph={EMPTY_GRAPH}
+        complete
+        graphInput={EMPTY_INPUT}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.queryByText(/Nothing waits/)).toBeNull();
+  });
+
   it("reviews a first deploy as /ask does: Room, Wires, access diff and Approve · Create", async () => {
     const asks = demoDeployAsks(Date.now()).slice(0, 1);
     const { source } = fakeSource(asks);

@@ -42,6 +42,7 @@ describe("view nav", () => {
         current="map"
         onSelect={vi.fn()}
         inbox={100}
+        unknown={false}
         health={1200}
         disabled={false}
       />,

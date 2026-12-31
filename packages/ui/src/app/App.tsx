@@ -50,7 +50,7 @@ import {
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
-import { useIdentity } from "../ask/use-identity.ts";
+import { loginOver, useIdentity } from "../ask/use-identity.ts";
 import { messageOf } from "../panels/load.tsx";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
@@ -158,7 +158,7 @@ import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, LoginOverToast, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -802,6 +802,7 @@ export function App({
     store.setNotice(message);
     void store.refresh();
   });
+  const noLogin = loginOver(identity?.state);
   const openInbox = () => {
     setOpened(null);
     go({ view: "inbox", cardId: null });
@@ -1625,6 +1626,7 @@ export function App({
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0)}
+            unknown={noLogin}
             health={health.now.length}
             disabled={ready === null}
           />
@@ -2385,7 +2387,8 @@ export function App({
           />
         )}
 
-        {identity && !inboxOpen && <RequestArrived identity={identity} />}
+        {identity && !inboxOpen && !noLogin && <RequestArrived identity={identity} />}
+        {identity && !inboxOpen && noLogin && <LoginOverToast identity={identity} />}
         {/* The other one can be in the middle of a passkey, so this one waits. */}
         {askToast && !inboxOpen && !identity?.fresh.length && (
           <AskToast
