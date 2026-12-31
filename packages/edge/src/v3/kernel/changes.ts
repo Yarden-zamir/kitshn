@@ -111,7 +111,8 @@ const MemberState = Schema.Struct({ member: MemberRow, memberIds: Schema.Array(I
 
 const Cells = Schema.Literals([1, 2, 3]);
 /**
- * Where a card or a Folder was on each Screen when it left its Room (`ui_layout`). null: it had no place of its own.
+ * Where a card or a Folder was on each Screen when it left its Room (`ui_layout`). null, or a Screen that had no places
+ * yet and so is not in it: it had no place of its own.
  * `loose`: another tile had that place too, so kitshn drew it elsewhere. It names Screens that not everybody sees, so
  * only Undo reads it and no page shows it.
  */
@@ -267,7 +268,7 @@ export class Writer {
     const entry = this.patch[at];
     if ((entry?.table !== "rooms" && entry?.table !== "cards") || entry.places !== undefined) return;
     this.#tiles ??= store.allTiles(this.#sql);
-    if (this.#tiles.size === 0 || this.#kept + this.#tiles.size > PLACES_KEPT) return;
+    if (this.#kept + this.#tiles.size > PLACES_KEPT) return;
     this.#kept += this.#tiles.size;
     if (!this.#left.has(roomId)) this.#left.set(roomId, roomId === null ? [] : this.#tilesIn(roomId));
     const key = placeKey(table, id);
@@ -296,15 +297,12 @@ export class Writer {
       [...new Set(this.#back.map((each) => each.roomId))].map((id) => [id, this.#tilesIn(id)]),
     );
     for (const [scope, tiles] of store.allTiles(this.#sql)) {
-      const waits = new Set(
-        this.#back.flatMap(({ key, places }) => (places[scope] === undefined ? [] : [key])),
-      );
+      const waits = new Set(this.#back.map(({ key }) => key));
       const slots: Record<string, ViewSlot | null> = {};
       for (const { key, roomId, places } of this.#back) {
         const place = places[scope];
-        if (place === undefined) continue;
         waits.delete(key);
-        if (place === null) {
+        if (!place) {
           slots[key] = null;
           continue;
         }

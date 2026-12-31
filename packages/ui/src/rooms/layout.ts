@@ -74,12 +74,15 @@ export function useSyncedLayout(
   // A reload would lose what kitshn does not have yet.
   useHold(changes.current.some(({ state }) => state !== "taken"));
 
-  /** Who waits until kitshn has every place, or does not answer. */
-  const waiting = useRef<(() => void)[]>([]);
+  /** Who waits until kitshn has these places, or does not answer. */
+  const waiting = useRef<{ readonly places: readonly Change[]; readonly go: () => void }[]>([]);
   const heard = () => {
-    const states = changes.current.map(({ state }) => state);
-    if (states.includes("unsure") || states.every((state) => state === "taken"))
-      for (const go of waiting.current.splice(0)) go();
+    waiting.current = waiting.current.filter(({ places, go }) => {
+      const states = places.flatMap((each) => (changes.current.includes(each) ? [each.state] : []));
+      if (!states.includes("unsure") && states.some((state) => state !== "taken")) return true;
+      go();
+      return false;
+    });
   };
   const leave = (change: Change) => {
     clearTimeout(change.timer);
@@ -187,8 +190,10 @@ export function useSyncedLayout(
    * after them. undefined: none waits. It waits no longer than `ECHO_GRACE_MS`, because a question can stand open for a place.
    */
   const settle = (): Promise<void> | undefined => {
+    // What somebody places while this waits goes out after the move, so it shows until kitshn has it.
+    const first = changes.current;
     const end = () => {
-      for (const change of changes.current) change.before = places.current.get(change.screen) ?? EMPTY_LAYOUT;
+      for (const change of first) change.before = places.current.get(change.screen) ?? EMPTY_LAYOUT;
     };
     for (const change of changes.current.filter(({ state }) => state === "open")) rest(change);
     if (changes.current.every(({ state }) => state === "taken")) {
@@ -197,7 +202,7 @@ export function useSyncedLayout(
     }
     return new Promise<void>((resolve) => {
       const late = setTimeout(resolve, ECHO_GRACE_MS);
-      waiting.current.push(() => (clearTimeout(late), resolve()));
+      waiting.current.push({ places: first, go: () => (clearTimeout(late), resolve()) });
       heard();
     }).then(end);
   };

@@ -1141,11 +1141,14 @@ export const getLayout = (sql: SqlStorage, scope: string): Json | null =>
       null,
   );
 
-/** The tiles of a deleted Screen stay as long as History can bring it back. Those of the first one always stay. */
+/**
+ * The tiles of a deleted Screen stay as long as History can bring it back. Those of the first one always stay. A move
+ * names each Screen too (`places` of a patch), and that brings none back.
+ */
 const forgetLayouts = (sql: SqlStorage) =>
   sql.exec(
     `DELETE FROM ui_layout WHERE scope <> ? AND scope NOT IN (SELECT id FROM cards)
-      AND NOT EXISTS (SELECT 1 FROM changes WHERE instr(patch, scope) > 0)`,
+      AND NOT EXISTS (SELECT 1 FROM changes WHERE instr(patch, '"table":"cards","id":"' || scope || '"') > 0)`,
     FIRST_TILES,
   );
 

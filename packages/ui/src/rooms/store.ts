@@ -297,7 +297,6 @@ export const undoable = (message: string, results: readonly OpResult<OpName>[]):
   undo: results.flatMap((result) => (result.ok ? (changeIdOf(result.data) ?? []) : [])),
 });
 
-/** The session Undo stack after `call` answered `result`. */
 /** What takes a tile to another Room. */
 const CHANGES_ROOM = operationSet(
   "card.move",
@@ -307,6 +306,7 @@ const CHANGES_ROOM = operationSet(
   "change.undo",
 );
 
+/** The session Undo stack after `call` answered `result`. */
 function undoAfter(
   stack: readonly ChangeId[],
   call: Call | undefined,

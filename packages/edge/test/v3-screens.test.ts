@@ -733,6 +733,25 @@ describe("Undo of a move", () => {
     expect(slotsOf(f)).toEqual({ "card:site": tile(0, 0) });
   });
 
+  scenario("takes it away also on a Screen that had no places yet", async (f) => {
+    const move = await done(f.op("owner", "card.move", { cardId: "api", toRoomId: "shed" }));
+    await placer(f, first(f))({ "card:api": tile(2, 2) });
+    await done(f.op("owner", "change.undo", { changeId: move }));
+    expect(slotsOf(f)).toEqual({});
+  });
+
+  scenario("keeps the tiles of a deleted Screen no longer because something moved since", async (f) => {
+    putLayout(f.sql, "wall-gone", { version: 1 });
+    await done(f.op("owner", "card.move", { cardId: "api", toRoomId: "shed" }));
+    expect(f.sql.exec("SELECT 1 FROM changes WHERE instr(patch, 'wall-gone') > 0").toArray()).toHaveLength(1);
+    f.sql.exec(
+      "INSERT INTO changes (at, member, summary, patch) VALUES (1, 'owner', 'card.move x to y', '[]')",
+    );
+    putMeta(f.sql, "history_retention_due", "0");
+    pruneHistory(f.sql, Date.now());
+    expect(getLayout(f.sql, "wall-gone")).toBeNull();
+  });
+
   scenario("needs no right on the Screen, and still gives none", async (f) => {
     const place = placer(f, first(f));
     f.shareAll([{ id: "jo-shed", targetId: "shed", who: "jo", level: "control", requirements: [] }]);
