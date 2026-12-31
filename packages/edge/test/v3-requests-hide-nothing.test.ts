@@ -82,9 +82,10 @@ describe("whoever still has something", () => {
       start(f);
       has(f, "all", "ann", "garden", { level: "control" });
       has(f, "rest", "ann", "one", { level: "control", ...more });
-      expect(await move(f, "one", "shed")).toContain(
-        limit === null ? text : `ann still has ${text} on "Site one"${limit && `, ${limit}`}.`,
-      );
+      const page = await move(f, "one", "shed");
+      // Whoever keeps all of it reads nothing.
+      if (limit === "") expect(page.join()).not.toContain("ann");
+      else expect(page).toContain(limit === null ? text : `ann still has ${text} on "Site one", ${limit}.`);
     });
   }
 });

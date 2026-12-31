@@ -2,6 +2,7 @@
 import {
   buildGraph,
   type Graph,
+  GraphError,
   type Grant,
   inheritanceChain,
   INITIAL_VERIFICATION_AGE_MS,
@@ -67,10 +68,18 @@ export function wireImpact(
   now: number,
   names: Names,
 ) {
+  let after: ReviewGraphs;
+  try {
+    after = side(before, shown, ageMs, old?.id, more);
+  } catch (error) {
+    // It names somebody or something that is not here. The call itself says so.
+    if (error instanceof GraphError) return [];
+    throw error;
+  }
   const roots = [old, more?.wire].flatMap((wire): Target[] => (wire ? [wire] : []));
   return impactOf(
     side(before, shown, ageMs),
-    side(before, shown, ageMs, old?.id, more),
+    after,
     [...new Map(roots.map((on) => [targetKey(on), on])).values()],
     new Set([old?.id, more?.wire.id].filter((id) => id !== undefined)),
     now,

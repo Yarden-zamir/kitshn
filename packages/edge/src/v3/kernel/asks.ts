@@ -1921,7 +1921,7 @@ export function proposedEffects(
   const replaced = spec.wire === undefined ? undefined : graph.wires.get(spec.wire as WireId);
   if (wireChange) {
     const described = { ...wireChange, ...describedConditions(wireChange) };
-    const { wireId, ...terms } = described;
+    const { wireId, requirements: _, ...terms } = described;
     const next = { ...terms, id: wireId ?? "new" } as Wire;
     const impact = wireImpact(
       ordinary,

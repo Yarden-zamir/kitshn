@@ -253,7 +253,8 @@ export function impactOf(
         row.set(key, {
           was,
           is,
-          stays: was === is && (less || harder),
+          // Where the map changes, whoever keeps the same in another way reads nothing.
+          stays: was === is && (moves ? harder : less),
           ...(moves ? { how: limitText(next_, (end) => `until ${utcTime(end)}`) } : {}),
         });
       if (row.size > 0) at.set(id, row);
@@ -297,7 +298,7 @@ export function impactOf(
   }
 
   // ── Who gains and who loses ──
-  const how = (does: Does) => (gains(does) && does.how ? `, ${does.how}` : "");
+  const how = (does: Does) => (does.is !== null && does.how ? `, ${does.how}` : "");
   /** Single operations have their own lines where the map changes. */
   const small = (has: Has) => has === null || has === SOME;
   const verb = ({ was, is }: Does, many: boolean) =>

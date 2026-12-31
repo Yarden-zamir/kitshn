@@ -323,12 +323,8 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
   },
   "a card goes where they cannot see it": {
     call: ["card.move", { cardId: cardId(0), toRoomId: roomId(3) }],
-    says: [
-      'Move "Thing 0" → "Place 3"',
-      '199 people lose view on "Thing 0".',
-      '"Guest 0" still has control on "Thing 0".',
-    ],
-    people: all,
+    says: ['Move "Thing 0" → "Place 3"', '199 people lose view on "Thing 0".'],
+    people: (n) => all(n) && n !== 0,
   },
   "a card with one person goes away": {
     call: ["card.delete", { cardId: cardId(0) }],
