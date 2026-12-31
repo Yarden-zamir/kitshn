@@ -241,12 +241,18 @@ export function impactOf(
       const [held, holds] = [share(had), share(has)];
       // The change takes something of the share, and does not show, because another one gives it too.
       const less = held !== null && !covers(holds, held);
-      const [then, next_] = [limitsOf(had, was), limitsOf(has, is)];
+      const next_ = limitsOf(has, is);
+      // Each level that somebody has before and after, because a lower one can get easier while the highest stays.
+      const levels = RANKS.slice(1)
+        .filter((level) => covers(was, level) && covers(is, level))
+        .reverse()
+        .map((level) => ({ level, then: limitsOf(had, level)!, next: limitsOf(has, level)! }));
       const harder =
         moves &&
-        then !== undefined &&
-        next_ !== undefined &&
-        ((next_.asks && !then.asks) || (next_.passkey && !then.passkey) || next_.endsAt < then.endsAt);
+        levels.some(
+          ({ then, next: after }) =>
+            (after.asks && !then.asks) || (after.passkey && !then.passkey) || after.endsAt < then.endsAt,
+        );
       const elsewhere = has.filter((grant) => affected.has(grant.source.wireId) && !held);
       const row = at.get(id) ?? new Map<string, Does>();
       if (elsewhere.length === 0 || !elsewhere.every(skip))
@@ -263,17 +269,20 @@ export function impactOf(
         limitText(next_, (end) => `until ${utcTime(end)}`),
       );
       // Of the share that somebody edits, the line about it says this.
-      if (was !== null && was === is && (held === null || moves) && then && next_) {
-        const limit = limitText(
-          {
-            asks: then.asks && !next_.asks,
-            passkey: then.passkey && !next_.passkey && !next_.asks,
-            endsAt: then.endsAt < next_.endsAt ? then.endsAt : Infinity,
-          },
-          () => "for a time",
-        );
-        if (limit !== "") freed.set(id, (freed.get(id) ?? new Map()).set(key, { has: is, limit }));
-      }
+      if (covers(was, is) && (held === null || moves))
+        for (const { level, then, next: after } of levels) {
+          const limit = limitText(
+            {
+              asks: then.asks && !after.asks,
+              passkey: then.passkey && !after.passkey && !after.asks,
+              endsAt: then.endsAt < after.endsAt ? then.endsAt : Infinity,
+            },
+            () => "for a time",
+          );
+          if (limit === "") continue;
+          freed.set(id, (freed.get(id) ?? new Map()).set(key, { has: level, limit }));
+          break;
+        }
     }
     const old = new Map(waysIn(before, place, now).map((way) => [way.does, way]));
     for (const way of waysIn(after, place, now)) {

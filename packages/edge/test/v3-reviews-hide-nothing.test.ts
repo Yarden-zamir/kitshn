@@ -59,6 +59,13 @@ describe("a review leaves out nobody", () => {
     ])
       expect(effects).toContain(`${who} has use on "Site one" already, but only ${limit}. That limit goes.`);
   });
+  scenario("who had more with a limit, and gets a part of it without one", async (f) => {
+    start(f);
+    has(f, "x", "ann", "one", { level: "control", asks: "owner" });
+    expect(await says(f, sent(fresh(), "team", "one", { level: "use" }))).toContain(
+      'ann has use on "Site one" already, but only after a yes. That limit goes.',
+    );
+  });
   scenario("but says nothing of somebody who keeps the same", async (f) => {
     start(f);
     has(f, "x", "ann", "one", { level: "use" });

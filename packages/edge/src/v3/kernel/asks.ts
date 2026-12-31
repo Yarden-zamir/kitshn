@@ -1811,8 +1811,13 @@ function mapEffects(
     }
   }
   const impact = mapImpact([before, after], real, changed, now, namesOn(before, after), saidElsewhere);
+  // The exact lines in Details name the same people again, so nobody reads a list twice.
+  const named = new Set(exact.map(({ text }) => text.slice(text.lastIndexOf(": "))));
+  const short = impact.filter(
+    ({ kind, text }) => kind !== "detail" || !named.has(text.slice(text.lastIndexOf(": "))),
+  );
   // Single operations that belong to control come before the lines about lower levels.
-  lines.unshift(...first, ...gains, ...impact, ...less);
+  lines.unshift(...first, ...gains, ...short, ...less);
   lines.push(...exact);
   if (also.length > 0) {
     const what = listed(also);

@@ -102,6 +102,20 @@ describe("a card that moves", () => {
       'ann has control on "Site one" already, but only after a yes. That limit goes.',
     );
   });
+  scenario("gives a part of it without the limit that the whole keeps", async (f) => {
+    start(f);
+    has(f, "c", "ann", "one", { level: "control", asks: "owner" });
+    has(f, "s", "ann", "shed", { level: "use" });
+    expect(await move(f, "one", "shed")).toContain(
+      'ann has use on "Site one" already, but only after a yes. That limit goes.',
+    );
+  });
+  scenario("takes a part of it that had no limit", async (f) => {
+    start(f);
+    has(f, "c", "ann", "one", { level: "control", asks: "owner" });
+    has(f, "g", "ann", "garden", { level: "use" });
+    expect(await move(f, "one", "shed")).toContain('ann still has control on "Site one", after a yes.');
+  });
   scenario("gets the limit of its new Room", async (f) => {
     both(f, {}, { needsPasskey: true });
     expect(await move(f, "one", "shed")).toContain('ann still has control on "Site one", with a passkey.');
