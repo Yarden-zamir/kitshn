@@ -313,6 +313,28 @@ for (const [way, { review, why, reads }] of Object.entries(WAYS)) {
         addMemberEdge(f.sql, "solo", "jo");
         await refuses(f, by, give, reason);
       });
+    scenario(
+      "whoever shares only with a yes asks for a longer end, because they cannot edit the share",
+      async (f) => {
+        const hour = 3_600_000;
+        const soon = {
+          targetKind: "card",
+          targetId: "app",
+          who: "kim",
+          level: "use",
+          endsAt: Date.now() + hour,
+        };
+        f.shareAll([
+          { id: "kims", targetId: "garden", who: "kim", requirements: [approval("owner")] },
+          { ...soon, id: ID, requirements: [] },
+        ]);
+        const longer = { who: "kim", level: "use", endsAt: Date.now() + 24 * hour, requirements: [] };
+        expect(await give(f, "kim", longer)).toMatchObject({ said: "asked" });
+        // Jo may share here alone, so the other end belongs to the share that is there.
+        await refuses(f, "jo", longer, "already-shared");
+        expect(await give(f, "jo", { ...longer, id: ID })).toEqual({ said: "made" });
+      },
+    );
     scenario("somebody who does not see all shares gives it to a group that they see", async (f) => {
       putMember(f.sql, person("hidden"));
       for (const id of ["family", "secret"]) {

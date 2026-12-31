@@ -278,11 +278,13 @@ function checkNames(
   );
   const { id: _, ...scope } = wire;
   // Two that differ only in their end are one share, so another end belongs to the one that is there. Only one that the
-  // person sees counts, because this names no exact end.
+  // person sees counts, because this names no exact end. And only for somebody who may give it alone: nobody else can edit
+  // it, so they ask for another one.
   const twin = map.sources.some(
     (each) => (each.endsAt === null || each.endsAt > now) && termsOf(each) === termsOf(wire),
   );
-  allow(!twin || input.wires.some(({ id }) => id === wire.id), { reason: "already-shared" });
+  const edits = () => buildWirePolicy(input, before.source.settings).holds(member, wire, now, () => true);
+  allow(!twin || input.wires.some(({ id }) => id === wire.id) || !edits(), { reason: "already-shared" });
   const same = input.wires.find(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other));
   // A share that the person cannot see stays unnamed.
   allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
