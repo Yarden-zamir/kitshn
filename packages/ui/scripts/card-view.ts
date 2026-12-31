@@ -593,6 +593,22 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await until(page, "the List moves with a swipe over a card", () =>
         page.locator(".columns .list-rooms").evaluate((element) => element.scrollLeft > 100),
       );
+      // Only this browser takes a finger from here.
+      if (name !== "chromium") return;
+      await page.locator(".columns .list-rooms").evaluate((element) => (element.scrollLeft = 0));
+      const finger = await page.context().newCDPSession(page);
+      const at = await placeOf(card, "a card");
+      await finger.send("Input.synthesizeScrollGesture", {
+        x: at.x + at.width / 2,
+        y: at.y + at.height / 2,
+        xDistance: -200,
+        yDistance: -4,
+        gestureSourceType: "touch",
+      });
+      await until(page, "the List moves with a finger on a card", () =>
+        page.locator(".columns .list-rooms").evaluate((element) => element.scrollLeft > 100),
+      );
+      assert.equal(await page.locator(".list-card.picked").count(), 0);
     }),
 
     withView(browser, { view: "second-map", html: example("map") }, async (page) => {

@@ -298,7 +298,7 @@
   height: 150px;
   overflow: hidden;
   cursor: pointer;
-  touch-action: pan-y;
+  touch-action: pan-x pan-y;
   border-top: var(--bw) solid var(--hairline);
   border-radius: 0 0 var(--r-card) var(--r-card);
   & > .card-preview {
@@ -389,7 +389,7 @@
   border: 0;
   border-radius: var(--r-card);
   cursor: pointer;
-  touch-action: pan-y;
+  touch-action: pan-x pan-y;
   user-select: none;
   -webkit-touch-callout: none;
   & > .icon {
