@@ -24,8 +24,8 @@ function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "s
   return pauseModeOf(s.sql) === "off" ? null : "paused";
 }
 
-/** What `proposal` changes, for the person who reads it. */
-function plan(s: Sessions, h: SharingHooks, proposal: Proposal) {
+/** What `proposal` changes, for the person who reads it. `session`: their login, whose passkey can show them more. */
+function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string | null) {
   const now = s.now();
   const reason = blocked(s, h, now);
   allow(reason === null, { reason: reason! });
@@ -37,7 +37,7 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal) {
     createHmac("sha256", h.askKey).update(canonicalJson(parts)).digest("hex");
   const { installation, origin: address } = s.auth;
   const subject = digest("sharing", installation, address, proposal.viewer, authority);
-  const { operation } = prepare(s, h, before, proposal, now, subject);
+  const { operation } = prepare(s, h, before, proposal, now, subject, session);
   // K-1714. The global revision is a separate precondition.
   const { revision: _, ...input } = proposal;
   const { op, text } = operation.spec;
@@ -62,11 +62,17 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal) {
  * Whether a review still says what its reader saw, with all that it binds: who is in a group, who can open something and
  * who approves. The ordinary call for a share names the review, and the map can change until it arrives.
  */
-export function readsSame(s: Sessions, h: SharingHooks, member: MemberId, read: unknown): boolean {
+export function readsSame(
+  s: Sessions,
+  h: SharingHooks,
+  member: MemberId,
+  read: unknown,
+  session: string | null,
+): boolean {
   if (!isRecord(read)) return false;
   try {
     const { revision } = identitySnapshot(s.sql);
-    const now = plan(s, h, { ...decodeProposal(read["proposal"]), revision });
+    const now = plan(s, h, { ...decodeProposal(read["proposal"]), revision }, session);
     return now.proposal.viewer === member && now.reviewKey === read["reviewKey"];
   } catch (error) {
     if (error instanceof Refused) return false;
@@ -97,7 +103,7 @@ export async function sharingRoute(
   allow(proposal.viewer === member, { reason: "another-account" });
   await checkKeys(proposal.trust?.providers);
   authenticate();
-  return plan(s, h, proposal);
+  return plan(s, h, proposal, login!.sessionRef);
 }
 export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const now = s.now();

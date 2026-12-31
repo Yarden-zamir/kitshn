@@ -860,6 +860,7 @@ function requestItem(
     canceled,
     ...(changed ? { changed } : {}),
     ...(view.endedByPause ? { endedByPause: true } : {}),
+    ...(changed && view.why ? { why: view.why } : {}),
     readable: true,
     op: view.op,
     text: view.text,

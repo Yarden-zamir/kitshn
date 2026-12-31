@@ -422,7 +422,13 @@ inside(
       return {
         approvers: readState(sql, loadGraph(sql), sam, now, undefined, map).approvers,
         sources: map.sources,
-        access: policyAccess(sql, caller, now, { _passive: true, roomId: "r1" }, map),
+        access: policyAccess(
+          sql,
+          caller,
+          now,
+          { _passive: true, roomId: "r1" },
+          { map, waits: false, before: map },
+        ),
       };
     };
     share(TWO, { targetId: "r1" });

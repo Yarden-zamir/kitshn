@@ -306,11 +306,11 @@ function MatrixNavigation(props: AccessMatrixProps) {
 }
 
 function MatrixBody({
-  identity,
+  identity: ofMap,
   navigate,
   back,
   reviewDrop,
-  graph,
+  graph: map,
   snapshot,
   target,
   now,
@@ -327,14 +327,9 @@ function MatrixBody({
   ref,
   pending,
 }: AccessMatrixProps & { navigate: (source: Target) => void; back: (() => void) | null }) {
-  const protectedWire = (w: Wire) =>
-    !!identity &&
-    (identity.viewer !== snapshot.viewer ||
-      !matchesSource(w, identity.wires.get(w.id)) ||
-      identity.wires.get(w.id)?.requirements !== undefined);
   const share = useSharing({
-    identity,
-    graph,
+    identity: ofMap,
+    graph: map,
     snapshot,
     target,
     now,
@@ -343,6 +338,12 @@ function MatrixBody({
     onNewMember,
     onClose: () => onClose?.(),
   });
+  const { graph, identity } = share;
+  const protectedWire = (w: Wire) =>
+    !!identity &&
+    (identity.viewer !== snapshot.viewer ||
+      !matchesSource(w, identity.wires.get(w.id)) ||
+      identity.wires.get(w.id)?.requirements !== undefined);
   const editable = !pending && (!store?.access || !!share.canInvite);
   const removable = !pending && (!store?.access || !!share.lookup?.canRemove);
   useImperativeHandle(reviewDrop, () => (to, call) => {

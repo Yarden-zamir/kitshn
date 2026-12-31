@@ -2,6 +2,8 @@
 import { CHANGED_SINCE_READ, KITSHN_ROOM_ID } from "@kitshn/core";
 import { expect } from "vitest";
 import { trustSettings } from "../src/v3/db/identity-store.ts";
+import { accessToken } from "./access.ts";
+import { scenario as withLogins, verification } from "./identity-login.ts";
 import { type Fixture, both, plainScenario, scenario, TWO } from "./two-approvals.ts";
 
 const HOUR = 3_600_000;
@@ -105,4 +107,59 @@ scenario("an issuer comes and goes by its ID, and the others stay", async (f) =>
   f.newLogin("owner");
   expect(await set(f, "owner", { remove: ["ci"] })).toMatchObject({ ok: true });
   expect(ids()).toEqual(["lab"]);
+});
+withLogins("the change ends every login, and each new one needs what every sign-in needs", async (f) => {
+  const [mine, other, jo] = [await f.login("owner", true), await f.login("owner"), await f.login("jo", true)];
+  const { revision } = await f.snapshot();
+  const trust = { defaultAgeMs: HOUR, providers: [] };
+  const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), trust };
+  const read = await (await mine.post("sharing/review", proposal)).json();
+  expect(await mine.confirm(read)).toMatchObject({ state: "committed" });
+  // Also the one that made the change. A page that only looks gets no new one by that.
+  for (const each of [mine, other, jo])
+    for (const path of ["refresh", "inbox"]) {
+      const answer = await each.post(path);
+      expect([answer.status, await answer.json()]).toMatchObject([403, { error: { reason: "signed-out" } }]);
+    }
+  const logins = () => f.sql.exec("SELECT member FROM auth_sessions WHERE active=1").toArray();
+  const before = logins();
+  // A new one needs a login at Cloudflare that counts, whoever asks and whatever cookie they bring.
+  const step = await accessToken("step", { email: "owner@example.com" });
+  const late = { issuedAt: 1_000_000_000, expiresAt: 1_000_000_600 };
+  const old = await accessToken("admin", { email: "owner@example.com" }, late);
+  for (const token of [step, old, "", "x.y.z"]) {
+    const headers = { "cf-access-jwt-assertion": token };
+    expect((await mine.post("capabilities", { version: 1 }, headers)).status, token).toBeGreaterThan(399);
+  }
+  expect(logins()).toEqual(before);
+  const again = await mine.post("capabilities", { version: 1 });
+  expect([again.status, again.headers.has("set-cookie")]).toEqual([200, true]);
+  // Nobody else has one by that.
+  for (const each of [other, jo]) expect((await each.post("refresh")).status).toBe(403);
+});
+withLogins("a passkey from before the change does not count for the login after it", async (f) => {
+  await f.grant([verification]);
+  const verify = async (sam: Awaited<ReturnType<typeof f.login>>, askId: string) => {
+    const response = await sam.action(askId, "verify");
+    const { nonce } = await (
+      await sam.post("challenge", { response, purpose: "access" })
+    ).json<{ nonce: string }>();
+    await sam.post("/op/passkey/identity/respond", { response, purpose: "access", nonce });
+  };
+  const rename = async (sam: Awaited<ReturnType<typeof f.login>>, name: string, askId?: string) =>
+    (await sam.op("room.rename", { roomId: "garden", name }, askId, name)).json<{
+      ok: boolean;
+      askId?: string;
+    }>();
+  const sam = await f.login("sam", true);
+  const { askId } = await rename(sam, "One");
+  await verify(sam, askId!);
+  expect(await rename(sam, "One", askId)).toMatchObject({ ok: true });
+  // The passkey still counts for this login.
+  expect(await rename(sam, "Two")).toMatchObject({ ok: true });
+  const done = await f.admin.op("verification.set", { defaultAgeMs: HOUR });
+  expect(await done.json()).toMatchObject({ ok: true });
+  const next = await f.login("sam", true);
+  expect(await rename(next, "Three")).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(f.room()).toBe("Two");
 });

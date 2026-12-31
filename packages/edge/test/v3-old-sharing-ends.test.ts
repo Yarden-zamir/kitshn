@@ -1,5 +1,6 @@
 // What waited in the way of sharing that ended with 3.1, and what an older page or command line reads that still uses it.
 import { KITSHN_ROOM_ID, parseWireRequirements, requestEnd } from "@kitshn/core";
+import type { HistoryResponse } from "@kitshn/core/history";
 import { expect } from "vitest";
 import { type Fixture, both, scenario, TWO } from "./two-approvals.ts";
 
@@ -30,6 +31,18 @@ for (const approved of [false, true])
           "kitshn was updated while this waited, so nothing changed. Share it again.",
         ]);
       }
+      // Activity says the same, to whoever may open its page.
+      const history = await (
+        await (
+          await f.browser(approved ? "owner" : "kim")
+        )("/api/history")
+      ).json<HistoryResponse>();
+      const row = history.items.find((item) => item.kind === "ask" && item.askId === askId);
+      expect(row, JSON.stringify(history.items)).toMatchObject({
+        state: "expired",
+        changed: true,
+        why: "kitshn was updated while this waited, so nothing changed. Share it again.",
+      });
       expect(f.sql.exec("SELECT 1 FROM wires WHERE target_id='app'").toArray()).toEqual([]);
       expect(f.sql.exec("SELECT 1 FROM sharing_receipts").toArray()).toEqual([]);
       // Every other request goes on.

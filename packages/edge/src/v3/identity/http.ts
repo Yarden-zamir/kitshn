@@ -11,6 +11,7 @@ import { hasProof } from "./proof.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import { CLIENT_HEADER, refusalText, type MemberId, type Refusal, wentAhead } from "@kitshn/core";
+import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
@@ -18,7 +19,8 @@ import { howItEnded, movesTo, requestCommand } from "../kernel/operation-request
 import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
-import { explainTo } from "../sharing/map.ts";
+import { explainTo, policyMap } from "../sharing/map.ts";
+import { proveShares, provedTarget, waitsForPasskey } from "../sharing/proved.ts";
 import {
   decodeResponse,
   decodeViews,
@@ -459,9 +461,10 @@ export async function identityHttp(
     allow(client.handle, { reason: "signed-out" });
     wellFormed(!passkey || !client.native);
     let actor: Session;
+    let access: Awaited<ReturnType<Sessions["passkey"]>> | undefined;
     if (passkey) {
       actor = byHandle(s, client.handle);
-      await s.passkey(token, actor.id);
+      access = await s.passkey(token, actor.id);
     } else {
       actor = (
         await s.authenticate(token, client.handle, () => {
@@ -499,6 +502,17 @@ export async function identityHttp(
       allow(path !== "sharing/commit", { reason: client.native ? "older-command" : "older-page" });
       if (path === "sharing/status") return json({ state: "stale" });
       return json(await requests.sharing(actor, path, body));
+    }
+    // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.
+    if (access && path === "shares") {
+      const target = provedTarget(body);
+      wellFormed(target && Object.keys(body).length === 1);
+      const { trust } = identitySnapshot(s.sql);
+      const map = policyMap(identitySnapshot(s.sql), actor.member as MemberId, s.now());
+      const shares = waitsForPasskey(map, actor.member as MemberId, target, s.now(), trust.defaultAgeMs);
+      allow(shares.length > 0, { reason: "needs-control" });
+      proveShares(s, actor.id, access, target);
+      return json(accepted);
     }
     if (!passkey && path === "inbox") return inbox(ctx, runtime, actor, body);
     if (!passkey && path === "revoking") return json(signOutQuestion(runtime, actor, body));

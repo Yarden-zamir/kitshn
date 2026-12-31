@@ -44,6 +44,14 @@ export function useIdentityReview(
     if (!busy) setStage({ kind: "editing" });
   };
   const failed = (message: string) => setStage({ kind: "failed", message });
+  /** Why the review that is read now does not count any more, so its answer opens none. */
+  const over = useRef<string | null>(null);
+  /** Ends a review that nobody can confirm any more, also one that is only read now. What was sent goes on. */
+  const interrupt = (message: string) => {
+    if (stage.kind !== "review" && stage.kind !== "checking") return;
+    over.current = message;
+    failed(message);
+  };
   const allowed = (proposal: Proposal) =>
     identity?.extendedWrites &&
     canConfirm(proposal) &&
@@ -61,10 +69,12 @@ export function useIdentityReview(
     };
     if (!allowed(proposal)) return failed("You cannot make this change now. Look at who has access.");
     lock.current = true;
+    over.current = null;
     if (seen === null) setStage({ kind: "checking" });
     try {
       const expected = canonicalJson(proposal);
       const review = await identity.review(proposal);
+      if (over.current !== null) return failed(over.current);
       if (
         !review.reviewKey?.trim() ||
         canonicalJson(review.proposal) !== expected ||
@@ -75,7 +85,10 @@ export function useIdentityReview(
       const changed = seen !== null && (added.length > 0 || review.effects.length !== seen.length);
       setStage({ kind: "review", review, seen: seen ?? review.effects, added, changed });
     } catch (error) {
-      failed(reasonFor(error, "Could not review this change. Check your connection and try again."));
+      failed(
+        over.current ??
+          reasonFor(error, "Could not review this change. Check your connection and try again."),
+      );
     } finally {
       lock.current = false;
     }
@@ -160,5 +173,5 @@ export function useIdentityReview(
       {!busy && <Button onClick={back}>Back</Button>}
     </div>
   );
-  return { active, busy, controls, back, start };
+  return { active, busy, controls, back, start, interrupt };
 }

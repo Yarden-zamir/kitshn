@@ -8,6 +8,7 @@ import {
   canonicalJson,
   type OpInput,
   type PolicyWire,
+  type Target,
   type Wire,
   refusalSentence,
   writtenConditions,
@@ -57,6 +58,8 @@ export interface IdentitySharing {
   readonly partial: boolean;
   /** false: this kitshn has no provider that answers a signed check. */
   readonly signedChecks?: boolean;
+  /** Takes a passkey, so that the next read of this Room or card with `proved` shows all shares there. */
+  showAll?(target: Target): Promise<void>;
   review(proposal: Proposal): Promise<IdentityReview>;
 }
 

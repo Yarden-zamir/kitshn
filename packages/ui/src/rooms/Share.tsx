@@ -13,13 +13,16 @@ import {
   type MemberId,
   type Level,
   type AskId,
+  type Member,
+  type PolicyWire,
+  type WireId,
   cardTarget,
   normalizeWireRequirements,
   roomTarget,
   describedConditions,
   writtenConditions,
 } from "@kitshn/core/client";
-import { useEffect, useState, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useMemo, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -51,6 +54,7 @@ import {
 import { useGuestShare } from "./GuestShare.tsx";
 import { OtherMap } from "../ask/sharing-client.ts";
 import { useIdentityReview } from "./IdentityReview.tsx";
+import { reasonFor } from "../ask/identity.ts";
 import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
@@ -244,11 +248,67 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
   );
 }
 
+/**
+ * The shares that kitshn listed, each in its two forms. The list describes one with several conditions by its first approver
+ * and has the conditions beside that. `plain`: the description, as the map has it. `source`: the conditions, as they are kept.
+ */
+const sharesIn = (lookup: Lookup) =>
+  [...lookup.wires, ...lookup.inheritedWires].map((listed) => {
+    const {
+      requirements,
+      defaultAgeMs: _,
+      ...plain
+    } = listed as Omit<Wire, "id"> & {
+      readonly id: WireId;
+      readonly requirements?: unknown;
+      readonly defaultAgeMs?: number;
+    };
+    const { asks: __, needsPasskey: ___, self: ____, ...scope } = plain;
+    const source = requirements ? { ...scope, requirements } : plain;
+    return { id: plain.id, plain: plain as Wire, source: source as unknown as PolicyWire };
+  });
+/**
+ * The map of this page with the people and the shares that only a passkey showed. The map itself never gets them. They are
+ * there to look up, and who has access comes from the answer of kitshn.
+ */
+function withShown(graph: Graph, lookup: Lookup): Graph {
+  const members = new Map(graph.members);
+  const leavesOf = new Map(graph.leavesOf);
+  const wires = new Map(graph.wires);
+  for (const { id, kind, name, verifier, externalId } of lookup.people ?? []) {
+    if (members.has(id as MemberId)) continue;
+    const inside = kind === "set" ? { memberIds: [] } : { leafIds: [] };
+    const member = {
+      id,
+      kind,
+      name,
+      ...(kind === "leaf" ? { verifier, externalId: externalId ?? "" } : inside),
+    };
+    members.set(id as MemberId, member as unknown as Member);
+    leavesOf.set(id as MemberId, new Set(kind === "leaf" ? [id as MemberId] : []));
+  }
+  for (const { id, plain } of sharesIn(lookup)) if (!wires.has(id)) wires.set(id, plain);
+  return { ...graph, members, leavesOf, wires } as Graph;
+}
+const withShares = (identity: IdentitySharing, lookup: Lookup): IdentitySharing => ({
+  ...identity,
+  wires: new Map([
+    ...sharesIn(lookup).map(({ id, source }): [WireId, PolicyWire] => [id, source]),
+    ...identity.wires,
+  ]),
+});
+
 /** Keep the draft mounted while the Worker reviews it. */
 export function useSharing(props: Props) {
-  const { graph, snapshot, target, read, runCall, now, onClose, onNewMember } = props;
+  const { snapshot, target, read, runCall, now, onClose, onNewMember } = props;
   const key = "kitshn.share." + JSON.stringify([snapshot.viewer, targetKey(target)]);
   const [lookup, setLookup] = useState<Lookup | null>(null);
+  /** This panel shows what a passkey opened. Closing it or a reload forgets that, and so does a read that opens nothing. */
+  const [proved, setProved] = useState(false);
+  const graph = useMemo(
+    () => (lookup?.people ? withShown(props.graph, lookup) : props.graph),
+    [props.graph, lookup],
+  );
   const [requests, setRequests] = useState(() => savedShares(key));
   const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
@@ -259,15 +319,20 @@ export function useSharing(props: Props) {
   useHold((review !== null || intent !== null) && !kept);
   const [editor, setEditor] = useState<Level | Wire | null>(null);
   const [error, setError] = useState("");
-  /** `asked`: the request that `status` is about. It changes with that request. */
-  const [{ status, asked }, setSaid] = useState<{ status: string; asked?: AskId }>({ status: "" });
+  /**
+   * `asked`: the request that `status` is about. It changes with that request. `ofRequest`: it says how one went, and names
+   * nobody who got a share.
+   */
+  const [{ status, asked }, setSaid] = useState<{ status: string; asked?: AskId; ofRequest?: true }>({
+    status: "",
+  });
   const setStatus = (status: string) => setSaid({ status });
   useEffect(() => {
     if (asked === undefined) return;
     return listenTo(asked, {
       waits: () => {},
-      ended: setStatus,
-      lost: () => setStatus(`${ASKED} Your Inbox shows how it goes on.`),
+      ended: (status) => setSaid({ status, ofRequest: true }),
+      lost: () => setSaid({ status: `${ASKED} Your Inbox shows how it goes on.`, ofRequest: true }),
       beside: true,
     });
   }, [asked]);
@@ -301,7 +366,7 @@ export function useSharing(props: Props) {
       refresh();
     },
   });
-  const identity = props.identity;
+  const identity = props.identity && lookup?.people ? withShares(props.identity, lookup) : props.identity;
   const changes = useIdentityReview(
     identity,
     (proposal, asked) => {
@@ -367,6 +432,25 @@ export function useSharing(props: Props) {
       );
     },
   );
+  /** Nothing that only the passkey showed stays, however it ended: by its time, a Pause, or the share behind it. */
+  const passkeyEnds = useEffectEvent(() => {
+    changes.interrupt("Your passkey does not count any more. Press Show all shares here and choose again.");
+    setProved(false);
+    // Another line can name somebody whom only the passkey showed. That of a request stays, and goes on with it.
+    setSaid((last) => (last.asked !== undefined || last.ofRequest ? last : { status: "" }));
+  });
+  const forget = useEffectEvent(() => {
+    passkeyEnds();
+    setLookup(null);
+    setVersion((v) => v + 1);
+  });
+  // The passkey stops counting also while nothing on the map changes, and then this panel would read nothing by itself.
+  const forMs = lookup?.peopleForMs;
+  useEffect(() => {
+    if (forMs === undefined) return;
+    const timer = setTimeout(() => forget(), forMs);
+    return () => clearTimeout(timer);
+  }, [lookup]);
   useEffect(() => {
     let active = true;
     if (!read || error || (intent && review)) return;
@@ -380,6 +464,7 @@ export function useSharing(props: Props) {
       } else {
         const result = await read({
           _passive: true,
+          ...(proved && { proved }),
           ...(target.targetKind === "room" ? { roomId: target.targetId } : { cardId: target.targetId }),
         });
         if (!active) return;
@@ -391,6 +476,8 @@ export function useSharing(props: Props) {
           )
         )
           throw Error("Access unavailable. Reload the map.");
+        // The proof or the share is gone, so nothing comes back later without another press.
+        if (proved && !result.people) passkeyEnds();
         setLookup(result);
       }
     };
@@ -408,6 +495,7 @@ export function useSharing(props: Props) {
     target.targetKind,
     target.targetId,
     version,
+    proved,
     intent,
     error,
     review,
@@ -608,6 +696,20 @@ export function useSharing(props: Props) {
         canonicalJson({ ...w, wireId: proposal.wireId }) === canonicalJson(proposal),
     );
   const restrictedSet = proposal && review?.partial && graph.members.get(proposal.who)?.kind !== "leaf";
+  const showAll = async () => {
+    setBusy(true);
+    setStatus("");
+    try {
+      await identity!.showAll!(target);
+      setProved(true);
+      setVersion((v) => v + 1);
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === "AbortError"))
+        setStatus(reasonFor(cause, "The passkey was not confirmed. Press again."));
+    } finally {
+      setBusy(false);
+    }
+  };
   const canInvite = lookup?.canInvite && !installation && !privateRoom && snapshot.pauseMode === "off";
   const enrollment =
     lookup?.canEnroll && onNewMember
@@ -680,7 +782,18 @@ export function useSharing(props: Props) {
   const controls = read && (
     <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
       {!changes.active && (review?.partial ?? lookup?.partial) && (
-        <p className="share-warning">You do not see everybody who has access here.</p>
+        <div className="share-warning share-line">
+          <span>
+            {lookup?.directWiresComplete
+              ? "These are all shares here. Whoever has a share of more of kitshn, such as an owner, can have access too."
+              : "You do not see everybody who has access here."}
+          </span>
+          {lookup?.passkeyShows && identity?.showAll && (
+            <Button size="sm" disabled={busy} onClick={() => void showAll()}>
+              Show all shares here
+            </Button>
+          )}
+        </div>
       )}
       {status && (
         <p role="status" className="share-note">
@@ -911,6 +1024,9 @@ export function useSharing(props: Props) {
   );
   return {
     lookup,
+    /** With the people and the shares that only a passkey showed. */
+    graph,
+    identity,
     canInvite,
     busy: busy || changes.busy || guests.busy,
     active,

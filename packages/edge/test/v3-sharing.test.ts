@@ -118,7 +118,7 @@ function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
         reviewKey: string;
         effects: string[];
       },
-    same: (review: unknown) => readsSame(s, hooks, memberId, review),
+    same: (review: unknown) => readsSame(s, hooks, memberId, review, auth.login!.sessionRef),
     save({ proposal }: { proposal: Proposal }) {
       const { requestId: _, viewer: __, revision: ___, ...edit } = proposal;
       const { revision } = identitySnapshot(s.sql);
@@ -385,7 +385,7 @@ for (const drift of ["target", "old Wire", "authority", "generation"] as const)
     if (drift === "authority") putWire(sql, { ...share, asks: null });
     const person = (email: string) => ({ member: email.split("@")[0]!, generation: "2" });
     const now = drift === "generation" ? new Sessions(s.store, { ...s.auth, person }, s.now) : s;
-    expect(readsSame(now, hooks, "carol" as MemberId, review)).toBe(false);
+    expect(readsSame(now, hooks, "carol" as MemberId, review, null)).toBe(false);
   });
 
 test("keeps an owner whom the ordinary rules let in, so Pause and turning identity off still work", async ({

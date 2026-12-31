@@ -12,7 +12,16 @@ import "../styles/controls.css";
 import { readOf, titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 import { takeBack } from "./TakeBack.tsx";
-import { Identity, NotSent, Refusal, check, needsPasskey, type Device, reasonFor } from "./identity.ts";
+import {
+  COUNTS_MS,
+  Identity,
+  NotSent,
+  Refusal,
+  check,
+  needsPasskey,
+  type Device,
+  reasonFor,
+} from "./identity.ts";
 import { answerProved, type Challenge, enroll, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
 
@@ -63,9 +72,6 @@ function lastWay() {
     return null;
   }
 }
-
-/** A passkey login of Cloudflare counts for ten minutes, and the call needs a moment to get there. */
-const COUNTS_MS = 9 * 60_000;
 
 interface Choice {
   purpose: string;
