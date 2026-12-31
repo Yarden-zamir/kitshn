@@ -71,7 +71,11 @@ describe("a review leaves nothing behind", () => {
         await f.done();
         expect(told.mock.calls.flatMap(([events]) => events)).toEqual([]);
         // The keys that prove a login are read for each request of a person.
-        expect(sent.mock.calls.filter(([url]) => !String(url).endsWith("/access/certs"))).toEqual([]);
+        expect(
+          sent.mock.calls.filter(
+            ([url]) => !(url instanceof Request ? url.url : url.toString()).endsWith("/access/certs"),
+          ),
+        ).toEqual([]);
       } finally {
         told.mockRestore();
         sent.mockRestore();
