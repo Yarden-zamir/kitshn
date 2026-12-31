@@ -1,7 +1,7 @@
 // The `actions` kernel plugin: the Actions of a card, with their schedules and their health. A command Action runs on
 // the machine of its card (the machine itself, or a card placed on one); an `http` Action runs in the Worker, so any
 // card holds one. `actions.configure` writes the `actions` key of the card body as a recorded change;
-// `card.create` and `card.set_data` refuse that key, and Undo never restores it (kernel/op.ts). A Compose deploy writes
+// `card.create` and `card.set_data` refuse that key. Undo restores it only with a deleted card (returning-cards.ts). A Compose deploy writes
 // the Actions of its card too, with the same checks (`checkActions`).
 import { publicName } from "../kernel/shown-members.ts";
 import {

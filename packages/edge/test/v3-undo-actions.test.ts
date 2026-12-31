@@ -61,6 +61,11 @@ const deleted = async (f: Fixture, who: string, approvers: readonly string[] = [
   expect(getCard(f.sql, "nas")).toBeNull();
   return { changeId: gone.data.changeId as string };
 };
+/** Whether the page offers the Undo to somebody. */
+const offered = async (f: Fixture, who: string, changeId: string) => {
+  const answer = await (await f.browser(who))(`/api/changes/${changeId}`);
+  return (await answer.json<{ undoable: boolean }>()).undoable;
+};
 const fine = (answer: Answer) => expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
 
 scenario("an owner brings it back, and it runs in the name of the owner", async (f) => {
@@ -112,6 +117,7 @@ scenario("runs on one passkey of whoever has to verify", async (f) => {
   gives(f, "kim", { targetId: "kitshn", needsPasskey: true });
   f.changed();
   const change = await deleted(f, "owner");
+  expect(await offered(f, "kim", change.changeId)).toBe(true);
   const undo = () => f.own("kim", "change.undo", change);
   const asked = await undo();
   expect(asked, JSON.stringify(asked)).toMatchObject(asks);
@@ -147,6 +153,7 @@ scenario("offers no Undo for an app with more access to its machine, and says so
   await f.approve("owner", asked.askId!);
   const gone = await remove();
   fine(gone);
+  expect(await offered(f, "owner", gone.data.changeId)).toBe(false);
   const undone = await f.op("owner", "change.undo", { changeId: gone.data.changeId });
   expect(undone.error?.message).toContain("Undo cannot bring this card back");
 });

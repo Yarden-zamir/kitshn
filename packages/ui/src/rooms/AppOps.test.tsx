@@ -887,6 +887,37 @@ describe("card.delete of an app card", () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it("says before the deletion when Undo cannot bring the card back", () => {
+    const shows = (hostAccess: readonly string[]) => {
+      const capabilities = {
+        workload: { version: 1, config: { driver: "compose", hostAccess }, grantedBy: null },
+      };
+      const deep = {
+        ...[...demoGraph(Date.now()).cards].find(({ id }) => id === "riffle")!,
+        capabilities,
+      } as never;
+      const nothing = () => {};
+      const { container, unmount } = render(
+        <AppDeleteDialog
+          card={deep}
+          app="compose"
+          machine="studio"
+          source={demoRoomsSource({ latencyMs: 0, live: false }).apps}
+          mayRemove
+          onOpenCard={nothing}
+          onDelete={nothing}
+          onClose={nothing}
+        />,
+      );
+      const text = container.ownerDocument.body.textContent;
+      unmount();
+      return text;
+    };
+    expect(shows(["privileged"])).toContain("Undo cannot bring this card back");
+    expect(shows(["privileged"])).not.toContain("can bring back the card");
+    expect(shows([])).toContain("Undo in History can bring back the card");
+  });
+
   it("removes the app first and then the card, and keeps the data without a tick", async () => {
     const { call, remove } = renderApp();
     let answer!: (result: PluginOpResult) => void;
