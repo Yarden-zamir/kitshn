@@ -4,6 +4,7 @@ import { there } from "./there.ts";
 // (`deploys/a-no-holds`, kernel/noes.ts), and that a person turned combined approvals on.
 // `app` starts with the number of the repository at GitHub. A no holds for that number and not for a Member: the next run
 // of a repository brings its Member back, also under a new name.
+// The word `shares` in `asked` is a yes without the shares of the app (`noteShares`).
 export const APP_NOES = `CREATE TABLE IF NOT EXISTS app_noes (
     app TEXT NOT NULL, asked TEXT NOT NULL,
     caller TEXT NOT NULL,

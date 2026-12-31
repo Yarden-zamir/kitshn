@@ -793,11 +793,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     });
 
   // Keep the list and completion under the same policy without loading any value to classify a key.
-  function visibleKeys(
-    context: Pick<OpContext, "caller"> & { readonly now?: number },
-    cardId: CardId,
-    passive = false,
-  ) {
+  function visibleKeys(context: Pick<OpContext, "caller"> & { readonly now?: number }, cardId: CardId) {
     if (context.caller.memberId === EVERYONE_MEMBER_ID)
       throw new PluginError("refused", "Sign in to list the keys of a card.");
     const target = cardTarget(cardId);
@@ -816,8 +812,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     };
     const keys = keysFor(context.caller.passkey ?? false);
     if (keys !== null) return keys;
-    // `secrets.names` completes a command line, where nobody can answer a passkey prompt.
-    if (!passive && keysFor(true) !== null)
+    if (keysFor(true) !== null)
       throw new PluginError("passkey", "Confirm with your passkey.", [
         { ...target, level: "control", op: "secrets.list" },
       ]);
@@ -839,7 +834,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         passive: true,
         requires: () => [],
         async run(context, input) {
-          return { keys: visibleKeys(context, input.cardId, true).shown.map(({ key }) => key) };
+          return { keys: visibleKeys(context, input.cardId).shown.map(({ key }) => key) };
         },
       }),
       /**

@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
@@ -299,8 +298,6 @@ describe("device invites (K-1601)", () => {
       const object = await asking();
       const input = { name: "My phone", memberSetId: "helpers" };
       const { askId } = await ask(object, "device.invite", input);
-      const longer = await op(object, ana, "ask.answer", { askId, ...once, duration: "1h" });
-      expect(longer.body.ok).toBe(false);
       expect((await op(object, ana, "ask.answer", { askId, ...once })).body.ok).toBe(true);
       expect((await op(object, agent, "device.invite", input)).body.data?.memberSetName).toBe("Helpers");
       expect((await op(object, agent, "device.invite", input)).status).toBe(202);

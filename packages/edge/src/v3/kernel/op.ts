@@ -3801,7 +3801,7 @@ function confirmAtPage(
   if (kept(caller.onlyOn)) return sayYes();
   if (!page) throw refused({ reason: "asks-at-page" });
   // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
-  call.beforeAsk?.(false);
+  asIfSaid(() => call.beforeAsk?.(false));
   const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
   const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
   if (finished) viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
@@ -7958,8 +7958,11 @@ function writeMetadata(
   switch (call.op) {
     case "card.set_data": {
       // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
-      const { cardId, ...fields } = call.input;
+      const { cardId, was = {}, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
+      for (const each of ["name", "notes"] as const)
+        if (was[each] !== undefined && was[each] !== card[each])
+          throw refused({ reason: "settings-changed" });
       writer.cardRow(cardId, {
         ...card,
         ...(fields.name === undefined ? {} : { name: fields.name }),
