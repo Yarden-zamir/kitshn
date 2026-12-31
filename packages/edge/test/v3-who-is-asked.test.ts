@@ -72,7 +72,8 @@ function expected(shares: readonly Share[], who: string, call: Call): readonly s
   const may = (person: string) =>
     near(shares, person, op, on).some((all) => all.some(free)) && has(shares, person, call);
   if (may(who)) return ["runs"];
-  // Whoever may do it alone and gives too much is refused, also where another share of theirs could ask somebody.
+  // Known, and to be repaired (#1300): whoever may do it alone and gives too much is refused, also where another share of
+  // theirs asks somebody who can give it. One more share should never make an answer worse.
   if (mine.flat().some(free)) return ["no"];
   const able = (self: boolean) => (person: string) =>
     (self || !(ONE.includes(person) && ONE.includes(who))) && may(person);
@@ -233,7 +234,11 @@ for (const [what, calls] of Object.entries(CALLS))
               who: id,
               targetId: pick(["kitshn", "kitshn", "garden", card]),
               level: r() < 0.8 ? "control" : "use",
-              ops: r() < 0.8 ? null : pick([["card.*"], ["room.*"], ["wire.*"]]),
+              // Many may share and hold less than they would give.
+              ops:
+                r() < (what === "a share" ? 0.4 : 0.8)
+                  ? null
+                  : pick([["card.*"], ["room.*"], ["wire.*"], ["wire.*"]]),
             });
           for (let i = 0; i < 1 + Math.floor(r() * 3); i++)
             put({
