@@ -1065,7 +1065,7 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await told()).not.toContain("left out");
     await approveWithout(f, "jo", askId!);
     // Also for whoever reads and approves it without the page.
-    expect(await told()).toBe("jo left out the shares, so nobody gets one of those below.");
+    expect(await told()).toBe("jo approved this once, so no share comes from it.");
     // The caller reads no effects, so nothing points at them.
     expect((await f.op("bot", "ask.read", { askId })).data).toMatchObject({ effects: [] });
     await f.approve("owner", askId);

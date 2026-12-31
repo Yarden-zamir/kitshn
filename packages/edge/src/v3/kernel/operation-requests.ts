@@ -257,7 +257,7 @@ export const saysOnPage = ({
   ]);
 /** A page without the lines that may change after the yes. */
 const lasting = (review: Projection["review"]) => {
-  const { passing = [], effects, kinds, ...spec } = review.spec;
+  const { passing = [], effects, kinds, forGood: _forGood, ...spec } = review.spec;
   const stays = (_: unknown, at: number) => !passing.includes(effects[at]!);
   return { ...review, spec: { ...spec, effects: effects.filter(stays), kinds: kinds.filter(stays) } };
 };
@@ -1917,7 +1917,10 @@ export async function requestStatus(
     answer: state === "approved" ? { byName, duration: "once" } : null,
     effects:
       bare && effects.length
-        ? [`${bare.label} left out the shares, so nobody gets one of those below.`, ...effects]
+        ? [
+            `${bare.label} approved this once${op === "deploy.preview_ensure" ? "" : ", so no share comes from it"}.`,
+            ...effects,
+          ]
         : effects,
     review: null,
     grants: null,

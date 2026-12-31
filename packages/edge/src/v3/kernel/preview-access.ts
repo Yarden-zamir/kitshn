@@ -177,9 +177,12 @@ export const previewSays = (
   ...(address
     ? []
     : [
-        line.power(
-          "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
-        ),
+        {
+          ...line.power(
+            "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
+          ),
+          forGood: true as const,
+        },
         line.choice("Approve: for this pull request, until its preview goes."),
         line.choice("Approve once: only this push."),
       ]),

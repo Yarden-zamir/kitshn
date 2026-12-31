@@ -465,6 +465,7 @@ export function index(source: Source, trustVersion: string) {
       text: spec.text,
       effects: spec.effects,
       decision: decisionOf(spec),
+      ...(spec.forGood ? { forGood: spec.forGood } : {}),
     };
     const evaluate = (
       answers: ReadonlyMap<MemberId, MemberId>,

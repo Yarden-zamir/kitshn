@@ -6,7 +6,7 @@ import { allow } from "../identity/session.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { forgetAudiences } from "../db/store.ts";
 import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
-import { withoutLines } from "./past.ts";
+import { shownNow, withoutLines } from "./past.ts";
 import type {
   Actor,
   Answer,
@@ -230,6 +230,7 @@ export class Requests {
         text,
         effects,
         decision,
+        forGood,
         scopeDigest,
         paths,
         completion,
@@ -245,6 +246,7 @@ export class Requests {
         text,
         effects,
         ...(decision ? { decision } : {}),
+        ...(forGood ? { forGood } : {}),
         scopeDigest,
         paths,
         completion,
@@ -500,7 +502,7 @@ export class Requests {
         !mine ||
         rows.some((row) => row.actions.length > 0) ||
         review.rows.some((row) => verifies(row) || row.answer?.leaf === actor.leaf);
-      const decision = review.decision;
+      const { effects, decision } = shownNow(review);
       return {
         id,
         installation: review.origin.installation,
@@ -512,7 +514,7 @@ export class Requests {
         text: review.text,
         ...(review.disowned ? { disowned: true as const } : {}),
         ...(review.endedByPause ? { endedByPause: true as const } : {}),
-        effects: decides ? review.effects : [],
+        effects: decides ? effects : [],
         ...(decision ? { decision: decides ? decision : withoutLines(decision) } : {}),
         expiresAt: review.expiresAt,
         state: state(snapshot),

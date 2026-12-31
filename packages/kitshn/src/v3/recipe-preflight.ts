@@ -56,7 +56,7 @@ export function contextPreflight(
       ? "Deployments"
       : "Deployments, or Private when there is none";
     warnings.push(
-      `${key}.suggest.room: you see no Room "${room}". On a first deploy the approver of the Ask can create it. A deploy without an Ask creates it only for a caller with control on kitshn; otherwise the card goes to ${fallback}.`,
+      `${key}.suggest.room: you see no Room "${room}". An approval makes no Room. A deploy that needs none makes it only for a caller with control on kitshn; otherwise the card goes to ${fallback}. Make the Room first, or move the card later.`,
     );
   }
   return warnings;

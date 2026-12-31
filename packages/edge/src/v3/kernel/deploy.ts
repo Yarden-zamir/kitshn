@@ -68,6 +68,7 @@ import {
   BY_CALL,
   lost,
   line,
+  orOnce,
   type Aftermath,
   type AskNames,
   SIGNED_IN_LINE,
@@ -2015,58 +2016,64 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
               // The repository reads this too, and may not know the Room.
               text: () => `Create ${what} "${input.key}"`,
-              inputs: (names, _titled, sees) => [
-                line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
-                line.decides(said`Its Room: ${names.room(roomId)}`.text),
-                ...domainLines,
-                ...(known ? [known] : []),
-                // Nobody hears of a card that they may not see, and with several each of them counts.
-                ...(notUsed?.cards.every(({ id }) => sees(cardTarget(id)))
-                  ? [notUsedLine(notUsed, names.member(caller.memberId), names)]
-                  : []),
-                ...claimSaid,
-                ...viewSays(sees),
-                ...settledAppLines(
-                  {
-                    placeId,
-                    // A machine that sleeps says nothing about itself.
-                    unguarded:
-                      input.driver === "compose" && place?.online === true && place.composeGuard !== true,
-                    roomId,
-                    openRoom: isOpen(graph, roomId, now),
-                    inherited: inheritedAccess(graph, roomId, now),
-                    hostnames,
-                    hostAccess,
-                    env: input.envSummary ?? [],
-                    wires: suggestion.wires
-                      .filter(({ index }) => given.has(index))
-                      .map((wire) => ({
-                        ...wire,
-                        asksName: wire.asks && names.member(wire.asks),
-                        // A visitor without a login has no passkey.
-                        open:
-                          !wire.needsPasskey &&
-                          wire.memberId !== null &&
-                          leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
-                      })),
-                    skipped,
-                    keeps,
-                    deployer: names.member(caller.memberId),
-                    repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
-                    several: one === null,
-                    buttons: input.buttons === true,
-                    builds,
-                  },
-                  names,
-                ),
-                // Nobody asks about these again.
-                ...(builds && sent ? releaseLines(sent.filter(({ handler }) => handler.kind !== "op")) : []),
-                ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
-                  ? [SIGNED_IN_LINE]
-                  : []),
-                ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
-                ...uploadsSaid(made.wires)(names),
-              ],
+              inputs: (names, _titled, sees) => {
+                /** `once`: what a yes for once gives, which is no share, no view and no builds. */
+                const says = (once: boolean) => [
+                  line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
+                  line.decides(said`Its Room: ${names.room(roomId)}`.text),
+                  ...domainLines,
+                  ...(known ? [known] : []),
+                  // Nobody hears of a card that they may not see, and with several each of them counts.
+                  ...(notUsed?.cards.every(({ id }) => sees(cardTarget(id)))
+                    ? [notUsedLine(notUsed, names.member(caller.memberId), names)]
+                    : []),
+                  ...claimSaid,
+                  ...(once ? [] : viewSays(sees)),
+                  ...settledAppLines(
+                    {
+                      placeId,
+                      // A machine that sleeps says nothing about itself.
+                      unguarded:
+                        input.driver === "compose" && place?.online === true && place.composeGuard !== true,
+                      roomId,
+                      openRoom: isOpen(graph, roomId, now),
+                      inherited: inheritedAccess(graph, roomId, now),
+                      hostnames,
+                      hostAccess,
+                      env: input.envSummary ?? [],
+                      wires: suggestion.wires
+                        .filter(({ index }) => !once && given.has(index))
+                        .map((wire) => ({
+                          ...wire,
+                          asksName: wire.asks && names.member(wire.asks),
+                          // A visitor without a login has no passkey.
+                          open:
+                            !wire.needsPasskey &&
+                            wire.memberId !== null &&
+                            leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
+                        })),
+                      skipped,
+                      keeps: once && keeps === true ? false : keeps,
+                      deployer: names.member(caller.memberId),
+                      repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
+                      several: one === null,
+                      buttons: input.buttons === true,
+                      builds: once ? null : builds,
+                    },
+                    names,
+                  ),
+                  // Nobody asks about these again.
+                  ...(!once && builds && sent
+                    ? releaseLines(sent.filter(({ handler }) => handler.kind !== "op"))
+                    : []),
+                  ...(!once && suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
+                    ? [SIGNED_IN_LINE]
+                    : []),
+                  ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
+                  ...uploadsSaid(once ? [] : made.wires)(names),
+                ];
+                return orOnce(says(false), says(true));
+              },
             });
             if (!gated) throw changed();
             if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);

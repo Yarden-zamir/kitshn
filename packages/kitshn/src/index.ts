@@ -30,7 +30,7 @@ export interface KitshnFacts {}
 
 type Fact<K extends string, Fallback> = KitshnFacts extends { readonly [P in K]: infer T } ? T : Fallback;
 type SuggestedName<K extends string> = Fact<K, never> | (string & {});
-/** A Room name of this kitshn; any other name asks the Owner to create that Room. */
+/** A Room name of this kitshn. An approval makes no Room, so with any other name the app goes to Deployments. */
 export type RoomName = SuggestedName<"rooms">;
 /** A named Member of this kitshn; an unknown name is skipped on the first deploy. */
 export type MemberName = SuggestedName<"members">;
