@@ -47,6 +47,7 @@ import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
+import { crowd, things, told } from "../kernel/crowd.ts";
 import { impactOf, needsText, placeText } from "./impact.ts";
 import { policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
 import { mapFor } from "./proved.ts";
@@ -381,7 +382,6 @@ export function prepare(
           ? `Each share that does not name its own time asks for a passkey every time. Until now a passkey counted for ${ageLabel(prior.defaultAgeMs)}.`
           : `A passkey counts for ${ageLabel(trust.defaultAgeMs)} instead of ${prior.defaultAgeMs === 0 ? "one time" : ageLabel(prior.defaultAgeMs)}, for each share that does not name its own time.`,
       );
-    if (!map.admin) say("The keys for signed checks stay as they are.");
     say(...whatEnds(s));
     for (const pin of [...prior.providers, ...providers]) {
       const was = prior.providers.includes(pin);
@@ -500,8 +500,14 @@ export function prepare(
       const of = (right: "runs" | "keys") =>
         rights.flatMap((each) => (each.right === right ? [on(each.wire)] : []));
       const [runs, keys] = [of("runs"), of("keys")];
-      if (runs.length > 0) say(`${whose} code starts no more on ${runs.join(", ")}.`);
-      if (keys.length > 0) say(`${whose} builds get no more keys of ${keys.join(", ")}.`);
+      for (const [places, does] of [
+        [runs, "code starts no more on"],
+        [keys, "builds get no more keys of"],
+      ] as const) {
+        if (places.length === 0) continue;
+        const what = crowd(new Set(places), things("place"));
+        lines.push(...told(`${whose} ${does} ${what.text}.`, [what]));
+      }
       if (runs.length > 0) say("What runs already goes on until somebody stops it.");
     }
   }

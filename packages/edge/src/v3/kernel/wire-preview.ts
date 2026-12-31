@@ -263,7 +263,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
           shown,
           next,
           ({ targetId }) => full || visible!.cards.some(({ id }) => id === targetId),
-        ).lines.map((each) => each.text)
+        ).lines.flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]))
       : [];
   if (old) effects.unshift(previousWireEffect(shown, old, next ? "Replace" : "Remove"));
   if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);

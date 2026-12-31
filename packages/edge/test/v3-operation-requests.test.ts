@@ -993,7 +993,7 @@ for (const count of [1, 2]) {
       return {
         call: ["change.undo", { changeId }] as const,
         meanwhile: () => store.addMemberEdge(f.sql, "crew", "jo"),
-        says: "Current recipients (2)",
+        says: "Now that is Jo and repo.",
         // The request names who gets the share back, so it ends as soon as that is somebody else.
         ends: true,
       };

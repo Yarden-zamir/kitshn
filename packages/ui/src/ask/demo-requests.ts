@@ -14,12 +14,16 @@ const seeded = (now: number): RequestView[] => [
     op: "wire.set",
     target: "Journal",
     text: "give family use on the card journal: ops (none), asks (none), passkey false, until (none)",
-    effects: ["Family can use Journal, with no end.", "Current recipients (3) · dana, sam, you."],
+    effects: [
+      "Family can use Journal, with no end.",
+      "Now that is dana, sam and you. Later members get it too.",
+    ],
     decision: {
       headline: "Family can use Journal, with no end.",
-      lines: ["Family can use Journal, with no end.", "Current recipients (3) · dana, sam, you."].map(
-        line.change,
-      ),
+      lines: [
+        "Family can use Journal, with no end.",
+        "Now that is dana, sam and you. Later members get it too.",
+      ].map(line.change),
       undo: "history",
       access: "forever",
     },

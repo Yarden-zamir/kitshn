@@ -270,3 +270,105 @@ describe("on a map with 226 Members and 140 cards", () => {
       }
     });
 });
+
+/** A request of somebody whose changes wait for the owner. */
+interface Asked {
+  readonly call: readonly [op: string, input: object];
+  readonly says: readonly string[];
+  readonly people?: (n: number) => boolean;
+}
+const plain = { wireId: null, ops: null, endsAt: null, asks: null, needsPasskey: false };
+const group = { memberId: "all", kind: "set", name: "Everybody here" };
+const REQUESTS: Readonly<Record<string, Asked>> = {
+  "a share of a Room for a group": {
+    call: ["wire.set", { ...plain, targetKind: "room", targetId: roomId(3), who: "all", level: "use" }],
+    says: [
+      '"Everybody here" can use "Place 3", with no end.',
+      "Now that is 200 people. Later members get it too.",
+      "Nobody approves what this share allows later. It is easier than the one that asks you.",
+    ],
+    people: all,
+  },
+  "a card goes where many can see it": {
+    call: ["card.move", { cardId: cardId(3), toRoomId: roomId(0) }],
+    says: ['Move "Thing 3" → "Place 0"', '199 people can now see "Thing 3" through "Everybody here"'],
+    // One of them has the card already.
+    people: (n) => all(n) && n !== 3,
+  },
+  "a card goes where they cannot see it": {
+    call: ["card.move", { cardId: cardId(0), toRoomId: roomId(3) }],
+    says: ['Move "Thing 0" → "Place 3"', '199 people can no longer see "Thing 0" through "Everybody here"'],
+    people: (n) => all(n) && n !== 0,
+  },
+  "a card with one person goes away": {
+    call: ["card.delete", { cardId: cardId(0) }],
+    says: ['Delete "Thing 0" and its direct Wires.', '"Guest 0" can no longer control "Thing 0"'],
+    people: (n) => n === 0,
+  },
+  "a Room goes into another one": {
+    call: ["room.move", { roomId: roomId(2), toParentRoomId: roomId(0) }],
+    says: [
+      'Move "Place 2" → "Place 0"',
+      '30 people can no longer use "Place 2" through Friends',
+      '170 people can now see "Place 2" through "Everybody here"',
+      "Also affects 7 cards in it",
+    ],
+    people: all,
+  },
+  "a Folder becomes a Room of its own": {
+    call: ["room.turn_into_room", { roomId: roomId(2) }],
+    says: [
+      'Move "Place 2" → top level',
+      '30 people can no longer use "Place 2" through Friends',
+      "Also affects 7 cards in it",
+    ],
+    people: (n) => n < 30,
+  },
+  "a new card in a Room that many see": {
+    call: ["card.create", { name: "Made", roomId: roomId(0), placeId: null, capabilities: {} }],
+    says: [
+      '200 people can see Made through "Everybody here"',
+      "owner can control Made",
+      "jo can control Made (with passkey)",
+      "sam can control Made (with approval from owner)",
+    ],
+    people: all,
+  },
+  "two people join": {
+    call: ["member.set", { ...group, add: [personId(210), personId(211)] }],
+    says: ['"Guest 210", "Guest 211" get: "Place 0" (view)'],
+    people: (n) => n === 210 || n === 211,
+  },
+  "forty people leave": {
+    call: ["member.set", { ...group, remove: Array.from({ length: 40 }, (_, i) => personId(i + 100)) }],
+    says: ['40 people lose: "Place 0" (view)'],
+    people: (n) => n >= 100 && n < 140,
+  },
+  "a group ends": {
+    call: ["member.delete", { memberId: "all" }],
+    says: ['200 people lose: "Place 0" (view)'],
+    people: all,
+  },
+};
+describe("the page of a request on that map", () => {
+  for (const [name, { call, says, people = () => false }] of Object.entries(REQUESTS))
+    scenario(name, async (f) => {
+      await map(f);
+      putWire(f.sql, { ...owner, id: "sam-top", who: "sam", asks: "owner" } as never);
+      const sam = await f.login("sam");
+      const { askId } = await (await sam.op(...call, undefined, "r")).json<{ askId: string }>();
+      const view = (await f.admin.inbox(askId)).find(({ id }) => id === askId)!;
+      const lines = view.decision!.lines;
+      expect(lines.filter(({ kind }) => kind !== "detail").map(({ text }) => text)).toEqual(says);
+      const text = lines.map((each) => each.text).join("\n");
+      for (const [, n] of text.matchAll(/Guest (\d+)/g)) expect(people(Number(n)), `Guest ${n}`).toBe(true);
+      // Each number of people has as many names in the details.
+      const named = lines.flatMap((each) =>
+        each.kind === "detail" ? [new Set(each.text.match(/Guest \d+/g)).size] : [],
+      );
+      for (const line of says) {
+        const counted = /(\d+) people/.exec(line)?.[1];
+        if (counted) expect(named).toContain(Number(counted));
+      }
+    });
+});

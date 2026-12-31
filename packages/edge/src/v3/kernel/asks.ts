@@ -103,6 +103,7 @@ import * as store from "../db/store.ts";
 import type { Gift } from "./gives.ts";
 import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
+import { crowd, people, things, told } from "./crowd.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
@@ -1569,11 +1570,11 @@ export function requestedWireEffects(
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
       receivesWire(grant, getLeaf(graph, id).verifier),
     );
-    const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
+    const them = people(graph, audience, shownName(graph));
     lines.push(
-      line.change(
-        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
-      ),
+      ...(audience.length === 0
+        ? [line.change("Nobody has it by this share yet. Later members get it.")]
+        : told(`Now that is ${them.text}. Later members get it too.`, [them])),
     );
   }
   return { headline, lines };
@@ -1620,6 +1621,12 @@ export const COMPARES_MAP = operationSet(
   "change.undo",
 );
 
+/** Stand for who and what in a line until it is known how many they are. No name holds such a character. */
+const [WHO, HERE] = ["\u0001", "\u0002"];
+const put = (text: string, who: string, what: string) =>
+  text.replaceAll(WHO, () => who).replaceAll(HERE, () => what);
+const shownName = (graph: Graph) => (id: MemberId) => showValue(nameOf(graph, id));
+
 const isOnMap = (graph: Graph, on: Target) =>
   on.targetKind === "room" ? graph.rooms.has(on.targetId) : graph.cards.has(on.targetId);
 /** The Room that something is in, or null for a top-level Room and for what is not on the map. */
@@ -1639,6 +1646,18 @@ function mapEffects(
 ) {
   const lines: AskLine[] = [];
   const add = (text: string) => lines.push(line.change(text));
+  /** What several people can do now, or no more, with several things: one line for all who get the same. */
+  const does = new Map<string, { readonly text: string; readonly on: Map<string, Set<MemberId>> }>();
+  const allow = (text: string, place: string, id: MemberId) => {
+    const row = does.get(text) ?? { text, on: new Map<string, Set<MemberId>>() };
+    row.on.set(place, (row.on.get(place) ?? new Set()).add(id));
+    does.set(text, row);
+  };
+  /** What goes to the same place, or comes back. */
+  const acts = new Map<string, string[]>();
+  const bare: string[] = [];
+  const act = (text: string, name: string) => acts.set(text, [...(acts.get(text) ?? []), name]);
+  const also: string[] = [];
   const gained: { readonly endsAt: number | null }[] = [];
   const terms = (graph: Graph, wire: Wire | undefined) =>
     canonicalJson(wire ? [wire, combinedRequirements(graph, wire.id) ?? null] : null);
@@ -1669,9 +1688,9 @@ function mapEffects(
     const room = roomOf(after, on);
     const moves = was && is && roomOf(before, on) !== room;
     const name = label(is ? after : before, on);
-    if (moves) add(`Move ${name} → ${room === null ? "top level" : label(after, roomTarget(room))}`);
-    if (moves && room === PRIVATE_ROOM_ID) add("Remove all direct Wires on this card.");
-    if (!was && op === "change.undo") add(`Bring back ${name}.`);
+    if (moves) act(`Move ${HERE} → ${room === null ? "top level" : label(after, roomTarget(room))}`, name);
+    if (moves && room === PRIVATE_ROOM_ID) bare.push(name);
+    if (!was && op === "change.undo") act(`Bring back ${HERE}.`, name);
     if (!is) add(`Delete ${name} and its direct Wires.`);
     const gone = !is && on.targetKind === "card" ? before.cards.get(on.targetId)! : null;
     const left = gone && leftOnMachine(gone);
@@ -1706,16 +1725,16 @@ function mapEffects(
     // Whoever keeps the same access through another share loses and gets nothing, so no line says so.
     for (const grant of without(held, next))
       if (widens(after, next, before, grant))
-        add(`${showValue(nameOf(before, grant.leafId))} can no longer ${doesWith(before, grant, on, name)}`);
+        allow(`${WHO} can no longer ${doesWith(before, grant, on, HERE)}`, name, grant.leafId);
     for (const grant of without(next, held)) {
       if (!widens(before, held, after, grant)) continue;
       gained.push(grant);
       if (saidElsewhere(grant)) continue;
-      lines.push(
-        line[grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
-          `${showValue(nameOf(after, grant.leafId))} can ${was ? "now " : ""}${doesWith(after, grant, on, name)}`,
-        ),
-      );
+      const text = `${WHO} can ${was ? "now " : ""}${doesWith(after, grant, on, HERE)}`;
+      // Each place that opens to strangers has a line of its own.
+      if (grant.leafId === EVERYONE_MEMBER_ID)
+        lines.push(line.open(put(text, showValue(nameOf(after, grant.leafId)), name)));
+      else allow(text, name, grant.leafId);
     }
     // Whoever signs in has no Member, so no grant names them.
     const signedIn = (graph: Graph) =>
@@ -1725,7 +1744,32 @@ function mapEffects(
       add(`${KERNEL_SETS.signedIn.name} can no longer ${LEVEL_VERBS[had]} ${name}`);
     if (moves && on.targetKind === "room")
       for (const card of after.cards.values())
-        if (card.roomId === on.targetId) add(`Also affects ${showValue(cardTitle(card))}`);
+        if (card.roomId === on.targetId) also.push(showValue(cardTitle(card)));
+  }
+  // What moves comes first, then who can do what with it.
+  const first: AskLine[] = [];
+  for (const [text, all] of acts) {
+    const what = crowd(all, things("card"));
+    first.push(...told(put(text, "", what.text), [what]));
+  }
+  if (bare.length > 0)
+    first.push(line.change(`Remove all direct Wires on ${bare.length === 1 ? "this card" : "these cards"}.`));
+  lines.unshift(...first);
+  const both = { ...after, members: new Map([...before.members, ...after.members]) };
+  for (const { text, on } of does.values()) {
+    const same = Map.groupBy(on, ([, ids]) => canonicalJson([...ids].sort()));
+    for (const rows of same.values()) {
+      const them = people(both, rows[0]![1], shownName(both));
+      const what = crowd(
+        rows.map(([place]) => place),
+        things("place"),
+      );
+      lines.push(...told(put(text, them.text, what.text), [them, what]));
+    }
+  }
+  if (also.length > 0) {
+    const what = crowd(also, (n) => `${n} cards in it`);
+    lines.push(...told(`Also affects ${what.text}`, [what]));
   }
   for (const { id, placeId } of after.cards.values()) {
     const was = before.cards.get(id);
@@ -1902,7 +1946,7 @@ export function grantStatus(
   const active: WireId[] = [];
   const changed: WireId[] = [];
   const details: string[] = [];
-  const remaining = new Set<string>();
+  const remaining = new Map<string, Set<MemberId>>();
   for (const origin of origins) {
     const id = origin.id as WireId;
     const current = graph.wires.get(id);
@@ -1945,9 +1989,9 @@ export function grantStatus(
           : spec.answer?.existing?.includes(id)
             ? "Pre-existing"
             : "Independent";
-        remaining.add(
-          `${why} · ${showValue(nameOf(graph, grant.leafId))} retains ${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)} for ${label(graph, affected)}`,
-        );
+        const own = grant.source.who === grant.leafId;
+        const text = `${why} · ${WHO} still ${HERE} ${permission(graph, grant)} on ${label(graph, affected)} through ${own ? "a share of their own" : showValue(nameOf(graph, grant.source.who))}${targetKey(grant.source.on) === targetKey(affected) ? "" : ` on ${label(graph, grant.source.on)}`}`;
+        remaining.set(text, (remaining.get(text) ?? new Set()).add(grant.leafId));
       }
   }
   return {
@@ -1955,7 +1999,10 @@ export function grantStatus(
     active,
     details,
     changed,
-    remaining: [...remaining],
+    remaining: [...remaining].map(([text, ids]) => {
+      const them = people(graph, ids, shownName(graph));
+      return put(text, them.text, them.many ? "have" : "has");
+    }),
     endsAt: origins.every((g) => g.endsAt === origins[0]!.endsAt) ? origins[0]!.endsAt : null,
     revoked: spec.revoked === true,
   };

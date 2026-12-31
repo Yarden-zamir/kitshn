@@ -257,7 +257,7 @@ export function impactOf(
   }
   const placed = new Map(places.map((place) => [targetKey(place), place]));
   const where = (keys: Iterable<string>) => {
-    const all = [...keys];
+    const all = [...new Set(keys)];
     return all.every((key) => top.has(key))
       ? { text: all.map((key) => placeText(names, placed.get(key)!)).join(" and "), many: false, names: [] }
       : crowd(

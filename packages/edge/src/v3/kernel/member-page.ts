@@ -39,6 +39,7 @@ import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
 import { approvalsOf, permission, requirementsOf } from "./asks.ts";
+import { FEW } from "./crowd.ts";
 import { movedLogin, type RowPatch } from "./changes.ts";
 import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
@@ -49,13 +50,13 @@ type Members = ById<MemberId, Member>;
 export type MemberChange = OpInput<"member.set"> | OpInput<"member.delete">;
 /** Stands for a Member that has no ID yet. */
 const NEW = "(new)" as MemberId;
-const SHOWN = 4;
+const SHOWN = FEW;
 /** Who gets power has a name in the open. Above this many, the page says how many, and the details name each one. */
 const NAMED = 10;
 
 /**
- * Some names, and how many more there are. What not everybody who reads this may see only counts (`shows`). `after` says
- * more about one that shows.
+ * A few by name, or how many they are. Who gets power, or loses it, has a name up to `most`, and then a number of the
+ * others. What not everybody who reads this may see only counts (`shows`). `after` says more about one that shows.
  */
 export function named(
   ids: Iterable<string>,
@@ -63,14 +64,31 @@ export function named(
   [one, many]: readonly [string, string],
   shows: (id: string) => boolean = () => true,
   after: (id: string) => Said = () => said``,
-  most = SHOWN,
+  most?: number,
 ): Said | null {
   const all = [...new Set(ids)];
+  if (most === undefined && all.length > SHOWN) return said`${all.length} ${many}`;
   const known = all.filter(shows);
-  const shown = known.slice(0, most).map((id) => said`${name(id)}${after(id)}`);
+  const shown = known.slice(0, most ?? SHOWN).map((id) => said`${name(id)}${after(id)}`);
   const more = all.length - shown.length;
   if (more === 0) return shown.length === 0 ? null : said`${shown}`;
   return shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
+}
+
+/** The names behind a number of `named`, for the details. */
+export function behind(
+  what: Said,
+  ids: Iterable<string>,
+  name: (id: string) => Said,
+  shows: (id: string) => boolean = () => true,
+): readonly AskLine[] {
+  const all = [...new Set(ids)];
+  if (all.length <= SHOWN) return [];
+  const known = all.filter(shows).map(name);
+  const hidden = all.length - known.length;
+  return known.length === 0
+    ? []
+    : [line.detail(said`${what}: ${[...known, ...(hidden > 0 ? [said`${hidden} more`] : [])]}`.text)];
 }
 
 /** The strongest share for each place. */
@@ -138,7 +156,7 @@ export const reviewedFor = (review: Reviewed | undefined, reads: () => Reads): r
   typeof review === "function" ? review(reads()) : (review ?? []);
 
 /** The exact terms of each share, for the details. */
-const termsOf = (graph: Graph, wires: Iterable<Wire>, sees: Sees): readonly AskLine[] =>
+export const shareTerms = (graph: Graph, wires: Iterable<Wire>, sees: Sees): readonly AskLine[] =>
   [...wires]
     .filter((wire) => sees(targetOf(graph, wire.targetId)))
     .map((wire) =>
@@ -716,7 +734,7 @@ export function joinRows(
             ? []
             : loginsOf(plan.after, id).map((each) => line.detail(said`In ${name(id)}: ${full(each)}`.text)),
         )),
-    ...termsOf(plan.graph, wires, sees),
+    ...shareTerms(plan.graph, wires, sees),
     ...dutyLines(plan.graph, duties, sees),
   ];
 }
@@ -1148,11 +1166,8 @@ export function memberLines(
       lines.push(
         ...stops,
         ...(gone === null && stops.length > 0 ? [] : [line.change(losesText(who, plan.leaves.length, gone))]),
-        // The line above names only the first ones.
-        ...(plan.leaves.length > SHOWN
-          ? plan.leaves.map((id) => line.detail(said`Leaves: ${old(id)}`.text))
-          : []),
-        ...termsOf(plan.graph, new Set(lose), sees),
+        ...behind(said`Who leaves`, plan.leaves, old),
+        ...shareTerms(plan.graph, new Set(lose), sees),
       );
     }
     // From the whole map: the readers of this page need not see the address before.
@@ -1202,6 +1217,7 @@ export function memberLines(
               : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
           ),
         ]),
+    ...(member?.kind === "set" ? behind(said`Who is in it`, inside, old) : []),
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
     ...appsEnd(sql, plan.before, plan.after, now),
     ...(others.length > 0
@@ -1222,6 +1238,6 @@ export function memberLines(
           ),
         ]
       : []),
-    ...termsOf(plan.graph, lost, sees),
+    ...shareTerms(plan.graph, lost, sees),
   ];
 }

@@ -3,7 +3,7 @@
 import { type AskLine, type Graph, line, type MemberId } from "@kitshn/core";
 
 /** So many stand by name. */
-const FEW = 3;
+export const FEW = 3;
 export interface Crowd {
   readonly text: string;
   readonly many: boolean;
@@ -13,11 +13,11 @@ export interface Crowd {
 const and = (parts: readonly string[]) =>
   parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 
-export const inOrder = (names: Iterable<string>) =>
-  [...new Set(names)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-/** `count`: what so many of them are, such as "12 cards". */
+const byName = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
+export const inOrder = (names: Iterable<string>) => [...new Set(names)].sort(byName);
+/** `names`: one for each of them, also where two have the same. `count`: what so many of them are, such as "12 cards". */
 export function crowd(names: Iterable<string>, count: (n: number) => string): Crowd {
-  const all = inOrder(names);
+  const all = [...names].sort(byName);
   return all.length > FEW
     ? { text: count(all.length), many: true, names: all }
     : { text: and(all), many: all.length !== 1, names: [] };

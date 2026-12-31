@@ -1652,7 +1652,7 @@ describe("wire.set grant cap", () => {
       },
       effects: expect.arrayContaining([
         expect.stringContaining("Anyone on the internet"),
-        expect.stringContaining("Current recipients (1)"),
+        expect.stringContaining("Now that is "),
       ]),
     });
     const own = await viewGrant(object, "agent", askId);
@@ -1666,7 +1666,7 @@ describe("wire.set grant cap", () => {
       decision: { lines: expect.arrayContaining([expect.objectContaining({ kind: "public" })]) },
     });
     expect(view).toMatchObject({
-      effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
+      effects: expect.arrayContaining([expect.stringContaining("Now that is bob.")]),
     });
   });
 
