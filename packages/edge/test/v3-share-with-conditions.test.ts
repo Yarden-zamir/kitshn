@@ -2,7 +2,10 @@
 import {
   CHANGED_SINCE_READ,
   KITSHN_ROOM_ID,
-  normalizeWireRequirements, parseWireRequirements, type WireRequirement } from "@kitshn/core";
+  normalizeWireRequirements,
+  parseWireRequirements,
+  type WireRequirement,
+} from "@kitshn/core";
 import { expect } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
@@ -81,7 +84,10 @@ const asRead = async (f: Fixture, by: string, more: object = {}) => {
   const { wireId: _, ...share } = input(more);
   const wires = [{ id: crypto.randomUUID(), ...share }];
   const read = await f.identity<{ proposal: object; reviewKey: string }>(by, "sharing/review", {
-    ...{ viewer, revision, requestId: crypto.randomUUID(), wires },
+    viewer,
+    revision,
+    requestId: crypto.randomUUID(),
+    wires,
   });
   const review = { proposal: read.proposal, reviewKey: read.reviewKey };
   const reviewedWire = { viewerId: by, expectedWire: null, review };
@@ -91,36 +97,42 @@ const asRead = async (f: Fixture, by: string, more: object = {}) => {
 };
 const reads = { ok: true, data: { wireId: expect.any(String) } };
 
-scenario("the page reads the share that the last approval made, with the review from before it", async (f) => {
-  kimAsksTwo(f);
-  const send = await asRead(f, "kim");
-  const { askId } = await send();
-  expect(await send()).toMatchObject({ ok: false, askId });
-  await f.approve("owner", askId);
-  expect(await send()).toMatchObject({ ok: false, askId });
-  await f.approve("jo", askId);
-  await f.settle();
-  expect(onApp(f)).toHaveLength(1);
-  const again = await send();
-  expect(again, JSON.stringify(again)).toMatchObject(reads);
-  // Another press of the same reads it too, because the approvals were for exactly this.
-  for (const command of ["first", "second"]) expect(await send(command)).toEqual(again);
-  expect(onApp(f)).toHaveLength(1);
-});
+scenario(
+  "the page reads the share that the last approval made, with the review from before it",
+  async (f) => {
+    kimAsksTwo(f);
+    const send = await asRead(f, "kim");
+    const { askId } = await send();
+    expect(await send()).toMatchObject({ ok: false, askId });
+    await f.approve("owner", askId);
+    expect(await send()).toMatchObject({ ok: false, askId });
+    await f.approve("jo", askId);
+    await f.settle();
+    expect(onApp(f)).toHaveLength(1);
+    const again = await send();
+    expect(again, JSON.stringify(again)).toMatchObject(reads);
+    // Another press of the same reads it too, because the approvals were for exactly this.
+    for (const command of ["first", "second"]) expect(await send(command)).toEqual(again);
+    expect(onApp(f)).toHaveLength(1);
+  },
+);
 
-scenario("the page reads the share that it made after a passkey, with the review from before it", async (f) => {
-  kimAsksTwo(f, [VERIFY]);
-  const send = await asRead(f, "kim", { requirements: [VERIFY] });
-  const { askId } = await send();
-  expect(askId).toEqual(expect.any(String));
-  await kimVerifies(f, askId!);
-  const again = await send();
-  expect(again, JSON.stringify(again)).toMatchObject(reads);
-  expect(await send()).toEqual(again);
-  // Another press makes a share, and this one is there already. The page then reads anew what it would do.
-  expect(await send("second")).toMatchObject({ ok: false, error: { message: CHANGED_SINCE_READ } });
-  expect(onApp(f)).toHaveLength(1);
-});
+scenario(
+  "the page reads the share that it made after a passkey, with the review from before it",
+  async (f) => {
+    kimAsksTwo(f, [VERIFY]);
+    const send = await asRead(f, "kim", { requirements: [VERIFY] });
+    const { askId } = await send();
+    expect(askId).toEqual(expect.any(String));
+    await kimVerifies(f, askId!);
+    const again = await send();
+    expect(again, JSON.stringify(again)).toMatchObject(reads);
+    expect(await send()).toEqual(again);
+    // Another press makes a share, and this one is there already. The page then reads anew what it would do.
+    expect(await send("second")).toMatchObject({ ok: false, error: { message: CHANGED_SINCE_READ } });
+    expect(onApp(f)).toHaveLength(1);
+  },
+);
 
 scenario("a group that grows while the share waits ends the request, and nothing is made", async (f) => {
   kimAsksTwo(f);

@@ -20,6 +20,8 @@ type Stage =
       seen: readonly string[];
       added: readonly string[];
       changed: boolean;
+      /** kitshn has a newer state of access, which this page may not have yet. */
+      refused?: true;
     }
   | { kind: "pending" | "checking receipt"; proposal: Proposal }
   | { kind: "saving" };
@@ -107,10 +109,9 @@ export function useIdentityReview(
       if (result.ok || "askId" in result) {
         setStage({ kind: "editing" });
         onCommitted(edit, result.ok ? undefined : result.askId);
-      } else if (review && result.error.message === CHANGED_SINCE_READ) {
-        lock.current = false;
-        await check(review.proposal, review.effects);
-      } else failed(result.error.message);
+      } else if (review && result.error.message === CHANGED_SINCE_READ)
+        setStage({ kind: "review", review, seen: review.effects, added: [], changed: false, refused: true });
+      else failed(result.error.message);
     } finally {
       lock.current = false;
     }
@@ -172,6 +173,14 @@ export function useIdentityReview(
     // New lines count as read once the button was ready. Until then their marks stay.
     void check(review.proposal, news !== null && read !== news ? stage.seen : review.effects);
   }, [moved, identity?.revision, review]);
+  // The new state comes a moment after the refusal, and the effect above reads it. Not each change brings one.
+  const refused = stage.kind === "review" && stage.refused === true;
+  const readAnyway = useEffectEvent(() => void (review && check(review.proposal, review.effects)));
+  useEffect(() => {
+    if (!refused || moved) return;
+    const timer = setTimeout(readAnyway, 1000);
+    return () => clearTimeout(timer);
+  }, [refused, moved]);
   const controls = active && (
     <div className="identity-stack" aria-live="polite">
       {busy && (
@@ -219,10 +228,10 @@ export function useIdentityReview(
           ) : (
             <Button
               variant="primary"
-              disabled={stale || (news !== null && read !== news)}
+              disabled={stale || refused || (news !== null && read !== news)}
               onClick={() => void finish(review.proposal, review)}
             >
-              {stale ? "Checking again…" : "Confirm changes"}
+              {stale || refused ? "Checking again…" : "Confirm changes"}
             </Button>
           )}
         </>

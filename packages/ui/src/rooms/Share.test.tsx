@@ -771,6 +771,26 @@ it("reads a change again by itself when the Worker says that it does something e
   expect(screen.getByText("New")).toBeTruthy();
   expect(runCall).toHaveBeenCalledOnce();
 });
+it("reads a refused change with the new state of access, which comes after the refusal", async () => {
+  const identity = identityFixture();
+  const { open, matrix, click, runCall } = fixture();
+  runCall.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: CHANGED_SINCE_READ } });
+  const view = open(graph, identity);
+  await click("Share");
+  await click("bob", "Who");
+  await click("Review access");
+  await click("Confirm changes");
+  // Nobody can send the same once more, and nothing reads with the state that is over.
+  expect((await screen.findByText("Checking again…")).closest("button")!.disabled).toBe(true);
+  expect(identity.review).toHaveBeenCalledOnce();
+  view.rerender(matrix(graph, { ...identity, revision: "newer" }));
+  await screen.findByText("Confirm changes");
+  expect(vi.mocked(identity.review).mock.calls.map(([{ revision }]) => revision)).toEqual([
+    identity.revision,
+    "newer",
+  ]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 /** One press sends the share, and kitshn answers this. */
 async function answered(answer: object) {
   const identity = identityFixture();

@@ -159,7 +159,7 @@ const endOf = (view: RequestView | undefined) =>
       ? REQUEST_TAKEN_BACK
       : view?.state === "consumed" && wentAhead(view.ran)
         ? "Everybody approved, and it went ahead."
-        : ((view && view.state !== "ready" && requestEnd(view, Date.now())) || REQUEST_CLOSED);
+        : (view && view.state !== "ready" && requestEnd(view, Date.now())) || REQUEST_CLOSED;
 const APPLIED = "Change applied.";
 const THEN = "It happens by itself after that, while this tab stays open.";
 /** The last approval of a share makes it, wherever its caller is then. */
