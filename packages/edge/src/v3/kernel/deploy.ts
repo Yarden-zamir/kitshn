@@ -250,7 +250,7 @@ import {
   NO_REPO_CARD,
   claimedCardId,
   deriveAppCardId,
-  findCardByRepoKey,
+  cardOfRepo,
   addMachineText,
   fittingPlaces,
   runOnText,
@@ -1120,7 +1120,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           else {
             if (!caller.oidcRepoId || repo === null) throw new PluginError("invalid", NO_REPO_CARD);
             cardId =
-              findCardByRepoKey(graph, caller.oidcRepoId, input.key) ??
+              cardOfRepo(graph, caller.oidcRepoId, repo, input.key) ??
               deriveAppCardId(caller.oidcRepoId, repo, input.key, store.appsDeleted(sql));
           }
 

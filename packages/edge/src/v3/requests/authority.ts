@@ -45,6 +45,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly until?: number;
     /** That person said that they did not send it (`disown`). */
     readonly disowned?: true;
+    /** Why it ended, in words, where nothing else says it. */
+    readonly why?: string;
     /** A Pause ended it before it ran. */
     readonly endedByPause?: true;
     readonly completion: "retry" | "job" | "client" | "oauth";

@@ -190,6 +190,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "values.delete": "control",
   "values.read": "control",
   "values.set": "control",
+  "verification.set": "control",
   "wire.delete": "control",
   "wire.set": "control",
   "wire.share": "control",

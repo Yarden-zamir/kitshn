@@ -498,10 +498,9 @@ export async function identityHttp(
     }
     if (!passkey && path.startsWith("sharing/")) {
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
-      const result = (await requests.sharing(actor, path, body)) as { refusal?: Refusal };
-      if (path === "sharing/commit") changed();
-      const { refusal, ...rest } = result;
-      return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
+      // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
+      allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
+      return json(await requests.sharing(actor, path, body));
     }
     // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.
     if (access && path === "shares") {

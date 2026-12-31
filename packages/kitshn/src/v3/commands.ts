@@ -705,7 +705,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     notes: [
       "An address that nobody has becomes a guest in the same change, with one approval and one Undo. A guest opens only what is shared with them and leaves with their last share. kitshn sends no email: send the printed invitation yourself. --json has it as people[].invitation.",
-      "With personal sharing, preview the effects and replace --preview with --confirm <review>. Use requests sharing-status <id> after interruption.",
+      "With personal sharing, preview the effects and replace --preview with --confirm <review>. After an interruption or an approval, run the same command again: it reads what happened, and nothing is shared twice.",
       "Use a direct card Wire ID for edits and revocations. Inherited Room Wires are read-only here. Edits keep conditions you omit.",
       "Use action.<name> for an Action and secrets.read.<key> or values.read.<key> for one key.",
       "Other Wires may still grant access. Run kitshn access <card> again to check.",
@@ -1381,18 +1381,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: [
       "requests [inbox] [--json]",
       "requests read <id> [--json]",
-      "requests sharing-status <id> [--json]",
       "requests answer <id> <row> deny [--json]",
       "requests answer <id> <row> approve --confirm <value> [--json]",
     ],
     subcommands: [
       { name: "inbox", arity: 0, about: "list your requests" },
-      {
-        name: "sharing-status",
-        arity: 1,
-        args: [{ text: "the id of the request" }],
-        about: "check a sharing receipt under the original login",
-      },
       { name: "read", arity: 1, args: ["ask"], about: "review one request and its effects" },
       {
         name: "answer",

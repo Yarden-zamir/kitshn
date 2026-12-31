@@ -21,7 +21,7 @@ const give = async (f: Fixture, { revision, offer }: Awaited<ReturnType<typeof o
     requestId: id,
     wires,
   });
-  expect(await f.identity("jo", "sharing/commit", review)).toEqual({ state: "committed" });
+  expect(await f.confirm("jo", review)).toMatchObject({ state: "committed" });
   f.changed();
 };
 const setUp = (f: Fixture) => {

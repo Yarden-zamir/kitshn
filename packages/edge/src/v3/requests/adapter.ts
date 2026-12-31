@@ -400,7 +400,7 @@ class Authority implements RequestAuthority {
     if (this.swept?.now !== now) this.swept = { now, source: this.source() };
     const { source } = this.swept;
     this.sources.set(review.origin, source);
-    const { op, target, text, startedBy, disowned, endedByPause, origin } = review;
+    const { op, target, text, startedBy, disowned, endedByPause, why, origin } = review;
     const { effects, decision } = shownNow(review);
     const { caller } = origin;
     const plan = this.origin(review) && this.current(review) ? this.plan(review) : null;
@@ -432,6 +432,7 @@ class Authority implements RequestAuthority {
         ...(startedBy ? { startedBy } : {}),
         ...(disowned ? { disowned } : {}),
         ...(endedByPause ? { endedByPause } : {}),
+        ...(why ? { why } : {}),
         rows: review.rows.map(({ id, kind, label, answer }) => ({
           id,
           kind,

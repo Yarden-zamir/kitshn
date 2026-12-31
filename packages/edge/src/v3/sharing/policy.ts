@@ -1,7 +1,6 @@
 import { lostRights } from "../kernel/app-rights.ts";
 import {
   ACCESS_WINDOW_MS,
-  ageLabel,
   approversIn,
   atLeast,
   asTarget,
@@ -10,7 +9,6 @@ import {
   canonicalJson,
   cardTarget,
   checkK105,
-  COMBINED_LIMIT,
   describeOperations,
   describeRequirements,
   EVERYONE_MEMBER_ID,
@@ -28,6 +26,7 @@ import {
   targetKey,
   wireLimit,
   type MemberId,
+  type OpInput,
   type PolicyWire,
   type Target,
   type VerificationMethod,
@@ -36,7 +35,7 @@ import {
   type AskLine,
   utcTime,
 } from "@kitshn/core";
-import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { identitySnapshot, toPolicyWire, type TrustSettings } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
 import { askNames } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
@@ -54,6 +53,7 @@ import { policyInput, type PolicyMap } from "./map.ts";
 import { reviewGraphs } from "./review-graphs.ts";
 import { mapFor } from "./proved.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
+import { sameTrust, trustAfter, trustLines, whatEnds } from "./trust.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
 export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stage"> {
@@ -70,8 +70,6 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
   readonly signedChecks?: boolean;
   /** Further restrict the installed adapters to this operation and exact parameters. */
   providers: Source["providers"];
-  /** Stage reconciler work, audit and revocation invalidations in this same transaction. */
-  changed(before: Snapshot, after: Snapshot, viewer: MemberId): undefined;
 }
 
 export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
@@ -263,33 +261,6 @@ function checkNames(
 const scopeOf = ({ id, who, targetKind, targetId, level, ops, endsAt }: PolicyWire) =>
   canonicalJson([id, who, targetKind, targetId, level, ops, endsAt]);
 
-/** What a new trust version ends for people. A yes that somebody gave already still counts. */
-function whatEnds(s: Sessions): readonly string[] {
-  const { sql } = s;
-  // This change can be a request itself.
-  const waits = sql
-    .exec(
-      "SELECT 1 FROM request_parents WHERE closed IS NULL AND expires_at>? AND json_extract(frozen,'$.op')<>'identity.trust' LIMIT 1",
-      s.now(),
-    )
-    .toArray();
-  const devices = sql
-    .exec<{ member: string; authority: string }>(
-      "SELECT DISTINCT member,authority FROM verification_keys WHERE revoked=0",
-    )
-    .toArray()
-    .some(({ member, authority }) => s.keyAuthority(member) === authority);
-  return [
-    "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
-    ...(waits.length > 0
-      ? [
-          "Requests that wait for an answer end if a share with a passkey counts for them. Whoever asked has to send them again.",
-        ]
-      : []),
-    ...(devices ? ["Trusted devices stop to count. Whoever has one adds it again."] : []),
-  ];
-}
-
 /** What stays true after each change of a share: somebody owns kitshn, also by the ordinary rules. */
 function checkOwners(after: State, now: number) {
   const owners = after.checkK105(now);
@@ -323,6 +294,25 @@ export function checkConditions(
   checkOwners(after, now);
 }
 
+/** What `verification.set` writes, or why nobody can change it like this. The rule for the call says who may. */
+export function checkTrust(
+  s: Sessions,
+  h: SharingHooks,
+  change: OpInput<"verification.set">,
+  now: number,
+): TrustSettings {
+  const { snapshot } = current(s, h, identitySnapshot(s.sql));
+  const trust = trustAfter(snapshot.trust, change);
+  for (const pin of change.trust ?? [])
+    allow(h.allowed(pin as unknown as Pin) === true, { reason: "no-issuer", predicate: pin.predicate });
+  allow(!sameTrust(snapshot.trust, trust), { reason: "nothing-changed" });
+  checkOwners(current(s, h, { ...snapshot, trust: { ...snapshot.trust, ...trust } }), now);
+  // A possible method alone does not show that an owner can still get in.
+  if (s.auth.passkeyPolicyPossible)
+    allow(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey(), { reason: "passkey-unconfirmed" });
+  return trust;
+}
+
 export function prepare(
   s: Sessions,
   h: SharingHooks,
@@ -330,7 +320,7 @@ export function prepare(
   p: Proposal,
   now: number,
   reviewOwner: string,
-  session: string,
+  session: string | null,
 ) {
   const {
     snapshot,
@@ -376,41 +366,14 @@ export function prepare(
     else allow(p.trust.providers.length === 0, { reason: "hidden" });
     const providers = map.admin ? p.trust.providers : prior.providers;
     trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
-    allow(
-      prior.defaultAgeMs !== trust.defaultAgeMs ||
-        canonicalJson(prior.providers) !== canonicalJson(providers),
-      { reason: "nothing-changed" },
+    allow(!sameTrust(prior, trust), { reason: "nothing-changed" });
+    lines.push(
+      ...trustLines(
+        prior,
+        trust,
+        whatEnds(s.sql, s.now(), (member, authority) => s.keyAuthority(member) === authority),
+      ),
     );
-    if (prior.defaultAgeMs !== trust.defaultAgeMs)
-      say(
-        trust.defaultAgeMs === 0
-          ? `Each share that does not name its own time asks for a passkey every time. Until now a passkey counted for ${ageLabel(prior.defaultAgeMs)}.`
-          : `A passkey counts for ${ageLabel(trust.defaultAgeMs)} instead of ${prior.defaultAgeMs === 0 ? "one time" : ageLabel(prior.defaultAgeMs)}, for each share that does not name its own time.`,
-      );
-    say(...whatEnds(s));
-    for (const pin of [...prior.providers, ...providers]) {
-      const was = prior.providers.includes(pin);
-      if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
-        say(
-          [
-            (was ? "Remove " : "Trust ") + pin.id,
-            pin.issuer,
-            pin.predicate,
-            pin.subject,
-            "at most " + ageLabel(pin.maxLifetimeMs) + " old",
-            pin.algorithm,
-            canonicalJson(pin.publicKey),
-          ].join(" · "),
-        );
-    }
-    // Only the rows that name no window follow the default, as a plain passkey share does.
-    if (ordinaryConditions({ asks: null, needsPasskey: true }, trust.defaultAgeMs) === null)
-      lines.push(
-        line.change(
-          "That is shorter than a passkey login at Cloudflare can prove, so each share that follows it opens less.",
-        ),
-        line.detail(COMBINED_LIMIT),
-      );
     for (const w of input.wires)
       if (
         normalizeWireRequirements(w).some(

@@ -20,7 +20,7 @@ async function leaves(f: Fixture, memberId: string) {
   const wires = [{ id, delete: true }];
   const change = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires };
   const review = await (await f.admin.post("sharing/review", change)).json();
-  expect(await (await f.admin.post("sharing/commit", review)).json()).toMatchObject({ state: "committed" });
+  expect(await f.admin.confirm(review)).toMatchObject({ state: "committed" });
   const gone = await f.admin.op("member.delete", { memberId }, undefined, "gone");
   expect(await gone.json()).toMatchObject({ ok: true });
 }

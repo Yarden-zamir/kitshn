@@ -99,6 +99,16 @@ export const OLD_TABLE_FATES = {
 /** Other tables that an older copy can hold. Nothing reads them any more, so they do not come back. */
 export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage", "gateway_routes"];
 
+/** The keys of `meta` that only kitshn 2 had. They stay where it was updated in place, and nothing reads them. */
+const LEFT_META =
+  "schema_version v3_imported_from_v2 v3_native_upgrade_v1 access_warnings actors-undo-floor address-handover:* " +
+  "agents-migrated alarm_planned_for alarm_planned_version alarm_retry_at alarm_steps approver_policies " +
+  "approvers_failed backup_at backups_deleting:* bic_applied daemon_rollout daemon_rollout_seen_version daily_at " +
+  "github_app_bot github_default_way import_at import_finish import_status launcher_failed launcher_policy " +
+  "limits_check_at login_check login_error login_failed login_held login_policies passes_on paused paused_at paused_by " +
+  "progress:* push_test_at r2_bucket redirects_done redirects_map redirects_retry_at redirects_wait " +
+  "repo_ids_backfilled restore_undo sign_out_running tunnel-restart:* uptime_run";
+
 /** The keys of `meta`. `*` stands for the id at the end of a key. */
 export const META_FATES = {
   pause_mode: "moves",
@@ -253,11 +263,15 @@ type Keys<K> = K extends `${infer Prefix}*` ? `${Prefix}${string}` : K;
 export type MetaKey = Keys<keyof typeof META_FATES>;
 export type KvKind = keyof typeof KV_FATES;
 
+const ALL_META: Readonly<Record<string, Fate>> = {
+  ...Object.fromEntries(LEFT_META.split(" ").map((key) => [key, "never"] as const)),
+  ...META_FATES,
+};
 const own = (fates: Readonly<Record<string, Fate>>, key: string) =>
   Object.hasOwn(fates, key) ? fates[key]! : null;
 /** null: an entry that this kitshn does not know. */
 export const fateOfMeta = (key: string): Fate | null =>
-  own(META_FATES, key) ?? own(META_FATES, key.slice(0, key.indexOf(":") + 1) + "*");
+  own(ALL_META, key) ?? own(ALL_META, key.slice(0, key.indexOf(":") + 1) + "*");
 export const fateOfKind = (kind: string): Fate | null => own(KV_FATES, kind);
 
 export const isCopied = (fate: Fate | null) => fate === "moves" || fate === "account";

@@ -17,7 +17,7 @@ const start = {
     const wires = [{ id, delete: true }];
     const change = { viewer: "sam", revision, requestId: crypto.randomUUID(), wires };
     const review = await (await sam.post("sharing/review", change)).json();
-    return (await (await sam.post("sharing/commit", review)).json<{ parent: string }>()).parent;
+    return (await sam.confirm(review)).parent;
   },
 };
 for (const [kind, ask] of Object.entries(start))

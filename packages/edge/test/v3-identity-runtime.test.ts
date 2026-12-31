@@ -7,7 +7,14 @@ import { Sessions } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { COMBINED_LIMIT, KERNEL_SETS, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
+import {
+  COMBINED_LIMIT,
+  KERNEL_SETS,
+  KITSHN_ROOM_ID,
+  normalizeWireRequirements,
+  PRIVATE_ROOM_ID,
+  type AskId,
+} from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { samples } from "../../core/src/op-samples.ts";
 import { contracts } from "../scripts/operations.ts";
@@ -29,7 +36,8 @@ import {
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import {
   approval,
@@ -184,7 +192,7 @@ scenario(
 
 scenario("a review says what a share allows when only combined approvals can check it", async (f) => {
   const effects = async (requirements: unknown[]) =>
-    ((await f.grant(requirements)).body as { effects: string[] }).effects.filter((effect) =>
+    ((await f.grant(requirements)).body as unknown as { effects: string[] }).effects.filter((effect) =>
       effect.includes("without asking anyone"),
     );
   expect(await effects([approval])).toEqual([]);
@@ -199,7 +207,9 @@ scenario("a review says once who gets what, with the names of the approvers", as
   const body = { name: "Alice" };
   putMember(f.sql, { kind: "leaf", id: "jo", verifier: "person", externalId: "jo@example.com", body });
   const lines = async (requirements: unknown[]) =>
-    ((await f.grant(requirements)).body as { effects: string[] }).effects.filter((e) => e.startsWith("sam "));
+    ((await f.grant(requirements)).body as unknown as { effects: string[] }).effects.filter((e) =>
+      e.startsWith("sam "),
+    );
   const gets = "sam gets control on the Room Garden and all in it, without an end.";
   expect(await lines([approval])).toEqual([gets, "sam needs a yes of owner for it."]);
   expect(await lines([second, approval])).toEqual([
@@ -211,7 +221,7 @@ scenario("a review says once who gets what, with the names of the approvers", as
 scenario("a share with two approvals shares and removes a share, as its review says", async (f) => {
   putWire(f.sql, { ...owner, id: "second", who: "jo" });
   const { body } = await f.grant([second, approval]);
-  expect(Object.values((body as { details: object }).details)).toContainEqual(
+  expect(Object.values((body as unknown as { details: object }).details)).toContainEqual(
     expect.stringMatching(
       /^With these requirements, kitshn refuses this without asking anyone: the live logs of a Worker/,
     ),
@@ -232,7 +242,9 @@ scenario("a share with two approvals shares and removes a share, as its review s
     requirements: [second, approval],
   };
   const mine = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
-  const held = (id: string) => f.sql.exec("SELECT 1 FROM wires WHERE id=?", id).toArray().length;
+  /** The share of kim, or the one of sam: a new share gets an ID of its own. */
+  const held = (id: string) =>
+    f.sql.exec("SELECT 1 FROM wires WHERE id=? OR (?=? AND who='kim')", id, id, wire.id).toArray().length;
   for (const [edit, after] of [
     [wire, 1],
     // The map shows sam their own share, and not the one of kim.
@@ -245,8 +257,7 @@ scenario("a share with two approvals shares and removes a share, as its review s
       wires: [edit],
     };
     const review = await (await sam.post("sharing/review", proposal)).json();
-    const commit = async () =>
-      (await sam.post("sharing/commit", review)).json<{ state: string; parent: string }>();
+    const commit = async () => sam.confirm(review);
     // The limit of an hour holds for a share as well, and the same review goes on after it.
     f.sql.exec(
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60)
@@ -268,49 +279,64 @@ scenario("a share with two approvals shares and removes a share, as its review s
         (await person.post("respond", { response: await person.action(parent, "approve") })).status,
       ).toBe(200);
     }
-    expect(await commit()).toEqual({ state: "committed" });
+    expect(await commit()).toMatchObject({ state: "committed" });
     expect(held(edit.id)).toBe(after);
   }
 });
 
-scenario("whoever confirmed a share takes it back until it is made, and nobody else", async (f) => {
-  putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"on"}');
-  putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
-  putWire(f.sql, { ...owner, id: "second", who: "jo" });
-  const { body } = await f.grant([second, approval]);
-  putWire(f.sql, { ...owner, id: "sees", who: "sam", level: "view" });
-  for (const asks of ["owner", "kim"])
-    putWire(f.sql, { ...owner, id: "ask-" + asks, who: "sam", targetKind: "card", targetId: "app", asks });
-  const [sam, jo] = [await f.login("sam"), await f.login("jo")];
-  const mine = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
-  const share = { targetKind: "room", targetId: "garden", who: "kim", level: "use", ops: null, endsAt: null };
-  const count = () => f.sql.exec("SELECT 1 FROM wires").toArray().length;
-  const before = count();
-  for (const [edit, approvers] of [
-    [{ ...share, requirements: [second, approval] }, []],
-    [{ ...share, requirements: [second, approval] }, [f.admin, jo]],
-    [{ id: mine, delete: true }, [f.admin]],
-  ] as const) {
-    const proposal = {
-      viewer: "sam",
-      revision: (await (await sam.post("sharing/snapshot")).json<{ revision: string }>()).revision,
-      requestId: crypto.randomUUID(),
-      wires: [{ id: crypto.randomUUID(), ...edit }],
+scenario(
+  "whoever confirmed a share takes it back until it is made, and nobody without control does",
+  async (f) => {
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"on"}');
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "kim@example.com",
+      body: {},
+    });
+    putWire(f.sql, { ...owner, id: "second", who: "jo" });
+    const { body } = await f.grant([second, approval]);
+    putWire(f.sql, { ...owner, id: "sees", who: "sam", level: "view" });
+    for (const asks of ["owner", "kim"])
+      putWire(f.sql, { ...owner, id: "ask-" + asks, who: "sam", targetKind: "card", targetId: "app", asks });
+    const [sam, jo, kim] = [await f.login("sam"), await f.login("jo"), await f.login("kim")];
+    const mine = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
+    const share = {
+      targetKind: "room",
+      targetId: "garden",
+      who: "kim",
+      level: "use",
+      ops: null,
+      endsAt: null,
     };
-    const review = await (await sam.post("sharing/review", proposal)).json();
-    const commit = async () =>
-      (await sam.post("sharing/commit", review)).json<{ state: string; parent: string }>();
-    const { parent } = await commit();
-    for (const person of approvers)
-      await person.post("respond", { response: await person.action(parent, "approve") });
-    const cancel = async (person: typeof sam, request: string) =>
-      (await person.op("ask.cancel", { askId: parent }, undefined, request)).json();
-    expect(await cancel(jo, crypto.randomUUID())).toMatchObject({ ok: false });
-    expect(await cancel(sam, crypto.randomUUID())).toMatchObject({ ok: true });
-    expect(await commit()).toMatchObject({ state: "stale" });
-    expect(count()).toBe(before);
-  }
-});
+    const count = () => f.sql.exec("SELECT 1 FROM wires").toArray().length;
+    const before = count();
+    for (const [edit, approvers] of [
+      [{ ...share, requirements: [second, approval] }, []],
+      [{ ...share, requirements: [second, approval] }, [jo]],
+      [{ id: mine, delete: true }, [f.admin]],
+    ] as const) {
+      const proposal = {
+        viewer: "sam",
+        revision: (await (await sam.post("sharing/snapshot")).json<{ revision: string }>()).revision,
+        requestId: crypto.randomUUID(),
+        wires: [{ id: crypto.randomUUID(), ...edit }],
+      };
+      const review = await (await sam.post("sharing/review", proposal)).json();
+      const commit = async () => sam.confirm(review);
+      const { parent } = await commit();
+      for (const person of approvers)
+        await person.post("respond", { response: await person.action(parent, "approve") });
+      const cancel = async (person: typeof sam, request: string) =>
+        (await person.op("ask.cancel", { askId: parent }, undefined, request)).json();
+      expect(await cancel(kim, crypto.randomUUID())).toMatchObject({ ok: false });
+      expect(await cancel(sam, crypto.randomUUID())).toMatchObject({ ok: true });
+      expect(await commit()).toMatchObject({ state: "stale" });
+      expect(count()).toBe(before);
+    }
+  },
+);
 
 scenario("a limited owner may still change the default verification time", async (f) => {
   const browser = await f.login("jo", true);
@@ -331,17 +357,18 @@ scenario("a limited owner may still change the default verification time", async
       };
       const review = await f.admin.post("sharing/review", proposal);
       expect(review.status).toBe(200);
-      const commit = await f.admin.post("sharing/commit", await review.json());
-      expect(await commit.json()).toEqual({ state: "committed" });
+      const made = await f.admin.confirm(await review.json());
+      expect(made).toMatchObject({ state: "committed" });
+      return made.wireId;
     };
-    await edit([{ ...scope, id, who: "jo", requirements }]);
+    const made = await edit([{ ...scope, id, who: "jo", requirements }]);
     const { status } = await browser.post("sharing/review", {
       viewer: "jo",
       revision: (await f.snapshot()).revision,
       requestId: crypto.randomUUID(),
       trust: { defaultAgeMs: 3_600_000, providers: [] },
     });
-    await edit([{ id, delete: true }]);
+    await edit([{ id: made, delete: true }]);
     return status;
   };
   const recent = { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 60_000 };
@@ -517,7 +544,7 @@ scenario(
 );
 
 scenario(
-  "sharing uses its own pending projection and login-scoped durable status",
+  "a share after an approval is there once, however often it is sent",
   async ({ login, admin, sql, snapshot, flags }) => {
     putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
     putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
@@ -551,28 +578,18 @@ scenario(
       ],
     };
     const review = await (await jo.post("sharing/review", proposal)).json();
-    const commit = async () =>
-      (await jo.post("sharing/commit", review)).json<{ state: string; parent?: string }>();
+    const commit = () => jo.confirm(review);
     const pending = await commit();
     expect(pending.state).toBe("pending");
     const response = await admin.action(pending.parent!, "approve");
     expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
-    expect(await commit()).toEqual({ state: "committed" });
-    expect(await commit()).toEqual({ state: "committed" });
-    expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
+    const made = await commit();
+    expect(made).toMatchObject({ state: "committed", wireId: expect.any(String) });
+    expect(await commit()).toEqual(made);
+    const id = made.wireId!;
     expect(
       sql.exec("SELECT member,summary,patch FROM changes WHERE summary GLOB 'wire.set *'").toArray(),
-    ).toEqual([
-      {
-        member: "jo",
-        summary: `wire.set ${proposal.wires[0]!.id} on card:app`,
-        patch: JSON.stringify([{ table: "wires", id: proposal.wires[0]!.id, before: null }]),
-      },
-    ]);
-    expect(await (await (await login("jo")).post("sharing/status", { requestId })).json()).toEqual({
-      state: "stale",
-    });
-    expect((await jo.post("sharing/status", { requestId, viewer: "jo" })).status).toBe(409);
+    ).toMatchObject([{ member: "jo", patch: JSON.stringify([{ table: "wires", id, before: null }]) }]);
   },
 );
 
@@ -673,24 +690,19 @@ scenario("an approver who has to verify first can approve a new app once", async
   expect(wires).toEqual([{ who: "sam", ends: 1 }]);
 });
 
-scenario(
-  "expiry closes the parent, erases expired sharing receipts and stages dismissal",
-  async ({ login, grant, sql, map, room }) => {
-    const sam = await login("sam");
-    await grant([verification]);
-    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
-    sql.exec("UPDATE request_parents SET expires_at=1,frozen=json_set(frozen,'$.expiresAt',1)");
-    sql.exec("UPDATE sharing_receipts SET expires=1");
-    await map.alarm();
-    expect(sql.exec("SELECT closed FROM request_parents WHERE id=?", askId).one().closed).toBe("expired");
-    expect(sql.exec("SELECT * FROM sharing_receipts").toArray()).toHaveLength(0);
-    expect(sql.exec("SELECT payload FROM staged ORDER BY rowid DESC LIMIT 1").one().payload).toContain(
-      '"dismiss":["',
-    );
-    expect((await sam.op("room.rename", input, askId)).ok).toBe(false);
-    expect(room()).toBe("Garden");
-  },
-);
+scenario("expiry closes the parent and stages dismissal", async ({ login, grant, sql, map, room }) => {
+  const sam = await login("sam");
+  await grant([verification]);
+  const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+  sql.exec("UPDATE request_parents SET expires_at=1,frozen=json_set(frozen,'$.expiresAt',1)");
+  await map.alarm();
+  expect(sql.exec("SELECT closed FROM request_parents WHERE id=?", askId).one().closed).toBe("expired");
+  expect(sql.exec("SELECT payload FROM staged ORDER BY rowid DESC LIMIT 1").one().payload).toContain(
+    '"dismiss":["',
+  );
+  expect((await sam.op("room.rename", input, askId)).ok).toBe(false);
+  expect(room()).toBe("Garden");
+});
 
 scenario(
   "metadata publication does not replay or project extended grants through the legacy graph",
@@ -1245,13 +1257,13 @@ scenario(
       ],
     };
     const review = await (await jo.post("sharing/review", proposal)).json<Record<string, unknown>>();
-    const first = await (await jo.post("sharing/commit", review)).json<{ parent: string }>();
+    const first = await jo.confirm(review);
     expect(first.parent).toBeTruthy();
     const response = await admin.action(first.parent, "approve");
     expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
     const old = await jo.action(first.parent, "verify");
     const active = await login("jo", true);
-    expect(await (await active.post("sharing/commit", review)).json()).toEqual({ state: "stale" });
+    expect(await active.confirm(review)).toMatchObject({ state: "pending", parent: first.parent });
     const oldChallenge = await (
       await jo.post("challenge", { response: old, purpose: "access" })
     ).json<{ nonce: string }>();
@@ -1262,34 +1274,17 @@ scenario(
         { expiresAt: Math.floor(Date.now() / 1000) + 900 },
       ),
     };
-    const post = (path: string, body: unknown) => jo.post(path, body, rotated);
-    expect(await (await post("sharing/status", { requestId })).json()).toEqual({
-      state: "pending",
-      parent: first.parent,
-    });
     putCard(sql, card("unrelated"));
     expect(await admin.inbox(first.parent)).toMatchObject([{ state: "pending" }]);
-    expect(await (await post("sharing/commit", { ...review, effects: [] })).json()).toEqual({
-      state: "stale",
-    });
-    const retry = await (await post("sharing/commit", review)).json<{ parent: string }>();
-    expect(retry.parent).toBe(first.parent);
+    expect(await jo.confirm(review, rotated)).toMatchObject({ state: "pending", parent: first.parent });
     // Another device confirms for the login that asked, with what it began before the renewal.
     const verified = { response: old, purpose: "access", nonce: oldChallenge.nonce };
     expect(await (await active.post("/op/passkey/identity/respond", verified)).json()).toEqual({
       accepted: true,
     });
-    expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
-    expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
-    const renewed = await accessToken(
-      "admin",
-      { email: "jo@example.com" },
-      { expiresAt: Math.floor(Date.now() / 1000) + 1200 },
-    );
-    expect(
-      await (await jo.post("sharing/status", { requestId }, { "cf-access-jwt-assertion": renewed })).json(),
-    ).toEqual({ state: "committed" });
-    expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
+    const made = await jo.confirm(review, rotated);
+    expect(made).toMatchObject({ state: "committed" });
+    expect(await jo.confirm(review, rotated)).toEqual(made);
     expect(sql.exec("SELECT 1 FROM changes WHERE summary GLOB 'wire.set *'").toArray()).toHaveLength(1);
   },
 );
@@ -1364,16 +1359,17 @@ scenario(
     const review = await browser.post("sharing/review", proposal);
     expect(review.status).toBe(200);
     const body = await review.json();
-    const commit = async () =>
-      (await browser.post("sharing/commit", body)).json<{ state: string; parent: string }>();
+    const commit = async () => browser.confirm(body);
     const pending = await commit();
     expect(pending.state).toBe("pending");
     const challenge = { purpose: "access", response: await browser.action(pending.parent, "verify") };
     const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
     expect((await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).status).toBe(200);
-    expect(sql.exec("SELECT id FROM wires WHERE id=?", id).toArray()).toHaveLength(0);
-    expect(await commit()).toEqual({ state: "committed" });
-    expect(sql.exec("SELECT id FROM wires WHERE id=?", id).one()).toEqual({ id });
+    const made = () => sql.exec("SELECT id FROM wires WHERE who='sam' AND target_id='app'").toArray();
+    expect(made()).toHaveLength(0);
+    const { wireId, ...rest } = await commit();
+    expect(rest).toMatchObject({ state: "committed" });
+    expect(made()).toEqual([{ id: wireId }]);
     await read();
   },
 );
@@ -1412,7 +1408,7 @@ scenario(
     const body = await result.json();
     for (const value of [body, snapshot])
       expect(JSON.stringify(value)).not.toMatch(/unseen|owner|admin|Viable owners/);
-    expect(await (await sam.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
+    expect(await sam.confirm(body)).toMatchObject({ state: "committed" });
   },
 );
 
@@ -1607,7 +1603,13 @@ describe("a request stays closed, whatever changed around it", () => {
       };
       const shares = identitySnapshot(f.sql).wires.filter(({ who }) => who === "sam");
       save(shares.map(({ id }) => ({ id, delete: true })));
-      return () => save(shares);
+      return () =>
+        save(
+          shares.map((share) => {
+            const { asks: _asks, needsPasskey: _needsPasskey, ...rest } = share;
+            return { ...rest, requirements: normalizeWireRequirements(share) };
+          }),
+        );
     },
   };
   for (const [what, change] of Object.entries(changes))
@@ -1776,8 +1778,7 @@ describe('who "This wasn\'t me" signs out', () => {
     const wires = [{ id, delete: true }];
     const proposal = { viewer: "sam", revision, requestId: crypto.randomUUID(), wires };
     const review = await (await other.post("sharing/review", proposal)).json();
-    const { parent } = await (await other.post("sharing/commit", review)).json<{ parent: string }>();
-    f.sql.exec("DELETE FROM sharing_receipts");
+    const { parent } = await other.confirm(review);
     expect((await disown(await f.login("jo", true), parent))[0]).toBe(409);
     expect((await disown(sam, parent))[0]).toBe(200);
     expect([await over(other), await over(sam)]).toEqual([true, false]);
@@ -1963,8 +1964,8 @@ scenario(
   },
 );
 
-scenario("only a body that no client sends is malformed, and a failure has no reason", async (f) => {
-  const { admin, flags, snapshot } = f;
+scenario("only a body that no client sends is malformed", async (f) => {
+  const { admin, snapshot } = f;
   const review = async (proposal: unknown) => {
     const response = await admin.post("sharing/review", proposal);
     return [response.status, await response.json()] as const;
@@ -1980,14 +1981,6 @@ scenario("only a body that no client sends is malformed, and a failure has no re
   expect(await (await admin.post("respond", { response: { requestId: 1 } })).json()).toMatchObject({
     error: { reason: "malformed" },
   });
-  const [, reviewed] = await review(proposal);
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  flags.fail = true;
-  const failed = await admin.post("sharing/commit", reviewed);
-  expect([failed.status, await failed.json()]).toEqual([500, { error: "unavailable" }]);
-  expect(log).toHaveBeenCalled();
-  flags.fail = false;
-  expect(await (await admin.post("sharing/commit", reviewed)).json()).toEqual({ state: "committed" });
 });
 
 scenario("each advice for a verification leads to a share that kitshn saves", async (f) => {
@@ -2057,7 +2050,7 @@ for (const requirements of [[verification], [approval, verification]])
         wires: [{ ...scope, id: crypto.randomUUID(), who: "jo", requirements }],
       })
     ).json();
-    expect(await (await admin.post("sharing/commit", grant)).json()).toEqual({ state: "committed" });
+    expect(await admin.confirm(grant)).toMatchObject({ state: "committed" });
     putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
     const jo = await login("jo");
     for (const target of [
@@ -2275,9 +2268,7 @@ scenario(
       trust: { defaultAgeMs: 3600000, providers: [] },
     });
     expect(review.status).toBe(200);
-    expect(await (await browser.post("sharing/commit", await review.json())).json()).toEqual({
-      state: "committed",
-    });
+    expect(await browser.confirm(await review.json())).toMatchObject({ state: "committed" });
     expect(sql.exec("SELECT default_age_ms FROM trust_settings").one().default_age_ms).toBe(3600000);
   },
 );
@@ -2321,11 +2312,10 @@ scenario(
     });
     expect(review.status).toBe(200);
     const body = await review.json();
-    const commit = async () =>
-      (await browser.post("sharing/commit", body)).json<{ state: string; parent: string }>();
+    const commit = async () => browser.confirm(body);
     const { parent } = await commit();
     const [view] = await browser.inbox(parent);
-    expect(view?.op).toBe("identity.trust");
+    expect(view?.op).toBe("verification.set");
     expect(view?.rows).toMatchObject([
       { kind: "verification", label: expect.stringContaining("Cloudflare") },
     ]);
@@ -2340,7 +2330,7 @@ scenario(
       default_age_ms: 600000,
       providers: JSON.stringify([provider]),
     });
-    expect(await commit()).toEqual({ state: "committed" });
+    expect(await commit()).toMatchObject({ state: "committed" });
     expect(sql.exec("SELECT default_age_ms, providers FROM trust_settings").one()).toEqual({
       default_age_ms: 3600000,
       providers: "[]",
@@ -2371,9 +2361,7 @@ scenario(
         revision: (await snapshot()).revision,
         wires: [edit],
       });
-      expect(await (await admin.post("sharing/commit", await review.json())).json()).toEqual({
-        state: "committed",
-      });
+      expect(await admin.confirm(await review.json())).toMatchObject({ state: "committed" });
     };
     const later = { ok: false, error: { message: expect.stringMatching(/later change touches/) } };
     for (const edit of [
@@ -2393,10 +2381,8 @@ scenario(
         expect(await run("change.undo", { changeId })).toMatchObject(later);
       expect(stored()).toEqual(after);
       const [last] = sql.exec<{ id: number }>("SELECT id FROM changes ORDER BY id DESC LIMIT 1").toArray();
-      expect(await run("change.undo", { changeId: String(last!.id) })).toMatchObject({
-        ok: false,
-        error: { code: "refused", message: expect.stringMatching(/Review the current access/) },
-      });
+      // The newest one can be undone, like every other change of a share.
+      expect(await run("change.undo", { changeId: String(last!.id) })).toMatchObject({ ok: true });
     }
   },
 );

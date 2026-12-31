@@ -2,7 +2,8 @@ import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
-import { memberGeneration, changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { memberGeneration, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
 
 import type { MemberId } from "@kitshn/core/client";

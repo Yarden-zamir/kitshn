@@ -17,7 +17,8 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";

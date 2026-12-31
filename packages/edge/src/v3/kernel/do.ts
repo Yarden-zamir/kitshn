@@ -18,7 +18,6 @@ import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
 import { countSeats, holdsSignedInWire, seatsDue, seatsMissed, seatsUsed, signInStatus } from "./seats.ts";
-import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
 import { control, replaceControl } from "../page-control.ts";
@@ -34,7 +33,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { isMapOperation, isSharing, operationReference } from "./operation-references.ts";
+import { isMapOperation, operationReference } from "./operation-references.ts";
 import {
   pressed,
   requestedAt,
@@ -1069,6 +1068,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...requests,
       checkConditions: (member, wire, asked) =>
         runtime.requests!.checkConditions!(member, wire, { session: login?.sessionRef ?? null, asked }),
+      checkTrust: (change) => runtime.requests!.checkTrust!(change),
       readsSame: (...call) => runtime.requests!.readsSame!(...call, login?.sessionRef ?? null),
       gate: (...call) => announced(() => requests.gate(...call)),
       endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
@@ -1195,7 +1195,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (
           !identity.enabled() ||
           actor.member !== caller.memberId ||
-          (parentId !== undefined && (isSharing(name) || IN_ITS_STATE.has(name)))
+          (parentId !== undefined && IN_ITS_STATE.has(name))
         )
           throw refused({ reason: "malformed" });
 
@@ -3445,7 +3445,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Sends one message to each device (K-1907). A device that the push service no longer takes goes; any other failure
-   * of a device is logged, and the event still shows in the bell. No VAPID key or no admin host: no push. `event`
+   * of a device is logged, and the event still shows on the page. No VAPID key or no admin host: no push. `event`
    * names the event and becomes the topic, so a newer push of the same event replaces one that still waits. It answers
    * whose device it was, for each one whose push service took the message.
    */
@@ -3504,7 +3504,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in the bell (`jobPushes`). */
+  /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in Activity (`jobPushes`). */
   private async pushFailedJob(jobId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
@@ -3561,7 +3561,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * when it is still offline. Its work goes to the others now. A daemon that starts again is away for a moment too, so
    * this ends no run that only it could take. It never throws, because a socket close calls it.
    * Known limit: a socket that ends with no close event, such as on a deploy of the Worker, starts no episode, so a
-   * machine that never connects again after it pushes nothing; the bell still shows it.
+   * machine that never connects again after it pushes nothing; Health still shows it.
    */
   machineWentOffline(placeId: CardId, now: number): void {
     try {
@@ -6375,7 +6375,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const proof = url.pathname.startsWith(PROOF_PREFIX);
       if (forwarded.value.verifier !== "person" || forwarded.value.passkey !== proof)
         return error(403, "refused", "Sign in first.");
-      const revision = store.getMeta(sql, "graph_revision");
       let changed = false;
       let ended: EndedAccess | undefined;
       try {
@@ -6393,13 +6392,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ]);
           const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
           for (const socket of member ? this.ctx.getWebSockets(member) : []) socket.close(4001, "Reconnect");
-        }
-        if (
-          revision !== store.getMeta(sql, "graph_revision") &&
-          store.getMeta(sql, SHARING_SYNC_KEY) !== null
-        ) {
-          this.reconcileAgain = true;
-          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
         }
         if (changed) {
           const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
@@ -6597,7 +6589,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
     // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
     // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
-    const answersItself = IN_ITS_STATE.has(opName) || isSharing(opName);
+    const answersItself = IN_ITS_STATE.has(opName);
     const placesTiles = path === LAYOUT_PATH || path === PASSKEY_LAYOUT_PATH;
     const ofView =
       (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
@@ -6706,6 +6698,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             requestId,
             parentId,
           );
+          // This change itself ends every login, so that says nothing about how it went.
+          if (name === "verification.set") return outcome;
           try {
             runtime.sessions.current(actor.id);
           } catch {
@@ -8537,7 +8531,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const switchDue = identitySwitchDue(sql);
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
-    const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
     const requestDue = identity?.requests?.nextDue() ?? null;
     const github = this.githubHook.nextDue();
     const check = this.checkDue();
@@ -8547,7 +8540,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       time === null || time > now ? time : time > served ? now : late;
     const times = [
       next(switchDue),
-      syncPending ? (due ?? late) : null,
       next(promptDue),
       next(sessionDue),
       next(requestDue),
@@ -8931,16 +8923,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 expired Passes not pruned", passError);
       }
       const expired = expiredForReconcile(this.ctx.storage.sql, now);
-      const sharingSync = store.identityEnabled(this.ctx.storage.sql)
-        ? store.getMeta(this.ctx.storage.sql, SHARING_SYNC_KEY)
-        : null;
       const live = unconfirmed(this.ctx.storage.sql);
       // A run that comes only for a clean-up of its own, such as an old Pass, changes nothing at Cloudflare.
       const reconciles =
-        expired.length > 0 ||
-        sharingSync !== null ||
-        live.some(({ itself }) => itself) ||
-        this.reconcilerDue(now, owed);
+        expired.length > 0 || live.some(({ itself }) => itself) || this.reconcilerDue(now, owed);
       if (await this.syncApps(now, reconciles)) if (await this.wakeAgain(owed, now)) return;
       let due = typeof owed === "number" ? owed : null;
       const { revision } = this.reconciled;
@@ -8952,12 +8938,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           // The K-409 run reconciles the whole map too, so one run serves both.
           due = expired.length > 0 ? await this.expire(expired, now) : await this.reconcile(now, []);
           this.reconciled.at = now;
-          if (sharingSync !== null && due === null)
-            this.ctx.storage.sql.exec(
-              "DELETE FROM meta WHERE key=? AND value=?",
-              SHARING_SYNC_KEY,
-              sharingSync,
-            );
         } catch (stepError) {
           console.error("v3 alarm step failed; it runs again", stepError);
           this.reconciled.revision = revision;

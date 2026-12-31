@@ -13,7 +13,7 @@ const CHANGED: &str = "This review has changed. Refresh before acting.";
 pub const UNSUPPORTED: &str = "Desktop is unavailable here. Open Kitshn in your browser.";
 const HANDLE: &str = "Kitshn-Login";
 /// `CLIENT_HEADER` and `CLIENT_VERSION` of packages/core/src/commands.ts.
-const CLIENT: (&str, &str) = ("Kitshn-Client", "desktop/2");
+const CLIENT: (&str, &str) = ("Kitshn-Client", "desktop/3");
 pub fn origin(input: &str) -> Result<String> {
     let url = Url::parse(input).map_err(|_| BAD_ORIGIN)?;
     let canonical = url.origin().ascii_serialization();

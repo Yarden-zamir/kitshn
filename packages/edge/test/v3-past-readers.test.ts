@@ -67,10 +67,10 @@ scenario("whoever approved the end of a share reads what became of it", async (f
   const wires = [{ id, delete: true }];
   const change = { viewer: "sam", revision, requestId: crypto.randomUUID(), wires };
   const review = await (await sam.post("sharing/review", change)).json();
-  const { parent } = await (await sam.post("sharing/commit", review)).json<{ parent: string }>();
+  const { parent } = await sam.confirm(review);
   const response = await f.admin.action(parent, "approve");
   expect((await f.admin.post("respond", { response })).status).toBe(200);
-  expect(await (await sam.post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+  expect(await sam.confirm(review)).toMatchObject({ state: "committed" });
   const readers = async () => [
     await reads(f.admin, parent),
     await reads(sam, parent),
