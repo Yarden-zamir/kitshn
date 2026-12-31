@@ -14,7 +14,7 @@ import type { NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { memberPending, type PendingAction } from "../rooms/pending-actions.ts";
 import type { RoomsStore } from "../rooms/store.ts";
-import { WHO_KINDS, memberSummaries, type WhoFilter } from "../rooms/who-model.ts";
+import { WHO_KINDS, filterMembers, memberSummaries, type WhoFilter } from "../rooms/who-model.ts";
 import { WhoDirectory } from "./WhoDirectory.tsx";
 import { WhoInspector } from "./WhoInspector.tsx";
 import "./who-panel.css";
@@ -59,6 +59,7 @@ export function WhoPanel(props: WhoPanelProps) {
   const summaries = useMemo(() => memberSummaries(graph, props.asks, now), [graph, props.asks, now]);
   const [picked, setPicked] = useState<MemberId | null>(props.initialMemberId);
   const [query, setQuery] = useState("");
+  const found = useMemo(() => filterMembers(summaries, query), [summaries, query]);
   const [filter, setFilter] = useState<WhoFilter>("all");
   const [lens, setLens] = useState(false);
   /** On a phone or a narrow panel: which pane shows. */
@@ -76,8 +77,9 @@ export function WhoPanel(props: WhoPanelProps) {
   }
   const searchRef = useRef<HTMLInputElement>(null);
   const headingId = useId();
-  // A deleted Member leaves the selection: the first row takes it.
-  const first = WHO_KINDS.flatMap(({ kind }) => summaries.filter((row) => row.kind === kind))[0];
+  // Nobody is picked, or somebody deleted the Member: the best match of a search shows, or the first row.
+  const best = query.trim() === "" ? undefined : found.find((row) => filter === "all" || row.kind === filter);
+  const first = best ?? WHO_KINDS.flatMap(({ kind }) => summaries.filter((row) => row.kind === kind))[0];
   const selected = (picked !== null && graph.members.get(picked)) || first?.member || null;
   const focused = selected !== null && props.focused === selected.id;
 
@@ -152,6 +154,7 @@ export function WhoPanel(props: WhoPanelProps) {
         <WhoDirectory
           graph={graph}
           summaries={summaries}
+          found={found}
           query={query}
           onQuery={setQuery}
           filter={filter}
@@ -167,7 +170,13 @@ export function WhoPanel(props: WhoPanelProps) {
           searchRef={searchRef}
           onDragMember={props.onDragMember}
         />
-        <div className="who-insp" aria-label="Member Inspector" role="region">
+        <div
+          className="who-insp"
+          aria-label="Member Inspector"
+          role="region"
+          // Whoever works on a Member picked it, so a search does not put another one in its place.
+          onFocusCapture={() => selected !== null && setPicked(selected.id)}
+        >
           {lens && (
             <div className="who-lens-bar">
               <Button size="sm" onClick={() => setLens(false)}>
