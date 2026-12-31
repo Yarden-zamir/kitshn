@@ -50,7 +50,7 @@ import {
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
-import { useIdentity } from "../ask/use-identity.ts";
+import { loginOver, useIdentity } from "../ask/use-identity.ts";
 import { messageOf } from "../panels/load.tsx";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
@@ -158,7 +158,7 @@ import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, LoginOverToast, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -214,7 +214,8 @@ import {
   type ViewRoute,
 } from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
-import { ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
+import { askSignIn, ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
+import { ALSO_ENDS, signInOver, STUCK } from "../lib/sign-in-over.ts";
 import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { ChangedOver } from "./ChangedOver.tsx";
@@ -802,6 +803,7 @@ export function App({
     store.setNotice(message);
     void store.refresh();
   });
+  const noLogin = loginOver(identity?.state);
   const openInbox = () => {
     setOpened(null);
     go({ view: "inbox", cardId: null });
@@ -838,7 +840,7 @@ export function App({
   };
 
   const snapshot = store.snapshot;
-  const sharing = useMapSharing(identity, snapshot, store.refresh, openInbox);
+  const sharing = useMapSharing(identity, snapshot, store.nextMap, openInbox);
   // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
   // can remove one without changing map access. Discard both cached and pending reads immediately.
   const viewKey = useAccessLosses(snapshot, now);
@@ -1625,6 +1627,7 @@ export function App({
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0)}
+            unknown={noLogin}
             health={health.now.length}
             disabled={ready === null}
           />
@@ -1758,10 +1761,11 @@ export function App({
           <main className="map dots map-message">
             {store.load.auth ? (
               <>
-                <p>{store.load.message}</p>
+                <p>{signInOver() === "stuck" ? STUCK : store.load.message}</p>
+                {signInOver() === "leave" && <p>{ALSO_ENDS}</p>}
                 <div className="map-actions">
-                  <Button variant="primary" onClick={reloadPage}>
-                    Sign in again
+                  <Button variant="primary" onClick={signInOver() === "leave" ? askSignIn : reloadPage}>
+                    {signInOver() === "stuck" ? "Reload" : "Sign in again"}
                   </Button>
                 </div>
               </>
@@ -2385,7 +2389,8 @@ export function App({
           />
         )}
 
-        {identity && !inboxOpen && <RequestArrived identity={identity} />}
+        {identity && !inboxOpen && !noLogin && <RequestArrived identity={identity} />}
+        {identity && !inboxOpen && noLogin && <LoginOverToast identity={identity} />}
         {/* The other one can be in the middle of a passkey, so this one waits. */}
         {askToast && !inboxOpen && !identity?.fresh.length && (
           <AskToast

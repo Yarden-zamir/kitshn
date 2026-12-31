@@ -8,6 +8,7 @@
 //
 // It is the same after combined approvals came on or went off, only sooner (`RULES_IDLE_MS`).
 import { useEffect, useState } from "react";
+import { leaveForSignIn, signInOver } from "./sign-in-over.ts";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
 export type ReloadReason = "version" | "login" | "rules";
@@ -109,6 +110,8 @@ function decide(fresh = false) {
   clearTimeout(idle);
   if (need === null || holds.size > 0) return;
   if (asked) return reloadAnyway();
+  // A reload would bring the same sign-in, and only a press may sign somebody out at Cloudflare.
+  if (need.reason === "login" && signInOver()) return;
   if (tried(need)) return;
   // The login page needs a person.
   if (tabHidden() && need.reason === "login") return;
@@ -215,7 +218,14 @@ export function cancelReload() {
  */
 export function reloadAnyway() {
   if (need) markTried(need);
-  load();
+  if (need?.reason === "login" && signInOver() === "leave") leaveForSignIn();
+  else load();
+}
+
+/** From a press: a new sign-in, once nothing here would get lost (`signInOver`). */
+export function askSignIn() {
+  loginExpired(false);
+  askReload();
 }
 
 /**

@@ -818,3 +818,25 @@ describe("a share with people", () => {
     expect(screen.queryByRole("region", { name: "Who gets access" })).toBeNull();
   });
 });
+
+it.each([
+  [5, 5, false],
+  [6, 5, true],
+])("of %i changes the first screen shows %i, in their order", (count, open, folds) => {
+  const says = Array.from({ length: count }, (_, n) => `Group ${n} can now see Journal`);
+  renderCard(
+    makeAsk({
+      decision: {
+        headline: "Move Journal",
+        lines: says.map(line.change),
+        undo: "history",
+        access: "forever",
+      },
+    }),
+  );
+  const shown = within(screen.getAllByRole("list", { name: "What changes" })[0]!).getAllByRole("listitem");
+  expect(shown.map((each) => each.textContent)).toEqual([
+    ...says.slice(0, open),
+    ...(folds ? ["1 more in Details"] : []),
+  ]);
+});

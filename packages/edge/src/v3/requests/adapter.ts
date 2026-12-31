@@ -28,7 +28,8 @@ import type {
   Row,
   StartedBy,
 } from "./authority.ts";
-import { answerProofs, callerProof, consume, live, methods, verification } from "./evidence.ts";
+import { answerProofs, callerProof, consume, live, verification } from "./evidence.ts";
+import { methods } from "./methods.ts";
 import { Requests } from "./lifecycle.ts";
 import { disownPast, keepPast, pastPage, shownNow, withoutLines, type PastPage } from "./past.ts";
 import {

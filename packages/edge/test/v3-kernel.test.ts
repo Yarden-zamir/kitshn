@@ -122,10 +122,8 @@ import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
-import { askBindingKey } from "../src/v3/kernel/secrets.ts";
 import worker, {
   TEST_IDENTITY_HEADER,
-  TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
   testRelease,
   type FakeAccount,
@@ -929,7 +927,7 @@ describe("Asks", () => {
     const input = { changeId: moved.body.data?.changeId };
     const asked = await page(object, "change.undo", input);
     expect(asked.says("change")).toContain("Move site.txt → lab");
-    expect(asked.says("public")).toEqual(["Everyone can now see site.txt"]);
+    expect(asked.says("public")).toEqual(["Anyone on the internet gains view on site.txt."]);
     expect(asked.access).toBe("forever");
     const again = await page(object, "change.undo", input);
     expect([again.askId, again.access, again.says("public")]).toEqual([
@@ -957,9 +955,9 @@ describe("Asks", () => {
     const gone = await op(object, "ana", "card.delete", { cardId: "site" });
     const back = await page(object, "change.undo", { changeId: gone.body.data?.changeId });
     expect(back.says("change")).toEqual(
-      expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
+      expect.arrayContaining(["Bring back site.txt.", "ci gains use on site.txt."]),
     );
-    expect(back.says("public")).toEqual(["Everyone can see site.txt"]);
+    expect(back.says("public")).toEqual(["Anyone on the internet gains view on site.txt."]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
   });
   it("says in the words of the change itself what Undo sets back", async () => {
@@ -1017,8 +1015,8 @@ describe("Asks", () => {
     expect(says("change")).toEqual(
       expect.arrayContaining([
         "Move app.txt → Herbs",
-        "ci can view Herbs, with approval from ana, with no end.",
-        "ci can no longer control app.txt",
+        "ci gains view on the Room Herbs and all in it, after a yes.",
+        "ci goes from control to view on app.txt, after a yes.",
       ]),
     );
   });
@@ -1653,7 +1651,7 @@ describe("wire.set grant cap", () => {
       },
       effects: expect.arrayContaining([
         expect.stringContaining("Anyone on the internet"),
-        expect.stringContaining("Current recipients (1)"),
+        "Later members of crew get this access too.",
       ]),
     });
     const own = await viewGrant(object, "agent", askId);
@@ -1667,7 +1665,7 @@ describe("wire.set grant cap", () => {
       decision: { lines: expect.arrayContaining([expect.objectContaining({ kind: "public" })]) },
     });
     expect(view).toMatchObject({
-      effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
+      effects: expect.arrayContaining(["bob gains use on app.txt."]),
     });
   });
 
@@ -4174,13 +4172,11 @@ describe("demo seed and /api/state", () => {
 
   async function demo() {
     const name = crypto.randomUUID();
-    await runInDurableObject(stub(name), async (_, state) =>
-      seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
-    );
+    await runInDurableObject(stub(name), (_, state) => seedDemoV3(state.storage, Date.now()));
     return name;
   }
 
-  it("seeds a valid map that passes K-105, with a timed Wire, an asks Wire and two pending Asks", async () => {
+  it("seeds a valid map that passes K-105, with a timed Wire and an asks Wire", async () => {
     const object = await demo();
     const response = await request(object, owner, "/api/state");
     expect(response.status).toBe(200);
@@ -4244,7 +4240,6 @@ describe("demo seed and /api/state", () => {
       ),
     );
     expect(state.memberEdges.filter((edge) => !automated.has(edge.setId))).toHaveLength(2);
-    expect(state.pendingAsksCount).toBe(2);
     expect(state.pauseMode).toBe("off");
     expect(state.admin).toBe(true);
   });
@@ -4254,27 +4249,8 @@ describe("demo seed and /api/state", () => {
     const agent = { verifier: "token", externalId: "groceries-agent.access" };
     expect((await request(object, agent, "/api/state")).status).toBe(403);
     await expect(
-      runInDurableObject(stub(object), async (_, state) =>
-        seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
-      ),
+      runInDurableObject(stub(object), (_, state) => seedDemoV3(state.storage, Date.now())),
     ).rejects.toThrow("empty store");
-  });
-
-  it("seeds Asks whose approved re-send runs (K-1714)", async () => {
-    const object = await demo();
-    const agent = { verifier: "token", externalId: "groceries-agent.access" };
-    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    const { review } = (await (
-      await request(object, owner, "/api/asks/ask-groceries-public")
-    ).json()) as AskView;
-    expect(
-      (await op(object, owner, "ask.answer", { askId: "ask-groceries-public", ...once, review })).body.ok,
-    ).toBe(true);
-    const resent = await op(object, agent, "card.set_data", {
-      cardId: "groceries",
-      notes: "Shared with the family for the weekend.",
-    });
-    expect(resent.body.ok).toBe(true);
   });
 });
 

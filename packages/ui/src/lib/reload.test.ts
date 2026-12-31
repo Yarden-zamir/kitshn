@@ -23,6 +23,7 @@ import {
   SETTLE_MS,
   watchPage,
 } from "./reload.ts";
+import { noteSignIn, resetSignIn } from "./sign-in-over.ts";
 
 const OLD = "/assets/index-old.js";
 const NEW = "/assets/index-new.js";
@@ -359,4 +360,23 @@ it("makes every form say whether a reload would lose its draft", () => {
   // A new name here needs `useHold` or `useDraftHold` (lib/reload.ts), or a reason in NO_HOLD.
   expect(silent.sort()).toEqual(Object.values(NO_HOLD).flat().sort());
   for (const file of NO_HOLD.dialog) expect(read(file)).toContain("Dialog");
+});
+
+it("never goes to the sign-out at Cloudflare by itself, and does with a press", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", Object.assign(new URL("https://home.example/"), { assign }));
+  try {
+    noteSignIn(new Response(null, { status: 401, headers: { "Kitshn-Sign-In": "ended" } }));
+    loginExpired(false);
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+    await show("hidden");
+    await show("visible");
+    expect([assign.mock.calls.length, reload.mock.calls.length]).toEqual([0, 0]);
+    askReload();
+    expect(assign).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    resetSignIn();
+    sessionStorage.clear();
+  }
 });

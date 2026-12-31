@@ -232,6 +232,8 @@ export class FakeSites {
 /** Whether a new kitshn has combined approvals, as it does for people. `v3-return.test.ts` starts without them. */
 export const testApprovals = { combined: true };
 const turnedOn = new Set<string>();
+/** The database that a new object starts with, as an older kitshn left it. Empty: none, so kitshn makes it. */
+export const testDatabase = { text: "" };
 /** The release that the test Worker runs. A test changes it before it wakes an object, as a deploy does. */
 export const testRelease = { version: "3.0.0-test" };
 /** A test can put a broken bucket in place of the release bucket, also for the start of an object. */
@@ -258,6 +260,10 @@ export class TestKitshnV3 extends KitshnV3 {
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     // Only before the first start of an object, so a later one reads what kitshn itself reads.
+    if (testDatabase.text && !turnedOn.has(ctx.id.toString()))
+      ctx.storage.transactionSync(() => {
+        for (const statement of testDatabase.text.split("\n--\n")) ctx.storage.sql.exec(statement);
+      });
     if (testApprovals.combined && !turnedOn.has(ctx.id.toString())) turnOn(ctx.storage);
     turnedOn.add(ctx.id.toString());
     super(ctx, env);

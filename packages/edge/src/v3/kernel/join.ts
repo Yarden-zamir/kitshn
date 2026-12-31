@@ -41,7 +41,8 @@ import { isGone } from "./ask-state.ts";
 import { approvalLapsed, behindCode, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
-import { type Sees, named, places } from "./member-page.ts";
+import { FEW } from "./crowd.ts";
+import { type Sees, behind, named, places, shareTerms } from "./member-page.ts";
 import { hex, readBody } from "./parity.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
@@ -830,20 +831,25 @@ export function joinLines(
     said`The code goes to ${names.member(caller)}${what}. It lets one computer in, within an hour.`.text,
   );
   const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
-  const who = named(
-    commanders(graph, target, now),
-    names.member,
-    ["person", "people"],
-    // An unseen Member has its ID for a name.
-    (id) => names.member(id).text !== id,
-  );
-  const commands = who === null ? [] : [line.decides(said`Can run commands on it: ${who}`.text)];
+  const able = commanders(graph, target, now);
+  // An unseen Member has its ID for a name.
+  const shows = (id: string) => names.member(id).text !== id;
+  const who = named(able, names.member, ["person", "people"], shows, undefined, FEW);
+  const commands =
+    who === null
+      ? []
+      : [
+          line.decides(said`Can run commands on it: ${who}`.text),
+          ...behind(said`Who can run commands on it`, able, names.member, shows),
+        ];
   if (placeId === undefined) {
-    const reaches = places(graph, machineWires(graph, now), sees);
+    const wires = [...machineWires(graph, now)];
+    const reaches = places(graph, wires, sees);
     return [
       code,
       ...commands,
       ...(reaches === null ? [] : [line.decides(said`Like every machine, it can reach: ${reaches}`.text)]),
+      ...(wires.length > FEW ? shareTerms(graph, wires, sees) : []),
     ];
   }
   const apps = [...graph.cards.values()].filter(

@@ -23,7 +23,8 @@ import {
   reasonFor,
 } from "./identity.ts";
 import { answerProved, type Challenge, enroll, supportsBrowserKey } from "./browser-proof.ts";
-import { useIdentity, type IdentityState } from "./use-identity.ts";
+import { LoginOver } from "./LoginOver.tsx";
+import { loginOver, useIdentity, type IdentityState } from "./use-identity.ts";
 
 export default function MobileInbox({ opened, onEmpty }: { opened: string; onEmpty?: () => void }) {
   const connection = useIdentity(true);
@@ -46,17 +47,16 @@ interface View {
 export function WebInbox({ connection, ...view }: View & { connection: IdentityState }) {
   const { state } = connection;
   if (state === "loading") return <p role="status">Connecting to requests…</p>;
+  if (loginOver(state) || state === "signed-out") return <LoginOver connection={connection} />;
   if (!(state instanceof Identity))
     return (
       <div className="request-account">
         <p role="status">
-          {state === "signed-out"
-            ? "Signed out of requests."
-            : state === "unknown"
-              ? "Sign-out could not be confirmed for both sessions."
-              : "Reconnect to the same account to review requests."}
+          {state === "unknown"
+            ? "Sign-out could not be confirmed for both sessions."
+            : "Could not connect to your requests."}
         </p>
-        <Button onClick={() => void connection.reconnect()}>Reconnect</Button>
+        <Button onClick={() => void connection.signIn()}>Reconnect</Button>
       </div>
     );
   return <Connected client={state} signOut={connection.signOut} {...view} />;
@@ -500,7 +500,7 @@ function Connected({
               )}
               {notice && <span role="status">{notice}</span>}
               <Button disabled={adding || !!prompt} onClick={() => void signOut()}>
-                Sign out of requests
+                Sign out of kitshn
               </Button>
             </div>
           </div>

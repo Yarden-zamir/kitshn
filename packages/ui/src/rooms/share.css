@@ -182,3 +182,13 @@
 .share-guest p {
   flex-basis: 100%;
 }
+/* A line of a review that only counts. One press names everybody. */
+.review-line > summary {
+  cursor: pointer;
+  font-weight: inherit;
+}
+.review-line > p {
+  margin: 8px 0 0;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}

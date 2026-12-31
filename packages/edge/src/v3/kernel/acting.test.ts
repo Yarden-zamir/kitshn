@@ -12,7 +12,6 @@ const OF_THE_GATE = {
   "kernel/operation-requests.ts": "looks at each person of a request, and at the view with `viewStillMay`",
   "kernel/quiet-ways.ts": "offers its person a share for the view, which only the person makes",
   "kernel/asks.ts": "looks at who reads and answers a request",
-  "demo/seed.ts": "fills a demo, where nobody calls",
 };
 
 it("asks the view too wherever a handler looks at a right", () => {

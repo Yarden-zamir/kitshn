@@ -261,9 +261,8 @@ export class Sessions {
   }
   checkPasskey(evidence: Awaited<ReturnType<Sessions["passkey"]>>, session: string) {
     const login = this.live(session);
-    allow(evidence.member === login.member && evidence.authority === login.authority, {
-      reason: "another-account",
-    });
+    allow(evidence.member === login.member, { reason: "passkey-of-another" });
+    allow(evidence.authority === login.authority, { reason: "another-account" });
     allow(this.auth.passkeyPolicyConfirmed(), { reason: "passkey-unconfirmed" });
     allow(evidence.issued >= (this.auth.passkeyTrustedFrom?.() ?? 0), { reason: "passkey-from-before" });
     allow(
@@ -316,6 +315,10 @@ export class Sessions {
         .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", hash)
         .toArray()[0];
       if (handle !== undefined) {
+        // The login is good, and this browser is signed in as somebody else now.
+        allow(!old || this.signedOut(old.digest) || old.member === verified.member, {
+          reason: "another-account",
+        });
         allow(
           old &&
             !this.signedOut(old.digest) &&
@@ -375,6 +378,10 @@ export class Sessions {
         );
     });
   }
+  /** Ends the login of this browser, and no other one of its person. */
+  leave(handle: string) {
+    this.sql.exec("UPDATE auth_sessions SET active=0 WHERE handle_hash=? AND active=1", digest(handle));
+  }
   /** The login behind `id`, for a request that keeps it. A renewed assertion stays the same login. */
   starter(id: string) {
     const { handle_hash, name, issued } = this.live(id);
@@ -386,6 +393,16 @@ export class Sessions {
       .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", login)
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
+  }
+  /** Whose login a browser or program has now, or null when it has none that counts. */
+  memberOf(handle: string): string | null {
+    const login = this.liveLogin(digest(handle));
+    try {
+      return login && this.live(login.id).member;
+    } catch (error) {
+      if (error instanceof Refused) return null;
+      throw error;
+    }
   }
   /** Whether this device still proves the person of this login. */
   keeps(login: string, device: string): boolean {

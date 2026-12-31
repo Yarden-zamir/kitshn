@@ -337,6 +337,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return (this.localLogin ??= { is: LocalLogin.of(this.env) }).is;
   }
   private localLogin?: { readonly is: LocalLogin | null };
+  protected override signsInAtCloudflare(): boolean {
+    return this.local === null;
+  }
   override async fetch(request: Request): Promise<Response> {
     const passkey = new URL(request.url).pathname.startsWith(PASSKEY_PREFIX);
     return super.fetch(this.local ? await this.local.sign(request, passkey) : request);
@@ -886,7 +889,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       return;
     }
     if (this.env.DEV_DEMO === "1" && isLocalhost(request)) {
-      await seedDemoV3(this.ctx.storage, Date.now(), await this.askKey());
+      seedDemoV3(this.ctx.storage, Date.now());
       this.firstOwner = this.demo = this.local !== null;
     } else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);

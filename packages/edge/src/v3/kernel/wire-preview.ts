@@ -36,7 +36,8 @@ import { evaluateRule } from "./acting.ts";
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
 import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
-import { impactTargets, type PolicyMap } from "../sharing/map.ts";
+import type { PolicyMap } from "../sharing/map.ts";
+import { impactTargets } from "../sharing/review-graphs.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { guestApproverProblem } from "./suggest.ts";
 import { shownGraph } from "./shown-members.ts";
@@ -263,7 +264,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
           shown,
           next,
           ({ targetId }) => full || visible!.cards.some(({ id }) => id === targetId),
-        ).lines.map((each) => each.text)
+        ).lines.flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]))
       : [];
   if (old) effects.unshift(previousWireEffect(shown, old, next ? "Replace" : "Remove"));
   if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);

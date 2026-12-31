@@ -52,7 +52,7 @@ import {
   type ReadAccess,
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
-import { OtherMap } from "../ask/sharing-client.ts";
+import { ReadsAgain } from "./MapSharing.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { reasonFor } from "../ask/identity.ts";
 import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
@@ -482,8 +482,8 @@ export function useSharing(props: Props) {
       }
     };
     void load().catch((e: unknown) => {
-      // The map moved on during the read, and a new read follows by itself.
-      if (e instanceof OtherMap || (e instanceof Error && e.name === "AbortError")) return;
+      // A new read follows by itself.
+      if (e instanceof ReadsAgain || (e instanceof Error && e.name === "AbortError")) return;
       if (active) setError(e instanceof Error ? e.message : "Could not check access.");
     });
     return () => {
@@ -619,6 +619,7 @@ export function useSharing(props: Props) {
         try {
           fresh = await reviewAccess(read, snapshot.viewer, target, pending);
         } catch (error) {
+          if (error instanceof ReadsAgain) return setStatus("Could not check approval. Try again.");
           if (error instanceof InvalidShare) remember(null, id);
           setError(error instanceof Error ? error.message : "Could not review the approved change.");
           return;

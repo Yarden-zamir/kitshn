@@ -216,25 +216,26 @@ test("says in plain words who gets what, and never an internal id", async ({ api
   };
   const given = await api.review({ ...base(), wires: [share] });
   expect(given.effects.filter((text) => !text.startsWith("With these requirements"))).toEqual([
-    expect.stringMatching(
-      /^Kim gets control on Room Garden · without an end · Approval by ana.* \+ Approval by bob/,
-    ),
-    "This also covers what somebody puts into Room Garden later.",
-    'Kim gains control on Room Garden, "Old shed", "Trip planner".',
+    "Kim gets control on the Room Garden and all in it, without an end.",
+    "Kim needs a yes of ana (never their own) and a yes of bob (never their own) for it.",
+    "This also covers what somebody puts there later.",
   ]);
   expect(JSON.stringify(given.effects)).not.toContain(share.id);
   api.save(given);
   const weaker = await api.review({ ...base(), wires: [{ ...share, level: "use" }] });
-  expect(weaker.effects).toContain(
-    'Kim goes from control to use on Room Garden, "Old shed", "Trip planner".',
-  );
+  expect(weaker.effects).toContain("Kim goes from control to use on the Room Garden and all in it.");
   const plain = { ...wire, id: crypto.randomUUID(), who: "kim", targetId: "trip", level: "control" };
   const second = await api.review({ ...base(), wires: [plain] });
-  expect(second.effects).toContain('Kim also has control through another share on "Trip planner".');
+  expect(second.effects).toEqual([
+    'Kim gets control on "Trip planner", without an end.',
+    'Kim has control on "Trip planner" already, but only after a yes. That limit goes.',
+  ]);
   api.save(second);
   const gone = await api.review({ ...base(), wires: [{ id: share.id, delete: true }] });
-  expect(gone.effects).toContain('Kim loses control on Room Garden, "Old shed".');
-  expect(gone.effects).toContain('Kim keeps control through another share on "Trip planner".');
+  expect(gone.effects).toEqual([
+    "Kim loses this share: control on the Room Garden and all in it.",
+    'Kim still has control on "Trip planner" through another share.',
+  ]);
 });
 test("says that a group can grow, for whoever gets a share and for whoever approves it", async ({
   api,

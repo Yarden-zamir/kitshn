@@ -333,7 +333,7 @@ describe("the approval of a page", () => {
       expect(reply).toMatchObject({ ok: false, askId: expect.any(String) });
       expect(await effects(object, reply.askId)).toEqual(
         expect.arrayContaining([
-          "Who can open it: Ana, Cleo.",
+          "Who can open it: Ana and Cleo.",
           "New since the live version was approved: Cleo.",
         ]),
       );
