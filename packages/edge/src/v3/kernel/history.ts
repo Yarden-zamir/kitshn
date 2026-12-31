@@ -1098,37 +1098,29 @@ function graphRow(entry: RowPatch, shown: ShownMember): ChangePatchDiff["before"
   }
 }
 
-/** Whether the viewer still sees what a row of their own change is about. The settings of a card that is gone stay hidden. */
-function seesRow(graph: Graph, own: Graph, entry: RowPatch, next: ReadonlyMap<string, RowPatch>): boolean {
-  const card = (id: string) => own.cards.has(id as CardId) || !graph.cards.has(id as CardId);
-  const room = (id: string) => own.rooms.has(id as RoomId) || !graph.rooms.has(id as RoomId);
-  switch (entry.table) {
-    case "rooms":
-      return room(entry.id);
-    case "cards":
-      return card(entry.id);
-    case "card_capabilities":
-      return own.cards.has(entry.cardId as CardId);
-    case "wires":
-      return [entry.before, wireAfter(graph, entry.id, next)].every(
-        (wire) => !wire || (wire.targetKind === "card" ? card : room)(wire.targetId),
-      );
-    case "members":
-      return true;
-  }
-}
-/** The settings of a card as its viewer reads them on the map. */
-function stateAsSeen(
+/**
+ * The states of one row of an own change as its viewer reads them on the map (`own`), or null: they do not see what it
+ * is about any more. What is gone shows, except its settings.
+ */
+function asSeen(
   own: Graph,
   { graph, viewer, now }: Pick<HistoryContext, "graph" | "viewer" | "now">,
   entry: RowPatch,
-  state: ChangePatchDiff["before"],
-): ChangePatchDiff["before"] {
-  const card = entry.table === "card_capabilities" ? own.cards.get(entry.cardId as CardId) : undefined;
-  if (!card || entry.table !== "card_capabilities" || state === null) return state;
+  next: ReadonlyMap<string, RowPatch>,
+  states: readonly ChangePatchDiff["before"][],
+): readonly ChangePatchDiff["before"][] | null {
+  const { cards, rooms } = patchTouches(graph, [entry], String, next);
+  const hides = (all: ReadonlyMap<string, unknown>, seen: ReadonlyMap<string, unknown>) => (id: string) =>
+    all.has(id) && !seen.has(id);
+  if (cards.some(hides(graph.cards, own.cards)) || rooms.some(hides(graph.rooms, own.rooms))) return null;
+  if (entry.table !== "card_capabilities") return states;
+  const card = own.cards.get(entry.cardId as CardId);
+  if (!card) return null;
   const key = entry.capability as CapabilityKey;
-  const whole = { ...card, capabilities: { [key]: state } } as Card;
-  return shownCard(graph, viewer, whole, now, new Set(own.cards.keys())).capabilities[key] ?? null;
+  const seen = new Set(own.cards.keys());
+  const shown = (capabilities: Card["capabilities"]) =>
+    shownCard(graph, viewer, { ...card, capabilities }, now, seen).capabilities[key] ?? null;
+  return states.map((state) => state && shown({ [key]: state } as Card["capabilities"]));
 }
 
 /**
@@ -1157,16 +1149,23 @@ export async function changeDetail(
   const own = context.includeChanges ? null : seenOn(graph, context);
   const entries = patch.flatMap((entry): ChangePatchDiff[] => {
     const then = later.next.get(rowKey(entry));
-    const before = graphRow(entry, shown);
-    const after = then === undefined ? liveRow(sql, entry, shown) : graphRow(then, shown);
-    const row = {
-      table: entry.table,
-      id: entry.id,
-      ...(entry.table === "card_capabilities" ? { cardId: entry.cardId, capability: entry.capability } : {}),
-    };
-    if (own && !seesRow(graph, own, entry, later.next)) return [];
-    const as = (state: typeof before) => (own ? stateAsSeen(own, context, entry, state) : state);
-    return [{ ...row, before: as(before), after: as(after) } as ChangePatchDiff];
+    const both = [
+      graphRow(entry, shown),
+      then === undefined ? liveRow(sql, entry, shown) : graphRow(then, shown),
+    ];
+    const states = own ? asSeen(own, context, entry, later.next, both) : both;
+    if (states === null) return [];
+    return [
+      {
+        table: entry.table,
+        id: entry.id,
+        ...(entry.table === "card_capabilities"
+          ? { cardId: entry.cardId, capability: entry.capability }
+          : {}),
+        before: states[0],
+        after: states[1],
+      } as ChangePatchDiff,
+    ];
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
   // The Undo itself says it. A passkey is no reason: the page asks for it.
