@@ -1132,7 +1132,7 @@ export const kernelOps = {
     }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome.",
     read: "caller",
   }),
   "change.undo": defineOp({

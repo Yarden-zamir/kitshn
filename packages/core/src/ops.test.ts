@@ -150,8 +150,6 @@ describe("OpRegistry", () => {
       ["wire.set", { ...samples["wire.set"], ops: ["event:"] }],
       ["wire.set", { ...samples["wire.set"], ops: ["events:*"] }],
       ["room.rename", { roomId: "r1", name: "" }],
-      ["ask.answer", { askId: "a1", answer: "approve" }],
-      ["ask.answer", { ...samples["ask.answer"], choice: "has space" }],
     ];
     for (const [name, input] of bad)
       expect(() => decodeOpInput(name, input), JSON.stringify(input)).toThrow();
@@ -166,11 +164,6 @@ describe("OpRegistry", () => {
       ["event:github.pushed", "event:github.*", "event:*"],
     ])
       expect(decodeOpInput("wire.set", { ...samples["wire.set"], ops }).ops).toEqual(ops);
-  });
-
-  it("takes an optional machine choice on an approval", () => {
-    const withChoice = { ...samples["ask.answer"], choice: "m1" };
-    expect(decodeOpInput("ask.answer", withChoice)).toEqual(withChoice);
   });
 
   it("renders the Ask template of every op from its input", () => {

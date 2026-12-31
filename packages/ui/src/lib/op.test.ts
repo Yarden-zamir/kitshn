@@ -108,8 +108,8 @@ describe("callOp", () => {
 
   it("routes a passkey call to /op/passkey/<name> with redirect: manual", async () => {
     const fetch = mockFetch({ ok: true, data: { wireId: null } });
-    await callOp("ask.answer", { askId: "a1" as AskId, answer: "deny" }, { passkey: true });
-    expect(fetch.mock.calls[0]![0]).toBe("/op/passkey/ask.answer");
+    await callOp("ask.cancel", { askId: "a1" as AskId }, { passkey: true });
+    expect(fetch.mock.calls[0]![0]).toBe("/op/passkey/ask.cancel");
     expect(fetch.mock.calls[0]![1].redirect).toBe("manual");
   });
 

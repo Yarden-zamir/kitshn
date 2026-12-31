@@ -1423,10 +1423,13 @@ describe("Site release recovery", () => {
       ),
     ).toEqual({ state: "confirmed" });
     expect(await inDb(object, (sql) => openMoves(sql, "web" as never))).toHaveLength(1);
-    // Their answer does not hide that the old app is still there.
-    const sent = await op(object, other, "release.activate", { cardId: "web", revision });
-    expect(sent.body, JSON.stringify(sent.body)).toHaveProperty("data");
-    expect(sent.body.data).toMatchObject({
+    // The next deploy of somebody who may not remove it says that the old app is still there.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-other-card", { targetKind: "card", targetId: "web", who: "repo:acme/other" })),
+    );
+    const next = await publish(object, other, { ...theirs, requestId: "after" });
+    await routed(object, "web");
+    expect((await op(object, other, "release.activate", next)).body.data).toMatchObject({
       state: "confirmed",
       oldAppStays: true,
     });

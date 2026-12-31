@@ -2827,7 +2827,7 @@ describe("a person whose share needs a passkey, at a command line", () => {
     };
     expect(await f.call("ask.answer", answer)).toMatchObject({
       ok: false,
-      error: { code: "refused", message: expect.stringContaining("Answer this request on its page") },
+      error: { code: "not-found", message: expect.stringContaining("Answer a request on its page") },
     });
     f.sql.exec("DELETE FROM wires WHERE id='jo'");
     f.share("garden", "jo", [{ kind: "approval", memberId: "sam", self: true }, approval]);
