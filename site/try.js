@@ -1,4 +1,4 @@
-// The try-it map on the home page and on /enterprise/: a small picture of kitshn v3 sharing, in plain script like the
+// The try-it map on the home page: a small picture of kitshn v3 sharing, in plain script like the
 // rest of the site. It shares no code with the product and talks to nothing. Each card lives in exactly one Room. A
 // Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. Public is an
 // ordinary Room whose Wire belongs to the built-in Everyone Member: a card dragged in is public, and a card dragged out
@@ -92,66 +92,6 @@
     habits: [110, 590],
     server: [312, 172],
   };
-  // /enterprise/ asks for a company's map with data-map="company": three team Rooms, and their own sites and machine.
-  if (root.dataset.map === "company") {
-    ROOMS.splice(
-      0,
-      ROOMS.length,
-      {
-        id: "sales",
-        name: "Sales",
-        color: "var(--pink)",
-        wires: [{ who: "Sales team", people: "the Sales team", level: "view" }],
-      },
-      {
-        id: "engineering",
-        name: "Engineering",
-        color: "var(--info)",
-        wires: [{ who: "Engineers", people: "the Engineering team", level: "control", passkey: true }],
-      },
-      {
-        id: "contractors",
-        name: "Contractors",
-        color: "var(--warning)",
-        wires: [
-          { who: "Contractors", people: "contractors", level: "view", ends: "7d", until: "for 7 more days" },
-        ],
-      },
-      PUBLIC,
-      { id: "private", name: "Private", wires: [] },
-    );
-    CARDS.splice(
-      0,
-      CARDS.length,
-      { id: "me", name: "Status page", roomId: "public" },
-      { id: "trip", name: "Internal docs", roomId: "contractors" },
-      { id: "habits", name: "Sales report", roomId: "private" },
-      { id: "server", name: "build-01", roomId: "engineering", machine: true },
-    );
-    SUGGESTED.splice(0, SUGGESTED.length, "Sales report", "Billing portal", "Team wiki", "HR handbook");
-    Object.assign(WIDE, {
-      sales: [16, 60, 180, 200],
-      engineering: [208, 60, 200, 200],
-      contractors: [420, 60, 204, 200],
-      me: [484, 400],
-      habits: [110, 400],
-      server: [308, 172],
-      trip: [522, 172],
-    });
-    Object.assign(TALL, {
-      h: 710,
-      sales: [12, 56, 192, 206],
-      engineering: [216, 56, 192, 206],
-      public: [12, 290, 192, 210],
-      contractors: [216, 290, 192, 210],
-      private: [12, 528, 396, 166],
-      me: [108, 420],
-      habits: [110, 620],
-      server: [312, 176],
-      trip: [312, 420],
-    });
-  }
-
   /** A phone's window; a short desktop window keeps the wide map, only smaller. */
   const TALL_BELOW = 620;
 

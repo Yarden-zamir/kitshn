@@ -12,7 +12,7 @@ import "../styles/controls.css";
 import { readOf, titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 import { takeBack } from "./TakeBack.tsx";
-import { Identity, NotSent, Refusal, check, type Device, reasonFor } from "./identity.ts";
+import { Identity, NotSent, Refusal, check, needsPasskey, type Device, reasonFor } from "./identity.ts";
 import { answerProved, type Challenge, enroll, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
 
@@ -64,8 +64,13 @@ function lastWay() {
   }
 }
 
+/** A passkey login of Cloudflare counts for ten minutes, and the call needs a moment to get there. */
+const COUNTS_MS = 9 * 60_000;
+
 interface Choice {
   purpose: string;
+  /** No window opened: the last login of this page may still count. */
+  earlier?: true;
   providerId: string;
   attestation: string;
 }
@@ -246,7 +251,10 @@ function Connected({
         throw error;
       }
     }
-    async function choose(response: RequestResponse, requirement?: unknown) {
+    async function choose(
+      response: RequestResponse,
+      requirement?: unknown,
+    ): Promise<{ choice: Choice; active: AbortSignal }> {
       const { devices, requests } = snapshot ?? (await client.load(response.requestId));
       const request = requests.find((item) => item.id === response.requestId);
       check(request && Date.now() < validThrough(request));
@@ -267,13 +275,15 @@ function Connected({
         check(idOf(requirement) && isRecord(requirement) && Array.isArray(requirement.methods));
       const { access, keys, count, first } = waysOf(devices, requirement);
       // The press chose already. Only a browser that blocks the window, or a way that is not here, wants another one.
-      const direct =
-        response.action !== "attest" && first && (count === 1 || !failed)
-          ? await verifyBy(first, active).catch((error: unknown) => {
-              if (error instanceof OpTransportError && error.popupBlocked) return null;
-              throw error;
-            })
-          : null;
+      const known = response.action !== "attest" && (count === 1 || !failed) ? first : undefined;
+      if (known === "access" && Date.now() - client.passkeyAt < COUNTS_MS)
+        return { choice: { purpose: known, providerId: "", attestation: "", earlier: true }, active };
+      const direct = known
+        ? await verifyBy(known, active).catch((error: unknown) => {
+            if (error instanceof OpTransportError && error.popupBlocked) return null;
+            throw error;
+          })
+        : null;
       const ask = () =>
         new Promise<Choice>((resolve, reject) => {
           const cancel = () => reject(new Error("Cancelled"));
@@ -291,9 +301,10 @@ function Connected({
       const choice = direct ?? (await ask());
       active.throwIfAborted();
       check(Date.now() < validThrough(request));
+      if (choice.purpose === "access") client.passkeyAt = Date.now();
       return { choice, active };
     }
-    async function proof(response: RequestResponse, requirement?: unknown) {
+    async function proof(response: RequestResponse, requirement?: unknown): Promise<void> {
       const { choice, active } = await choose(response, requirement).catch((error: unknown) => {
         throw new NotSent(error);
       });
@@ -309,7 +320,21 @@ function Connected({
         const challenge = await early.get(key);
         // It signs once.
         early.delete(key);
-        await answerProved(client, response, active, { purpose, ...(id && { requirement: id }) }, challenge);
+        try {
+          await answerProved(
+            client,
+            response,
+            active,
+            { purpose, ...(id && { requirement: id }) },
+            challenge,
+          );
+        } catch (error) {
+          if (!needsPasskey(error)) throw error;
+          client.passkeyAt = 0;
+          // Nothing was recorded, so the same answer goes out once more, after the window.
+          if (choice.earlier) return proof(response, requirement);
+          throw error;
+        }
         try {
           localStorage.setItem(WAY_KEY, choice.purpose);
         } catch {

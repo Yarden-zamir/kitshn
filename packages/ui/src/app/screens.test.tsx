@@ -209,6 +209,7 @@ describe("two Screens", () => {
         cardId: kitchen,
         capability: "screen",
         config: { first: "list" },
+        version: 1,
       }),
     );
     call.mockClear();
@@ -216,10 +217,7 @@ describe("two Screens", () => {
     await waitFor(() =>
       expect(
         call.mock.calls.filter(([name]) => name === "card.set_capability").map(([, input]) => input),
-      ).toMatchObject([
-        { cardId: kitchen, config: { start: true } },
-        { cardId: DEMO_SCREEN, config: {} },
-      ]),
+      ).toMatchObject([{ cardId: kitchen, config: { first: "list", start: true } }]),
     );
   });
 });

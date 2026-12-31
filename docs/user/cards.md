@@ -127,7 +127,7 @@ kitshn access grant models machine:attic machine:cellar --level use --permanent
 
 Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.
 
-If you may only ask, one request covers exactly these files. Select **Check approval** after somebody approves it. To go back to an earlier version, publish its files again.
+If you may only ask, one request covers exactly these files. After the approval it goes online by itself while the card stays open. Later, choose the same files again. To go back to an earlier version, publish its files again.
 
 ## Continue an interrupted Site drop
 
@@ -161,7 +161,7 @@ Click the Kitshn logo to return to the map. Double-click a card name on its tile
 
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
 
-The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
+The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only. If somebody else saves the same field while you type, the panel shows their text, with **Save mine** and **Keep theirs**.
 
 ## The Screen and the views
 
