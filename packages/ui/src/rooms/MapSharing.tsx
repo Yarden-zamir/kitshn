@@ -98,6 +98,8 @@ export function useSharingSurface(read?: ReadAccess) {
         map: RoomsSnapshot;
         snapshot: Awaited<ReturnType<SharingClient["snapshot"]>>;
         signal: AbortSignal;
+        /** A later check failed. The view over it stays as it is, out of sight, so nothing in it is lost. */
+        failed?: true;
       }
     | "failed"
   >();
@@ -111,7 +113,14 @@ export function useSharingSurface(read?: ReadAccess) {
       const token = sequence;
       const snapshot = await client.snapshot(map, signal).catch(() => null);
       if (!signal.aborted && sequence === token)
-        setLoaded(snapshot ? { client, map, snapshot, signal } : "failed");
+        setLoaded((last) =>
+          snapshot
+            ? { client, map, snapshot, signal }
+            : // It also fails for a moment whenever kitshn has a new share and the map of this page does not have it yet.
+              last && last !== "failed" && last.client === client
+              ? { ...last, failed: true }
+              : "failed",
+        );
     };
     const unseen = whenVisible(() => void load());
     const stop = login.subscribe(unseen.run);
@@ -133,32 +142,30 @@ export function useSharingSurface(read?: ReadAccess) {
     [source, read],
   );
   if (!runtime) return null;
-  if (!source || !map || !(login instanceof Identity)) {
-    const failed = loaded === "failed" || (login !== "loading" && !client);
-    return {
-      message: failed ? (
-        <div className="identity-stack">
-          <p role="alert">Could not check sharing for this account.</p>
-          {client ? (
-            <Button
-              onClick={() => {
-                void runtime.refresh();
-                reload((n) => n + 1);
-              }}
-            >
-              Reload access
-            </Button>
-          ) : (
-            <Button onClick={runtime.openInbox}>Reconnect in Inbox</Button>
-          )}
-        </div>
+  const failed = loaded === "failed" || source?.failed || (login !== "loading" && !client);
+  const message = failed ? (
+    <div className="identity-stack">
+      <p role="alert">Could not check sharing for this account.</p>
+      {client ? (
+        <Button
+          onClick={() => {
+            void runtime.refresh();
+            reload((n) => n + 1);
+          }}
+        >
+          Reload access
+        </Button>
       ) : (
-        <p role="status">Checking sharing…</p>
-      ),
-    };
-  }
+        <Button onClick={runtime.openInbox}>Reconnect in Inbox</Button>
+      )}
+    </div>
+  ) : (
+    <p role="status">Checking sharing…</p>
+  );
+  if (!source || !map || !(login instanceof Identity)) return { message, identity: null };
   return {
-    refreshing: source.map.graph !== map.graph || source.signal.aborted,
+    message: failed ? message : null,
+    refreshing: failed || source.map.graph !== map.graph || source.signal.aborted,
     key: JSON.stringify([login.account.installation, map.viewer]),
     identity: source.client.editor(source.snapshot, source.signal),
     access,

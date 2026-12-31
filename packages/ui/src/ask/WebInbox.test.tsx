@@ -177,6 +177,41 @@ it("tries the login of a tab again after it failed, and then follows its request
   }
 });
 
+it("reads the Inbox again a few times after a read failed, because no event comes a second time", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let works = true;
+    let open = true;
+    const mine = { ...request, id: "mine", caller: "sam", state: "pending" };
+    const calls = routes({
+      "/api/identity/inbox": () => {
+        if (!works) throw new TypeError("Failed to fetch");
+        return { ...inbox, requests: [open ? mine : { ...mine, state: "denied" }] };
+      },
+    });
+    const said: string[] = [];
+    renderHook(() => useIdentity(true, "sam", false, (text) => said.push(text)));
+    await waitFor(() => expect(mapRequestWatcher()).toBeDefined());
+    act(() => void mapRequestWatcher()!("mine", { retry: vi.fn() }));
+    await waitFor(() => expect(said).toEqual([expect.stringContaining("Waiting for Maintainer")]));
+    const reads = () => calls.mock.calls.filter(([path]) => path === "/api/identity/inbox").length;
+    [works, open] = [false, false];
+    const before = reads();
+    await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    for (const wait of TRY_AGAIN_MS) await act(() => vi.advanceTimersByTimeAsync(wait + 100));
+    await act(() => vi.advanceTimersByTimeAsync(200_000));
+    expect(reads()).toBe(before + 1 + TRY_AGAIN_MS.length);
+    expect(said).toHaveLength(1);
+    // A look at the tab reads it.
+    works = true;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(said.at(-1)).toBe(REQUEST_DENIED));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reads the Inbox only a few times, however often something asks for it", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
