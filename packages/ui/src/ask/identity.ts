@@ -354,15 +354,20 @@ export class Identity {
       return await holdWhile(post((protectedRoute ? protectedApi : api) + route, body, active));
     } catch (error) {
       const asksFirst = needsWindow(error);
-      const reads = route === "refresh" || route === "inbox";
+      const reads = route === "refresh" || route === "inbox" || route.startsWith("sharing/");
       if (reads && !protectedRoute && (error instanceof SignedOut || asksFirst))
         this.expire(noLogin(error) === "other-account" ? "other-account" : "ended", asksFirst);
       throw error;
     }
   }
   async refresh(signal: AbortSignal) {
-    const login = await this.send("refresh", {}, signal);
+    this.signedIn(await this.send("refresh", {}, signal));
+  }
+  /** Every answer that names its person says so again, and a page never goes on with that of somebody else. */
+  signedIn(login: Record<string, unknown>) {
     this.lifetime.signal.throwIfAborted();
+    // An older kitshn names nobody here, for a moment during an update. That says nothing about the login.
+    check(isRecord(login.person));
     this.assertAccount(login);
     check(time(login.expiresAt) && login.expiresAt > Date.now());
     this.expires = login.expiresAt;
