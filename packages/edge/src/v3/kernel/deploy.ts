@@ -189,7 +189,7 @@ import { addressAsks, keepsItsAddress } from "./preview-address.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { reserveSite, unfinishedMove } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
 import {
@@ -2516,8 +2516,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (existing === null) return { removed: false, cardId: previewId };
           if (previewId === input.cardId || previewOf(existing) !== input.cardId)
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
-          if (hasPendingRetirement(sql, previewId))
-            throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
+          const waits = unfinishedMove(sql, previewId);
+          if (waits !== null)
+            throw new PluginError("refused", `This preview cannot be removed yet: ${waits}.`);
           storage.transactionSync(() => {
             const holders = store.holdersOfCard(sql, previewId);
             trackSiteCard(sql, previewId, existing, null, Date.now());

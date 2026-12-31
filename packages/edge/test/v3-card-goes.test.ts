@@ -44,11 +44,28 @@ const REASONS: Record<string, Reason> = {
   },
   "cards run on it": { says: /runs cards/, make: () => {}, cardId: "box" },
   "a move of its Site is not finished": {
-    says: /Finish Site cleanup/,
+    says: /its app from before is still on box\. Wait until box is connected and deploy the app again, which removes the one from before\. If box never comes back, an owner can remove that machine from kitshn\.$/,
     make: (f) =>
       f.sql.exec(
         `INSERT INTO site_releases (revision, card_id, caller, request_id, manifest, state, plan)
           VALUES ('r', 'app', 'owner', 'q', '{}', 'cleanup', '{"retire":{"kind":"compose","placeId":"box"}}')`,
+      ),
+  },
+  "a move of its Site is not finished, and somebody asks who does not see the old machine": {
+    says: /its app from before is still on its old machine\. Wait until its old machine is connected/,
+    who: "jo",
+    make: (f) =>
+      f.sql.exec(
+        `INSERT INTO site_releases (revision, card_id, caller, request_id, manifest, state, plan)
+          VALUES ('r', 'app', 'owner', 'q', '{}', 'cleanup', '{"retire":{"kind":"compose","placeId":"box"}}')`,
+      ),
+  },
+  "its Worker from before is still there": {
+    says: /the app from before is still there\. Deploy it again, which removes that one\.$/,
+    make: (f) =>
+      f.sql.exec(
+        `INSERT INTO site_releases (revision, card_id, caller, request_id, manifest, state, plan)
+          VALUES ('r', 'app', 'owner', 'q', '{}', 'cleanup', '{"retire":{"kind":"cf-worker","script":"x"}}')`,
       ),
   },
   "it keeps the settings of its repository, and somebody else than an owner asks": {

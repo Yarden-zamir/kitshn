@@ -45,7 +45,7 @@ import * as store from "../db/store.ts";
 import { CapabilityError } from "./capability-error.ts";
 import { loadGraph, wholeGraph } from "./graph.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { hasPendingRetirement } from "./release-store.ts";
+import { unfinishedMove } from "./release-store.ts";
 import { canRestoreSite, trackSiteCard } from "./site-retention.ts";
 
 const Id = Schema.String;
@@ -828,7 +828,8 @@ export function undoProblem(
         : entry.table === "card_capabilities" && entry.capability === "workload" && entry.before === null
           ? entry.cardId
           : null;
-    if (remove !== null && hasPendingRetirement(sql, remove)) return "finish Site cleanup first";
+    const waits = remove === null ? null : unfinishedMove(sql, remove);
+    if (waits !== null) return waits;
   }
   for (const entry of patch)
     if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
