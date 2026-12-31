@@ -473,6 +473,19 @@ it("sends one call for a press, also with a passkey", async () => {
   expect(two.after).toEqual(["answer", "requirements", "answer"]);
 });
 
+it("takes no request to move something for a changed one", async () => {
+  routes({ "/api/identity/inbox": () => ({ ...inbox, moves: { one: "home-lab" } }) });
+  const client = renderHook(() => useIdentity(true, "sam"));
+  await waitFor(() => expect(client.result.current?.requests).toHaveLength(1));
+  expect(client.result.current!.requests[0]).toMatchObject({ movesTo: "home-lab" });
+  const reads = vi.spyOn(client.result.current!.state as Identity, "load");
+  render(<WebInbox connection={client.result.current!} standing={client.result.current!.requests} />);
+  await waitFor(() => expect(reads).toHaveBeenCalled());
+  await act(async () => void (await reads.mock.results[0]!.value));
+  expect(screen.queryByText(/This request changed/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDefined();
+});
+
 describe("a passkey login that this page saw in the last ten minutes", () => {
   const redirect = () => ({ type: "opaqueredirect", status: 0 }) as Response;
   const signedOut = (reason: string) =>
