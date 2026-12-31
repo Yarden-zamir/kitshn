@@ -1,11 +1,21 @@
-import { buildGraph, type MemberId, type RoomId } from "@kitshn/core/client";
+import {
+  buildGraph,
+  EVERYONE_MEMBER_ID,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  roomTarget,
+  type Member,
+  type MemberId,
+  type RoomId,
+  type WireId,
+} from "@kitshn/core/client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ActionGate } from "./ActionGate.tsx";
 import { demoGraph } from "./demo.ts";
 import { RequiresRow } from "./Impact.tsx";
-import { moveDiff, moveGate } from "./impact.ts";
+import { moveDiff, moveGate, wireTargetDiff } from "./impact.ts";
 import { MatrixDiff } from "./MatrixDiff.tsx";
 import { MoveTo } from "./MoveTo.tsx";
 import { PendingMoveDiff } from "./PendingMoves.tsx";
@@ -39,7 +49,10 @@ describe("MoveTo", () => {
     const diff = screen.getByRole("group", { name: "Access after the change" });
     expect(within(diff).getByText("family").closest(".chip")?.className).toContain("diff-lose");
     expect(within(diff).getByText("t3 on studio").closest(".chip")?.className).toContain("diff-gain");
-    // The Wire on the card moves with it.
+    // The Wire on the card moves with it, so nothing changes for sam.
+    expect(within(diff).queryByText("sam")).toBeNull();
+    for (const more of within(diff).getAllByRole("button", { name: /keeps? it$/ }))
+      await userEvent.click(more);
     expect(within(diff).getByText("sam").closest(".chip")?.className).not.toContain("diff-");
     expect(onMove).not.toHaveBeenCalled();
 
@@ -109,6 +122,51 @@ describe("MoveTo", () => {
   });
 });
 
+/** A Room that a group of `keep` people opens, and one more Member who joins the group. */
+function groupOf(keep: number, joins: string = "phone", level: "view" | "use" = "view") {
+  const people = Array.from({ length: keep }, (_, n) => `person-${n}`);
+  const leaf = (id: string) =>
+    ({
+      kind: "leaf",
+      id,
+      name: id === EVERYONE_MEMBER_ID ? "Everyone" : id,
+      verifier: id === EVERYONE_MEMBER_ID ? "everyone" : "person",
+      externalId: id,
+    }) as Member;
+  const graphOf = (memberIds: string[]) =>
+    buildGraph({
+      rooms: [
+        { id: PRIVATE_ROOM_ID, parentRoomId: null, name: "Private" },
+        { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn" },
+        { id: "album" as RoomId, parentRoomId: null, name: "Album" },
+      ],
+      cards: [],
+      members: [...people, joins, ...(joins === EVERYONE_MEMBER_ID ? [] : [EVERYONE_MEMBER_ID])]
+        .map(leaf)
+        .concat({
+          kind: "set",
+          id: "readers" as MemberId,
+          name: "Readers",
+          memberIds: memberIds as MemberId[],
+        }),
+      wires: [
+        {
+          id: "w" as WireId,
+          targetKind: "room",
+          targetId: "album" as RoomId,
+          who: "readers" as MemberId,
+          level,
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+  const g = graphOf([...people, joins]);
+  return { g, diff: wireTargetDiff(graphOf(people), g, roomTarget("album" as RoomId), NOW, true).diff };
+}
+
 describe("MatrixDiff", () => {
   it("merges several cards with N of M counts, and hides empty tiers in the small form", () => {
     const g = graph();
@@ -122,8 +180,46 @@ describe("MatrixDiff", () => {
     rerender(<MatrixDiff graph={g} diff={riffle} now={NOW} mini />);
     expect(container.querySelector(".tier-view")).toBeNull();
     rerender(<MatrixDiff graph={g} diff={riffle} now={NOW} />);
+    for (const more of screen.getAllByRole("button", { name: /keeps? it$/ })) fireEvent.click(more);
     expect(container.querySelector(".tier-view")?.textContent).toContain("None");
     expect(screen.getByText("ops bot")).toBeTruthy();
+  });
+
+  it.each([1, 3, 104])("shows who gains or loses, and folds the %d who keep the level", async (keep) => {
+    const { diff, g } = groupOf(keep);
+    render(<MatrixDiff graph={g} diff={diff} now={NOW} mini />);
+    const view = document.querySelector<HTMLElement>(".tier-view")!;
+    const shown = () => [...view.querySelectorAll(".chip")].map((chip) => chip.className);
+    expect(shown()).toEqual(["chip diff-gain"]);
+    const more = within(view).getByRole("button", {
+      name: keep === 1 ? "1 other keeps it" : `${keep} others keep it`,
+    });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(more);
+    expect(shown()).toHaveLength(keep + 1);
+    expect(shown()[0]).toBe("chip diff-gain");
+    await userEvent.click(more);
+    expect(shown()).toHaveLength(1);
+  });
+
+  it("shows how somebody keeps a level that they lose through one share", async () => {
+    const g = graph();
+    render(
+      <MatrixDiff graph={g} diff={moveDiff(g, [g.cards.get("riffle")!], PRIVATE_ROOM_ID, NOW)} now={NOW} />,
+    );
+    const control = document.querySelector<HTMLElement>(".tier-control")!;
+    const mine = within(control)
+      .getAllByText("you")
+      .map((each) => each.closest(".chip")!.textContent);
+    expect(mine).toEqual([expect.stringContaining("via "), expect.stringContaining("via kitshn")]);
+    expect(within(control).getByRole("button", { name: "1 other keeps it" })).toBeTruthy();
+  });
+
+  it("never folds the warning for anyone on the internet", () => {
+    const { g, diff } = groupOf(3, EVERYONE_MEMBER_ID, "use");
+    render(<MatrixDiff graph={g} diff={diff} now={NOW} />);
+    expect(screen.getByRole("note").textContent).toBe("Anyone on the internet gets USE.");
+    expect(screen.getByText("Everyone").closest(".chip")?.className).toContain("diff-gain");
   });
 
   it("warns under the diff of a partial map that other Members may gain access", async () => {
