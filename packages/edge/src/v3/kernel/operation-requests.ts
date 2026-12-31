@@ -1241,7 +1241,7 @@ type Stands = NonNullable<Projection["stands"]>[number];
 /** The needs of each, as the request asked for them. What it did not ask for, whoever set it up holds alone. */
 const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
   all.map((each) => {
-    const own = new Set(each.needs);
+    const own = new Set(each.needs?.map((need) => each.askedAs?.[need] ?? need));
     return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
   });
 

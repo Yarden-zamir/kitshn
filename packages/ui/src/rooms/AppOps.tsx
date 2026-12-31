@@ -3,6 +3,7 @@
 // The delete dialog of an app card warns that `card.delete` alone leaves the app where it runs.
 import {
   leftOnMachine,
+  neverComesBack,
   type Card,
   type ExecOpOutput,
   type Graph,
@@ -350,6 +351,7 @@ export function AppDeleteDialog({
   onClose,
 }: AppDeleteDialogProps) {
   const left = leftOnMachine(card);
+  const never = neverComesBack(card);
   const [data, setData] = useState(false);
   const [outcome, setOutcome] = useState<(Outcome & { readonly waits: boolean }) | null>(null);
   const [checking, setChecking] = useState(false);
@@ -434,7 +436,9 @@ export function AppDeleteDialog({
                 Deleting only the card removes nothing on <b>{machine}</b>. {left.stays} Its folder there is{" "}
                 <code>{left.folder}</code>, in the data folder of kitshn.
               </p>
-              {removes ? (
+              {never !== null ? (
+                <p>{never}</p>
+              ) : removes ? (
                 <p>
                   Or remove the app first. Undo in History can bring back the card, but not an app that you
                   removed.

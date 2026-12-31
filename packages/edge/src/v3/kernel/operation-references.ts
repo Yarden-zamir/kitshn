@@ -95,8 +95,10 @@ export type Projection = {
   /** The Actions and subscriptions that run by themselves on its approvals, and how one of them ended (standing.ts). */
   stands?: readonly {
     readonly name: string;
-    /** What people approved for this one. What the request holds for another one does not count for it. */
-    readonly needs: readonly string[];
+    /** What people approved for this one. What the request holds for another one does not count for it. An old one has none. */
+    readonly needs?: readonly string[];
+    /** How the request named a need, where that differs (`StandingNeeds`). */
+    readonly askedAs?: Readonly<Record<string, string>>;
     /** The shares and people that this one rests on. Missing: nobody looked since it began, so all of them count. */
     readonly part?: Part;
     readonly ended?: StandingEnd;

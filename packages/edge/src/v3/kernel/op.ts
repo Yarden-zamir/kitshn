@@ -18,6 +18,8 @@ import {
   writtenConditions,
 } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
+import { returningCards, returnLines, returnNeeds, returnProblem, setUpAgain } from "./returning-cards.ts";
+import { standsFor } from "./standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
   type Approvers,
@@ -138,6 +140,7 @@ import {
   externalPluginOf,
   type JsonObject,
   isJsonObject,
+  neverComesBack,
   addressChange,
   hostnamesElsewhere,
   capabilityConfig,
@@ -2147,6 +2150,15 @@ async function run(
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
+  const undone = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
+  const returning = returningCards(graph, undone?.patch ?? []);
+  /** As for `actions.configure` (`callPlugin`). */
+  const keepsPasskey =
+    !plugins.trial && laterOnPasskey(graph, caller, returnNeeds(graph, returning, true), now);
+  if (keepsPasskey) {
+    if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
+    caller = withoutPasskey(caller);
+  }
   if (share && !caller.preview && !plugins.command?.asked) {
     const wires = sharedAlready(graph, share);
     const verdict = askableVerdict(
@@ -2202,6 +2214,7 @@ async function run(
           : (...reads) => [
               ...changeInputs(call, { shows: shows ?? {}, ask })(...reads),
               ...viewSays(...reads),
+              ...returnLines(sql, graph, returning, publicName(graph, caller.memberId))(reads[0]),
             ];
   // A new version of a view can need more than its author has. Whoever approves it lends that too, as for a new page.
   const forView = new Set(
@@ -2456,7 +2469,9 @@ async function run(
       throw error;
     }
   };
-  const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
+  const undoes = undone;
+  const goes = call.op === "card.delete" ? graph.cards.get(call.input.cardId) : undefined;
+  const lost = goes ? neverComesBack(goes) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const receivers =
@@ -2484,6 +2499,8 @@ async function run(
       ? { makes: { map: () => withMachine(graph, call.input.name) } }
       : {}),
     ...(undoes ? { undoes } : {}),
+    ...(lost ? { found: { lost } } : {}),
+    ...(keepsPasskey ? { keepsPasskey } : {}),
     ...(people.length > 0 && attempt
       ? {
           subjects: people.map(({ id }) => id),
@@ -3240,14 +3257,24 @@ function asksNoOne(
  * Whether the caller holds what they set up only with their passkey. Each run comes without one, so their verification
  * goes into a request that the runs rest on, as the approvals of several people do (standing.ts).
  */
-const restsOnPasskey = (sql: SqlStorage, { memberId }: Caller, { op, input }: PreparedCall, now: number) => {
-  const requirements = op.several?.runsLater?.(input, memberId) ?? [];
+const restsOnPasskey = (sql: SqlStorage, caller: Caller, { op, input }: PreparedCall, now: number) =>
+  laterOnPasskey(loadGraph(sql), caller, op.several?.runsLater?.(input, caller.memberId) ?? [], now);
+const laterOnPasskey = (
+  graph: Graph,
+  { memberId }: Caller,
+  requirements: readonly Requirement[],
+  now: number,
+): boolean => {
   if (requirements.length === 0) return false;
-  const graph = loadGraph(sql);
   const runs = (passkey: boolean) =>
     evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict === "run";
   return !runs(false) && runs(true);
 };
+
+const withoutPasskey = ({ passkeyAt: _at, lately: _lately, device: _device, ...rest }: Caller): Caller => ({
+  ...rest,
+  passkey: false,
+});
 
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
 const passkeyRuns = (
@@ -4091,8 +4118,7 @@ async function runPlugin(
   if (keepsPasskey) {
     if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
     if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
-    const { passkeyAt: _at, lately: _lately, device: _device, ...rest } = caller;
-    caller = { ...rest, passkey: false };
+    caller = withoutPasskey(caller);
   }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
   if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
@@ -7375,6 +7401,7 @@ function undoRequirements(
         break;
     }
   }
+  again.push(...returnNeeds(graph, returningCards(graph, change.patch)));
   if (targets.size === 0) add(roomTarget(KITSHN_ROOM_ID));
   return [
     ...[...targets.values()].map((target) => ({ ...target, level: "control" as const, op: "change.undo" })),
@@ -7414,6 +7441,10 @@ function checkKeepsSettings(graph: Graph, caller: MemberId, cardId: CardId, now:
     );
 }
 
+/** Settings that come back in the name of whoever presses Undo (`setUpAgain`). */
+const worksAlone = ({ capability }: { readonly capability: string }) =>
+  capability === "actions" || capability === "data";
+
 function undo(
   sql: SqlStorage,
   graph: Graph,
@@ -7422,6 +7453,7 @@ function undo(
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
   givers: readonly Giver[] | null,
+  request: string | null,
 ) {
   const caller = callerSession.memberId;
   const change = readChange(sql, changeNumber(changeId));
@@ -7434,7 +7466,8 @@ function undo(
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
   if (undoesNothing(sql, change.patch)) throw new OpFailure("invalid", UNDOES_NOTHING);
-  const problem = undoProblem(sql, change.patch, rulesFor);
+  const returning = returningCards(graph, change.patch);
+  const problem = undoProblem(sql, change.patch, rulesFor) ?? returnProblem(graph, returning);
   if (problem !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
   for (const entry of change.patch)
     if (entry.table === "card_capabilities") {
@@ -7473,8 +7506,26 @@ function undo(
       checkKeepsSettings(loadGraph(sql), caller, entry.id as CardId, now);
     const conflict = restoreConflict(sql, entry);
     if (conflict !== null) throw cannot(conflict);
+    if (
+      entry.table === "card_capabilities" &&
+      returning.some(({ id }) => id === entry.cardId) &&
+      worksAlone(entry)
+    )
+      continue;
     writer.restore(entry);
   }
+  const stands = returning.flatMap((card) => {
+    const settings = { request, trial: givers === null, now };
+    const back = setUpAgain(loadGraph(sql), card, callerSession, settings);
+    for (const [key, config] of [
+      ["actions", back.actions],
+      ["data", back.active],
+    ] as const)
+      if (card.capabilities[key])
+        writer.capability(card.id, key, { ...card.capabilities[key], config: (config ?? {}) as JsonObject });
+    return back.stands;
+  });
+  if (request !== null && stands.length > 0) standsFor(sql, request, stands);
   awaitRoutesAgain(
     sql,
     change.patch.flatMap((entry) => (entry.table === "cards" && entry.before !== null ? [entry.id] : [])),
@@ -8003,11 +8054,11 @@ function execute(
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
-  const done = (summary: ChangeSummary) => {
+  const done = (summary: ChangeSummary, undoBlocked: string | null = null) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
     const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
-    return commit(sql, writer, { memberId: caller, gives }, summary, now, null);
+    return commit(sql, writer, { memberId: caller, gives }, summary, now, null, undoBlocked);
   };
   switch (call.op) {
     case "organize.createRoomAndMove": {
@@ -8093,7 +8144,7 @@ function execute(
       const card = found(store.getCard(sql, cardId), "card", cardId);
       checkCardGoes(sql, graph, caller, cardId, now);
       writer.card(cardId, null);
-      return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
+      return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`, neverComesBack(card)) };
     }
     case "card.look":
     case "card.look_end":
@@ -8310,7 +8361,7 @@ function execute(
       return { paused };
     }
     case "change.undo":
-      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor, givers);
+      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor, givers, request);
     case "client.propose":
     case "client.status":
     case "client.disconnect":

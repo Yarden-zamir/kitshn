@@ -551,13 +551,16 @@ describe("review 1002, each test says what should be true", () => {
     expect(await row(f)).toMatchObject({ lastStatus: null, lastError: null });
   });
   // These pass.
-  scenario("Undo brings no Action and no card with one back", async (f) => {
+  // A deleted card comes back with its Actions, in the name of whoever presses Undo (v3-undo-actions.test.ts). So their
+  // old approvals do not count any more, and the right of nobody else is used.
+  scenario("Undo brings no old approval of an Action back", async (f) => {
     ready(f);
     await approved(f, { backup, clean });
     const { data } = await set(f, { backup: { ...backup, title: "Other" }, clean }, "owner");
     expect((await f.op("owner", "change.undo", { changeId: data.changeId })).ok).toBe(false);
     const gone = await f.op("owner", "card.delete", { cardId: "nas" });
-    expect((await f.op("owner", "change.undo", { changeId: gone.data.changeId })).ok).toBe(false);
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
+    expect((await row(f)).approval).toBeNull();
     f.advance(8 * DAY);
     f.sweeps();
     expect(f.requests()).toEqual([]);
