@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { writePlace } from "../lib/place.ts";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { viewMemberId } from "@kitshn/core/client";
 import { DEMO_SCREEN, demoRoomsSource } from "../rooms/demo.ts";
@@ -30,6 +31,17 @@ const row = (id: string) => document.querySelector<HTMLElement>(`.list-view [dat
 const roomOf = (id: string) => row(id).closest("section")!.getAttribute("aria-label");
 const line = (id: string) => row(id).querySelector(".list-line")?.textContent ?? "";
 const dot = (id: string) => row(id).querySelector(".list-led")?.className ?? "";
+const hold = (key: "{Meta>}" | "{Control>}", target: Element) => {
+  const user = userEvent.setup();
+  return user
+    .keyboard(key)
+    .then(() => user.click(target))
+    .then(() => user.keyboard(key.replace("{", "{/").replace(">", "")));
+};
+const bar = () => screen.queryByRole("toolbar", { name: "Selection" });
+const heading = (id: string) => document.querySelector<HTMLElement>(`[data-head="${id}"]`)!;
+const openRooms = () =>
+  [...document.querySelectorAll<HTMLElement>('[data-stop="room"][aria-expanded="true"]')].length;
 const picked = () =>
   [...document.querySelectorAll<HTMLElement>('.list-view [aria-pressed="true"]')].map(
     (el) => el.dataset["card"],
@@ -131,17 +143,11 @@ describe("the website of a card", () => {
       (each) => each.closest("li")!.querySelector<HTMLElement>("[data-card]")!.dataset["card"],
     );
 
-  it("shows below its row where the Map shows it, until this device hides them all", async () => {
+  it("shows below its row where the Map shows it, also where an older List hid them all", async () => {
     localStorage.setItem("kitshn-layout-demo", JSON.stringify(large));
+    writePlace("list", { previews: false });
     await renderApp();
     await waitFor(() => expect(shown()).toEqual(["riffle"]));
-    await userEvent.click(screen.getByRole("button", { name: "Previews of websites" }));
-    expect(shown()).toEqual([]);
-    cleanup();
-    await renderApp();
-    const hidden = await screen.findByRole("button", { name: "Previews of websites" });
-    expect(hidden.getAttribute("aria-pressed")).toBe("false");
-    expect(shown()).toEqual([]);
   });
 
   it("is its picture where it has one, and the website itself only where it has none", async () => {
@@ -165,12 +171,6 @@ describe("the website of a card", () => {
     await waitFor(() => expect(shown()).toEqual(["riffle"]));
     await userEvent.click(document.querySelector(".list-preview")!);
     expect(await screen.findByRole("heading", { name: "riffle" })).toBeTruthy();
-  });
-
-  it("offers no switch where no card shows its website", async () => {
-    await renderApp();
-    await waitFor(() => expect(row("riffle").querySelector(".list-icon img")).not.toBeNull());
-    expect(screen.queryByRole("button", { name: "Previews of websites" })).toBeNull();
   });
 });
 
@@ -257,7 +257,7 @@ describe("what a card says", () => {
 
   it("is never louder than Health: as many cards to fix now as the Health tab counts", async () => {
     await renderApp();
-    await userEvent.click(screen.getByRole("button", { name: "Fold all" }));
+    fireEvent.click(heading("games"), { altKey: true });
     const red = [...document.querySelectorAll(".list-sums .list-led.problem")].reduce(
       (sum, dot) => sum + Number.parseInt(dot.parentElement!.textContent!, 10),
       0,
@@ -361,11 +361,108 @@ describe.each(["map", "list"])("the frame around the view %s", (view) => {
   });
 });
 
+describe("all Rooms at once", () => {
+  it("fold and open with Alt, and one Room alone without it", async () => {
+    await renderApp();
+    const rooms = openRooms();
+    expect(rooms).toBeGreaterThan(2);
+    await userEvent.click(heading("games"));
+    expect(openRooms()).toBe(rooms - 1);
+    // The Room that somebody presses decides: this one is closed, so all open.
+    fireEvent.click(heading("games"), { altKey: true });
+    expect(openRooms()).toBe(rooms);
+    fireEvent.click(heading("games"), { altKey: true });
+    expect(openRooms()).toBe(0);
+  });
+
+  it("fold when somebody holds the arrow, and the click at its end opens nothing again", async () => {
+    await renderApp();
+    const at = { pointerId: 1, pointerType: "touch", button: 0, clientX: 0, clientY: 0 };
+    const press = (target: HTMLElement, time: number, clientX = 0) => {
+      fireEvent.pointerDown(target, { ...at, clientX });
+      act(() => {
+        vi.advanceTimersByTime(time);
+      });
+      fireEvent.pointerUp(target, { ...at, clientX });
+      fireEvent.click(target, { detail: 1 });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+    };
+    const rooms = openRooms();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      press(heading("games"), 500);
+      expect(openRooms()).toBe(0);
+      press(heading("games"), 100);
+      expect(openRooms()).toBe(1);
+      // Beside the arrow it is a slow press on the name.
+      press(heading("games"), 500, 120);
+      expect(openRooms()).toBe(0);
+      press(heading("games"), 500);
+      expect(openRooms()).toBe(rooms);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("have an entry in the menu of a Room, and none in the menu of a Folder", async () => {
+    await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Games actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Fold all Rooms" }));
+    await waitFor(() => expect(openRooms()).toBe(0));
+    await userEvent.click(screen.getByRole("button", { name: "Games actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Unfold all Rooms" }));
+    await waitFor(() => expect(openRooms()).toBeGreaterThan(2));
+    const folder = document.querySelector<HTMLElement>('[data-stop="folder"]')!;
+    fireEvent.contextMenu(folder, { clientX: 5, clientY: 5 });
+    expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /fold all Rooms/i })).toBeNull();
+  });
+});
+
+describe("the selection", () => {
+  it("starts with a card, and its last one ends it", async () => {
+    await renderApp();
+    expect(bar()).toBeNull();
+    await hold("{Meta>}", row("pi"));
+    expect(bar()!.textContent).toContain("1 selected");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(row("pi"));
+    expect(bar()).toBeNull();
+  });
+
+  it("takes the cards that show with All, and All is gone while it has them", async () => {
+    await renderApp();
+    await userEvent.click(heading("games"));
+    await hold("{Control>}", row("pi"));
+    const shown = [...document.querySelectorAll<HTMLElement>(".list-view [data-card]")];
+    await userEvent.click(within(bar()!).getByRole("button", { name: "Select all that show" }));
+    expect(picked()).toHaveLength(shown.length);
+    expect(within(bar()!).queryByRole("button", { name: "Select all that show" })).toBeNull();
+    await userEvent.click(heading("games"));
+    expect(picked()).not.toContain("minecraft");
+    expect(within(bar()!).getByRole("button", { name: "Select all that show" })).toBeTruthy();
+  });
+
+  it("takes them with the key too, and leaves the key to a text field", async () => {
+    await renderApp();
+    await userEvent.keyboard("{Meta>}a{/Meta}");
+    expect(picked().length).toBeGreaterThan(3);
+    await userEvent.keyboard("{Escape}");
+    expect(bar()).toBeNull();
+    const field = document.body.appendChild(document.createElement("input"));
+    field.focus();
+    await userEvent.keyboard("{Meta>}a{/Meta}");
+    expect(bar()).toBeNull();
+    field.remove();
+  });
+});
+
 describe("the panel of several picked cards", () => {
   const picks = async () => {
     await renderApp();
-    await userEvent.click(screen.getByRole("button", { name: "Select" }));
-    await userEvent.click(row("pi"));
+    await hold("{Meta>}", row("pi"));
     await userEvent.click(row("studio"));
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     return screen.findByRole("dialog", { name: "2 cards selected" });
@@ -377,6 +474,16 @@ describe("the panel of several picked cards", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("toolbar", { name: "Selection" }).textContent).toContain("2 selected");
     expect(picked()).toEqual(["pi", "studio"]);
+  });
+
+  it("follows what somebody picks beside it", async () => {
+    await picks();
+    await userEvent.click(row("minecraft"));
+    expect(await screen.findByRole("dialog", { name: "3 cards selected" })).toBeTruthy();
+    await userEvent.click(row("minecraft"));
+    await userEvent.click(row("studio"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(picked()).toEqual(["pi"]);
   });
 });
 
@@ -440,14 +547,16 @@ describe("the focus", () => {
     expect(document.activeElement).toBe(more());
   });
 
-  it("goes to the first card with Select, and back to Select with its end", async () => {
+  it("stays on the card that starts a selection from its menu, and comes back there with its end", async () => {
     await renderApp();
-    await userEvent.click(screen.getByRole("button", { name: "Select" }));
-    expect(document.activeElement).toBe(document.querySelector(".list-view [data-card]"));
-    await userEvent.keyboard(" ");
-    expect(picked()).toHaveLength(1);
+    row("pi").focus();
+    await userEvent.keyboard("{ContextMenu}");
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Select" }));
+    await waitFor(() => expect(picked()).toEqual(["pi"]));
+    expect(document.activeElement).toBe(row("pi"));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Select" }));
+    expect(bar()).toBeNull();
+    expect(document.activeElement).toBe(row("pi"));
   });
 
   it("closes the access of a card with Escape", async () => {
@@ -579,8 +688,7 @@ describe("cards", () => {
 
   it("move to another Room through the calls of the Map, and one Undo takes all back", async () => {
     const { call } = await renderApp();
-    await userEvent.click(screen.getByRole("button", { name: "Select" }));
-    await userEvent.click(row("pi"));
+    await hold("{Meta>}", row("pi"));
     await userEvent.click(row("studio"));
     await userEvent.click(screen.getByRole("button", { name: "Move to…" }));
     // A closed list of Rooms keeps the selection.

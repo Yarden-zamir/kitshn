@@ -167,7 +167,10 @@ The panel starts with the name and notes of the card. With `control` on the card
 
 kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. When anybody else moves a tile, it goes back and the page says why. You can rename the card or move it to another Room, but the only Screen stays.
 
-The List shows the website of a large tile below its row. **Previews** at the top hides them on this device.
+The List shows the website of a large tile below its row.
+
+- **Select several cards:** hold one on a phone, or press it with **⌘**, **Ctrl** or **Shift** on a computer. **Select** in the menu of a card does the same. Then press more cards, or **All** for every card that shows. A search or a folded Room leaves cards out. **⌘A** or **Ctrl+A** also takes all.
+- **Fold all Rooms:** hold the arrow of a Room, or press it with **Alt**. The same entry is in **⋯** of the Room.
 
 ### Several Screens
 

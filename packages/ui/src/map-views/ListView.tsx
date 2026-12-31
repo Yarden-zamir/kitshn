@@ -27,15 +27,14 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { plural } from "../lib/format.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
-import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { ProblemSign } from "../primitives/ProblemSign.tsx";
-import { Tooltip } from "../primitives/Tooltip.tsx";
 import { glyph, ImageMark } from "../rooms/CardMark.tsx";
 import { CardPreview } from "../rooms/CardPreview.tsx";
 import { useListDrag, type Lift } from "./list-drag.ts";
@@ -52,7 +51,8 @@ const LONG_ROOM = 12;
 const FIRST_CARDS = 8;
 const NO_CARDS: readonly ViewCard[] = [];
 const NOT_COVERED = { bottom: 0 } as const;
-const NO_IDS: ReadonlySet<CardId> = new Set();
+/** How far from the arrow of a Room a press still counts for it: half of what a finger needs. */
+const ARROW_REACH = 22;
 const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 const HEALTH_WORD: Readonly<Record<ViewHealth, string>> = {
   ok: "well",
@@ -75,8 +75,6 @@ interface Kept {
   readonly opened: ReadonlySet<string>;
   /** The long Rooms that show all their cards. */
   readonly full: ReadonlySet<string>;
-  /** The cards show their websites. */
-  readonly previews: boolean;
 }
 /** What this device remembers of the List. */
 function readKept(): Kept & { readonly top: number; readonly left: number } {
@@ -88,7 +86,6 @@ function readKept(): Kept & { readonly top: number; readonly left: number } {
     folded: ids(kept["folded"]),
     opened: ids(kept["opened"]),
     full: ids(kept["full"]),
-    previews: kept["previews"] !== false,
     top: px(kept["top"]),
     left: px(kept["left"]),
   };
@@ -260,6 +257,8 @@ function ComingRow({
 
 /** A line of the List: the heading of a Room, a card or "Show more". Its `data-stop` is what the arrow keys go to. */
 const LINE = ".list-card, .list-head, .list-all";
+const headOf = (id: RoomId) =>
+  document.querySelector<HTMLElement>(`.list-view [data-head="${CSS.escape(id)}"]`);
 const stopOf = (line: HTMLElement) =>
   line.dataset["stop"] === undefined ? line.querySelector<HTMLElement>("[data-stop]") : line;
 
@@ -280,8 +279,6 @@ interface RowProps {
   readonly picked: boolean;
   /** Presses pick cards: each row shows a check mark in place of its icon. */
   readonly picking: boolean;
-  /** Whether a screen reader hears that the row is picked or not. */
-  readonly saysPicked: boolean;
   readonly open: boolean;
   readonly lifted: boolean;
   /** The website of the card, where it shows. */
@@ -291,7 +288,7 @@ interface RowProps {
 }
 
 const Row = memo(function Row(props: RowProps) {
-  const { card, acts, find, picked, picking, saysPicked, open, lifted, page, to } = props;
+  const { card, acts, find, picked, picking, open, lifted, page, to } = props;
   const { pending, main } = card;
   const real = exists(card.id);
   // Where it runs says more than what it is, which its icon shows.
@@ -324,7 +321,7 @@ const Row = memo(function Row(props: RowProps) {
         data-stop="card"
         data-card={card.id}
         aria-label={`${card.name}, ${words.join(", ")}`}
-        aria-pressed={saysPicked ? picked : undefined}
+        aria-pressed={picking ? picked : undefined}
         aria-disabled={!real || undefined}
         onPointerDown={(event) => acts.down(card, event)}
         onPointerMove={acts.move}
@@ -410,7 +407,6 @@ export function ListView(props: ViewProps) {
         folded: [...latest.current.folded],
         opened: [...latest.current.opened],
         full: [...latest.current.full],
-        previews: latest.current.previews,
         ...place.current,
       });
     save();
@@ -450,18 +446,18 @@ export function ListView(props: ViewProps) {
   }, [first]);
 
   const [pickedNow, setPicking] = useState<ReadonlySet<CardId> | null>(null);
-  const [jump, setJump] = useState<MenuAnchor | null>(null);
   /** Where the picked cards were when their panel opened. null: it is closed. */
   const [grouped, setGrouped] = useState<string | null>(null);
 
   // --- what shows -------------------------------------------------------------------------------------------
   const found = useMemo(() => (search === null ? null : new Set(search.cards)), [search]);
   const cardById = useMemo(() => new Map(state.cards.map((card) => [card.id, card])), [state.cards]);
-  /** A picked card can go while somebody picks more. */
-  const picking = useMemo(
-    () => (pickedNow === null ? null : new Set([...pickedNow].filter((id) => cardById.has(id)))),
-    [pickedNow, cardById],
-  );
+  /** The picked cards, also those of the panel that another view left open. null: a press opens a card. */
+  const picking = useMemo(() => {
+    const all = pickedNow ?? (state.selected.length > 1 ? state.selected : []);
+    const there = [...all].filter((id) => cardById.has(id));
+    return there.length === 0 ? null : new Set(there);
+  }, [pickedNow, state.selected, cardById]);
   // The icon of a website comes with its page, and only a view that wants it asks for it.
   const asked = useRef(new Set<string>());
   useEffect(() => {
@@ -524,6 +520,18 @@ export function ListView(props: ViewProps) {
         ? { ...current, folded: toggled(current.folded, room.id) }
         : { ...current, opened: toggled(current.opened, room.id) },
     );
+  /** Folds or opens all Rooms. `at`: the heading that somebody pressed stays under their finger. */
+  const foldAll = (closes: boolean, at: HTMLElement | null) => {
+    const from = at?.getBoundingClientRect();
+    flushSync(() =>
+      setKept((current) => ({ ...current, folded: new Set(closes ? top.map(({ id }) => id) : []) })),
+    );
+    const to = at?.getBoundingClientRect();
+    if (!from || !to || !root.current) return;
+    root.current.scrollTop += to.top - from.top;
+    root.current.scrollLeft += to.left - from.left;
+  };
+  const foldsAll = (room: ViewRoom) => found === null && top.length > 1 && top.includes(room);
   const allFolded = found === null && top.length > 0 && top.every((room) => kept.folded.has(room.id));
   /** The cards of a Room that show: a long one starts with a few, and with the one whose panel is open. */
   const shownIn = (room: ViewRoom) => {
@@ -532,28 +540,7 @@ export function ListView(props: ViewProps) {
     return cards.filter((card, index) => index < FIRST_CARDS || card.id === state.openCard);
   };
 
-  /** Select goes on at the cards, and its end back at Select, because the pressed button leaves the page. */
-  const selectButton = useRef<HTMLButtonElement>(null);
-  const focusFirst = useRef(false);
-  const isPicking = picking !== null;
-  const wasPicking = useRef(false);
-  useLayoutEffect(() => {
-    const box = root.current;
-    if (isPicking && focusFirst.current && box) {
-      const { top: from } = box.getBoundingClientRect();
-      const rows = [...box.querySelectorAll<HTMLElement>("[data-card]")];
-      const next = rows.find((each) => each.getBoundingClientRect().top >= from) ?? rows[0];
-      next?.focus({ preventScroll: true });
-    }
-    // Not from a dialog or a card that has the focus.
-    const left = document.activeElement === null || document.activeElement === document.body;
-    if (!isPicking && wasPicking.current && left) selectButton.current?.focus({ preventScroll: true });
-    focusFirst.current = false;
-    wasPicking.current = isPicking;
-  }, [isPicking]);
-
   // --- selection --------------------------------------------------------------------------------------------
-  const selected = useMemo(() => picking ?? new Set(state.selected), [picking, state.selected]);
   const placesOf = (ids: Iterable<CardId>) =>
     JSON.stringify([...ids].map((id) => [id, cardById.get(id)?.roomId ?? null]));
   // The panel of the picked cards leaves cards out, and closes. What is picked follows it, and stays when it closed with
@@ -576,10 +563,18 @@ export function ListView(props: ViewProps) {
         ? []
         : [...foldersIn(room).flatMap((each) => (isFolded(each) ? [] : shownIn(each))), ...shownIn(room)],
     );
+  /** What is picked from now on. Nothing ends it. */
   const pick = (next: ReadonlySet<CardId>) => {
-    if (picking !== null) setPicking(next);
-    else void ask({ ask: "select", cardIds: [...next] });
+    setPicking(next.size === 0 ? null : next);
+    // The open panel of the picked cards shows the same ones.
+    if (state.selected.length < 2) return;
+    setGrouped(next.size < 2 ? null : placesOf(next));
+    void ask({ ask: "select", cardIds: next.size < 2 ? [] : [...next] });
   };
+  const toggle = (id: CardId) => pick(toggled(picking ?? new Set<CardId>(), id));
+  /** The cards that "All" adds: those that show, so a search or a folded Room leaves some out. */
+  const others = () => order().filter(({ id }) => exists(id) && !picking?.has(id));
+  const pickAll = () => pick(new Set([...(picking ?? []), ...others().map(({ id }) => id)]));
   const choose = (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => {
     if (!exists(card.id)) return;
     if (event.shiftKey && anchor.current !== null) {
@@ -591,22 +586,35 @@ export function ListView(props: ViewProps) {
       }
     }
     anchor.current = card.id;
-    if (picking !== null || event.metaKey || event.ctrlKey || event.shiftKey)
-      pick(toggled(selected, card.id));
+    if (picking !== null || event.metaKey || event.ctrlKey || event.shiftKey) toggle(card.id);
     else void ask({ ask: "open-card", cardId: card.id });
   };
 
   /** The menu of a card, or of all picked cards when it is one of several. */
-  const menuOf = (cardId: CardId, at: ViewSpot) => {
-    const { selected: all } = state;
-    const several = all.length > 1 && all.includes(cardId);
-    const of = several ? { cardIds: [cardId, ...all.filter((id) => id !== cardId)] } : { cardId };
-    void ask({ ask: "menu", of, at, also: ["main"] });
+  const menuOf = async (cardId: CardId, at: ViewSpot) => {
+    const several = picking !== null && picking.size > 1 && picking.has(cardId);
+    const of = several ? { cardIds: [cardId, ...[...picking].filter((id) => id !== cardId)] } : { cardId };
+    const entries = several
+      ? [{ id: "clear", label: "Clear the selection" }]
+      : picking?.has(cardId)
+        ? []
+        : [{ id: "select", label: "Select", before: "move" }];
+    const answer = await ask({ ask: "menu", of, at, also: ["main"], entries });
+    if (typeof answer !== "object" || !("picked" in answer)) return;
+    if (answer.picked === "clear") pick(new Set());
+    if (answer.picked === "select") toggle(cardId);
   };
-  const roomMenuOf = (roomId: RoomId, at: ViewSpot) =>
-    void ask({ ask: "menu", of: { roomId }, at, also: ["new-card"] });
+  const roomMenuOf = async (room: ViewRoom, at: ViewSpot) => {
+    const closed = isFolded(room);
+    const entries = foldsAll(room)
+      ? [{ id: "fold-all", label: closed ? "Unfold all Rooms" : "Fold all Rooms", before: "delete" }]
+      : [];
+    const answer = await ask({ ask: "menu", of: { roomId: room.id }, at, also: ["new-card"], entries });
+    if (typeof answer === "object" && "picked" in answer && answer.picked === "fold-all")
+      foldAll(!closed, headOf(room.id));
+  };
 
-  // --- drag with a mouse: a finger scrolls, and has the menu and Select -------------------------------------
+  // --- drag with a mouse: a finger scrolls, and holds a card to select it -----------------------------------
   const ghost = useRef<HTMLDivElement>(null);
   const ghostStack = useRef<HTMLDivElement>(null);
   const drag = useListDrag(
@@ -645,23 +653,29 @@ export function ListView(props: ViewProps) {
     if (press.current !== null) clearTimeout(press.current.timer);
     press.current = null;
   };
+  /** Runs `then` when the finger stays where it is, and the click after it does nothing more. */
+  const hold = (event: ReactPointerEvent<HTMLElement>, then: () => void) => {
+    const timer = window.setTimeout(() => {
+      press.current = null;
+      spend(LATE_CLICK_MS);
+      then();
+      navigator.vibrate?.(10);
+    }, LONG_PRESS_MS);
+    press.current = { x: event.clientX, y: event.clientY, timer };
+  };
   const doing = {
     down(card: ViewCard, event: ReactPointerEvent<HTMLElement>) {
       spent.current = false;
       if (!exists(card.id)) return;
       if (event.pointerType === "touch") {
-        const timer = window.setTimeout(() => {
-          press.current = null;
-          spend(LATE_CLICK_MS);
+        hold(event, () => {
           anchor.current = card.id;
-          setPicking((current) => new Set([...(current ?? NO_IDS), card.id]));
-          navigator.vibrate?.(10);
-        }, LONG_PRESS_MS);
-        press.current = { x: event.clientX, y: event.clientY, timer };
+          pick(including(picking ?? new Set<CardId>(), card.id));
+        });
         return;
       }
       if (event.button !== 0 || state.paused !== null || !state.may.includes("move-cards")) return;
-      const cardIds = selected.has(card.id) && selected.size > 1 ? [...selected] : [card.id];
+      const cardIds = picking !== null && picking.has(card.id) ? [...picking] : [card.id];
       drag.press(event, {
         cardIds,
         name: cardIds.length === 1 ? card.name : plural(cardIds.length, "card"),
@@ -683,8 +697,8 @@ export function ListView(props: ViewProps) {
     menu(card: ViewCard, event: ReactMouseEvent<HTMLElement>) {
       event.preventDefault();
       // Android sends it for the press that starts a selection.
-      if (press.current !== null || spent.current || picking !== null || !exists(card.id)) return;
-      menuOf(card.id, { x: event.clientX, y: event.clientY });
+      if (press.current !== null || spent.current || !exists(card.id)) return;
+      void menuOf(card.id, { x: event.clientX, y: event.clientY });
     },
     ask: (request: ViewAsk) => void ask(request),
   } satisfies RowActs;
@@ -725,16 +739,46 @@ export function ListView(props: ViewProps) {
         button.tabIndex = each === now ? 0 : -1;
   };
   useLayoutEffect(() => standAt(line.current.element));
+  const focusLine = () => {
+    const at = line.current.element;
+    if (at !== null) stopOf(at)?.focus({ preventScroll: true });
+  };
   const standHere = (event: { readonly target: EventTarget }) => {
     const at = (event.target as HTMLElement).closest<HTMLElement>(LINE);
     if (at !== null && at !== line.current.element) standAt(at);
   };
 
+  // The bar is gone, or a part of it, and the focus with it.
+  const isPicking = picking !== null;
+  const wasPicking = useRef(false);
+  useLayoutEffect(() => {
+    // Not from a dialog or a card that has the focus.
+    const left = document.activeElement === null || document.activeElement === document.body;
+    if (!isPicking && wasPicking.current && left) focusLine();
+    wasPicking.current = isPicking;
+  }, [isPicking]);
+
+  const outer = useRef<HTMLDivElement>(null);
+  /** Safari gives a button that somebody clicks no focus, so these keys come from the page itself too. */
+  const onPageKey = useEffectEvent((event: KeyboardEvent) => {
+    const { target } = event;
+    const isOver = (what: string) => document.querySelector(what) !== null;
+    if (!(target instanceof Node) || isOver("dialog[open], [role=menu]")) return;
+    if (target !== document.body && !outer.current?.contains(target)) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === "a") {
+      event.preventDefault();
+      pickAll();
+      // A panel closes first.
+    } else if (event.key === "Escape" && picking !== null && !isOver("[role=dialog]")) pick(new Set());
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => onPageKey(event);
+    // First of all: a dialog that Escape closes is still open now, and keeps the key.
+    window.addEventListener("keydown", listen, true);
+    return () => window.removeEventListener("keydown", listen, true);
+  }, []);
+
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && picking !== null) {
-      setPicking(null);
-      return;
-    }
     const target = event.target as HTMLElement;
     const inLine = target.closest<HTMLElement>(LINE);
     const here = inLine && stopOf(inLine);
@@ -784,12 +828,12 @@ export function ListView(props: ViewProps) {
         // Not every browser and system turns these keys into a menu of the focused element.
         const spot = here.getBoundingClientRect();
         const cardId = here.dataset["card"] as CardId | undefined;
-        const roomId = here.dataset["head"] as RoomId | undefined;
-        if (!exists(cardId ?? roomId ?? "")) return;
+        const room = roomById.get((here.dataset["head"] ?? "") as RoomId);
+        if (!exists(cardId ?? room?.id ?? "")) return;
         event.preventDefault();
         const at = { x: spot.left + 12, y: spot.bottom };
-        if (cardId !== undefined) menuOf(cardId, at);
-        else if (roomId !== undefined) roomMenuOf(roomId, at);
+        if (cardId !== undefined) void menuOf(cardId, at);
+        else if (room) void roomMenuOf(room, at);
         return;
       }
       case " ": {
@@ -797,7 +841,7 @@ export function ListView(props: ViewProps) {
         if (!card || !exists(card.id)) return;
         event.preventDefault();
         anchor.current = card.id;
-        pick(toggled(selected, card.id));
+        toggle(card.id);
       }
     }
   };
@@ -854,12 +898,11 @@ export function ListView(props: ViewProps) {
       card={card}
       acts={acts}
       find={find}
-      picked={selected.has(card.id) && (picking !== null || state.selected.length > 1)}
+      picked={picking?.has(card.id) === true}
       picking={picking !== null}
-      saysPicked={picking !== null || state.selected.length > 1}
       open={state.openCard === card.id || (state.selected.length === 1 && state.selected[0] === card.id)}
       lifted={lifted.has(card.id)}
-      page={kept.previews && card.preview !== null ? state.facts.pages[card.id] : undefined}
+      page={card.preview !== null ? state.facts.pages[card.id] : undefined}
       to={card.pending?.toRoomId == null ? null : (roomById.get(card.pending.toRoomId)?.name ?? null)}
     />
   );
@@ -874,7 +917,9 @@ export function ListView(props: ViewProps) {
     const soon = count("attention");
     const waiting = closed ? [...all, ...foldersIn(room)].filter((each) => each.pending !== null).length : 0;
     const H = isFolder ? "h3" : "h2";
-    const menuAt = (x: number, y: number) => roomMenuOf(room.id, { x, y });
+    const menuAt = (x: number, y: number) => void roomMenuOf(room, { x, y });
+    const foldFrom = (at: HTMLElement, all: boolean) =>
+      all && foldsAll(room) ? foldAll(!closed, at) : fold(room);
     return (
       <div className={cx("list-head", isFolder && "folder")}>
         <H>
@@ -883,10 +928,30 @@ export function ListView(props: ViewProps) {
             data-stop={isFolder ? "folder" : "room"}
             data-head={room.id}
             aria-expanded={!closed}
-            onClick={() => fold(room)}
+            onPointerDown={(event) => {
+              spent.current = false;
+              const at = event.currentTarget;
+              const arrow = at.querySelector(".icon")!.getBoundingClientRect();
+              const away = (from: number, size: number, to: number) => Math.abs(from + size / 2 - to);
+              if (
+                event.button === 0 &&
+                away(arrow.left, arrow.width, event.clientX) <= ARROW_REACH &&
+                away(arrow.top, arrow.height, event.clientY) <= ARROW_REACH
+              )
+                hold(event, () => foldFrom(at, true));
+            }}
+            onPointerMove={acts.move}
+            onPointerUp={acts.end}
+            onPointerLeave={acts.end}
+            onPointerCancel={acts.end}
+            onClick={(event) => {
+              if (spent.current && event.detail !== 0) spent.current = false;
+              else foldFrom(event.currentTarget, event.altKey);
+            }}
             onContextMenu={(event) => {
               event.preventDefault();
-              if (real) menuAt(event.clientX, event.clientY);
+              // Android sends it for the press that folds all Rooms.
+              if (real && press.current === null && !spent.current) menuAt(event.clientX, event.clientY);
             }}
           >
             <Icon name="down" />
@@ -1025,6 +1090,7 @@ export function ListView(props: ViewProps) {
   const only = picking?.size === 1 ? [...picking][0] : undefined;
   return (
     <div
+      ref={outer}
       className={cx(
         "list-view",
         look.phone ? "stacked" : "columns",
@@ -1038,69 +1104,10 @@ export function ListView(props: ViewProps) {
         } as CSSProperties
       }
     >
-      {!nothing && (
-        <div className="list-tools" role="toolbar" aria-label="List">
-          {search !== null ? (
-            <span className="muted" role="status">
-              {foundWords(search, top)}
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="list-jump"
-              aria-haspopup="menu"
-              aria-expanded={jump !== null}
-              aria-label={`${plural(top.length, "Room")}, ${plural(state.cards.length, "card")}: go to a Room`}
-              onClick={(event) => {
-                const at = event.currentTarget.getBoundingClientRect();
-                setJump(jump ? null : { x: at.left, y: at.bottom + 4 });
-              }}
-            >
-              {plural(top.length, "Room")} · {plural(state.cards.length, "card")} <Icon name="down" />
-            </button>
-          )}
-          <span className="grow" />
-          {state.cards.some((card) => card.preview !== null) && (
-            <Tooltip
-              content={kept.previews ? "Hide the previews of websites" : "Show the previews of websites"}
-            >
-              <Button
-                size="sm"
-                icon={look.phone}
-                aria-label="Previews of websites"
-                pressed={kept.previews}
-                onClick={() => setKept((current) => ({ ...current, previews: !current.previews }))}
-              >
-                {look.phone ? <Icon name="image" /> : "Previews"}
-              </Button>
-            </Tooltip>
-          )}
-          {picking === null && state.cards.length > 1 && (
-            <Button
-              ref={selectButton}
-              size="sm"
-              onClick={() => {
-                setPicking(new Set(state.selected));
-                focusFirst.current = true;
-              }}
-            >
-              Select
-            </Button>
-          )}
-          {search === null && top.length > 1 && (
-            <Button
-              size="sm"
-              onClick={() =>
-                setKept((current) => ({
-                  ...current,
-                  folded: allFolded ? new Set() : new Set(top.map(({ id }) => id)),
-                }))
-              }
-            >
-              {allFolded ? "Unfold all" : "Fold all"}
-            </Button>
-          )}
-        </div>
+      {search !== null && shown.length > 0 && (
+        <p className="list-found muted" role="status">
+          {foundWords(search, top)}
+        </p>
       )}
       <div
         ref={root}
@@ -1161,20 +1168,35 @@ export function ListView(props: ViewProps) {
       </div>
       {picking !== null && (
         <div className="list-bar" role="toolbar" aria-label="Selection">
-          <Button icon aria-label="Cancel" onClick={() => setPicking(null)}>
+          <Button icon aria-label="Cancel" onClick={() => pick(new Set())}>
             ✕
           </Button>
-          <strong aria-live="polite">
-            {picking.size > 0 ? `${picking.size} selected` : look.touch ? "Tap cards" : "Press cards"}
-            {!look.touch && <small>Next time, hold ⌘, Ctrl or Shift and press a card</small>}
-          </strong>
+          <span className="list-picked">
+            <strong aria-live="polite">
+              {picking.size}
+              <span> selected</span>
+            </strong>
+            {others().length > 0 && (
+              <button
+                type="button"
+                className="list-pick-all"
+                aria-label="Select all that show"
+                onClick={(event) => {
+                  pickAll();
+                  // The button goes with its own press.
+                  if (event.detail === 0) focusLine();
+                }}
+              >
+                All
+              </button>
+            )}
+          </span>
           <Button
             icon
             aria-label="More actions"
-            disabled={picking.size === 0}
             onClick={(event) => {
               const at = event.currentTarget.getBoundingClientRect();
-              if (only !== undefined) menuOf(only, { x: at.left, y: at.top });
+              if (only !== undefined) void menuOf(only, { x: at.left, y: at.top });
               else {
                 setGrouped(placesOf(picking));
                 void ask({ ask: "select", cardIds: [...picking] });
@@ -1185,50 +1207,16 @@ export function ListView(props: ViewProps) {
           </Button>
           <Button
             variant="primary"
-            disabled={picking.size === 0}
             onClick={() =>
               // The selection stays until the cards are on their way.
               void ask({ ask: "choose-room", cardIds: [...picking] }).then((answer) => {
-                if (answer !== "refused") setPicking(null);
+                if (answer !== "refused") pick(new Set());
               })
             }
           >
             Move to…
           </Button>
         </div>
-      )}
-      {jump && (
-        <MenuPopover
-          label="Go to a Room"
-          anchor={jump}
-          items={top.map((room) => ({
-            id: room.id,
-            label: (
-              <span className="list-jump-item" style={colorOf(room)}>
-                {room.isPrivate ? <Icon name="lock" /> : <i className="list-color" />}
-                <span className="clip" dir="auto">
-                  {room.name}
-                </span>
-                <span className="list-count">{allIn(room).length}</span>
-              </span>
-            ),
-            onSelect: () => {
-              setKept((current) => ({ ...current, folded: excluding(current.folded, room.id) }));
-              // The Room opens in the next render.
-              requestAnimationFrame(() => {
-                const target = root.current?.querySelector<HTMLElement>(
-                  `[data-head="${CSS.escape(room.id)}"]`,
-                );
-                if (!target || !root.current) return;
-                target.focus({ preventScroll: true });
-                const section = target.closest<HTMLElement>(".list-section")!;
-                if (look.phone) root.current.scrollTop = section.offsetTop - root.current.offsetTop;
-                else reveal(target, root.current, covered);
-              });
-            },
-          }))}
-          onClose={() => setJump(null)}
-        />
       )}
       <DragGhost ghostRef={ghost} stackRef={ghostStack} lift={lift} cards={cardById} rooms={roomById} />
     </div>
