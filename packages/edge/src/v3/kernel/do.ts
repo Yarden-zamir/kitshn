@@ -8,7 +8,7 @@ import { publicName, viewName } from "./shown-members.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
-import { digest, memberOfLogin, passkeyEnded } from "../identity/session.ts";
+import { digest, passkeyEnded } from "../identity/session.ts";
 import { samePerson } from "./ask-keep.ts";
 import { hasProof } from "../identity/proof.ts";
 import { noRequest } from "@kitshn/core";
@@ -6503,7 +6503,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const issued = (forwarded.value.issuedAt ?? 0) * 1000;
       const handle = namedLogin(request.headers);
       if (member === null) return null;
-      const has = handle === undefined ? null : memberOfLogin(sql, handle, Date.now());
+      const has = handle === undefined ? null : (this.identityRuntime()?.sessions.memberOf(handle) ?? null);
       // Cloudflare keeps a passkey login for ten minutes, also when somebody else uses the browser by then.
       if (has !== null && has !== member && !samePerson(loadGraph(sql), has as MemberId, member as MemberId))
         return error(403, "refused", refusalSentence({ reason: "passkey-of-another" }));

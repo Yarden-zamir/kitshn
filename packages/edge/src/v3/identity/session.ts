@@ -111,19 +111,6 @@ export function passkeyEnded(
   );
 }
 
-/** Whose login a browser or program has now, or null. */
-export function memberOfLogin(sql: SqlStorage, handle: string, now: number): string | null {
-  const [row] = sql
-    .exec<{ member: string }>(
-      `SELECT member FROM auth_sessions WHERE handle_hash=? AND active=1 AND expires>?
-        AND digest NOT IN (SELECT digest FROM auth_signouts)`,
-      digest(handle),
-      now,
-    )
-    .toArray();
-  return row?.member ?? null;
-}
-
 export class Sessions {
   constructor(
     readonly store: IdentityStore,
@@ -406,6 +393,16 @@ export class Sessions {
       .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", login)
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
+  }
+  /** Whose login a browser or program has now, or null when it has none that counts. */
+  memberOf(handle: string): string | null {
+    const login = this.liveLogin(digest(handle));
+    try {
+      return login && this.live(login.id).member;
+    } catch (error) {
+      if (error instanceof Refused) return null;
+      throw error;
+    }
   }
   /** Whether this device still proves the person of this login. */
   keeps(login: string, device: string): boolean {

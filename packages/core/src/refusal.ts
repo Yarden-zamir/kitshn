@@ -97,7 +97,7 @@ const REASONS = {
   // Cloudflare hands out the same login again until its ten minutes are over.
   "passkey-of-another": says(
     "Your passkey login belongs to another account than your login here. Nothing changed.",
-    "Wait ten minutes, then confirm with your own passkey.",
+    "If the Inbox asks you to sign in, do that first. Otherwise wait ten minutes, then confirm with your own passkey.",
   ),
   "passkey-from-before": says(
     "Your passkey login is from a time when kitshn could not trust it.",
