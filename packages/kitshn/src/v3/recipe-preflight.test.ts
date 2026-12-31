@@ -242,9 +242,7 @@ describe("check against the server's zones and Rooms", () => {
       { stored: "app-stored" },
     );
     expect(result).toEqual([
-      expect.stringContaining(
-        'missing.suggest.room: you see no Room "Sites". On a first deploy the approver of the Ask can create it.',
-      ),
+      expect.stringContaining('missing.suggest.room: you see no Room "Sites". An approval makes no Room.'),
     ]);
     expect(result[0]).toContain("the card goes to Deployments, or Private when there is none.");
     const deployments = contextPreflight(
