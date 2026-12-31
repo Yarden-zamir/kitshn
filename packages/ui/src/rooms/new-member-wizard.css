@@ -113,7 +113,6 @@
     background 120ms;
 }
 .nmw-kind:hover {
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow);
 }
 .nmw-kind:active {

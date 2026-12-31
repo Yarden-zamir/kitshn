@@ -25,6 +25,7 @@ import {
   AT_PAGE,
   askedMember,
   isView,
+  isMachineConnection,
   isOwnView,
   isActive,
   holdsQuestions,
@@ -1463,7 +1464,7 @@ function DangerZone(props: {
         <p role="alert">
           {member.kind === "identity" &&
             "Its sign-ins stay as Members of their own, without the Wires of the account. "}
-          {app
+          {app || isMachineConnection(member)
             ? `${member.name} loses its access at once. Undo does not bring it back: connect it again from the app.`
             : `${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending requests do not come back.`}
           {token && " kitshn also deletes its Cloudflare Access service token when an invite paired it."}

@@ -14,6 +14,8 @@ import type { CheckTrust } from "../plugins/signed-check.ts";
 import { storageKey } from "./cost.ts";
 import {
   putWire,
+  connectionsWithoutShare,
+  deleteMember,
   dropGuestsWithoutShare,
   getMeta,
   identityEnabled,
@@ -178,10 +180,9 @@ export function changeIdentity(
         JSON.stringify(change.trust.providers),
       );
     }
-    dropGuestsWithoutShare(
-      sql,
-      [...seen].flatMap((id) => current.get(id)?.who ?? []),
-    );
+    const losers = [...seen].flatMap((id) => current.get(id)?.who ?? []);
+    dropGuestsWithoutShare(sql, losers);
+    for (const id of connectionsWithoutShare(sql, losers)) deleteMember(sql, id);
     const after = identitySnapshot(sql);
     if (policy.authorize(before, after) !== true) throw new Error("Identity change refused");
     return after;

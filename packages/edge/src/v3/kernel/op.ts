@@ -105,7 +105,15 @@ import {
   reservedAddress,
 } from "./page.ts";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
-import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
+import {
+  clientOperation,
+  approveClient,
+  closeClientAsk,
+  connectionEnds,
+  connectsApp,
+  RECONNECT,
+  retireChangedGrants,
+} from "./client-grants.ts";
 import { appsOf, endRequestsOf } from "../oauth/connections.ts";
 import { checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -5567,6 +5575,8 @@ export function describeAsk(
     undoes && next
       ? changeWords(shown, shownGraph(next, readers, now), shownText(graph, undoes.summary, readers, now))
       : null;
+  // Another level or time ends the connection too, because nobody agreed to that for the app.
+  const disconnects = base.wire !== undefined && connectsApp(sql, graph, base.wire);
   const lines = [
     ...(ask.lead ?? []),
     ...(caller.over ? giftLines(graph, finished ?? graph, caller.over, caller.memberId, names) : []),
@@ -5575,6 +5585,7 @@ export function describeAsk(
       ? [line.change(said`${nameOf(shown, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
       : []),
     ...proposal.lines,
+    ...(disconnects ? [connectionEnds(showValue(nameOf(known, graph.wires.get(base.wire!)!.who)))] : []),
     ...(next && op === "change.undo"
       ? [
           ...undoLines(graph, next, caller.memberId, reads(), now),
@@ -5605,7 +5616,11 @@ export function describeAsk(
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(known, caller, creator, now));
   const { access } = ask.after;
-  const undo = approver === null && ask.found?.lost ? { lost: ask.found.lost } : ask.after.undo;
+  const undo = disconnects
+    ? { lost: RECONNECT }
+    : approver === null && ask.found?.lost
+      ? { lost: ask.found.lost }
+      : ask.after.undo;
   // Without the finished map nobody computed what the change gives.
   const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
   const headline =
@@ -7746,7 +7761,7 @@ export function commit(
 ): ChangeId {
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
-  writer.dropGuestsWithoutShare();
+  writer.dropWithoutShare();
   screenStays(sql, writer);
   lanStays(sql, writer);
   const graph = wholeGraph(sql);
@@ -7764,7 +7779,7 @@ export function commit(
   const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);
   if (oauth === "ended") undoBlocked ??= "The app is disconnected. Connect it again from the app.";
-  if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
+  if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= RECONNECT;
   return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked);
 }
 
@@ -7785,7 +7800,7 @@ function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId,
   }
 }
 
-function recordChange(
+export function recordChange(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,

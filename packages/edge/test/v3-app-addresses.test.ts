@@ -137,15 +137,19 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
     );
     return answer.json<{ ok: boolean; data: any }>();
   };
-  /** Runs the alarm as often as it is due within the next two minutes. */
-  const settle = async () => {
+  /**
+   * Runs the alarm as often as it is due within the next two minutes, or until `seen`. What kitshn repairs by itself needs
+   * `seen`: how far it is after two minutes depends on what else wakes it. `pause`: at least so long between two runs.
+   */
+  const settle = async (seen?: () => Promise<boolean>, pause = 0) => {
     for (let run = 0; run < 12; run++) {
       // The platform takes an alarm away before it runs.
       await state.storage.deleteAlarm();
       await map.alarm();
+      if (await seen?.()) break;
       const at = await state.storage.getAlarm();
       if (at === null || at > Date.now() + 2 * 60_000) break;
-      clock.passes(Math.max(0, at - Date.now()));
+      clock.passes(Math.max(pause, at - Date.now()));
     }
   };
   const set = async (enabled: boolean) => {
@@ -340,18 +344,25 @@ for (const before of ["open", "from before connected apps"] as const)
     expect([...seen, await f.waits()].join()).not.toMatch(/remove|delete|Another/i);
   });
 
-scenario("finds its own login application when somebody made it again", async (f) => {
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  await f.set(false);
-  f.rows.apps[0] = { ...newLogin, domain: host };
-  await f.set(true);
-  expect(await f.waits()).toContain("has not found its own login application");
-  f.advance(HOUR);
-  await f.settle();
-  f.advance(HOUR);
-  await f.settle();
-  expect(f.names()).toEqual(both);
-});
+for (const [when, pause] of [
+  ["", 0],
+  [", also with a minute between its runs", 61_000],
+] as const)
+  scenario(`finds its own login application when somebody made it again${when}`, async (f) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await f.set(false);
+    f.rows.apps[0] = { ...newLogin, domain: host };
+    expect(await f.op("oauth.set", { enabled: true })).toMatchObject({ ok: true });
+    // It says so only until its next run of the reconciler finds the application.
+    const says = async () => /has not found its own login application/.test((await f.waits()) ?? "");
+    await f.settle(says, pause);
+    expect([await says(), f.names()]).toEqual([true, []]);
+    for (let hour = 0; hour < 2; hour++) {
+      f.advance(HOUR);
+      await f.settle(undefined, pause);
+    }
+    expect([await f.waits(), f.names()]).toEqual([null, both]);
+  });
 
 for (const [name, answer] of [
   ["nothing", () => Promise.reject(new TypeError("connection lost"))],

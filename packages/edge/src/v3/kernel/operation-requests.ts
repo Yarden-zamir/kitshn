@@ -1594,7 +1594,12 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       return true;
     },
     confirm: (id: string) => requests().confirm(id),
-    end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
+    /** `why`: what its page and its caller read. */
+    end: (id: string, why?: string) =>
+      sessions.store.transactionSync(() => {
+        if (why !== undefined) changeReference(sessions.sql, id, "json_set(projection,'$.endedFor',?)", why);
+        requests().stale(id);
+      }),
   };
 }
 export type DeployRequests = ReturnType<typeof deployRequests> & {
@@ -1774,17 +1779,23 @@ export function requestCommand(
   const last = stored && !cancelled() ? pressed(sql, id) : null;
   const press = over && last?.ran === "starts" ? null : last;
   const starts = !over && restart?.due !== undefined;
-  const why = (over && restart?.due !== undefined ? null : restart?.why) ?? press?.why ?? stored?.why;
+  const why =
+    stored?.endedFor ??
+    (over && restart?.due !== undefined ? null : restart?.why) ??
+    press?.why ??
+    stored?.why;
   const ran = stored?.job
     ? howItRan(sql, stored.job)
-    : restart
-      ? starts
-        ? "starts"
-        : // A change without a Job, such as a share, leaves nothing to look at. Its use of the approval says that it went.
-          !why && consumed(sql, id)
-          ? null
-          : "refused"
-      : (press?.ran ?? (why ? "refused" : null));
+    : stored?.endedFor
+      ? null
+      : restart
+        ? starts
+          ? "starts"
+          : // A change without a Job, such as a share, leaves nothing to look at. Its use of the approval says that it went.
+            !why && consumed(sql, id)
+            ? null
+            : "refused"
+        : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),
     ...(typed.length > 0 ? { typed } : {}),
