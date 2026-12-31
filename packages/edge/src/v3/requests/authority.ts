@@ -19,6 +19,7 @@ export type Origin = {
 /** `login` stays the same while its Access assertion renews. */
 export type StartedBy = { readonly login: string; readonly name: string; readonly since: number };
 
+export type AskerPage = Pick<FrozenAsk, "effects" | "decision" | "forGood">;
 export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
   Pick<AskSpec, "op" | "text"> & {
     readonly origin: Origin;
@@ -27,6 +28,11 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly decision?: AskDecision;
     /** The effects that only a yes for good gives. No reader gets this list (`shownNow`). */
     readonly forGood?: readonly string[];
+    /**
+     * The same for whoever asks, where they read the lines too: with only what their own map shows. Missing where they decide
+     * nothing, and read none.
+     */
+    readonly asker?: AskerPage;
     /** Extended reviewKey over selected paths, effects, policy, eligibility and trust. */
     readonly scopeDigest: string;
     readonly paths: readonly string[];

@@ -361,9 +361,13 @@ export const commandLines = (argv: readonly string[]): readonly string[] =>
     .join(" ")
     .split("\n");
 
+/** What whoever asks reads for a Member whom their own map does not show. */
+export const HIDDEN_MEMBER = "somebody whom you do not see";
+
 /** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
 export function showValue(value: unknown): string {
   if (value === null || value === undefined) return NONE;
+  if (value === HIDDEN_MEMBER) return HIDDEN_MEMBER;
   if (typeof value === "string") return PLAIN_WORD.test(value) ? value : visibleText(JSON.stringify(value));
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return value.length === 0 ? NONE : value.map(showValue).join(" ");

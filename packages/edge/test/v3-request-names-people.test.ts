@@ -96,3 +96,70 @@ scenario("the Undo of a deleted repository names it", async (f) => {
   expect(text).toMatch(/pull requests of .{0,3}acme\/other/);
   expect(text).not.toContain(`pull requests of ${SAM}`);
 });
+
+// Whoever asks chose what they sent, and not whom it reaches. So nothing that they read names somebody whom their map hides.
+const ASKERS = {
+  ...WAYS,
+  "their own yes": [{ kind: "approval", memberId: "both", self: true }],
+} as const;
+const HIDDEN = ["Sam", "Family", SAM, FAMILY, "sam@example.com"];
+/** Everything that this person can read about the request, by each way. */
+async function reads(f: Fixture, who: string, id: string) {
+  const own = async (name: string, input: object) => JSON.stringify(await f.own(who, name, input));
+  return {
+    inbox: JSON.stringify(await f.identity(who, "inbox", {})),
+    opened: JSON.stringify(await f.view(who, id)),
+    "ask.read": await own("ask.read", { askId: id }),
+    "state.read": await own("state.read", {}),
+    page: await (await f.page(who, id)).text(),
+    mine: await (await f.page(who, "mine")).text(),
+    pending: await (await f.page(who, "pending")).text(),
+    activity: await own("history.list", {}),
+  };
+}
+for (const [way, requirements] of Object.entries(ASKERS))
+  for (const [what, send] of Object.entries({
+    "a move": async (f: Fixture) => f.own("kim", "card.move", { cardId: "app", toRoomId: "bed" }),
+    "an Undo": async (f: Fixture) => {
+      const { data } = await f.own("owner", "wire.delete", { wireId: "sams" });
+      return f.own("kim", "change.undo", { changeId: data.changeId });
+    },
+    "an Undo for a group": async (f: Fixture) => {
+      const { data } = await f.own("owner", "wire.delete", { wireId: "familys" });
+      return f.own("kim", "change.undo", { changeId: data.changeId });
+    },
+  }))
+    scenario(`with ${way}, ${what} tells whoever asks nobody whom they do not see`, async (f) => {
+      putMember(f.sql, { kind: "set", id: "both", body: { name: "both" } });
+      for (const id of ["kim", "jo"]) addMemberEdge(f.sql, "both", id);
+      kimAsks(f, requirements as never);
+      sam(f);
+      samUses(f);
+      putMember(f.sql, { kind: "set", id: FAMILY, body: { name: "Family" } });
+      addMemberEdge(f.sql, FAMILY, SAM);
+      putRoom(f.sql, { id: "bed", name: "Bed", parentRoomId: "garden" });
+      f.changed();
+      f.shareAll([{ id: "familys", targetId: "bed", who: FAMILY, requirements: [] }]);
+      const answer = await send(f);
+      expect(answer.askId, JSON.stringify(answer)).toBeDefined();
+      const found: string[] = [];
+      const look = async (when: string) => {
+        for (const [where, text] of Object.entries(await reads(f, "kim", answer.askId!)))
+          for (const name of HIDDEN) if (text.includes(name)) found.push(`${when}, ${where}: ${name}`);
+      };
+      for (const name of HIDDEN) if (JSON.stringify(answer).includes(name)) found.push(`answer: ${name}`);
+      await look("open");
+      expect(await joReads(f, answer.askId)).toMatch(/Sam|Family/);
+      expect(await f.approve("jo", answer.askId)).toEqual({ accepted: true });
+      await look("after a yes");
+      expect(await f.own("kim", "ask.cancel", { askId: answer.askId })).toMatchObject({ ok: true });
+      await look("taken back");
+      f.advance(8 * 24 * 60 * 60 * 1000);
+      for (const who of ["kim", "jo"]) f.newLogin(who);
+      await f.settle();
+      expect(f.sql.exec("SELECT 1 FROM past_requests WHERE id=?", answer.askId!).toArray()).toHaveLength(1);
+      await look("after a week");
+      // Whoever decided still reads who it was.
+      expect(JSON.stringify(await f.view("jo", answer.askId!))).toMatch(/Sam|Family/);
+      expect(found).toEqual([]);
+    });

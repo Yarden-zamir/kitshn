@@ -179,7 +179,7 @@ scenario(
     f.changed();
     const { text } = await page(f, "member.delete", { memberId: "sam" });
     expect(text).toContain("power: sam can no longer approve requests for");
-    expect(text).toMatch(/power: In judges, these can still approve them: ann, owner/);
+    expect(text).toMatch(/power: In Judges, these can still approve them: ann, owner/);
     expect(text).not.toContain("@example.com");
   },
 );

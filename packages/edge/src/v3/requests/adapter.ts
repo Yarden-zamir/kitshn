@@ -27,6 +27,7 @@ import type {
   Review,
   Row,
   StartedBy,
+  AskerPage,
 } from "./authority.ts";
 import { answerProofs, callerProof, consume, live, verification } from "./evidence.ts";
 import { methods } from "./methods.ts";
@@ -67,6 +68,8 @@ export interface Kernel {
         paused?: boolean;
       },
   ): Operation | null;
+  /** What whoever asks reads of a new request, if they have to do something for it too. After `reserve`. */
+  asker?(): AskerPage;
   /** Persist redacted operation references needed by the two lookups above. */
   reserve(locator: Locator): undefined;
   commit(
@@ -428,6 +431,7 @@ class Authority implements RequestAuthority {
         caller,
         state,
         callerDecides,
+        ...(review.asker && callerDecides ? { asker: shownNow({ rows: review.rows, ...review.asker }) } : {}),
         ...(decision ? { decision: lines ? decision : withoutLines(decision) } : {}),
         ...(startedBy ? { startedBy } : {}),
         ...(disowned ? { disowned } : {}),
@@ -573,9 +577,15 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         const asked = reserved && source.plan(locator, { ...reserved, cannotVerify: !login }, now);
         steady(asked?.decision);
         const startedBy = login ? s.starter(login.sessionRef) : auth.sentBy;
+        const { rows, eligible } = asked.decision;
+        const decides =
+          rows.some(({ kind }) => kind === "verification") ||
+          [...eligible.values()].some((who) => who.includes(actor.leaf as MemberId));
+        const asker = decides ? kernel.asker?.() : undefined;
         requests.create(
           {
             ...asked.ask,
+            ...(asker ? { asker } : {}),
             ...(reserved?.spec.client ? { until: reserved.spec.client.expiresAt } : {}),
             ...(startedBy ? { startedBy } : {}),
             ...(call.page === undefined ? {} : { page: call.page }),

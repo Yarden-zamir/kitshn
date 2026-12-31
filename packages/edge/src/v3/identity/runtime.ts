@@ -123,9 +123,21 @@ function pastView(s: Sessions, member: MemberId, session: string | null) {
   return (id: string): (RequestView & { readonly sender: string | undefined }) | null => {
     const page = pastPage(s, id, member, sees);
     if (!page) return null;
-    const { caller, rows, startedBy, callerDecides, takenBackBy, job, effects, decision, ran, ...shown } =
-      page;
+    const {
+      caller,
+      rows,
+      startedBy,
+      callerDecides,
+      takenBackBy,
+      job,
+      asker,
+      ran,
+      effects: _,
+      decision: __,
+      ...shown
+    } = page;
     const mine = caller === member;
+    const { effects, decision } = mine && asker ? asker : page;
     const all = !mine || callerDecides;
     const how = howItEnded(s.sql, {
       ...(job === undefined ? {} : { job }),

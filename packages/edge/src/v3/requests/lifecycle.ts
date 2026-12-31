@@ -231,6 +231,7 @@ export class Requests {
         effects,
         decision,
         forGood,
+        asker,
         scopeDigest,
         paths,
         completion,
@@ -247,6 +248,7 @@ export class Requests {
         effects,
         ...(decision ? { decision } : {}),
         ...(forGood ? { forGood } : {}),
+        ...(asker ? { asker } : {}),
         scopeDigest,
         paths,
         completion,
@@ -502,7 +504,9 @@ export class Requests {
         !mine ||
         rows.some((row) => row.actions.length > 0) ||
         review.rows.some((row) => verifies(row) || row.answer?.leaf === actor.leaf);
-      const { effects, decision } = shownNow(review);
+      const { effects, decision } = shownNow(
+        mine && review.asker ? { rows: review.rows, ...review.asker } : review,
+      );
       return {
         id,
         installation: review.origin.installation,

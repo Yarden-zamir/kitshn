@@ -5754,7 +5754,10 @@ describe("a join code that people approved", () => {
     };
     const added = await page(KINDS["a new machine"]);
     expect(added).toContain("The code goes to bot, an agent. It lets one computer in, within an hour.");
-    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/Robin and 3 more$/);
+    // Jo sees no owner on her map, so that one only counts.
+    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(
+      /Robin, jo, bot and 1 more$/,
+    );
     expect(added.join()).toMatch(/Like every machine, it can reach: Garden \(view\)/);
     const again = await page(KINDS["another computer"]);
     expect(again).toContain("The other one gets everything that this machine may do.");

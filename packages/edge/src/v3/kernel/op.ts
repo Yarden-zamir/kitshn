@@ -23,6 +23,7 @@ import {
   noRequest,
   passOn,
   writtenConditions,
+  HIDDEN_MEMBER,
 } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { returningCards, returnLines, returnNeeds, returnProblem, setUpAgain } from "./returning-cards.ts";
@@ -490,6 +491,7 @@ import {
   wholeGraph,
   type Titles,
   titlesIn,
+  withMembers,
   withTitles,
 } from "./graph.ts";
 import { previewWire, type WireCall } from "./wire-preview.ts";
@@ -5658,7 +5660,13 @@ export function describeAsk(
   titles?: Titles,
 ): AskSpec & Classified {
   const graph = withTitles(today, titles);
-  const finished = after && withTitles(after, titles);
+  const forAsker = [readers].flat().every((id) => id === caller.memberId);
+  const titled = after && withTitles(after, titles);
+  // Whoever comes back with an Undo is not on their map either.
+  const finished =
+    titled && forAsker && call.op === "change.undo"
+      ? withMembers(titled, (each) => (graph.members.has(each.id) ? each : { ...each, name: HIDDEN_MEMBER }))
+      : titled;
   const approver = typeof readers === "string" ? readers : null;
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
   // Whoever approves a share reads who gets it, as one approver does. Without the name it would only be an ID.

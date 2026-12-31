@@ -34,6 +34,8 @@ export interface PastPage extends Pick<
   readonly startedBy?: StartedBy;
   /** Whether the caller also decided something, so that they read all of the page. */
   readonly callerDecides: boolean;
+  /** What they read then (`FrozenAsk.asker`). */
+  readonly asker?: Pick<Review, "effects" | "decision">;
   readonly takenBackBy?: string;
   /** The Job that it started. While kitshn keeps it, it says how the request ran. */
   readonly job?: string;

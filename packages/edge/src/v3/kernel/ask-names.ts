@@ -43,6 +43,7 @@ import {
   releaseTime,
   type Card,
   hostnamesElsewhere,
+  HIDDEN_MEMBER,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -229,8 +230,8 @@ export function chosenRelease(
 
 /**
  * Names for the lines of a request. The name of a card or Room shows only when everybody who can answer for the approver
- * may see it, and else the id stays. A Member always has its name (`shownGraph`), because nobody can decide about an ID. Two
- * with one name show their ids too.
+ * may see it, and else the id stays. A Member always has its name (`shownGraph`), because nobody can decide about an ID, but
+ * not where only whoever asks reads it (`HIDDEN_MEMBER`). Two with one name show their ids too.
  */
 export function askNames(
   sql: SqlStorage,
@@ -383,6 +384,9 @@ function plainNames(
     },
     member(id) {
       const member = graph.members.get(id);
+      // Nobody reads it, or only whoever asks: they decide nothing about it.
+      if (member !== undefined && !readers.some((leaf) => leaf !== caller) && !seesMember(id))
+        return said`${readers.length === 0 ? id : HIDDEN_MEMBER}`;
       return member === undefined ? said`${id}` : named(people().get(member.id)!.name, id, people().values());
     },
     knows: (id) => graph.members.has(id) && seesMember(id),

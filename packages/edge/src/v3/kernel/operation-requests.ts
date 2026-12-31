@@ -56,6 +56,7 @@ import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import type { StateSummary } from "../shared/reads.ts";
 import {
+  decisionOf,
   ASK_TTL_MS,
   COMPARES_MAP,
   askUrl,
@@ -276,6 +277,7 @@ type Start = {
   projection: Projection;
   /** The projection with what the finished map shows, for a new request. */
   finish?: (() => Projection) | undefined;
+  asker?: Kernel["asker"];
   onAsk?: SeveralCall["onAsk"];
 };
 
@@ -358,6 +360,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     paused: () => pauseModeOf(s.sql) !== "off",
+    ...(start?.asker ? { asker: start.asker } : {}),
     kept: () => keptRequests(s.sql),
     past(id) {
       const { takenBackBy, job, review } = stored(id) ?? {};
@@ -769,6 +772,24 @@ function peopleFor(
   };
 }
 
+/** What a request says to whoever asks: with the names that their own map shows. */
+function saidToAsker(
+  s: Sessions,
+  graph: Graph,
+  caller: Asking,
+  call: SeveralCall,
+  finished: Graph | undefined,
+  facts = call.finds?.([caller.memberId]),
+) {
+  const { op } = call;
+  const readers = [caller.memberId];
+  const now = s.now();
+  const reads = () => readsOf(s.sql, graph, { op, readers, caller: caller.memberId }, now);
+  const lines = [...(call.lines ?? []), ...reviewedFor(call.oneTimeReview?.(), reads)];
+  const said = { ...call, lines, ...(facts && { found: facts }) };
+  return describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
+}
+
 /** What a request about this call would say, for its caller alone (`SeveralCall.describes`). */
 function describeToCaller(
   hooks: OperationRequest,
@@ -779,13 +800,7 @@ function describeToCaller(
 ): void {
   const { sessions: s, login } = hooks;
   const { op } = call;
-  const readers = [caller.memberId];
-  const now = s.now();
-  const facts = call.finds?.(readers);
-  const reads = () => readsOf(s.sql, graph, { op, readers, caller: caller.memberId }, now);
-  const lines = [...(call.lines ?? []), ...reviewedFor(call.oneTimeReview?.(), reads)];
-  const said = { ...call, lines, ...(facts && { found: facts }) };
-  const spec = describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
+  const spec = saidToAsker(s, graph, caller, call, finished);
   const identity = projectIdentity(caller, call.op);
   const known = hooks.enabled() && currentIdentity(s.sql, identity);
   const adapter = known && requestAdapter(s, operationKernel(hooks), { identity, login });
@@ -1039,14 +1054,23 @@ export function gateSeveral(
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
   const reference = app ? null : command?.requestReference();
   const { tryOut, onAsk } = call;
+  let finished: Graph | undefined;
   const finish =
     tryOut &&
     (() => {
-      const finished = tryOut();
+      finished = tryOut();
       // A share says all of it from its call, and only what somebody may not give alone needs the finished map.
       return isShareCall(op) && !caller.over ? projection : project(finished);
     });
-  const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
+  const asker = () => {
+    const spec = saidToAsker(s, graph, caller, call, finished);
+    return {
+      effects: spec.effects,
+      decision: decisionOf(spec),
+      ...(spec.forGood ? { forGood: spec.forGood } : {}),
+    };
+  };
+  const kernel = operationKernelFor(hooks, { projection, finish, onAsk, asker });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, {
