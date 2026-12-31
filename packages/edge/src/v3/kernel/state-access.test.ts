@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KERNEL_SETS, buildGraph, type Graph, type Wire } from "@kitshn/core";
 import { M, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
-import { encodeSpec } from "./asks.ts";
 import * as graph from "./graph.ts";
 import { introspectionPlugins, type IntrospectSource } from "./introspect.ts";
 import { NO_ASK_HINT, runOp } from "./op.ts";
@@ -17,23 +16,6 @@ const direct = wire("editing", onCard("app"), "bob", {
   endsAt: 200,
 });
 const { id, ...held } = direct;
-const fields = held;
-const grant = { op: "wire.set", input: { ...fields, wireId: null } };
-const revoke = { op: "wire.delete", input: { wireId: id } };
-const pending = JSON.stringify(
-  encodeSpec({
-    op: "wire.set",
-    text: "request",
-    requirements: [],
-    pending: [],
-    usedAt: null,
-    intent: null,
-    requestedDuration: "once",
-    answer: null,
-    requestedWire: grant.input,
-  }),
-);
-
 afterEach(() => vi.restoreAllMocks());
 
 function graphIs(next: Graph) {
@@ -47,21 +29,6 @@ function fixture(extra: Wire[] = [], pause = "off") {
     exec(query: string, key: string) {
       if (query.startsWith("SELECT value FROM meta") && key === "pause_mode")
         return { toArray: () => [{ value: pause }] };
-      if (query.startsWith("SELECT id FROM asks WHERE state = 'pending'"))
-        return { toArray: () => [{ id: "mine" }, { id: "other" }] };
-      if (query.startsWith("SELECT a.id FROM asks")) return { toArray: () => [] };
-      if (query.startsWith("SELECT * FROM asks WHERE id = ?"))
-        return {
-          toArray: () => [
-            {
-              id: key,
-              caller: key === "mine" ? "alice" : "bob",
-              state: "pending",
-              expires_at: 300,
-              spec: pending,
-            },
-          ],
-        };
       throw new Error("Unexpected database access");
     },
   } as unknown as SqlStorage;
@@ -113,18 +80,13 @@ describe("passive state.access", () => {
     expect(await run({ roomId: "home" }, "bob")).toEqual(await run({ roomId: "missing" }, "bob"));
     const control = wire("manage", onRoom("work"), "bob", { level: "control" });
     graphIs(buildGraph(world([owner, control, direct])));
-    const review = await run({ call: { ...grant, input: { ...grant.input, ...onRoom("work") } } }, "bob");
-    expect(review).toMatchObject({
-      kind: "direct",
+    const theirs = await run({ roomId: "work" }, "bob");
+    expect(theirs).toMatchObject({
+      canInvite: true,
       partial: true,
-      targets: [
-        { target: onRoom("work") },
-        { target: onRoom("proj") },
-        { target: onCard("app") },
-        { target: onCard("doc") },
-      ],
+      descendants: [{ target: onRoom("proj") }, { target: onCard("app") }, { target: onCard("doc") }],
     });
-    expect(JSON.stringify(review)).not.toContain('"owner"');
+    expect(JSON.stringify(theirs)).not.toContain('"owner"');
   });
 
   it("reports named query audiences only in a full view", async () => {
@@ -170,16 +132,45 @@ describe("passive state.access", () => {
     expect(JSON.stringify(full.grants)).not.toContain(KERNEL_SETS.signedIn.id);
   });
 
-  it("requires an explicit passive marker and decodes only Wire calls", () => {
+  it("requires an explicit passive marker and answers no question about a call", () => {
     const { registry } = fixture();
     for (const input of [
       { cardId: "app" },
-      { _passive: false, call: grant },
-      { _passive: true, call: { op: "card.delete", input: { cardId: "app" } } },
-      { _passive: true, call: { op: "wire.set", input: { ...grant.input, ops: [] } } },
-      { _passive: true, call: revoke, expectedWire: { id } },
+      { _passive: false, cardId: "app" },
+      { _passive: true, call: { op: "wire.set", input: { ...held, wireId: null } } },
+      { _passive: true, call: { op: "wire.delete", input: { wireId: id } } },
     ])
       expect(() => registry.prepare("state.access", input)).toThrow();
+  });
+  it("says what each kind of share opens on a public Site, also through a group in a group", async () => {
+    const { run } = fixture();
+    const site = card("site", "work", {
+      capabilities: {
+        workload: { version: 1, config: { driver: "site", file: "site" }, grantedBy: null },
+        data: {
+          version: 1,
+          config: { collections: { posts: {}, drafts: { rules: { read: "author" } } } },
+          grantedBy: null,
+        },
+      },
+    });
+    const look = async (...shares: Wire[]) => {
+      const members = [set("open", "everyone"), set("crew", "open", "bob")];
+      graphIs(buildGraph(world([owner, ...shares], { cards: [site], members })));
+      return (await run({ cardId: "site" })) as { site: Record<string, unknown>; grants: object[] };
+    };
+    const open = await look(wire("all", onRoom("work"), "crew"));
+    expect(open.site).toMatchObject({
+      public: true,
+      collections: [{ publicRead: true }, { publicRead: false }],
+    });
+    expect(open.grants).toContainEqual(
+      expect.objectContaining({ who: "crew", leafId: "everyone", inherited: true }),
+    );
+    const scoped = await look(wire("all", onRoom("work"), "crew", { ops: ["files.write"] }));
+    expect(scoped.site).toMatchObject({ public: false, plainLogin: expect.not.arrayContaining(["bob"]) });
+    const keyed = await look(wire("key", onCard("site"), "bob", { level: "use", needsPasskey: true }));
+    expect(keyed.site).toMatchObject({ public: false, passkeyLogin: expect.arrayContaining(["bob"]) });
   });
   it("returns complete visible Wires, their active grants and the exact card only", async () => {
     const hidden = wire("private", onCard("app"), "ci");
@@ -231,65 +222,6 @@ describe("passive state.access", () => {
     });
     expect(JSON.stringify(data)).not.toContain('"leafId":"alice"');
   });
-  it("uses the authenticated caller, its pending proposals and the reviewed predecessor", async () => {
-    const { run } = fixture();
-    expect(await run({ call: grant })).toMatchObject({
-      kind: "direct",
-      caller: "alice",
-      partial: false,
-      previous: null,
-      proposed: grant.input,
-      pendingProposals: ["mine"],
-    });
-    expect(await run({ call: revoke, expectedWire: direct })).toMatchObject({
-      kind: "direct",
-      previous: direct,
-      proposed: null,
-      targets: [
-        { resulting: { grants: expect.arrayContaining([expect.objectContaining({ wireId: "reading" })]) } },
-      ],
-    });
-    expect(await run({ call: revoke, expectedWire: { ...direct, endsAt: null } })).toMatchObject({
-      kind: "blocked",
-      reason: "stale",
-    });
-    expect(await run({ call: revoke, caller: "alice" }, "bob")).toEqual({
-      caller: "bob",
-      partial: true,
-      kind: "blocked",
-      reason: "missing-access",
-    });
-    expect(await run({ call: { op: "wire.delete", input: { wireId: "owner" } } }, "bob")).toEqual({
-      caller: "bob",
-      partial: true,
-      kind: "unavailable",
-    });
-  });
-  it("uses caller proof from the transport only", async () => {
-    const { run } = fixture([wire("key", onCard("app"), "bob", { level: "control", needsPasskey: true })]);
-    expect(await run({ call: revoke, passkey: true }, "bob")).toMatchObject({
-      kind: "caller-proof",
-      partial: true,
-    });
-    expect(await run({ call: revoke }, "bob", true)).toMatchObject({ kind: "direct", partial: true });
-  });
-  it("identifies proposal approval without giving the caller grant authority", async () => {
-    const { run } = fixture([
-      wire("agent", onCard("app"), "ci", { level: "control", ops: ["wire.set"], asks: "alice" }),
-      wire("map", onRoom("kitshn"), "ci", { level: "control", ops: ["state.read"] }),
-    ]);
-    expect(await run({ call: grant }, "ci")).toMatchObject({
-      kind: "approval",
-      caller: "ci",
-      approverId: "alice",
-      oneUse: true,
-      pendingProposals: [],
-    });
-    expect(await run({ call: { ...grant, input: { ...grant.input, wireId: id } } }, "ci")).toMatchObject({
-      kind: "blocked",
-      reason: "above-caller",
-    });
-  });
   it("does not offer proof-only actions to a token", async () => {
     const { run } = fixture([
       wire("read", onRoom("kitshn"), "ci", { ops: ["state.read"] }),
@@ -315,7 +247,5 @@ describe("passive state.access", () => {
       canRemove: true,
       canEnroll: false,
     });
-    expect(await run({ call: grant })).toMatchObject({ kind: "blocked", reason: "paused" });
-    expect(await run({ call: revoke })).toMatchObject({ kind: "direct" });
   });
 });

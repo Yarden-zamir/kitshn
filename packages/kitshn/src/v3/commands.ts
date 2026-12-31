@@ -373,25 +373,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     serverFlags: ["server"],
     arity: [0, 3],
-    subcommands: [
-      { name: "wire.set", arity: 2, args: ["card", "member"], about: "check an explicit Card grant" },
-      { name: "wire.delete", arity: 1, args: ["wire"], about: "check the removal of a Wire" },
-    ],
-    args: [{ values: readinessOperations }, "card", { text: "a TCP port, a release or a Member" }],
-    usage: [
-      "ready wire.set <card-id> <member-id> --level <level> (--until <time> | --permanent) [flags]",
-      "ready [<operation> <card-id> [<value>]] [--json]",
-      "ready wire.delete <wire-id> [--json]",
-    ],
-    flags: [JSON_FLAG, ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ["wire.set"] }))],
+    args: [{ values: readinessOperations }, "card", { text: "a TCP port or a release" }],
+    usage: ["ready [<operation> <card-id> [<value>]] [--json]"],
+    flags: [JSON_FLAG],
     examples: [
       "kitshn ready exec.run kitchen",
-      "kitshn ready wire.set menu sam --level use --until 2099-01-01T12:00Z",
       "kitshn ready card.delete old-forum",
       "kitshn ready release.activate menu r1 --json",
     ],
     notes: [
-      "Run without arguments to list checks. The value is a TCP port for exec.forward or a release revision. Use access grant conditions for wire.set. Never include commands or credentials.",
+      "Run without arguments to list checks. The value is a TCP port for exec.forward or a release revision. For a share, use kitshn access grant with --preview. Never include commands or credentials.",
       "A check exits 0 for ready or complete and 1 for any other decision. Invalid arguments exit 2.",
     ],
   },
@@ -672,8 +663,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     subcommands: [
       {
         name: "grant",
-        // A card and up to `SHARE_MAX` people.
-        arity: [2, 21],
+        // A card and people. `parseAccess` names the limit.
+        arity: [2, Infinity],
         args: ["card", "member"],
         about: "share a Card with people by email address, a machine as machine:<name>, or a Member by ID",
       },

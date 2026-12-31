@@ -287,7 +287,7 @@ describe("plain HTTP (K-1116)", () => {
 });
 
 describe("a plain static site", () => {
-  it("keeps a forwarded address restricted after a reviewed share, revocation and expiry", async () => {
+  it("keeps a forwarded address restricted after a share, revocation and expiry", async () => {
     await dev("/api/state");
     const host = "reviewed-share.example.com";
     const cardId = await made(
@@ -312,13 +312,7 @@ describe("a plain static site", () => {
         v3Env,
       );
     const checked = async (name: string, input: object) => {
-      const review = await op("state.access", { _passive: true, call: { op: name, input } });
-      expect(review.data?.kind).toBe("direct");
-      const { caller, previous, impactId } = review.data!;
-      const result = await op(name, {
-        input,
-        reviewedWire: { viewerId: caller, expectedWire: previous, impactId },
-      });
+      const result = await op(name, input);
       expect(result.ok, JSON.stringify(result)).toBe(true);
       return result.data;
     };

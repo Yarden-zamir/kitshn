@@ -777,12 +777,6 @@ describe("sharing with a machine", () => {
         .map(({ who }) => who)
         .toSorted(),
     );
-  const checks = (object: string, who: Identity, machine: string, level = "use") =>
-    op(object, who, "state.readiness", {
-      _passive: true,
-      call: { op: "wire.set", input: { ...share("menu", [], { level }), who: { machine }, wireId: null } },
-    });
-
   it("refuses a recipient naming both a machine and a different Member", async () => {
     const object = await machines();
     const result = await op(
@@ -857,20 +851,14 @@ describe("sharing with a machine", () => {
     });
   });
 
-  it("keeps the unseen machine title out of an access preview for an existing Member", async () => {
+  it("keeps the unseen machine title out of the list of who has access to a card", async () => {
     const object = await machines();
     await done(object, ana, "card.set_data", { cardId: "box-3", name: "PrivateLoft" });
     await done(object, ana, "wire.share", share("menu", on("box-3")));
     expect(await cardsOf(object, bob)).not.toContain("box-3");
-    const result = await done(object, bob, "state.access", {
-      _passive: true,
-      call: {
-        op: "wire.set",
-        input: { ...share("menu", [], { level: "use" }), who: "leaf-box-3", wireId: null },
-      },
-    });
-    expect(result["effects"]).toBeDefined();
-    expect(JSON.stringify(result["effects"])).not.toContain("PrivateLoft");
+    const list = await done(object, bob, "state.access", { _passive: true, cardId: "menu" });
+    expect(list).toMatchObject({ kind: "card" });
+    expect(JSON.stringify(list)).not.toContain("PrivateLoft");
   });
 
   it("keeps the hidden machine's new title out of a limited approver's request and History", async () => {
@@ -895,8 +883,6 @@ describe("sharing with a machine", () => {
     expect((await op(object, bob, "state.read", {})).data["members"]).not.toContainEqual(
       expect.objectContaining({ id: "leaf-box-1" }),
     );
-    expect((await checks(object, bob, "box-1")).data).toMatchObject({ decision: "ready" });
-    expect(await holders(object)).toEqual([]);
     const data = await done(object, bob, "wire.share", share("menu", on("box-1", "box-2"), { level: "use" }));
     expect(data["wires"]).toMatchObject([
       { memberId: "leaf-box-1", address: null, created: false, invitation: null },
@@ -916,7 +902,6 @@ describe("sharing with a machine", () => {
   it("asks once for several machines, and the page says who gets the access with each", async () => {
     const object = await machines();
     const input = share("menu", on("box-1", "box-2"), { level: "use" });
-    expect((await checks(object, agent, "box-1")).data).toMatchObject({ decision: "approval" });
     const asked = await op(object, agent, "wire.share", input);
     const text = JSON.stringify(await viewAsk(object, ana, asked.askId));
     expect(text).toContain("Cellar get use on ");
@@ -941,8 +926,7 @@ describe("sharing with a machine", () => {
     const object = await machines();
     const said = async (id: string) => {
       const { error } = await op(object, bob, "wire.share", share("menu", on("box-1", id)));
-      const { data } = await checks(object, bob, id);
-      return JSON.stringify([error, { ...data, checkedAt: 0 }]).replaceAll(id, "<id>");
+      return JSON.stringify(error).replaceAll(id, "<id>");
     };
     expect(await said("box-3")).toBe(await said("no-such-card"));
     expect(await said("box-3")).toContain("No card <id>.");
@@ -964,7 +948,6 @@ describe("sharing with a machine", () => {
     );
     const { error } = await op(object, ana, "wire.share", share("menu", on(id)));
     expect(error?.message).toContain(message);
-    expect((await checks(object, ana, id)).data?.["decision"]).not.toBe("ready");
   });
 
   it("writes nothing for a machine that went before the approval, also when its name is back", async () => {

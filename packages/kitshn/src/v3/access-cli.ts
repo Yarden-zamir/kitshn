@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { identityClient } from "./identity.ts";
-import { decodeOpInput, EVERYONE_MEMBER_ID, isPlainWireSet } from "@kitshn/core";
+import { decodeOpInput, isPlainWireSet } from "@kitshn/core";
 import {
   canonicalJson,
   CHANGED_SINCE_READ,
@@ -8,10 +8,10 @@ import {
   approverText,
   normalizeWireRequirements,
   type PolicyWire,
-  parseWireRequirements,
-  UNSEEN_RECIPIENT,
-  type BuiltinOutput,
   UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
+  parseWireRequirements,
+  type BuiltinOutput,
   UNSEEN_PERSON,
   isUnseenApprover,
   type CardId,
@@ -20,25 +20,16 @@ import {
   AT_PAGE_NAME,
 } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
-import {
-  executeAccess,
-  parseAccess,
-  resolveAccess,
-  type AccessCommand,
-  type AccessFlags,
-  type AccessMutation,
-  type AccessReview,
-} from "./access.ts";
+import { executeAccess, parseAccess, resolveAccess, type AccessCommand, type AccessFlags } from "./access.ts";
 import type { OpClient } from "./client.ts";
 import { shareAccess } from "./access-share.ts";
-import { AskedError, EXIT, askedError, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
+import { AskedError, EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
 import { againHint, repeatHint, exactUntil } from "./until.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
 
 type Access = BuiltinOutput<"state.access">;
 type Card = Extract<Access, { kind: "card" }>;
-type Impact = Exclude<Access, Card | { kind: "room" }>;
 type Audience = Pick<Card, "grants" | "site">;
 
 function normalizedWire(w: PolicyWire | Card["wires"][number]) {
@@ -71,37 +62,17 @@ function asInput({ id, ...fields }: Card["wires"][number]) {
 }
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 
-function reviewOf(mutation: AccessMutation, impact: Impact, wires: readonly Wire[]): AccessReview<Impact> {
-  const { kind } = impact;
-  if (kind === "blocked" || kind === "unavailable") return { status: kind, impact };
-  const proposal = mutation.op === "wire.set" ? mutation.input : null;
-  const cardId = proposal?.targetId ?? mutation.before?.targetId;
-  if (
-    !["direct", "approval", "caller-proof"].includes(kind) ||
-    !same(impact.previous, mutation.before) ||
-    !same(impact.proposed, proposal) ||
-    !Array.isArray(impact.targets) ||
-    !impact.targets.some(({ target }) => target.targetKind === "card" && target.targetId === cardId) ||
-    !impact.targets.every((t) => Array.isArray(t.current?.grants) && Array.isArray(t.resulting?.grants)) ||
-    !Array.isArray(impact.effects) ||
-    (proposal && !Array.isArray(impact.pendingProposals)) ||
-    (kind === "approval" && !impact.approverId)
-  )
-    return fail("The server did not review this exact Wire change.");
-  if (impact.pendingProposals?.length) return { status: "pending", impact };
-  if (
-    proposal &&
-    wires.some(
-      (w) =>
-        same({ ...asInput(w), wireId: proposal.wireId }, proposal) &&
-        (!proposal.wireId || w.id === proposal.wireId),
-    )
-  )
-    return { status: "unchanged", impact };
-  return { status: kind === "caller-proof" ? "proof" : kind, impact };
-}
+/** How the output names a Member: with their ID, because two can have the same name. */
+type Named = (id: string) => string;
+const namesOf = (members: readonly { readonly id: string; readonly name: string }[] | undefined): Named => {
+  const names = new Map(members?.map(({ id, name }) => [id, name]));
+  return (id) => {
+    const name = names.get(id)?.trim();
+    return name && name !== id ? `${name} (${id})` : id;
+  };
+};
 
-function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "targetId">) {
+function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "targetId">, named: Named) {
   const conditions =
     "requirements" in w
       ? parseWireRequirements(w.requirements).map((row) => {
@@ -109,7 +80,7 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
             case "approval":
               return (
                 "approval by " +
-                approverText(isUnseenApprover(row.memberId) ? UNSEEN_PERSON : row.memberId, row.self)
+                approverText(isUnseenApprover(row.memberId) ? UNSEEN_PERSON : named(row.memberId), row.self)
               );
             case "page":
               return "asks " + AT_PAGE_NAME;
@@ -131,28 +102,29 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
           w.asks === AT_PAGE
             ? "asks " + AT_PAGE_NAME
             : w.asks
-              ? "approval by " + approverText(w.asks, "self" in w && w.self === false ? false : undefined)
+              ? "approval by " +
+                approverText(named(w.asks), "self" in w && w.self === false ? false : undefined)
               : "no approver",
           w.needsPasskey ? "passkey required" : "no passkey required",
         ];
   return [
-    w.who,
+    named(w.who),
     w.level,
     w.ops?.join(", ") ?? "unrestricted",
     ...(conditions.length ? conditions : ["no requirements"]),
     w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
   ].join(" · ");
 }
-function audience(view: Audience, line: (s: string) => void) {
+function audience(view: Audience, line: (s: string) => void, named: Named) {
   if (!view.grants.length) line("  No visible effective grants.");
   for (const g of view.grants)
     line(
-      `  ${g.leafId} via ${g.inherited ? "inherited " : ""}${g.on.targetKind} ${g.on.targetId} (${g.wireId ?? "new Wire"}) · ${conditions(g)}`,
+      `  ${named(g.leafId)} via ${g.inherited ? "inherited " : ""}${g.on.targetKind} ${g.on.targetId} (${g.wireId ?? "new Wire"}) · ${conditions(g, named)}`,
     );
   const site = view.site;
   if (!site) return;
   line(
-    `  Site · ${site.public ? "public" : "restricted"} · plain login ${site.anyLogin ? "anyone who signs in" : site.plainLogin.join(", ") || "none"} · passkey login ${site.passkeyLogin.join(", ") || "none"}`,
+    `  Site · ${site.public ? "public" : "restricted"} · plain login ${site.anyLogin ? "anyone who signs in" : site.plainLogin.map(named).join(", ") || "none"} · passkey login ${site.passkeyLogin.map(named).join(", ") || "none"}`,
   );
   for (const c of site.collections)
     line(
@@ -169,84 +141,14 @@ function audience(view: Audience, line: (s: string) => void) {
 function scope(view: Access, line: (s: string) => void) {
   if (view.partial) line("Partial view. Hidden Wires, group members and Site policy are omitted.");
 }
-function showCard(view: Card, line: (s: string) => void) {
+function showCard(view: Card, line: (s: string) => void, named: Named) {
   line(`${view.name} (${view.cardId})`);
   scope(view, line);
   for (const w of [...view.wires, ...view.inheritedWires])
-    line(`${w.id} on ${w.targetKind} ${w.targetId} · ${conditions(w)}`);
+    line(`${w.id} on ${w.targetKind} ${w.targetId} · ${conditions(w, named)}`);
   line("Effective access");
-  audience(view, line);
+  audience(view, line, named);
 }
-const blockedReasons: Record<Extract<Impact, { kind: "blocked" }>["reason"], string> = {
-  paused: "The server has paused this change.",
-  "missing-access": "The caller lacks access to change this Wire.",
-  "above-caller": "The grant exceeds the caller’s access. Narrow the level, operations or lifetime.",
-  "no-approver": "No eligible approver can authorize this change.",
-  "invalid-wire": "The proposed Wire is invalid. Check the target, Member and conditions.",
-  "invalid-approver": "This Member cannot approve requests. A guest and a connected app have no such duty.",
-  "invalid-expiry": "Choose a future expiry or explicitly select permanent access.",
-  stale: "The Wire changed. Review the card again before editing it.",
-  "owner-lockout": "This change would remove required owner access.",
-  "caller-proof": "The caller needs a passkey. Run kitshn login --passkey and repeat with --passkey.",
-};
-function showReview(
-  { status, impact }: AccessReview<Impact>,
-  line: (s: string) => void,
-  names: boolean | undefined,
-) {
-  scope(impact, line);
-  if (impact.kind === "unavailable") return line("Access review unavailable.");
-  if (impact.kind === "blocked") return line("Blocked. " + (blockedReasons[impact.reason] ?? impact.reason));
-  if (status === "unchanged") line("An identical Wire already exists. No change submitted.");
-  if (status === "pending") line("This proposal already awaits approval.");
-  if (impact.kind === "caller-proof")
-    line("Caller proof required. Sign in with kitshn login --passkey and repeat with --passkey.");
-  const gate = impact.kind === "caller-proof" ? impact.afterProof : impact;
-  if (gate?.kind === "direct")
-    line(
-      impact.kind === "caller-proof"
-        ? "After proof, the change can run directly."
-        : "The caller can make this change directly.",
-    );
-  if (gate?.kind === "approval")
-    line(
-      `Approval required from ${gate.approverId}${gate.oneUse ? " for this proposal only" : ""}${gate.approverNeedsPasskey ? " with a passkey" : ""}.`,
-    );
-  if (impact.previous) line("Previous " + impact.previous.id + " · " + conditions(impact.previous));
-  line(impact.proposed ? "Proposed · " + conditions(impact.proposed) : "Remove this Wire.");
-  for (const effect of impact.effects) line(effect);
-  if (!names) {
-    const people = (view: Audience) => Map.groupBy(view.grants, ({ leafId }) => leafId);
-    const strangers = ({ site }: Audience) =>
-      [site?.public && "anyone on the internet", site?.anyLogin && "anyone who signs in"]
-        .filter(Boolean)
-        .join(" and ") || "nobody without a name";
-    for (const { target, current, resulting } of impact.targets) {
-      const [now, after] = [people(current), people(resulting)];
-      const other = [...new Set([...now.keys(), ...after.keys()])].filter(
-        (id) => !same(now.get(id) ?? [], after.get(id) ?? []),
-      );
-      line(
-        `Who has access on ${target.targetId}: ${now.size} now, ${after.size} after. It changes for ${other.length}.`,
-      );
-      // A number never hides that something opens to strangers.
-      if (other.includes(EVERYONE_MEMBER_ID))
-        line(
-          `Anyone on the internet ${after.has(EVERYONE_MEMBER_ID) ? "gets access" : "loses access"} on ${target.targetId}.`,
-        );
-      const [was, is] = [strangers(current), strangers(resulting)];
-      if (was !== is) line(`The Site on ${target.targetId} opens to ${is}. Before: ${was}.`);
-    }
-    return line("Add --names to read who.");
-  }
-  for (const t of impact.targets) {
-    line("Current access on " + t.target.targetId);
-    audience(t.current, line);
-    line("Projected access on " + t.target.targetId);
-    audience(t.resulting, line);
-  }
-}
-
 /** The command that a review was for. The server knows the review, and not which words somebody repeats it with. */
 const commandKey = ({ preview: _preview, ...command }: PersonalCommand) =>
   createHash("sha256").update(canonicalJson(command)).digest("hex").slice(0, 16);
@@ -415,7 +317,7 @@ async function personalAccess(
     /* Losing visibility cannot undo a committed change. */
   }
   line("Wire change committed on " + cardId + ".");
-  if (observed) showCard(observed, line);
+  if (observed) showCard(observed, line, namesOf(state.members));
   if (!verified)
     io.err(
       `Committed. Could not verify the current Wire. Check kitshn access ${safeText(cardId)} before retrying.`,
@@ -484,19 +386,21 @@ export async function access(
     client,
     state: { ...state, wires },
     lookup,
-    waits: approvalMs !== null,
-    async review(mutation) {
-      const { op, input, before } = mutation;
-      const impact = await read({ call: { op, input }, ...(before && { expectedWire: before }) });
-      if (impact.kind === "card" || impact.kind === "room") return fail("Missing Wire review.");
-      const relevant =
-        mutation.op === "wire.set" && mutation.before === null
-          ? state.wireViews.filter((w) => w["targetId"] === mutation.input.targetId).map(wireRecord)
-          : wires;
-      const review = reviewOf(mutation, impact, relevant);
+    show({ op, input, before }) {
+      const named = namesOf(state.members);
       line(state.viewerId + " on " + new URL(client.server).origin);
-      showReview(review, line, flags.names);
-      return review;
+      if (before) line("Previous " + before.id + " · " + conditions(before, named));
+      if (op === "wire.set" && !before) {
+        const sees = (id: string) => state.members?.some((member) => member.id === id) === true;
+        if (!sees(input.who)) line(UNSEEN_RECIPIENT);
+        if (typeof input.asks === "string" && input.asks !== AT_PAGE && !sees(input.asks))
+          line(UNSEEN_APPROVER);
+      }
+      line(
+        op === "wire.set"
+          ? "Proposed · " + conditions(input as Parameters<typeof conditions>[0], named)
+          : "Remove this Wire.",
+      );
     },
   });
   const finish = (code: number, extra: object = {}) => {
@@ -505,19 +409,16 @@ export async function access(
   };
   if (result.kind === "lookup") {
     line(result.viewerId + " on " + result.server);
-    showCard(result.view, line);
+    showCard(result.view, line, namesOf(state.members));
     return finish(EXIT.ok);
   }
-  if (result.kind === "review") {
-    const { status, impact } = result.review;
-    if (status === "pending" && "pendingProposals" in impact) {
-      const askId = impact.pendingProposals![0]!;
-      throw askedError(client.server, result.mutation.op, { ok: false, askId }).with(undefined, result);
-    }
-    if (command.kind !== "lookup" && command.preview) line("Preview only. Nothing submitted.");
-    return finish(
-      status === "direct" || status === "approval" || status === "unchanged" ? EXIT.ok : EXIT.failed,
-    );
+  if (result.kind === "unchanged") {
+    line("An identical Wire already exists. No change submitted.");
+    return finish(EXIT.ok);
+  }
+  if (result.kind === "preview") {
+    line("Preview only. Nothing submitted. If somebody has to approve it, their page says what it changes.");
+    return finish(EXIT.ok);
   }
   line("Request " + result.requestId);
   const { op, input } = result.mutation;
@@ -564,29 +465,13 @@ export async function access(
       : wireId !== null &&
         (mutation.input.wireId === null || mutation.input.wireId === wireId) &&
         observed.wires.some((w) => w.id === wireId && same(asInput(w), { ...mutation.input, wireId: w.id }));
-  const { impact } = result.review;
-  const projected =
-    "targets" in impact &&
-    impact.targets.find((t) => t.target.targetKind === "card" && t.target.targetId === cardId);
-  const changedId = mutation.input.wireId ?? wireId;
-  // A new grant has no ID until it commits. Compare only this Wire's effective grants,
-  // so a concurrent change on an unrelated Wire does not invalidate the observation.
-  const grants = (view: Audience, id: string | null) =>
-    view.grants
-      .filter((g) => g.wireId === id)
-      .map((g) => canonicalJson({ ...g, wireId: changedId }))
-      .sort();
-  // The projection leaves out a share whose recipient or approver the caller does not see.
-  const unseen = (note: string) => "effects" in impact && impact.effects.includes(note);
-  const verified =
-    wireConfirmed &&
-    (unseen(UNSEEN_RECIPIENT) ||
-      unseen(UNSEEN_APPROVER) ||
-      (projected && same(grants(projected.resulting, mutation.input.wireId), grants(observed, changedId))));
+  /** Nobody can show the caller a share with somebody whom they do not see. */
+  const unseen = mutation.op === "wire.set" && !state.members?.some(({ id }) => id === mutation.input.who);
   line("Observed access");
-  showCard(observed, line);
-  if (!complete && changedId && !observed.wires.some((w) => w.id === changedId)) {
-    if (unseen(UNSEEN_RECIPIENT)) {
+  showCard(observed, line, namesOf(state.members));
+  const changedId = mutation.input.wireId ?? wireId;
+  if (!complete && !wireConfirmed && !observed.wires.some((w) => w.id === changedId)) {
+    if (unseen) {
       line("Shared. You do not see this recipient, so your own view does not show it.");
       return finish(EXIT.ok, { verification: "partial", observed });
     }
@@ -595,10 +480,10 @@ export async function access(
     );
     return finish(EXIT.failed, { verification: "partial", observed });
   }
-  if (!verified) io.err("Wire change committed. The visible card does not confirm the projected access.");
-  else line("Verified the Wire and its visible effective grants.");
-  return finish(verified ? EXIT.ok : EXIT.failed, {
-    verification: verified ? "verified" : "unconfirmed",
+  if (!wireConfirmed) io.err("Wire change committed. The visible card does not show it.");
+  else line("Verified the Wire.");
+  return finish(wireConfirmed ? EXIT.ok : EXIT.failed, {
+    verification: wireConfirmed ? "verified" : "unconfirmed",
     observed,
   });
 }

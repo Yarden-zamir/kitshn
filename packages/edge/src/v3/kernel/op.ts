@@ -15,7 +15,6 @@ import {
   approversIn,
   CHANGED_SINCE_READ,
   refusalLine,
-  isPlainWireSet,
   describedConditions,
   isMachineCard,
   lastsAnHour,
@@ -490,7 +489,6 @@ import {
   titlesIn,
   withTitles,
 } from "./graph.ts";
-import { previewWire, type WireCall } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "../shared/sha256.ts";
@@ -2074,14 +2072,6 @@ async function run(
       !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey, call)
     )
       throw invalid(CHANGED_SINCE_READ);
-    if (Object.hasOwn(guard, "impactId")) {
-      const review =
-        call.op === "wire.set" && !isPlainWireSet(call.input)
-          ? {}
-          : previewWire(graph, call as WireCall, { ...caller, now, pauseMode: pauseModeOf(sql) });
-      if (!("impactId" in review) || review.impactId !== guard["impactId"])
-        throw invalid("Access changed. Review the affected Cards and Members again.");
-    }
   }
   if (reviewed && call.op === "verification.set") {
     const guard = reviewed["reviewedWire"];

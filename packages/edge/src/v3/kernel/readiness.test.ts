@@ -15,9 +15,6 @@ const site = card("menu", "work", {
 });
 const run = { op: "exec.run", input: { cardId: "box" } };
 const release = { op: "release.activate", input: { cardId: "menu", revision: "rev1" } };
-const { id, ...grant } = wire("read", onCard("menu"), "bob");
-const set = { op: "wire.set", input: { wireId: null, ...grant } };
-const revoke = { op: "wire.delete", input: { wireId: id } };
 const remove = { op: "card.delete", input: { cardId: "menu" } };
 const forward = { op: "exec.forward", input: { cardId: "box", port: 3000 } };
 
@@ -89,13 +86,11 @@ function fixture(wires: Wire[] = [], pause = "off") {
 
 describe("state.readiness", () => {
   it("exercises every advertised evaluator", async () => {
-    const { check } = fixture([wire(id, onCard("menu"), "bob")]);
+    const { check } = fixture();
     const cases = [
       [run, "route-unknown"],
       [forward, "route-unknown"],
       [release, "routing"],
-      [set, "direct"],
-      [revoke, "direct"],
       [remove, "deletable"],
     ] as const;
     expect(cases.map(([call]) => call.op).sort()).toEqual([...readinessOperations].sort());
@@ -104,11 +99,10 @@ describe("state.readiness", () => {
   });
   it("hides nonexistent and invisible targets before any plugin or evidence lookup", async () => {
     const { check, machine, installed, inspectRelease } = fixture();
-    for (const call of [run, release, set, revoke, { op: "custom.find", input: { cardId: "menu" } }]) {
+    for (const call of [run, release, { op: "custom.find", input: { cardId: "menu" } }]) {
       const hidden = await check(call, "bob");
       expect(hidden).toMatchObject({ decision: "unavailable", requirements: [], unconfirmed: [] });
-      if ("cardId" in call.input)
-        expect(await check({ ...call, input: { ...call.input, cardId: "missing" } }, "bob")).toEqual(hidden);
+      expect(await check({ ...call, input: { ...call.input, cardId: "missing" } }, "bob")).toEqual(hidden);
     }
     expect(machine).not.toHaveBeenCalled();
     expect(inspectRelease).not.toHaveBeenCalled();
@@ -148,9 +142,6 @@ describe("state.readiness", () => {
       connection: { agent: "connected", generation: null, lastSeen: null, tunnel: null },
     });
     expect(await check(run)).toMatchObject({ reason: "check-unavailable" });
-  });
-  it("declines a different Share review", async () => {
-    expect(await fixture().check({ ...set, impactId: "previous" })).toMatchObject({ reason: "stale" });
   });
   it("uses exact operation levels, passkey eligibility and Pause", async () => {
     const { check, machine } = fixture([
@@ -205,7 +196,7 @@ describe("state.readiness", () => {
       { _passive: false, call: run },
       { _passive: true, call: { ...run, input: { cardId: "box", argv: ["sensitive"] } } },
       { _passive: true, call: { ...release, input: { ...release.input, manifest: {} } } },
-      { _passive: true, call: { op: "wire.set", input: { cardId: "menu" } } },
+      { _passive: true, call: { op: "wire.set", input: { cardId: "menu", who: "bob" } } },
       { _passive: true, call: { ...forward, input: { cardId: "box", port: -1 } } },
     ])
       expect(() => registry.prepare("state.readiness", input)).toThrow(
@@ -257,12 +248,8 @@ describe("state.readiness", () => {
     expect(problem({ _passive: true, call: { op: "Not An Op", input: { cardId: "box" } } })).toContain(
       "call.op must name an operation",
     );
-    const union = problem({ _passive: true, call: { op: "wire.set", input: { cardId: "menu" } } });
-    expect(union).toContain("remove 1 unlisted field from call.input");
-    expect(union).toContain("add call.input.targetKind");
-    expect(union).toContain("wire.set takes call { op, input, impactId? }");
     expect(problem("sk-live-string")).not.toContain("sk-live");
-    expect(problem({ _passive: true, call: { ...release, impactId: 7 } })).toContain(
+    expect(problem({ _passive: true, call: { ...release, more: 7 } })).toContain(
       "release.activate takes call { op, input }",
     );
   });

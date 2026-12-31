@@ -7,33 +7,16 @@ import {
   type Readiness,
   type ReadinessCall,
 } from "@kitshn/core/client";
-import { grantInput, machineOf, parseAccess, repositoryId, type AccessFlags } from "./access.ts";
 import { fail, usage } from "../cli-error.ts";
 import type { OpClient } from "./client.ts";
-import { EXIT, pickNamed, safeText, type CliIo } from "./common.ts";
+import { EXIT, safeText, type CliIo } from "./common.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import { shellQuote } from "./help.ts";
 import { findCard } from "./remote.ts";
 import type { McpTarget } from "./tool.ts";
 
-function proposal(op: string, cardId: string, flags: AccessFlags, value?: string): ReadinessCall {
+function proposal(op: string, cardId: string, value?: string): ReadinessCall {
   switch (op) {
-    case "wire.set": {
-      if (!value) return usage("Choose a Member ID for the proposed Wire.");
-      const machine = machineOf(value);
-      const grant = parseAccess(["grant", cardId, machine ?? value], flags);
-      if (grant.kind === "share")
-        return usage(
-          "Name a Member ID. To check a share by address, use kitshn access grant with --preview.",
-        );
-      if (grant.kind !== "grant") return usage("Choose the proposed grant conditions.");
-      const input = grantInput(
-        grant,
-        (id) => id,
-        (id) => id,
-      );
-      return { op, input: machine === null ? input : { ...input, who: { machine } } };
-    }
     case "exec.forward":
       if (value !== undefined && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535))
         return usage("Choose a TCP port from 1 to 65535.");
@@ -41,10 +24,15 @@ function proposal(op: string, cardId: string, flags: AccessFlags, value?: string
     case "release.activate":
       if (value !== undefined && !RELEASE_TAG.test(value)) return usage("Choose a valid release revision.");
       return { op, input: { cardId, ...(value && { revision: value }) } };
+    case "wire.set":
+    case "wire.delete":
+      return usage(
+        "A share has no check. Add --preview to kitshn access grant, edit or revoke. That asks nobody.",
+      );
     default:
       if (value !== undefined)
         return usage("This check takes only a target ID. Never include command contents or credentials.");
-      return op === "wire.delete" ? { op, input: { wireId: cardId } } : { op, input: { cardId } };
+      return { op, input: { cardId } };
   }
 }
 
@@ -60,15 +48,14 @@ export async function ready(
   mcp: McpTarget,
   io: CliIo,
   args: readonly string[],
-  flags: AccessFlags & { json?: boolean },
+  { json }: { json?: boolean },
 ) {
-  const { json } = flags;
   const [op, id, value] = args;
   if (!op || !id) return usage("Choose an exact target ID. Use kitshn ls to find it.");
-  let call = proposal(op, id, flags, value);
+  let call = proposal(op, id, value);
   const origin = new URL(mcp.server).origin;
   const map = origin + "/";
-  let card = op !== "wire.delete" && REQUEST_ID.test(id) ? id : null;
+  let card = REQUEST_ID.test(id) ? id : null;
   const targetOf = () => (card ? map + "#card/" + encodeURIComponent(card) : map);
   let target = targetOf();
   let answer: Readiness;
@@ -96,27 +83,11 @@ export async function ready(
     accessAvailable = catalog.passive && supportsPassive(catalog, "state.access");
     const check = () => client.call("state.readiness", { _passive: true, call });
     let result = await check();
-    // A word can be a name: of a target that kitshn does not know, or of a Member, which this check never says.
-    const unknown =
-      op === "wire.set" ||
-      (result.ok ? readinessResult(result.data).reason === "unavailable" : "error" in result);
-    const state =
-      unknown && op !== "wire.delete" ? await passiveState(client, catalog).catch(() => null) : null;
+    // A word can be the name of a target that kitshn does not know.
+    const unknown = result.ok ? readinessResult(result.data).reason === "unavailable" : "error" in result;
+    const state = unknown ? await passiveState(client, catalog).catch(() => null) : null;
     if (state !== null) {
-      const machine = (word: string) => {
-        const name = machineOf(word);
-        return name === null ? null : `machine:${findCard(state, name)?.id ?? name}`;
-      };
-      const member = (word: string) =>
-        repositoryId(word) ??
-        pickNamed(state.members, word, "Members", ({ id, name: label }) => ({ id, label }))?.id ??
-        word;
-      const named = proposal(
-        op,
-        findCard(state, id)?.id ?? id,
-        flags.approver === undefined ? flags : { ...flags, approver: member(flags.approver) },
-        op === "wire.set" && value !== undefined ? (machine(value) ?? member(value)) : value,
-      );
+      const named = proposal(op, findCard(state, id)?.id ?? id, value);
       if (JSON.stringify(named) !== JSON.stringify(call)) {
         call = named;
         card = "cardId" in named.input ? named.input.cardId : card;

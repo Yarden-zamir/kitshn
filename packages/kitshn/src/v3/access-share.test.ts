@@ -3,7 +3,6 @@ import { localTimeZone, REQUEST_HEADER, SHARE_MAX, UNSEEN_RECIPIENT } from "@kit
 import { decodeOpInput } from "@kitshn/core";
 import { runCli } from "./cli.ts";
 import { parseAccess } from "./access.ts";
-import { COMMAND_SPECS } from "./commands.ts";
 import { endTime } from "./until.ts";
 
 const zone = process.env["TZ"];
@@ -338,11 +337,14 @@ describe("access grant with an address", () => {
     }
   });
 
-  it("takes as many people as the server does", () => {
-    const grant = COMMAND_SPECS.find((spec) => spec.name === "access")!.subcommands!.find(
-      (sub) => sub.name === "grant",
-    )!;
-    expect(grant.arity).toEqual([2, 1 + SHARE_MAX]);
+  it("takes as many people as the server does, and says so for one more", async () => {
+    const people = (count: number) => Array.from({ length: count }, (_, i) => `p${i}@example.com`).join(" ");
+    const grant = (count: number) =>
+      cli(`menu ${people(count)} --level view --permanent --preview`, [catalog, ok(state)]);
+    expect((await grant(SHARE_MAX)).code).toBe(0);
+    const more = await cli(`menu ${people(SHARE_MAX + 1)} --level view --permanent`, []);
+    expect([more.code, more.paths]).toEqual([2, []]);
+    expect(more.error).toContain("at most 20 people at a time. You named 21, so split the list.");
   });
 });
 

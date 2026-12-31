@@ -20,7 +20,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { UNSEEN_RECIPIENT, isMachineCard, type JsonObject } from "@kitshn/core";
+import { isMachineCard, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -470,29 +470,18 @@ describe("recovering a command", () => {
   it("keeps two reviewed grants independent across lost replies, refusal and concurrent retries", async () => {
     const object = await seed();
     const change = (cardId: string) => ({ ...share(cardId), who: "bob", level: "use" });
-    const preview = (cardId: string) =>
-      op(object, "agent", "state.access", {
-        _passive: true,
-        call: { op: "wire.set", input: change(cardId) },
-      });
-    const impacts = new Map<string, unknown>();
     const write = (cardId: string) =>
       send(
         object,
         "agent",
         "wire.set",
         {
-          reviewedWire: { viewerId: "agent", expectedWire: null, impactId: impacts.get(cardId) },
+          reviewedWire: { viewerId: "agent", expectedWire: null },
           input: change(cardId),
         },
         cardId,
       );
     const read = (cardId: string) => op(object, "ana", "state.access", { _passive: true, cardId });
-    expect((await preview("app")).body.data).toMatchObject({
-      kind: "approval",
-      partial: true,
-      effects: [UNSEEN_RECIPIENT],
-    });
     // A visible approver on another Wire is a known Member even with a partial map.
     await inDb(object, (sql) =>
       putWire(
@@ -501,12 +490,6 @@ describe("recovering a command", () => {
       ),
     );
     for (const id of ["app", "worker"]) {
-      const review = (await preview(id)).body;
-      impacts.set(id, review.data?.impactId);
-      expect(review).toMatchObject({
-        ok: true,
-        data: { kind: "approval", caller: "agent", partial: true },
-      });
       expect((await read(id)).body.data?.wires).toEqual([]);
       await write(id);
     }
@@ -734,71 +717,17 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
   });
 
-  it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
-    const object = await seed();
-    await inDb(object, (sql) =>
-      putWire(sql, wire("ask-key", { who: "bob", needsPasskey: true, asks: "ana", ops: ["wire.set"] })),
-    );
-    const input = {
-      _passive: true,
-      call: { op: "wire.set", input: { ...share("app"), who: "bob", level: "use" } },
-    };
-    const approval = { kind: "approval", approverId: "ana", oneUse: true, approverNeedsPasskey: false };
-    const plain = await op(object, "bob", "state.access", input);
-    expect(plain.body).toMatchObject({
-      ok: true,
-      data: {
-        caller: "bob",
-        kind: "caller-proof",
-        afterProof: approval,
-        proposed: input.call.input,
-        pendingProposals: [],
-      },
-    });
-    const proved = await op(object, "bob", "state.access", input, { passkeyRoute: true, passkeyApp: true });
-    expect(proved.body).toMatchObject({
-      ok: true,
-      data: { ...approval, caller: "bob", pendingProposals: [] },
-    });
-    expect(
-      (await op(object, "ana", "state.access", { _passive: true, cardId: "app" })).body.data?.wires,
-    ).toEqual([]);
-  });
-
-  it("binds Room sharing to visible descendants and preserves inherited access after direct removal", async () => {
+  it("preserves inherited access after direct removal", async () => {
     const object = await seed();
     const input = { ...share("team"), targetKind: "room", who: "bob" };
-    const preview = async () =>
-      (await op(object, "ana", "state.access", { _passive: true, call: { op: "wire.set", input } })).body
-        .data;
-    const first = await preview();
-    const commit = (impactId: unknown) =>
-      op(object, "ana", "wire.set", {
-        input,
-        reviewedWire: { viewerId: "ana", expectedWire: null, impactId },
-      });
-    expect(first?.impactId).toEqual(expect.any(String));
-    await inDb(object, (sql) => putRoom(sql, { id: "new-folder", name: "Incoming", parentRoomId: "team" }));
-    expect((await commit(first?.impactId)).body.error?.code).toBe("invalid");
-    const second = await preview();
-    expect((await commit(second?.impactId)).body.ok).toBe(true);
-    expect((await commit(second?.impactId)).body.ok).toBe(false);
+    expect((await op(object, "ana", "wire.set", input)).body.ok).toBe(true);
     const direct = await op(object, "ana", "wire.set", {
       ...share("app"),
       who: "bob",
       endsAt: Date.now() + HOUR,
     });
     const wireId = direct.body.data?.wireId;
-    const call = { op: "wire.delete", input: { wireId } };
-    const review = (await op(object, "ana", "state.access", { _passive: true, call })).body.data;
-    expect(
-      (
-        await op(object, "ana", call.op, {
-          input: call.input,
-          reviewedWire: { viewerId: "ana", expectedWire: review?.previous, impactId: review?.impactId },
-        })
-      ).body.ok,
-    ).toBe(true);
+    expect((await op(object, "ana", "wire.delete", { wireId })).body.ok).toBe(true);
     const lookup = (await op(object, "bob", "state.access", { _passive: true, cardId: "app" })).body.data;
     expect(lookup).toMatchObject({
       partial: true,
@@ -1537,12 +1466,6 @@ describe("OAuth Members", () => {
     expect(approver.body.error).toMatchObject({
       code: "invalid",
       message: "A connected app cannot approve requests.",
-    });
-    const input = { ...share("app"), who: "bob", asks: id };
-    const preview = { _passive: true, call: { op: "wire.set", input } };
-    expect((await op(object, "ana", "state.access", preview)).body.data).toMatchObject({
-      kind: "blocked",
-      reason: "invalid-approver",
     });
   });
 
@@ -2656,7 +2579,7 @@ describe("/mcp", () => {
 
   it("checks readiness under the same identity over HTTP and MCP without changing the graph", async () => {
     const object = await seed();
-    const args = { _passive: true, call: { op: "wire.set", input: { ...share("app"), who: "bob" } } };
+    const args = { _passive: true, call: { op: "card.delete", input: { cardId: "app" } } };
     const before = () =>
       inDb(object, (sql) =>
         ["asks", "wires", "jobs", "changes", "members"].map(
@@ -2665,7 +2588,7 @@ describe("/mcp", () => {
       );
     const snapshot = await before();
     const http = await op(object, "ana", "state.readiness", args);
-    expect(http.body.data).toMatchObject({ decision: "ready", reason: "direct", observedAt: null });
+    expect(http.body.data).toMatchObject({ decision: "ready", reason: "deletable", observedAt: null });
     const result = await rpc(object, "ana", {
       id: 3,
       method: "tools/call",
@@ -2678,7 +2601,7 @@ describe("/mcp", () => {
     expect(await before()).toEqual(snapshot);
     const hidden = await op(object, "bob", "state.readiness", args);
     expect(hidden.body.data).toMatchObject({ decision: "unavailable" });
-    expect((await op(object, "ana", "wire.set", args.call.input)).body.ok).toBe(true);
+    expect((await op(object, "ana", "card.delete", args.call.input)).body.ok).toBe(true);
   });
 
   it("recovers a tool command through HTTP and rejects a changed intention", async () => {
