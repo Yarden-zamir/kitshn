@@ -1,6 +1,7 @@
 // The JSON reads of the KitshnV3 Durable Object (packages/edge/src/v3/kernel/do.ts) and their decoders. The
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
 import { identityEnabled, noteServerIdentity } from "./identity-enabled.ts";
+import { noteSignIn } from "./sign-in-over.ts";
 import {
   type AskingApp,
   LEVELS,
@@ -116,6 +117,7 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }
+  noteSignIn(response);
   noteServerIdentity(response.headers.get("Kitshn-Identity"), response.ok && FILLS_PAGE.test(path));
   if (!response.ok) {
     // Cloudflare can answer too, with a page.

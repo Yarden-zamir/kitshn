@@ -47,16 +47,14 @@ interface View {
 export function WebInbox({ connection, ...view }: View & { connection: IdentityState }) {
   const { state } = connection;
   if (state === "loading") return <p role="status">Connecting to requests…</p>;
-  if (loginOver(state)) return <LoginOver connection={connection} />;
+  if (loginOver(state) || state === "signed-out") return <LoginOver connection={connection} />;
   if (!(state instanceof Identity))
     return (
       <div className="request-account">
         <p role="status">
-          {state === "signed-out"
-            ? "Signed out of requests."
-            : state === "unknown"
-              ? "Sign-out could not be confirmed for both sessions."
-              : "Could not connect to your requests."}
+          {state === "unknown"
+            ? "Sign-out could not be confirmed for both sessions."
+            : "Could not connect to your requests."}
         </p>
         <Button onClick={() => void connection.signIn()}>Reconnect</Button>
       </div>

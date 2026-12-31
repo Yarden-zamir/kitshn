@@ -56,6 +56,13 @@ export const answersOnce = (name: string) => ANSWERS_ONCE.has(name);
 export const READ_AGAIN = "You can try the same again.";
 
 /** Reuse the same id only when recovering the same intention. */
+/** Where Cloudflare Access signs somebody out, of every app behind it. */
+export const ACCESS_LOGOUT_PATH = "/cdn-cgi/access/logout";
+/**
+ * On a refusal, `ended`: somebody signed this sign-in at Cloudflare out here. kitshn never takes it again, and Cloudflare
+ * hands it out until it runs out, so only a sign-out there helps.
+ */
+export const SIGN_IN_HEADER = "Kitshn-Sign-In";
 export const REQUEST_HEADER = "x-kitshn-request-id";
 /** `none` on a refusal: kitshn knows the login, and no Member holds it. */
 export const MEMBER_HEADER = "Kitshn-Member";
