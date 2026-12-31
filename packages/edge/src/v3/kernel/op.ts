@@ -46,6 +46,7 @@ import {
   isDeploy,
   isLocalCall,
   isShareCall,
+  lastYesMakes,
   operationReference,
   type LocalCall,
 } from "./operation-references.ts";
@@ -472,8 +473,10 @@ import { previewWire, type WireCall } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "../shared/sha256.ts";
-import { identitySnapshot } from "../db/identity-store.ts";
+import { identitySnapshot, putTrust, trustSettings, type TrustSettings } from "../db/identity-store.ts";
 import { explainTo, policyMap } from "../sharing/map.ts";
+import { checkKeys } from "../sharing/proposal.ts";
+import { sameTrust, trustAfter, trustLines } from "../sharing/trust.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   checkNewCard,
@@ -1714,11 +1717,30 @@ function mayKnow(
 const isKernelCall = (call: AnyCall): call is KernelCall & AnyCall => isGraphGated(call.op);
 
 /** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
-function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
-  if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
+function madeBefore(
+  sql: SqlStorage,
+  ordinary: Graph,
+  caller: Caller,
+  call: AnyCall,
+  hash: string,
+  plugins: PluginRun,
+) {
+  if (
+    call.op !== "wire.share" &&
+    call.op !== "wire.set" &&
+    call.op !== "wire.delete" &&
+    call.op !== "verification.set"
+  )
+    return null;
   const requests = notInPerson(caller) ? null : plugins.combined?.();
   if (!requests) return null;
   const graph = reviewGraph(ordinary);
+  if (call.op === "verification.set") {
+    const trust = trustSettings(sql);
+    return sameTrust(trust, trustAfter(trust, call.input))
+      ? requests.made(caller, { op: call.op, hash, requirements: requirementsOf(ordinary, call) })
+      : null;
+  }
   // An Undo can bring a share back that this call took away. Then it asks again.
   if (call.op === "wire.delete")
     return graph.wires.has(call.input.wireId)
@@ -1763,7 +1785,7 @@ async function run(
 ) {
   // Nest the input so an older Worker cannot discard the condition and perform an unconditional change.
   const reviewed =
-    (name === "wire.set" || name === "wire.delete") &&
+    (name === "wire.set" || name === "wire.delete" || name === "verification.set") &&
     isRecord(rawInput) &&
     Object.hasOwn(rawInput, "reviewedWire")
       ? rawInput
@@ -1869,7 +1891,7 @@ async function run(
   if (call.op === "card.set_place") moves.push([call.input.cardId, call.input.placeId]);
   if (call.op === "change.undo")
     moves.push(...undoMoves(readChange(storage.sql, changeNumber(call.input.changeId))?.patch ?? []));
-  const [hash, joinCode, verifyMoves] = await Promise.all([
+  const [hash, joinCode, verifyMoves, ,] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
@@ -1879,6 +1901,7 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
+    call.op === "verification.set" ? checkIssuers(call.input) : null,
     (isLocalCall(call) && !pausesAlone(loadGraph(storage.sql), call, caller, now)) ||
     call.op === "machine.join"
       ? plugins.combined?.()?.prepare(call.op)
@@ -1887,7 +1910,7 @@ async function run(
   const replay = plugins.command?.replay();
   if (replay) return replay;
   const sql = storage.sql;
-  const made = madeBefore(loadGraph(sql), caller, call, hash, plugins);
+  const made = madeBefore(sql, loadGraph(sql), caller, call, hash, plugins);
   if (made) {
     // A page sends the call of its request again, so the receipt names that request.
     plugins.command?.confirm(made, plugins.command.askId);
@@ -1940,8 +1963,10 @@ async function run(
       !isRecord(guard) ||
       guard["viewerId"] !== caller.memberId ||
       current === undefined ||
-      !Object.hasOwn(guard, "expectedWire") ||
-      canonicalJson(guard["expectedWire"]) !== canonicalJson(current) ||
+      // A review binds the share as it was, so a call that names one needs nothing else.
+      (Object.hasOwn(guard, "expectedWire")
+        ? canonicalJson(guard["expectedWire"]) !== canonicalJson(current)
+        : !Object.hasOwn(guard, "review")) ||
       // `asks` and `needsPasskey` say only a part of them.
       (Object.hasOwn(guard, "expectedRequirements") &&
         canonicalJson(guard["expectedRequirements"]) !==
@@ -1961,6 +1986,15 @@ async function run(
       if (!("impactId" in review) || review.impactId !== guard["impactId"])
         throw invalid("Access changed. Review the affected Cards and Members again.");
     }
+  }
+  if (reviewed && call.op === "verification.set") {
+    const guard = reviewed["reviewedWire"];
+    if (
+      !isRecord(guard) ||
+      guard["viewerId"] !== caller.memberId ||
+      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey)
+    )
+      throw invalid(CHANGED_SINCE_READ);
   }
   // A view passes on no more than it holds either, also by a share that its person may give.
   if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
@@ -2282,6 +2316,9 @@ async function run(
     beforeAsk: () => checkMetadata(sql, call),
     ...(spots.length > 0 ? { spots } : {}),
     named,
+    ...(call.op === "verification.set"
+      ? { lines: trustLines(trustSettings(sql), trustAfter(trustSettings(sql), call.input)) }
+      : {}),
     ...(restart
       ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
       : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
@@ -2334,6 +2371,9 @@ async function run(
     ...(requestedWire || call.op === "card.look" || call.op === "machine.join" || call.op === "change.undo"
       ? { oneUse: true }
       : {}),
+    ...(call.op === "verification.set"
+      ? { beforeAsk: () => void checkTrustOf(sql, caller, call.input, now, plugins) }
+      : {}),
     ...(requestedWire ? { requestedWire } : {}),
     givesTooMuch: () => capShares({ ...caller, passkey: true }),
     ...(share
@@ -2381,6 +2421,7 @@ async function run(
       checkApprovers(graph, call.input);
       checkConditionsOf(sql, caller, call.input, now, plugins);
     }
+    if (call.op === "verification.set") checkTrustOf(sql, caller, call.input, now, plugins);
     // An outright run, including a caller with only wire.set, has no approver to confer access.
     if (share) checkShare(graph, share, now);
     if (!approved) capShares(caller);
@@ -2459,7 +2500,7 @@ async function run(
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
     const changeId = "changeId" in data ? data.changeId : null;
     // An ordinary approval has an ID too, and keeps nothing.
-    if (request && !used && isShareCall(call.op)) plugins.combined!()!.keepMade(request, data);
+    if (request && !used && lastYesMakes(call.op)) plugins.combined!()!.keepMade(request, data);
     const events: Broadcast[] =
       changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
     // Approval consumption changes the Inbox even when the requested configuration already holds.
@@ -2521,7 +2562,7 @@ async function run(
     ...request,
     receivers,
     // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
-    ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
+    ...(lastYesMakes(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
       : {}),
@@ -4154,11 +4195,35 @@ function checkConditionsOf(
   const combined = plugins.combined?.();
   if (!combined?.checkConditions) throw refused({ reason: "switched-off" });
   const { wireId, ...share } = wire;
+  const id = wireId ?? (crypto.randomUUID() as WireId);
+  inWords(sql, caller, now, () => combined.checkConditions!(caller.memberId, { ...share, id }));
+}
+
+/** The settings that `verification.set` writes, checked like the review in Settings. */
+function checkTrustOf(
+  sql: SqlStorage,
+  caller: Caller,
+  change: OpInput<"verification.set">,
+  now: number,
+  plugins: PluginRun,
+): TrustSettings {
+  const combined = plugins.combined?.();
+  if (!combined?.checkTrust) throw refused({ reason: "verification-off" });
+  return inWords(sql, caller, now, () => combined.checkTrust!(change));
+}
+/** The keys of issuers, before anything of the change is written. */
+async function checkIssuers({ trust = [] }: OpInput<"verification.set">): Promise<void> {
+  await checkKeys(trust as unknown as Parameters<typeof checkKeys>[0]).catch(() => {
+    throw invalid("Send the public key of each issuer as a JWK that fits its algorithm.");
+  });
+}
+/** A refusal of the rules for sharing, as this caller may read it. */
+function inWords<T>(sql: SqlStorage, { memberId }: Caller, now: number, look: () => T): T {
   try {
-    combined.checkConditions(caller.memberId, { ...share, id: wireId ?? (crypto.randomUUID() as WireId) });
+    return look();
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
-    throw new OpFailure("refused", refusalLine(explainTo(sql, caller.memberId, error.refusal, now)));
+    throw new OpFailure("refused", refusalLine(explainTo(sql, memberId, error.refusal, now)));
   }
 }
 
@@ -8452,6 +8517,11 @@ function execute(
         afterPause(sql);
       }
       return { paused };
+    }
+    case "verification.set": {
+      putTrust(sql, trustAfter(trustSettings(sql), call.input));
+      const again = "Change the settings for verification again instead.";
+      return { changeId: recordChange(sql, writer, caller, "verification.set", now, null, again) };
     }
     case "change.undo":
       return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor, givers, request);

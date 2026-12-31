@@ -8,7 +8,8 @@ import {
   type MemberId,
   type WireRequirement,
 } from "@kitshn/core/client";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { KV_FATES, META_FATES, type KvKind, type MetaKey } from "../src/v3/db/moves.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";

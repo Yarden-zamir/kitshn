@@ -3,7 +3,13 @@ import { opClient } from "./client.ts";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
-import { refusalSentence, refusalText, type Refusal, type RequestView } from "@kitshn/core/client";
+import {
+  CHANGED_SINCE_READ,
+  refusalSentence,
+  refusalText,
+  type Refusal,
+  type RequestView,
+} from "@kitshn/core/client";
 
 function jsonBody(body: RequestInit["body"]) {
   if (typeof body !== "string") throw Error("Expected JSON text");
@@ -489,23 +495,13 @@ async function approval(changes: Partial<RequestView> = {}) {
   const { confirm } = JSON.parse(f.out[0]!).requests[0].rows[0];
   return ["requests", "answer", "req", "row", "approve", "--confirm", confirm];
 }
-it("keeps the request ID and unknown outcome when the daily limit blocks a receipt or answer", async () => {
+it("keeps the request ID and unknown outcome when the daily limit blocks an answer", async () => {
   const limited = () =>
     Response.json({}, { status: 503, headers: { "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" } });
-  const f = fixture(limited, limited, inbox, () => Response.json({ requirements: [] }), limited);
-  const client = identityClient(origin, f.io.login!, f.io.fetch!, f.io);
-  await expect(client.commitSharing("wire.set", "req", {})).rejects.toThrow(
-    /daily free-plan limit.*Sharing outcome unconfirmed.*sharing-status req/,
-  );
+  const f = fixture(inbox, () => Response.json({ requirements: [] }), limited);
   expect(await f.run(await approval())).toBe(1);
   expect(f.err[0]).toMatch(/daily free-plan limit.*Answer unconfirmed.*requests read req/);
-  expect(f.calls.map((c) => c.path.split("/").at(-1))).toEqual([
-    "commit",
-    "status",
-    "inbox",
-    "requirements",
-    "respond",
-  ]);
+  expect(f.calls.map((c) => c.path.split("/").at(-1))).toEqual(["inbox", "requirements", "respond"]);
 });
 
 it("shows reviewed effects without disclosing nonces, extra fields or credentials", async () => {
@@ -864,7 +860,7 @@ function sharingFixture() {
   const paths: string[] = [];
   const commits: unknown[] = [];
   let wires: Record<string, unknown>[] = [];
-  let receipt = "stale";
+  let receipt = "none";
   const mode = {
     viewer: person.member as string,
     revision: "v1",
@@ -874,7 +870,10 @@ function sharingFixture() {
     wrong: false,
     hidden: false,
     replace: false,
-    stale: false,
+    /** What the review says now. */
+    key: "a".repeat(64),
+    /** The last approval made the share. */
+    made: false,
   };
   const io: CliIo = {
     ...f.io,
@@ -904,27 +903,39 @@ function sharingFixture() {
           if (mode.replace) f.save({ ...tokens, identity: { ...identity, handle: "z".repeat(43) } });
           return Response.json({
             proposal: mode.wrong ? { ...body, viewer: "other" } : body,
-            reviewKey: "key",
-            revisionProof: "proof",
+            reviewKey: mode.key,
             effects: [mode.effect],
           });
-        case "commit": {
-          commits.push(body);
-          if (mode.stale) return Response.json({ state: "stale" });
-          if (mode.pending && receipt !== "pending") {
+        case "wire.set":
+        case "wire.delete": {
+          commits.push({ ...body, op: path, requestId: headers.get("x-kitshn-request-id") });
+          if (body.reviewedWire.review.reviewKey !== mode.key)
+            return Response.json(
+              { ok: false, error: { code: "invalid", message: CHANGED_SINCE_READ } },
+              { status: 400 },
+            );
+          if (mode.pending && receipt === "none") {
             receipt = "pending";
-            return Response.json({ state: receipt, parent: "req" });
+            return Response.json({ ok: false, askId: "req", identityRequest: true }, { status: 202 });
           }
-          const wire = body.proposal.wires[0];
-          wires = wire.delete ? [] : [wire];
-          receipt = "committed";
+          wires = path === "wire.delete" ? [] : [{ ...body.input, id: "made" }];
+          receipt = "confirmed";
           if (mode.lose) throw Error("lost");
-          return Response.json({ state: receipt });
+          return ok({ wireId: "made", changeId: "1" });
         }
-        case "inbox":
-          return inbox({ op: "wire.set", state: "ready" });
-        case "status":
-          return Response.json({ state: receipt, ...(receipt === "pending" ? { parent: "req" } : {}) });
+        case "command.status":
+          if (receipt === "none")
+            return Response.json(
+              { ok: false, error: { code: "not-found", message: "None." } },
+              { status: 404 },
+            );
+          return ok(
+            receipt === "confirmed"
+              ? { id: "x", op: "wire.set", acceptedAt: 1, outcome: receipt, result: { wireId: "made" } }
+              : { op: "wire.set", outcome: "ask", askId: "req" },
+          );
+        case "ask.read":
+          return ok({ askId: "req", nextAction: { kind: mode.made ? "done" : "wait" } });
         case "state.access":
           expect(body).toEqual({ _passive: true, cardId: "book" });
           return ok({
@@ -945,15 +956,14 @@ function sharingFixture() {
   };
   const grant = ["grant", "book", "sam", "--level", "use", "--permanent"];
   const run = (args: string[]) => runCli(["access", ...args, "--json"], io);
-  const wait = (args: string[]) => run([...args, "--wait-for-approval"]);
   async function preview(args = grant) {
     expect(await run([...args, "--preview"]), f.err.join(" ")).toBe(0);
     const review = JSON.parse(f.out.at(-1)!);
     expect(review).toMatchObject({ kind: "review", effects: [mode.effect] });
-    expect(review).not.toHaveProperty("revisionProof");
     return [...args, "--confirm", review.confirm];
   }
-  return { ...f, paths, commits, mode, io, run, wait, preview, grant };
+  const forget = () => void (receipt = "none");
+  return { ...f, commits, mode, io, run, preview, grant, forget, wires: () => wires };
 }
 
 it("requires explicit consent and verifies personal grants and revocations without legacy previews", async () => {
@@ -963,88 +973,89 @@ it("requires explicit consent and verifies personal grants and revocations witho
   expect(f.commits).toHaveLength(0);
   expect(await f.run(grant), f.err.join(" ")).toBe(0);
   const { requestId } = JSON.parse(f.out.at(-1)!);
+  // The ordinary call, with the review that the person read and the ID that they saw.
   expect(f.commits[0]).toMatchObject({
-    proposal: { viewer: person.member, requestId, wires: [{ id: requestId, who: "sam", requirements: [] }] },
+    op: "wire.set",
+    requestId,
+    input: { wireId: null, who: "sam", requirements: [] },
+    reviewedWire: {
+      viewerId: person.member,
+      review: { reviewKey: "a".repeat(64), proposal: { requestId, wires: [{ id: requestId }] } },
+    },
   });
+  // The same command again reads that, and sends nothing.
+  expect(await f.run(grant), f.err.join(" ")).toBe(0);
+  expect(JSON.parse(f.out.at(-1)!)).toMatchObject({ kind: "committed", requestId });
+  expect(f.commits).toHaveLength(1);
+  f.forget();
   f.mode.effect = "Remove use";
-  const revoke = await f.preview(["revoke", requestId]);
+  const revoke = await f.preview(["revoke", "made"]);
   expect(await f.run(revoke), f.err.join(" ")).toBe(0);
-  expect(f.commits[1]).toMatchObject({ proposal: { wires: [{ id: requestId, delete: true }] } });
-  expect(f.paths.filter((p) => p === "state.access")).toHaveLength(2);
+  expect(f.commits[1]).toMatchObject({ op: "wire.delete", input: { wireId: "made" } });
 });
-
-it("stops before commit on changed effects, revision, viewer, proposal or login", async () => {
-  for (const change of [
-    { effect: "Other" },
-    { revision: "v2" },
-    { viewer: "wrong" },
-    { wrong: true },
-    { replace: true },
-  ]) {
+it("changes nothing after another review, another login or a wrong answer", async () => {
+  for (const [change, sent] of [
+    [{ key: "b".repeat(64) }, 1],
+    [{ viewer: "wrong" }, 0],
+  ] as const) {
     const f = sharingFixture();
     const grant = await f.preview();
     Object.assign(f.mode, change);
     expect(await f.run(grant)).toBe(1);
-    expect(f.commits).toHaveLength(0);
+    expect(f.commits).toHaveLength(sent);
+    if (sent) expect(f.err.join(" ")).toContain("Access changed meanwhile, and nothing was sent.");
+    expect(f.wires()).toEqual([]);
   }
+  const f = sharingFixture();
+  f.mode.wrong = true;
+  expect(await f.run([...f.grant, "--preview"])).toBe(1);
+  // A confirmation names the review.
+  expect(await f.run([...f.grant, "--confirm", crypto.randomUUID()])).toBe(2);
+  expect(f.commits).toHaveLength(0);
 });
-it("recovers a lost reply by receipt and reads the receipt independently", async () => {
+it("recovers a lost reply by the receipt of the command", async () => {
   const f = sharingFixture();
   f.mode.lose = true;
-  expect(await f.run(await f.preview())).toBe(0);
-  const { requestId } = JSON.parse(f.out.at(-1)!);
-  expect(await runCli(["requests", "sharing-status", requestId, "--json"], f.io)).toBe(0);
-  expect(JSON.parse(f.out.at(-1)!)).toEqual({ requestId, state: "committed" });
-  expect(f.paths.filter((p) => p === "status")).toHaveLength(2);
+  expect(await f.run(await f.preview()), f.err.join(" ")).toBe(0);
   expect(f.commits).toHaveLength(1);
 });
-it.each([false, true])(
-  "consumes the reviewed parent once even with a lost final reply (%s)",
-  async (lose) => {
-    const f = sharingFixture();
-    Object.assign(f.mode, { pending: true, lose });
-    expect(await f.wait(await f.preview()), f.err.join(" ")).toBe(0);
-    expect(f.paths.slice(f.paths.indexOf("commit"))).toEqual([
-      "commit",
-      "inbox",
-      "status",
-      "commit",
-      ...(lose ? ["status"] : []),
-      "snapshot",
-      "state.access",
-    ]);
-    expect(f.commits).toHaveLength(2);
-    expect(f.commits[1]).toEqual(f.commits[0]);
-  },
-);
-it("distinguishes stale reviews from committed changes hidden on readback", async () => {
-  for (const change of [{ stale: true }, { hidden: true }]) {
-    const f = sharingFixture();
-    Object.assign(f.mode, change);
-    expect(await f.run(await f.preview())).toBe(1);
-    expect(f.commits).toHaveLength(1);
-    expect(f.err.join(" ")).toContain(change.stale ? "stale" : "Could not verify");
-  }
+it("says when a change went through that the caller cannot see", async () => {
+  const f = sharingFixture();
+  f.mode.hidden = true;
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.commits).toHaveLength(1);
+  expect(f.err.join(" ")).toContain("Could not verify");
 });
-
+it("reads what the last approval made with the same command, and sends nothing twice", async () => {
+  const f = sharingFixture();
+  const args = await f.preview();
+  f.mode.pending = true;
+  expect(await f.run(args)).toBe(3);
+  expect(JSON.parse(f.out.at(-1)!)).toMatchObject({
+    state: "waiting",
+    askId: "req",
+    askUrl: `${origin}/ask/req?request=1`,
+  });
+  // Another change of the map is no reason to read it again.
+  Object.assign(f.mode, { revision: "v2", made: true });
+  expect(await f.run(args), f.err.join(" ")).toBe(0);
+  expect(JSON.parse(f.out.at(-1)!)).toMatchObject({ kind: "committed" });
+  expect(f.commits).toHaveLength(1);
+});
 it("keeps explicit passkey grants narrow and refuses an edit that would lose the method", async () => {
   const f = sharingFixture();
   const grant = await f.preview([...f.grant, "--require-passkey", "--approver", "sam"]);
-  expect(await f.run(grant)).toBe(0);
-  const { requestId } = JSON.parse(f.out.at(-1)!);
+  expect(await f.run(grant), f.err.join(" ")).toBe(0);
   expect(f.commits[0]).toMatchObject({
-    proposal: {
-      wires: [
-        {
-          requirements: [
-            { kind: "approval", memberId: "sam", self: true },
-            { kind: "verification", methods: ["access-passkey"], maxAgeMs: null },
-          ],
-        },
+    input: {
+      requirements: [
+        { kind: "approval", memberId: "sam", self: true },
+        { kind: "verification", methods: ["access-passkey"], maxAgeMs: null },
       ],
     },
   });
-  expect(await f.run(["edit", requestId, "--level", "view", "--preview"])).toBe(1);
+  f.forget();
+  expect(await f.run(["edit", "made", "--level", "view", "--preview"])).toBe(1);
   expect(f.commits).toHaveLength(1);
   expect(f.err.join(" ")).toContain("map");
 });
@@ -1065,25 +1076,6 @@ it("never dispatches a login handle with service credentials", async () => {
   );
   await expect(client.call("room.rename", {})).rejects.toThrow(/combine/);
   expect(sent).toBe(false);
-});
-
-it("resumes an already reserved sharing review after an unrelated revision changes", async () => {
-  const f = sharingFixture();
-  const args = await f.preview();
-  Object.assign(f.mode, { pending: true });
-  expect(await f.run(args)).toBe(3);
-  expect(JSON.parse(f.out.at(-1)!)).toEqual({
-    state: "waiting",
-    askId: "req",
-    askUrl: `${origin}/ask/req?request=1`,
-  });
-  expect(f.paths).not.toContain("inbox");
-  expect(f.commits).toHaveLength(1);
-  Object.assign(f.mode, { revision: "v2" });
-  expect(await f.run(args)).toBe(0);
-  expect(f.commits).toHaveLength(2);
-  expect(f.commits[1]).toEqual(f.commits[0]);
-  expect(f.paths).toContain("status");
 });
 
 for (const [name, args, data] of [

@@ -395,6 +395,8 @@ inside("each request that the login of a person starts names that login", async 
     "change.undo",
     // Here it would resume, and nobody is asked for that.
     "pause.set",
+    // `v3-verification-set` has it, with the look at the passkey login that it needs.
+    "verification.set",
     // It has no Site with data (`v3-go-back-asks.test.ts`).
     "site.go_back",
     "site.undo_go_back",
@@ -760,6 +762,8 @@ const NOT_REACHED = [
   // It needs an Access application, an open look, a Job, an Action, a port or a key of a machine.
   "card.look_end",
   "wire.set",
+  // It needs the look at the passkey login: `v3-verification-set` has it.
+  "verification.set",
   "exec.ssh",
   "exec.ssh_key",
   "ssh-agent.sign",

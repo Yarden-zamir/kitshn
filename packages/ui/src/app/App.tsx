@@ -1624,7 +1624,7 @@ export function App({
             home={homeTab}
             current={route.view}
             onSelect={selectView}
-            inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
+            inbox={asks.length + (identity?.count ?? 0)}
             health={health.now.length}
             disabled={ready === null}
           />

@@ -406,6 +406,8 @@ export const NO_ACCESS: ReadonlySet<string> = new Set([
   "place.set_local_network",
   "place.set_build_cache",
   "pause.set",
+  // How long a verification counts says nothing about who may do what.
+  "verification.set",
 ]);
 
 export const loginRow = (sql: SqlStorage, id: string) => {

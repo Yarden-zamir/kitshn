@@ -41,6 +41,7 @@ import {
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
   REQUEST_STANDING,
+  END_OLD_SHARING,
 } from "./identity-migration.ts";
 import { there } from "./there.ts";
 import { GRAPH_TABLES, graphTriggers, repairGraphTriggers, tellLostTrust } from "./graph-revision.ts";
@@ -1281,6 +1282,7 @@ export const ADDITIONS: readonly Addition[] = [
   },
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
+  END_OLD_SHARING,
   {
     when: `SELECT 1 FROM meta WHERE key='${IDENTITY_SWITCH_KEY}' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')='on' END`,
     run: [END_OLDER_REQUESTS],

@@ -111,6 +111,7 @@ const CHANGES = {
   "subscriptions.end": "map",
   "sharing.update": "access",
   "identity.trust": "access",
+  "verification.set": "access",
   "login.sign_out": "access",
   "login.sign_out_all": "access",
   "login.untrust_device": "access",

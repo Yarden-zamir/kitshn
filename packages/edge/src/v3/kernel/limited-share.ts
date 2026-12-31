@@ -15,7 +15,7 @@ import {
   type Requirement,
   type WireId,
 } from "@kitshn/core";
-import { isSharing } from "./operation-references.ts";
+import { lastYesMakes } from "./operation-references.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
@@ -85,7 +85,7 @@ export function limitedShare(
   if (refused) return refusalSentence({ reason: "limited-share", what: refused.what, why: refused.why });
   return refusalSentence({
     // The map asks for these by itself, except for a page that comes with files, a new Room with shares, and Undo that brings a share back.
-    reason: isSharing(op) ? "ask-in-map" : "ask-owner-to-change",
+    reason: lastYesMakes(op) ? "ask-in-map" : "ask-owner-to-change",
   });
 }
 

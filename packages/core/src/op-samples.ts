@@ -95,5 +95,6 @@ export const samples = {
   "ask.read": { askId: "a1" },
   "change.undo": { changeId: "ch1" },
   "pause.set": { paused: true },
+  "verification.set": { defaultAgeMs: 3_600_000 },
   "machine.join": { name: "pi", roomId: "r1" },
 } satisfies Record<OpName, unknown>;

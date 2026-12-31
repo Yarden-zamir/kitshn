@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import type { identityClient } from "./identity.ts";
 import { decodeOpInput, isPlainWireSet } from "@kitshn/core";
 import {
   canonicalJson,
+  CHANGED_SINCE_READ,
   legacyConditions,
   approverText,
   normalizeWireRequirements,
@@ -218,10 +218,20 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
   }
 }
 
+/** Whether approvals made the change of this request already, so that nothing has to go out again. */
+async function isMade(client: OpClient, requestId: string): Promise<boolean> {
+  const status = await client.call("command.status", { requestId });
+  if (!status.ok || !isRecord(status.data)) return false;
+  if (status.data["outcome"] !== "ask") return status.data["outcome"] === "confirmed";
+  const asked = await callData(client, "ask.read", { askId: status.data["askId"] });
+  return isRecord(asked) && isRecord(asked["nextAction"]) && asked["nextAction"]["kind"] === "done";
+}
+
 type PersonalClient = ReturnType<typeof identityClient>;
 type AccessOptions = AccessFlags & { json?: boolean; intent?: string };
 
 async function personalAccess(
+  client: OpClient,
   identity: PersonalClient,
   person: NonNullable<Awaited<ReturnType<PersonalClient["person"]>>>,
   command: Exclude<AccessCommand, { kind: "lookup" | "share" }>,
@@ -231,7 +241,6 @@ async function personalAccess(
   io: CliIo,
   line: (text: string) => void,
   lookup: (id: CardId) => Promise<Card>,
-  approvalMs: number | null,
 ) {
   if (flags.intent !== undefined)
     return fail("Personal sharing does not support --intent. Review without it.");
@@ -251,8 +260,22 @@ async function personalAccess(
   };
   const source = await snapshot();
   if (!source.writable) return fail("Personal sharing is unavailable for this login. No change submitted.");
-  // One UUID also gives a new Wire a stable ID across preview, confirmation and recovery.
-  const [requestId = crypto.randomUUID(), revision = source.revision] = flags.confirm?.split(".") ?? [];
+  // One UUID also gives a new Wire a stable ID in the review. The confirmation names the review that the person read, and
+  // kitshn refuses the change if it would do something else by then.
+  const [requestId = crypto.randomUUID(), revision = source.revision, confirmed] =
+    flags.confirm?.split(".") ?? [];
+  const context = {
+    server: person.origin,
+    installation: person.installation,
+    viewerId: person.member,
+    requestId,
+  };
+  // The same command again reads what the last approval made.
+  if (flags.confirm && (await isMade(client, requestId))) {
+    line("Wire change committed. Check the current access with kitshn access <card>.");
+    if (flags.json) io.out(JSON.stringify({ ...context, kind: "committed", verification: "unconfirmed" }));
+    return EXIT.ok;
+  }
   const before = command.kind === "grant" ? undefined : source.wires.find((w) => w.id === command.wireId);
   if (
     command.kind !== "grant" &&
@@ -264,8 +287,6 @@ async function personalAccess(
     return fail(
       "You see no share with this ID on a card. kitshn access <card> lists the ones that you see. Whoever controls the card can change the others.",
     );
-  if (!before && source.wires.some((w) => w.id === requestId))
-    return fail("Wire ID already exists. Check the sharing receipt before acting again.");
   const change = () => {
     if (command.kind === "revoke") return { id: command.wireId, delete: true } as const;
     const wires: Wire[] = [];
@@ -290,37 +311,21 @@ async function personalAccess(
     };
   };
   const wire = change();
-  // Only a reserved request can retain an older revision. The authority still
-  // reproduces its original scoped effects and the CLI checks the complete digest.
-  if (revision !== source.revision && (await identity.sharingStatus(requestId)).state !== "pending")
-    return fail("Sharing review changed. Preview again before confirming.");
   const proposal = { viewer: source.viewer, revision, requestId, wires: [wire] };
-  const review = await identity.sharing("review", proposal);
-  const { effects, reviewKey, revisionProof } = review;
-  if (
-    !same(review.proposal, proposal) ||
-    "blocked" in review ||
-    typeof reviewKey !== "string" ||
-    !reviewKey ||
-    typeof revisionProof !== "string" ||
-    !revisionProof ||
-    !Array.isArray(effects) ||
-    !effects.length ||
-    effects.some((e) => typeof e !== "string" || !e.trim())
-  )
-    return fail("The server did not review this exact Wire change.");
-  // The confirmation carries no proof. Rebuild the review under the original login on each invocation.
-  const digest = createHash("sha256").update(canonicalJson({ person, review })).digest("hex");
-  const confirm = [requestId, revision, digest].join(".");
-  const context = {
-    server: person.origin,
-    installation: person.installation,
-    viewerId: person.member,
-    requestId,
-  };
-  line(person.member + " on " + person.origin + " · " + person.installation);
-  effects.forEach(line);
   if (!flags.confirm) {
+    const { effects, reviewKey, proposal: read } = await identity.sharing("review", proposal);
+    if (
+      !same(read, proposal) ||
+      typeof reviewKey !== "string" ||
+      !/^[0-9a-f]{64}$/.test(reviewKey) ||
+      !Array.isArray(effects) ||
+      !effects.length ||
+      effects.some((e) => typeof e !== "string" || !e.trim())
+    )
+      return fail("The server did not review this exact Wire change.");
+    const confirm = [requestId, revision, reviewKey].join(".");
+    line(person.member + " on " + person.origin + " · " + person.installation);
+    effects.forEach(line);
     line(
       "Nothing submitted. To accept these effects, repeat the command without --preview and add --confirm " +
         confirm,
@@ -328,23 +333,34 @@ async function personalAccess(
     if (flags.json) io.out(JSON.stringify({ ...context, kind: "review", effects, confirm }));
     return command.preview ? EXIT.ok : EXIT.failed;
   }
-  if (flags.confirm !== confirm) return fail("Sharing review changed. Preview again before confirming.");
-  io.err("Check this change with kitshn requests sharing-status " + requestId);
-  await identity.commitSharing("delete" in wire ? "wire.delete" : "wire.set", requestId, review, approvalMs);
+
+  const { id: _, ...given } = "delete" in wire ? { id: wire.id } : wire;
+  const [op, input] =
+    "delete" in wire
+      ? (["wire.delete", { wireId: wire.id }] as const)
+      : (["wire.set", { ...given, wireId: before?.id ?? null }] as const);
+  const reviewedWire = { viewerId: person.member, review: { proposal, reviewKey: confirmed } };
+  const answer = await client.call(op, { input, reviewedWire }, { requestId });
+  if (!answer.ok && "error" in answer && answer.error.message === CHANGED_SINCE_READ)
+    return fail("Access changed meanwhile, and nothing was sent. Preview again before confirming.");
+  const { wireId } = dataOf(client, op, answer) as { readonly wireId?: string };
   const cardId = ("delete" in wire ? before!.targetId : wire.targetId) as CardId;
   let verified = false;
   let observed: Card | undefined;
   try {
     const current = await snapshot();
-    const saved = current.wires.find((w) => w.id === wire.id);
+    const changed = wireId ?? wire.id;
+    const saved = current.wires.find((w) => w.id === changed);
     // They saw it before, so that it is gone is the proof.
     if ("delete" in wire) verified = !saved;
     observed = await lookup(cardId);
-    const visible = observed.wires.find((w) => w.id === wire.id);
+    const visible = observed.wires.find((w) => w.id === changed);
     verified =
       "delete" in wire
         ? !saved && !visible
-        : !!saved && !!visible && same(normalizedWire(saved), wire) && same(normalizedWire(visible), wire);
+        : !!saved &&
+          !!visible &&
+          [saved, visible].every((each) => same({ ...normalizedWire(each), id: wire.id }, wire));
   } catch {
     /* Losing visibility cannot undo a committed change. */
   }
@@ -411,7 +427,7 @@ export async function access(
   // The same call for each kind of login: it adds people and Wires, and edits none (docs/internals/access.md).
   if (command.kind === "share") return shareAccess(client, io, command, state, flags);
   if (person && identity && command.kind !== "lookup") {
-    return personalAccess(identity, person, command, flags, state, selected, io, line, lookup, approvalMs);
+    return personalAccess(client, identity, person, command, flags, state, selected, io, line, lookup);
   }
   const wires = selected.map(wireRecord);
   const result = await executeAccess(command, {

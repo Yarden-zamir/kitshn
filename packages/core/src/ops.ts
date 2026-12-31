@@ -427,6 +427,18 @@ const ApprovalGrants = Schema.Struct({
   revoked: Schema.Boolean,
 });
 
+const CheckText = Schema.String.check(Schema.isPattern(/^(?=.*\S)[^\p{Cc}]{1,400}$/u));
+/** Somebody outside of kitshn who may answer a signed check, and the public key of their signature. */
+const CheckIssuer = Schema.Struct({
+  id: CheckText,
+  issuer: CheckText,
+  predicate: CheckText,
+  subject: CheckText,
+  algorithm: Schema.Literals(["ES256", "RS256", "EdDSA"]),
+  maxLifetimeMs: Schema.Int.check(Schema.isGreaterThan(0)),
+  publicKey: Schema.Record(Schema.String, Schema.String),
+});
+
 /** The longest `waitMs` of `ask.read`. */
 export const ASK_WAIT_MOST_MS = 60_000;
 const AskStatus = Schema.Struct({
@@ -1171,6 +1183,25 @@ export const kernelOps = {
       paused: leftOut(IN_EFFECTS),
       lockdown: leftOut(IN_EFFECTS),
       restartPages: leftOut("The request names it: Restart public pages."),
+    },
+    after: BY_CALL,
+  }),
+  "verification.set": defineOp({
+    input: Schema.Struct({
+      /** Left out, it stays. */
+      defaultAgeMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      /** Whose signed checks count, by id. Any other one stays, because the caller may not see it. */
+      trust: Schema.optionalKey(Schema.Array(CheckIssuer).check(Schema.isMaxLength(128))),
+      remove: Schema.optionalKey(Schema.Array(CheckText).check(Schema.isMaxLength(128), Schema.isUnique())),
+    }),
+    output: Changed,
+    description:
+      "Change how people verify in this kitshn. defaultAgeMs is how long a verification counts for each share that names no time of its own; 0 asks every time. trust adds the issuer of a signed check, or replaces the one with that id, and remove takes issuers away by id. What you leave out stays. Each change ends every login, every open request and every verification that still counts.",
+    ask: { text: "change how people verify" },
+    shows: {
+      defaultAgeMs: leftOut(IN_EFFECTS),
+      trust: leftOut(IN_EFFECTS),
+      remove: leftOut(IN_EFFECTS),
     },
     after: BY_CALL,
   }),

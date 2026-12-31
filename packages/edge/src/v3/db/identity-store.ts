@@ -1,6 +1,5 @@
 import {
   INITIAL_VERIFICATION_AGE_MS,
-  checkWireWrite,
   cardTarget,
   roomTarget,
   type CardId,
@@ -8,21 +7,11 @@ import {
   type WireId,
   type MemberId,
   type PolicyWire,
-  type WireRequirement,
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
 import { storageKey } from "./cost.ts";
-import {
-  putWire,
-  dropGuestsWithoutShare,
-  getMeta,
-  identityEnabled,
-  insertExtendedWire,
-  policyGraphRows,
-  type StoredPolicyWire,
-} from "./store.ts";
+import { getMeta, identityEnabled, policyGraphRows, type StoredPolicyWire } from "./store.ts";
 
-type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Provider = Omit<CheckTrust, "revision">;
 export interface TrustSettings {
   readonly defaultAgeMs: number;
@@ -90,6 +79,16 @@ export function trustSettings(sql: SqlStorage): TrustSettings & { revision: stri
   return value;
 }
 
+/** Each write is a new version, which ends every login, every open request and every verification that still counts. */
+export function putTrust(sql: SqlStorage, trust: TrustSettings) {
+  validate(trust);
+  sql.exec(
+    "UPDATE trust_settings SET revision=hex(randomblob(16)), default_age_ms=?, providers=? WHERE id=1",
+    trust.defaultAgeMs,
+    JSON.stringify(trust.providers),
+  );
+}
+
 /** Preserve the source conditions when adapting a storage row for buildWirePolicy. */
 export function toPolicyWire(row: StoredPolicyWire): PolicyWire {
   const target =
@@ -117,73 +116,4 @@ export function identitySnapshot(sql: SqlStorage): Snapshot {
   const next = readSnapshot(sql);
   snapshots.set(storageKey(sql), next);
   return next;
-}
-
-export interface IdentityChange {
-  readonly revision: string;
-  readonly wires?: readonly ({ readonly id: string; readonly delete: true } | StoredPolicyWire)[];
-  readonly trust?: TrustSettings;
-}
-
-// The caller supplies server policy, never client flags. Review sees the proposed graph inside
-// the transaction and must check authority against the original as well as post-edit viability.
-export function changeIdentity(
-  storage: Storage,
-  change: IdentityChange,
-  policy: {
-    extendedWrites: boolean;
-    supported: (wire: StoredPolicyWire, row: WireRequirement) => boolean;
-    authorize: (before: Snapshot, after: Snapshot) => boolean;
-  },
-) {
-  const sql = storage.sql;
-  return storage.transactionSync(() => {
-    if (policy.extendedWrites !== true || !identityEnabled(sql)) throw new Error("Identity writes disabled");
-    const before = identitySnapshot(sql);
-    if (change.revision !== before.revision) throw new Error("Stale graph revision");
-    const current = new Map(before.wires.map((w) => [w.id, w]));
-    const seen = new Set<string>();
-    for (const next of change.wires ?? []) {
-      if (seen.has(next.id)) throw new Error("Duplicate Wire edit");
-      seen.add(next.id);
-      const old = current.get(next.id);
-      if ("delete" in next) {
-        if (!old || next.delete !== true || Object.keys(next).length !== 2)
-          throw new Error("Invalid Wire deletion");
-        sql.exec("DELETE FROM wires WHERE id=?", next.id);
-        continue;
-      }
-      if (!("requirements" in next)) throw new Error("Explicit requirements required");
-      const rows = checkWireWrite(old ? { conditions: old, revision: before.revision } : null, next, {
-        expectedRevision: old ? change.revision : null,
-        extendedWrites: true,
-        supported: (row) => policy.supported(next, row) === true,
-      });
-      if (rows.some((row) => row.kind === "approval" && !before.members.some((m) => m.id === row.memberId)))
-        throw new Error("Unknown approval Member");
-      if (old) sql.exec("DELETE FROM wires WHERE id=?", next.id);
-      // Empty requirements are losslessly representable for every legacy reader.
-      if (!rows.length) {
-        const { requirements: _, ...scope } = next;
-        putWire(sql, { ...scope, asks: null, needsPasskey: false });
-        continue;
-      }
-      insertExtendedWire(sql, next, rows);
-    }
-    if (change.trust) {
-      validate(change.trust);
-      sql.exec(
-        "UPDATE trust_settings SET revision=hex(randomblob(16)), default_age_ms=?, providers=? WHERE id=1",
-        change.trust.defaultAgeMs,
-        JSON.stringify(change.trust.providers),
-      );
-    }
-    dropGuestsWithoutShare(
-      sql,
-      [...seen].flatMap((id) => current.get(id)?.who ?? []),
-    );
-    const after = identitySnapshot(sql);
-    if (policy.authorize(before, after) !== true) throw new Error("Identity change refused");
-    return after;
-  });
 }

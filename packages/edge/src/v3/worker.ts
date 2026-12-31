@@ -329,7 +329,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       stage: () => undefined,
       // No `allowed`: signed checks need an installed provider for each issuer, and there is none yet.
       // `runtimeRequests` writes History and the reconciler handoff in the transaction of the change.
-      sharing: { extendedWrites: () => true, changed: () => undefined },
+      sharing: { extendedWrites: () => true },
     };
   }
   /** null: this kitshn is no local one, or Cloudflare signs its people in. */

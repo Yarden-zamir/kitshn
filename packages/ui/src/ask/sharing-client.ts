@@ -4,9 +4,12 @@ import {
   type PolicyWire,
   type Wire,
   type WireId,
+  type OpInput,
+  type OpResult,
   isRecord,
 } from "@kitshn/core/client";
-import { check, type Identity, Refusal, refusedIn, SignedOut } from "./identity.ts";
+import { callOp, isPasskeyRefusal } from "../lib/op.ts";
+import { check, type Identity } from "./identity.ts";
 import {
   matchesSource,
   type IdentityReview,
@@ -89,20 +92,10 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
   };
 }
 
-type Outcome = Awaited<ReturnType<IdentitySharing["commit"]>>;
-export interface Receipt {
-  id: string;
-  state: "checking" | "unknown" | "waiting" | "resume" | "ready" | "saving" | "committed" | "stale";
-  parent?: string;
-  effects?: readonly string[];
-  expires?: number;
-}
-
 function validateReview(value: unknown, proposal: Proposal): asserts value is IdentityReview {
   check(
     isRecord(value) &&
       nonempty(value.reviewKey) &&
-      nonempty(value.revisionProof) &&
       canonicalJson(value.proposal) === canonicalJson(proposal) &&
       !("blocked" in value) &&
       Array.isArray(value.effects) &&
@@ -111,42 +104,21 @@ function validateReview(value: unknown, proposal: Proposal): asserts value is Id
   );
 }
 
-// Keep the proposal and a digest, never proofs or names from the effects.
-// The server checks the complete review again against the original session on retry.
-async function digest(review: IdentityReview) {
-  const bytes = new TextEncoder().encode(canonicalJson(review));
-  return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))));
-}
-
 export class SharingClient {
   private readonly client: Identity;
-  private readonly prefix: string;
-  private receipts: Receipt[] = [];
-  private listeners = new Set<() => void>();
-  private readonly changed: () => void;
-  constructor(client: Identity, changed: () => void) {
+  constructor(client: Identity) {
     this.client = client;
-    const { installation, member } = client.account;
-    this.prefix = "kitshn.sharing.v1." + JSON.stringify([installation, member]) + ".";
-    this.changed = changed;
+    this.forgetOld();
   }
-
-  list = () => this.receipts;
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => {
-      this.listeners.delete(fn);
-    };
-  };
-  private update(item: Receipt) {
-    this.receipts = [...this.receipts.filter((r) => r.id !== item.id), item];
-    this.listeners.forEach((fn) => fn());
+  /** Until 3.1 the browser kept each share that it had sent. Nothing asks for them any more. */
+  private forgetOld() {
+    try {
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith("kitshn.sharing.v1.")) localStorage.removeItem(key);
+    } catch {
+      // This browser stores nothing, so there is nothing to forget.
+    }
   }
-  dismiss(id: string) {
-    this.receipts = this.receipts.filter((r) => r.id !== id);
-    this.listeners.forEach((fn) => fn());
-  }
-
   private async send(route: string, body: unknown, signal = new AbortController().signal) {
     // Sharing replies omit person. Recheck the pinned installation and leaf before each call.
     await this.client.refresh(signal);
@@ -182,7 +154,7 @@ export class SharingClient {
   editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "manageTrust">>(
     snapshot: S,
     signal: AbortSignal,
-  ): S & Pick<IdentitySharing, "review" | "commit" | "status"> {
+  ): S & Pick<IdentitySharing, "review"> {
     const allowed = (p: Proposal) =>
       check(
         snapshot.extendedWrites &&
@@ -199,145 +171,22 @@ export class SharingClient {
         validateReview(data, p);
         return data;
       },
-      commit: async (review) => {
-        signal.throwIfAborted();
-        allowed(review.proposal);
-        validateReview(review, review.proposal);
-        const id = review.proposal.requestId;
-        try {
-          // Persist before dispatch. One key per request keeps simultaneous tabs independent.
-          const entry = { proposal: review.proposal, digest: await digest(review) };
-          signal.throwIfAborted();
-          check(!localStorage.getItem(this.prefix + id));
-          localStorage.setItem(this.prefix + id, JSON.stringify(entry));
-        } catch (cause) {
-          throw new RecoveryUnavailable("Recovery unavailable", { cause });
-        }
-        return this.commit(review);
-      },
-      status: this.status,
     };
-  }
-
-  private async commit(review: IdentityReview): Promise<Outcome> {
-    const id = review.proposal.requestId;
-    this.update({ id, state: "saving" });
-    try {
-      const result = await this.send("commit", review);
-      const state = await this.apply(id, result);
-      this.client.invalidate();
-      const refused = refusedIn(result);
-      if (state === "stale" && refused) throw refused;
-      return state;
-    } catch (error) {
-      // A signed out login says nothing about what arrived before it.
-      if (error instanceof Refusal && !(error instanceof SignedOut)) {
-        this.end(id, "stale");
-        throw error;
-      }
-      this.update({ id, state: "unknown" });
-      if (error instanceof SignedOut) throw error;
-      return "pending";
-    }
-  }
-
-  /** The write is over, so nothing recovers it later. */
-  private end(id: string, state: "committed" | "stale") {
-    this.update({ id, state });
-    try {
-      localStorage.removeItem(this.prefix + id);
-    } catch {
-      /* A cleanup failure cannot undo a receipt. */
-    }
-  }
-
-  private async apply(id: string, result: Record<string, unknown>): Promise<Outcome> {
-    const { state, parent } = result;
-    if (state === "committed" || state === "stale") {
-      this.end(id, state);
-      this.changed();
-      return state;
-    }
-    check(state === "pending" && nonempty(parent));
-    const request = (await this.client.load(parent)).requests.find((r) => r.id === parent);
-    check(
-      request &&
-        request.caller === this.client.account.member &&
-        request.expiresAt > Date.now() &&
-        (request.state === "ready" || request.state === "pending"),
-    );
-    this.update({
-      id,
-      parent,
-      state: result.resume === true ? "resume" : request.state === "ready" ? "ready" : "waiting",
-      effects: request.effects,
-      expires: Math.min(
-        request.expiresAt,
-        ...request.rows.flatMap((row) => (row.answered && row.validUntil !== null ? [row.validUntil] : [])),
-      ),
-    });
-    return "pending";
-  }
-  status = async (id: string): Promise<Outcome> => {
-    const prior = this.receipts.find((r) => r.id === id);
-    if (prior?.state === "saving" || prior?.state === "checking") return "pending";
-    if (prior?.state === "committed" || prior?.state === "stale") return prior.state;
-    this.update({ id, state: "checking" });
-    try {
-      return await this.apply(id, await this.send("status", { requestId: id }));
-    } catch {
-      this.update({ id, state: "unknown" });
-      return "pending";
-    }
-  };
-  recover = () => {
-    try {
-      for (const key of Object.keys(localStorage)) {
-        if (!key.startsWith(this.prefix)) continue;
-        const id = key.slice(this.prefix.length);
-        if (/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) void this.status(id);
-      }
-    } catch {
-      // Storage-denied browsers can read, but cannot dispatch an unrecoverable change.
-    }
-  };
-  /** false: a read failed before the change went out, so nothing was sent and another try is safe. */
-  async retry(id: string, map: RoomsSnapshot): Promise<boolean> {
-    const ready = () =>
-      this.receipts.some(
-        (r) => r.id === id && (r.state === "resume" || r.state === "ready") && r.expires! > Date.now(),
-      );
-    const reviewed = ready();
-    await this.status(id);
-    if (!reviewed || !ready()) return this.receipts.find((r) => r.id === id)?.state !== "unknown";
-    this.update({ id, state: "checking" });
-    let went = false;
-    try {
-      const stored: { proposal: Proposal; digest: string } = JSON.parse(
-        localStorage.getItem(this.prefix + id) ?? "null",
-      );
-      const p = stored.proposal;
-      check(p.requestId === id && p.viewer === map.viewer);
-      const signal = new AbortController().signal;
-      const current = await this.snapshot(map, signal);
-      // Only an already reserved parent may outlive an unrelated map edit.
-      // The authority recomputes its scope. Require an identical complete review.
-      check(
-        current.extendedWrites && current.viewer === p.viewer && (!("trust" in p) || current.manageTrust),
-      );
-      const fresh = await this.send("review", p, signal);
-      validateReview(fresh, p);
-      if ((await digest(fresh)) !== stored.digest) {
-        await this.apply(id, { state: "stale" });
-        return true;
-      }
-      went = true;
-      await this.commit(fresh);
-    } catch {
-      this.update({ id, state: "unknown" });
-    }
-    return went;
   }
 }
 
-export class RecoveryUnavailable extends Error {}
+/**
+ * Sends a change exactly as its person read it. The Worker refuses it when it would do something else by now. It asks for
+ * a passkey or an approval by itself, like every other call.
+ */
+export async function sendReviewed<K extends "wire.set" | "verification.set">(
+  name: K,
+  input: OpInput<K>,
+  { proposal, reviewKey }: IdentityReview,
+): Promise<OpResult<K>> {
+  const reviewedWire = { viewerId: proposal.viewer, review: { proposal, reviewKey } };
+  const body = { input, reviewedWire } as unknown as OpInput<K>;
+  const options = { interactive: true, requestId: crypto.randomUUID() };
+  const answer = await callOp(name, body, options);
+  return isPasskeyRefusal(answer) ? callOp(name, body, { ...options, passkey: true }) : answer;
+}

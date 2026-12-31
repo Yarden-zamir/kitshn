@@ -495,10 +495,10 @@ export async function identityHttp(
     }
     if (!passkey && path.startsWith("sharing/")) {
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
-      const result = (await requests.sharing(actor, path, body)) as { refusal?: Refusal };
-      if (path === "sharing/commit") changed();
-      const { refusal, ...rest } = result;
-      return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
+      // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
+      allow(path !== "sharing/commit", { reason: client.native ? "older-command" : "older-page" });
+      if (path === "sharing/status") return json({ state: "stale" });
+      return json(await requests.sharing(actor, path, body));
     }
     if (!passkey && path === "inbox") return inbox(ctx, runtime, actor, body);
     if (!passkey && path === "revoking") return json(signOutQuestion(runtime, actor, body));

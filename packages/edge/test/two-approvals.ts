@@ -1,5 +1,6 @@
 // Shared by the tests of approvals by several people (`v3-two-approvals-*.test.ts`): a kitshn whose agent `bot` holds one
 // share that needs both `owner` and `jo`, and the calls that they make.
+import { confirmed } from "./reviewed.ts";
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
   CLIENT_HEADER,
@@ -23,7 +24,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { getMeta, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -174,7 +176,7 @@ export async function fixture(
       for (const { leaves } of prompts) told.push(...leaves);
       return undefined;
     },
-    sharing: { extendedWrites: () => true, changed: () => undefined },
+    sharing: { extendedWrites: () => true },
     allowed: () => true,
     // A provider that is there for the first look at the shares, and gone for the request itself.
     providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),
@@ -537,6 +539,13 @@ export async function fixture(
     });
     return { status: response.status, ...(await response.json<Answer>()) };
   };
+  /** Sends what somebody read in the review of the map. */
+  const confirm = async (who: string, review: unknown) => {
+    await identity(who, "inbox", {});
+    return confirmed(sql, review, (name, body) =>
+      post(who, "/op/" + name, JSON.stringify(body), { ...logins.get(who), "Kitshn-Identity": "1" }),
+    );
+  };
   /** A tool of MCP. `signed`: with the login of the command line, as in `own`. */
   const mcp = async (who: string, name: string, input: unknown, signed = false) => {
     if (signed) await identity(who, "inbox", {});
@@ -874,6 +883,7 @@ export async function fixture(
     post,
     page,
     own,
+    confirm,
     mcp,
     unshare: () =>
       changeIdentity(

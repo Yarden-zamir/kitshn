@@ -226,7 +226,9 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       break;
     case "sharing.update":
       return ["Updated sharing"];
+    // Until a change of these settings was an operation like any other.
     case "identity.trust":
+    case "verification.set":
       return ["Updated verification settings"];
     case "login.sign_out":
       return ["Signed out another login of their own"];

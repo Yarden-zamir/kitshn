@@ -12,7 +12,10 @@ import {
   type CheckProvider,
   type IdentitySharing,
   type Trust,
+  trustCall,
 } from "../ask/identity-sharing.ts";
+import { sendReviewed } from "../ask/sharing-client.ts";
+import { ASKED } from "../lib/op.ts";
 import "./share.css";
 import { useHold } from "../lib/reload.ts";
 
@@ -123,14 +126,24 @@ export function IdentitySettings({
   const [draft, setDraft] = useState<{ readonly trust: Trust; readonly was: Trust } | null>(null);
   /** The map that these settings were saved on. The next one brings the new settings. */
   const [saved, setSaved] = useState<string | null>(null);
-  const review = useIdentityReview(identity, () => {
-    setSaved(identity.revision);
-    setDraft(null);
-    onCommitted?.();
-  });
+  const [asked, setAsked] = useState(false);
+  const review = useIdentityReview(
+    identity,
+    (_edit, waits) => {
+      setAsked(waits !== undefined);
+      setDraft(null);
+      if (waits !== undefined) return;
+      setSaved(identity.revision);
+      onCommitted?.();
+    },
+    (edit, read) => {
+      if (!("trust" in edit) || !read) throw Error("Settings sends only what its person read.");
+      return sendReviewed("verification.set", trustCall(edit.trust, identity.trust), read);
+    },
+  );
   const trust = draft?.trust ?? identity.trust;
   const setTrust = (next: Trust) => setDraft({ trust: next, was: draft?.was ?? identity.trust });
-  useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust) && !review.uncertain);
+  useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust));
   if (!identity.manageTrust || viewer !== identity.viewer) return null;
   if (saved === identity.revision)
     return <p role="status">Settings saved. Check the updated methods before making another change.</p>;
@@ -145,6 +158,7 @@ export function IdentitySettings({
   return (
     <section className="identity-stack" aria-label="Verification settings">
       <h3>Trusted methods</h3>
+      {asked && <p role="status">{`${ASKED} Nothing changes before it. Your Inbox shows the request.`}</p>}
       {review.active ? (
         review.controls
       ) : (

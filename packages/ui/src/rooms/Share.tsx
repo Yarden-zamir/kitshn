@@ -314,6 +314,35 @@ export function useSharing(props: Props) {
       else setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
       refresh();
     },
+    (edit, review) => {
+      if (!("wires" in edit)) throw Error("The settings for verification have a page of their own.");
+      const [{ id }] = edit.wires;
+      const source = identity?.wires.get(id);
+      const call = ordinaryCall(edit, source);
+      const { kind } = kernelGate(
+        graph,
+        snapshot.viewer,
+        kernelCall(call),
+        Date.now(),
+        gateOptionsOf(snapshot),
+      );
+      const before = lookup?.wires.find((wire) => wire.id === id);
+      return runCall(call, {
+        click: true,
+        passkey: kind === "passkey",
+        // The window of the passkey can stand open for a while, and somebody else can change this share meanwhile. Then the
+        // Worker refuses the call, because the person read something else.
+        sharing: {
+          requestId: crypto.randomUUID(),
+          reviewedWire: {
+            viewerId: snapshot.viewer,
+            expectedWire: before ? comparedWire(before as Wire) : null,
+            ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
+            ...(review && { review: { proposal: review.proposal, reviewKey: review.reviewKey } }),
+          },
+        },
+      });
+    },
     (proposal) => {
       if (
         !lookup ||
@@ -336,34 +365,6 @@ export function useSharing(props: Props) {
           (identity.manageTrust && typeof editor === "string" && !graph.members.has(next.who))) &&
         (next.endsAt === null || next.endsAt > Date.now())
       );
-    },
-    (edit, review) => {
-      const source = "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined;
-      const call = ordinaryCall(edit, source);
-      if (call === null) return null;
-      const { kind } = kernelGate(
-        graph,
-        snapshot.viewer,
-        kernelCall(call),
-        Date.now(),
-        gateOptionsOf(snapshot),
-      );
-      const before = "wires" in edit && lookup?.wires.find((wire) => wire.id === edit.wires[0].id);
-      return runCall(call, {
-        click: true,
-        passkey: kind === "passkey",
-        // The window of the passkey can stand open for a while, and somebody else can change this share meanwhile. Then the
-        // Worker refuses the call, because the person read something else.
-        sharing: {
-          requestId: crypto.randomUUID(),
-          reviewedWire: {
-            viewerId: snapshot.viewer,
-            expectedWire: before ? comparedWire(before as Wire) : null,
-            ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
-            ...(review && { review: { proposal: review.proposal, reviewKey: review.reviewKey } }),
-          },
-        },
-      });
     },
   );
   useEffect(() => {
@@ -812,7 +813,7 @@ export function useSharing(props: Props) {
                     canonicalJson(lookup.wires.find((w) => w.id === selected.id) ?? null)))
             }
             onReviewIdentity={changes.start}
-            sent={kept || changes.uncertain || guests.sent}
+            sent={kept || guests.sent}
             key={typeof editor === "string" ? editor : editor.id}
             graph={graph}
             target={target}

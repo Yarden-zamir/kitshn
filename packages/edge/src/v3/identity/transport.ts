@@ -1,10 +1,10 @@
 import { RequestResponse, RequestView } from "../../../../core/src/request-contract.ts";
 import { Schema } from "effect";
 import { leafIdOf } from "../db/store.ts";
-import { memberGeneration, trustSettings } from "../db/identity-store.ts";
+import { memberGeneration, trustSettings, type TrustSettings } from "../db/identity-store.ts";
 import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
-import type { MemberId, PolicyWire } from "@kitshn/core";
+import type { MemberId, OpInput, PolicyWire } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
 import type { PastPage } from "../requests/past.ts";
 import type { Evidence } from "./proof.ts";
@@ -68,6 +68,8 @@ export interface RequestTransport {
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   /** Refuses a share whose conditions nobody could meet, or that names what this Member does not see. */
   checkConditions?(member: MemberId, wire: PolicyWire): void;
+  /** The settings for verification after this change, or why nobody can change them like this. */
+  checkTrust?(change: OpInput<"verification.set">): TrustSettings;
   /** Whether this Member would get the same review of a share now. A part of what it binds, they do not see. */
   readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
   /** `opened`: these too, when they are over. `needs` hears what each answer that this person can give has to prove. */

@@ -8,13 +8,14 @@ import {
   type WireId,
   CHANGED_SINCE_READ,
 } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { mapRequestWatcher, watchMapRequests } from "../lib/map-requests.ts";
+import * as op from "../lib/op.ts";
 import { NO_REPLY } from "../lib/op.ts";
 import { REQUEST_DENIED, REQUEST_TAKEN_BACK } from "../lib/waiting.ts";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
 import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
@@ -625,8 +626,6 @@ function identityFixture() {
       reviewKey: "exact",
       effects: ["The external site will lose this grant."],
     })),
-    commit: vi.fn<IdentitySharing["commit"]>(async () => "committed"),
-    status: vi.fn<IdentitySharing["status"]>(async () => "committed"),
   };
   return identity;
 }
@@ -676,7 +675,6 @@ it("reviews combinations, and sends all of them in one ordinary call", async () 
   );
   // The change went out once, and nobody knows whether it arrived.
   expect((await screen.findByRole("alert")).textContent).toBe(NO_REPLY);
-  expect(identity.commit).not.toHaveBeenCalled();
 });
 it("offers a person's own requests only where that can matter, and says no when unchecked", async () => {
   const identity = identityFixture();
@@ -749,7 +747,6 @@ it.each(["invite", "edit", "remove"] as const)(
       }),
     );
     expect(await screen.findByText(kind === "remove" ? /share is gone/ : /bob has access/)).toBeTruthy();
-    expect(identity.commit).not.toHaveBeenCalled();
   },
 );
 it("reads a change again by itself when the Worker says that it does something else now", async () => {
@@ -811,18 +808,16 @@ it("shares without a review in one call, and says why kitshn refuses it", async 
   });
   expect(await screen.findByText("Not today.")).toBeTruthy();
   expect(identity.review).not.toHaveBeenCalled();
-  expect(identity.commit).not.toHaveBeenCalled();
   await click("Back");
   expect(await screen.findByText("Review access")).toBeTruthy();
 });
 it("says that kitshn asked for an approval, and shows who has access again", async () => {
-  const { identity } = await answered({ ok: false, askId: "a1" });
+  await answered({ ok: false, askId: "a1" });
   // What stays on the page has to be true after the approval too.
   expect(await screen.findByText(/^kitshn asked for an approval\./)).toBeTruthy();
   expect(screen.queryByText(/\bwaits\b/)).toBeNull();
   expect(screen.queryByText("Review access")).toBeNull();
   expect(screen.queryByText(/bob has access/)).toBeNull();
-  expect(identity.commit).not.toHaveBeenCalled();
 });
 describe("what the panel says of a share that waits", () => {
   let count = 0;
@@ -976,7 +971,6 @@ it("reviews installation-wide changes, blocks stale consent and hides settings w
   );
   view.rerender(<IdentitySettings identity={{ ...identity, revision: "next" }} onCommitted={onCommitted} />);
   expect(screen.queryByText("Confirm changes")).toBeNull();
-  expect(identity.commit).not.toHaveBeenCalled();
   view.rerender(
     <IdentitySettings identity={{ ...identity, manageTrust: false }} onCommitted={onCommitted} />,
   );
@@ -1040,7 +1034,6 @@ it("reviews only public pin fields and checks independent proof refusal before s
     }),
   );
   expect(screen.queryByText("Confirm changes")).toBeNull();
-  expect(identity.commit).not.toHaveBeenCalled();
 });
 
 /** Conditions that `asks` and `needsPasskey` cannot say. */
@@ -1071,14 +1064,13 @@ describe("a review while somebody else changes access", () => {
 
   it("reads it again by itself, and stays ready while it says the same", async () => {
     const first = (await identityFixture().review({} as never)).effects;
-    const { identity, runCall } = await moved(first);
+    const { runCall } = await moved(first);
     runCall.mockResolvedValue(DONE);
     expect(screen.queryByText("New")).toBeNull();
     await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false));
     fireEvent.click(await confirm());
     expect(await screen.findByText(/bob has access/)).toBeTruthy();
     expect(runCall).toHaveBeenCalledOnce();
-    expect(identity.commit).not.toHaveBeenCalled();
   });
 
   it("catches up when the map changes twice, the second time during the first read", async () => {
@@ -1165,17 +1157,40 @@ it("lets another view replace a sent change, but not one that is still a draft",
   expect(viewHeld()).toBe(false);
 });
 
-it("lets another view replace sent verification settings", async () => {
-  const { click } = fixture();
-  const identity = identityFixture();
-  vi.mocked(identity.commit).mockResolvedValue("pending");
-  render(<IdentitySettings identity={identity} />);
-  await click("9 hours");
-  expect(viewHeld()).toBe(true);
-  await click("Review settings");
-  await click("Confirm changes");
-  await screen.findByText("Check result");
-  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
+describe("the settings for verification", () => {
+  const change = async (answer: object) => {
+    const call = vi.spyOn(op, "callOp").mockResolvedValue(answer as never);
+    onTestFinished(() => call.mockRestore());
+    const { click } = fixture();
+    render(<IdentitySettings identity={identityFixture()} />);
+    await click("9 hours");
+    expect(viewHeld()).toBe(true);
+    await click("Review settings");
+    await click("Confirm changes");
+    return call;
+  };
+  it("go out as their person read them, only with what is another than before", async () => {
+    const call = await change({ ok: true, data: { changeId: "1" } });
+    await screen.findByText(/^Settings saved/);
+    const [name, body] = call.mock.calls[0]!;
+    expect(name).toBe("verification.set");
+    expect(body).toMatchObject({
+      input: { defaultAgeMs: 32_400_000 },
+      reviewedWire: { viewerId: "alice", review: { reviewKey: "exact" } },
+    });
+    expect(Object.keys((body as unknown as { input: object }).input)).toEqual(["defaultAgeMs"]);
+    expect(viewHeld()).toBe(false);
+  });
+  it("say that they wait, and keep the form", async () => {
+    await change({ ok: false, askId: "waits" });
+    await screen.findByText(/^kitshn asked for an approval\. Nothing changes before it\./);
+    expect(screen.getByText("Review settings")).toBeTruthy();
+    expect(viewHeld()).toBe(false);
+  });
+  it("say why kitshn refuses them", async () => {
+    await change({ ok: false, error: { code: "refused", message: "Nobody would keep full control." } });
+    expect((await screen.findByRole("alert")).textContent).toBe("Nobody would keep full control.");
+  });
 });
 
 it("lets another view replace a request for approval once the browser keeps it", async () => {
@@ -1487,7 +1502,8 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const source = { viewer: snapshot.viewer, revision: "r1", wires, methods, trust };
     const check = vi.fn(async () => ({ ...source, extendedWrites: true, manageTrust: true, partial: false }));
     const client = { snapshot: check, access: () => read, editor: (now: object) => now };
-    const nothing = { receipts: [], count: 0, version: 0, openInbox: vi.fn(), refresh: vi.fn() };
+    const signInAgain = vi.fn();
+    const nothing = { openInbox: vi.fn(), refresh: vi.fn(), signInAgain };
     const page = (map: typeof snapshot) => (
       <MapSharing.Provider value={{ client, login, map, ...nothing } as never}>
         {content(matrix)}
@@ -1498,6 +1514,7 @@ describe("while the list of shares and the map of the page do not fit", () => {
       ...rest,
       read,
       check,
+      signInAgain,
       /** Something changed, and the check that follows goes wrong like this. */
       goesWrong: async (error: Error) => {
         check.mockRejectedValueOnce(error);
@@ -1560,6 +1577,27 @@ describe("while the list of shares and the map of the page do not fit", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("signs this page in again after it saved the settings, which end every login", async () => {
+    const save = async (answer: object) => {
+      const call = vi.spyOn(op, "callOp").mockResolvedValue(answer as never);
+      onTestFinished(() => call.mockRestore());
+      const page = sharing(() => <MapIdentitySettings />);
+      page.check.mockResolvedValue({ ...(await page.check()), review: identityFixture().review } as never);
+      await page.newMap();
+      await page.click("9 hours");
+      await page.click("Review settings");
+      await page.click("Confirm changes");
+      return page;
+    };
+    const asked = await save({ ok: false, askId: "waits" });
+    await screen.findByText(/^kitshn asked for an approval/);
+    expect(asked.signInAgain).not.toHaveBeenCalled();
+    cleanup();
+    const saved = await save({ ok: true, data: { changeId: "1" } });
+    expect(await screen.findByText("Settings saved. Everybody else signs in again.")).toBeTruthy();
+    expect(saved.signInAgain).toHaveBeenCalledOnce();
   });
 
   it("keeps what stands in the settings for sharing, and lets a person save it after the next map", async () => {

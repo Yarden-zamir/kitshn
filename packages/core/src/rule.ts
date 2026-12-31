@@ -596,6 +596,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "member.set":
     case "member.delete":
     case "pause.set":
+    case "verification.set":
       return [admin()];
     case "machine.join":
       // Another computer gets everything that this machine holds, so a Wire for this op alone is not enough.

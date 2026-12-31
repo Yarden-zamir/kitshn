@@ -5,6 +5,8 @@ import {
   type VerificationMethod,
   type WireId,
   type WireRequirement,
+  canonicalJson,
+  type OpInput,
   type PolicyWire,
   type Wire,
   refusalSentence,
@@ -29,13 +31,12 @@ export interface Trust {
   readonly providers: readonly CheckProvider[];
 }
 
-export type IdentityEdit =
-  | {
-      wires: readonly [
-        (PolicyWire & { requirements: readonly WireRequirement[] }) | { id: WireId; delete: true },
-      ];
-    }
-  | { trust: Trust };
+export interface ShareEdit {
+  wires: readonly [
+    (PolicyWire & { requirements: readonly WireRequirement[] }) | { id: WireId; delete: true },
+  ];
+}
+export type IdentityEdit = ShareEdit | { trust: Trust };
 export type Proposal = IdentityEdit & { revision: string; viewer: MemberId; requestId: string };
 export interface IdentityReview {
   readonly proposal: Proposal;
@@ -57,10 +58,6 @@ export interface IdentitySharing {
   /** false: this kitshn has no provider that answers a signed check. */
   readonly signedChecks?: boolean;
   review(proposal: Proposal): Promise<IdentityReview>;
-  /** Recheck the exact review and proof at consumption. Resolve only after a durable receipt. */
-  commit(review: IdentityReview): Promise<"committed" | "stale" | "pending">;
-  /** Read-only reconciliation after a lost reply. */
-  status(requestId: string): Promise<"committed" | "stale" | "pending">;
 }
 
 export function matchesSource(wire: Wire, source?: PolicyWire) {
@@ -77,13 +74,20 @@ export function matchesSource(wire: Wire, source?: PolicyWire) {
   );
 }
 
-/**
- * The ordinary call for this edit, which asks for a passkey or an approval by itself like every other change. null: the
- * settings for sharing, which have no call of their own yet.
- */
-export function ordinaryCall(edit: IdentityEdit, before: PolicyWire | undefined): Call | null {
-  if ("trust" in edit) return null;
-  const [wire] = edit.wires;
+/** The call for a change of the settings for verification: only what is another than before. */
+export function trustCall(trust: Trust, before: Trust) {
+  const same = (one: CheckProvider, other: CheckProvider) => canonicalJson(one) === canonicalJson(other);
+  const added = trust.providers.filter((each) => !before.providers.some((other) => same(each, other)));
+  const gone = before.providers.filter(({ id }) => !trust.providers.some((each) => each.id === id));
+  return {
+    ...(trust.defaultAgeMs !== before.defaultAgeMs && { defaultAgeMs: trust.defaultAgeMs }),
+    ...(added.length > 0 && { trust: added }),
+    ...(gone.length > 0 && { remove: gone.map(({ id }) => id) }),
+  } satisfies OpInput<"verification.set">;
+}
+
+/** The ordinary call for this share, which asks for a passkey or an approval by itself like every other change. */
+export function ordinaryCall({ wires: [wire] }: ShareEdit, before: PolicyWire | undefined): Call {
   if ("delete" in wire) return { name: "wire.delete", input: { wireId: wire.id } };
   const conditions = writtenConditions({ requirements: wire.requirements });
   const { id, requirements, ...scope } = wire;

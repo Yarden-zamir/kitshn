@@ -32,8 +32,11 @@ const WHO: Record<string, readonly [member: string, send: Send, ops: readonly Op
     (f, op, i) => f.op("kim", op, i ?? CALLS[op]()),
     ["wire.share", "wire.set", "wire.delete"],
   ],
-  // The map edits shares with a review of its own (`isSharing`).
-  "a person on the map": ["kim", (f, op, i) => f.own("kim", op, i ?? CALLS[op]()), ["wire.share"]],
+  "a person on the map": [
+    "kim",
+    (f, op, i) => f.own("kim", op, i ?? CALLS[op]()),
+    ["wire.share", "wire.set", "wire.delete"],
+  ],
   "a connected app": [
     "app1",
     (f, op, i) => f.as(APP, op, i ?? CALLS[op]()) as Promise<Answer>,

@@ -1166,8 +1166,7 @@ function offering() {
       reviewKey: "k",
       effects: ["Builder can deploy"],
     })),
-    commit: vi.fn(async () => "committed" as const),
-    status: vi.fn(async () => "committed" as const),
+    give: vi.fn(async () => ({ ok: true, data: {} }) as never),
   };
   const offer = vi.fn(async () => ({
     revision: "v1",

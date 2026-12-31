@@ -1,5 +1,5 @@
 import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
-import { useSharingSurface } from "../rooms/MapSharing.tsx";
+import { MapSharing, useSharingSurface } from "../rooms/MapSharing.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
 import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
@@ -14,7 +14,7 @@ import {
   type ViewEntry,
   unbase64url,
 } from "@kitshn/core/client";
-import { Activity, useState } from "react";
+import { Activity, useContext, useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
   DISPLAY_DEFAULTS,
@@ -121,13 +121,23 @@ export interface SettingsPanelProps {
 
 export function MapIdentitySettings() {
   const surface = useSharingSurface();
+  const runtime = useContext(MapSharing);
+  const [saved, setSaved] = useState(false);
   if (!surface) return null;
   if (!surface.identity) return surface.message;
   return (
     <>
+      {saved && <p role="status">Settings saved. Everybody else signs in again.</p>}
       {surface.refreshing && (surface.message ?? <p role="status">Checking settings…</p>)}
       <Activity mode={surface.refreshing ? "hidden" : "visible"}>
-        <IdentitySettings key={surface.key} identity={surface.identity} />
+        <IdentitySettings
+          key={surface.key}
+          identity={surface.identity}
+          onCommitted={() => {
+            setSaved(true);
+            runtime?.signInAgain();
+          }}
+        />
       </Activity>
     </>
   );

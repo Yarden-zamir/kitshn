@@ -19,8 +19,6 @@ import {
   deployOperations,
   canonicalJson,
   cardTarget,
-  KITSHN_ROOM_ID,
-  roomTarget,
   DEFAULT_VERIFICATION_METHODS,
   evaluateRule,
   leavesOf,
@@ -33,7 +31,6 @@ import {
   type OpenLook,
   type Graph,
   type MemberId,
-  type WireId,
   type VerificationMethod,
   refusalSentence,
   type OpOutput,
@@ -45,7 +42,12 @@ import {
   PLACE_EDGE_ID,
   passOn,
 } from "@kitshn/core";
-import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
+import {
+  identitySnapshot,
+  memberGeneration,
+  toPolicyWire,
+  type TrustSettings,
+} from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
 import { askPerson, isPerson, loginsOf } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -75,8 +77,7 @@ import {
   type Described,
   isDeploy,
   isMapOperation,
-  isShareCall,
-  isSharing,
+  lastYesMakes,
   projectIdentity,
   type Projection,
   readOnce,
@@ -1222,7 +1223,7 @@ const COPY_READ_MS = 24 * 60 * 60 * 1000;
  * goes on and the look follows. After a look that found no passkey login every call waits: it can be back since,
  * and nobody could be asked for a passkey.
  *
- * A change of shares waits too, because `sharing.changed` decides from the look whether it is saved. An Undo of a share,
+ * A change of shares or of the settings for verification waits too, because the look says who can still get in. An Undo of a share,
  * `member.set` and `member.delete` can take a way in as well, but nothing in them asks the look, so they do not wait.
  */
 export async function prepareCall(sessions: Sessions, name: string): Promise<void> {
@@ -1230,13 +1231,7 @@ export async function prepareCall(sessions: Sessions, name: string): Promise<voi
     sessions.sql
       .exec("SELECT 1 FROM verification_proofs WHERE expires>? AND method='access' LIMIT 1", sessions.now())
       .toArray().length > 0;
-  if (
-    isSharing(name) ||
-    isShareCall(name) ||
-    name.startsWith("identity.") ||
-    !sessions.canPlanPasskey() ||
-    counts()
-  )
+  if (lastYesMakes(name) || name.startsWith("identity.") || !sessions.canPlanPasskey() || counts())
     await sessions.preparePlanning();
   else sessions.lookAhead();
 }
@@ -1260,27 +1255,6 @@ const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
     const own = new Set(each.needs?.map((need) => each.askedAs?.[need] ?? need));
     return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
   });
-
-/** What a change of shares is about that this person confirmed in its review (sharing/adapter.ts), or null for any other request. */
-function sharedIn(sql: SqlStorage, id: string, by: MemberId): Target | null {
-  const [row] = sql
-    .exec<{ proposal: string | null }>(
-      `SELECT proposal FROM sharing_receipts JOIN request_parents ON request_parents.id=parent
-        WHERE parent=? AND caller=?`,
-      id,
-      by,
-    )
-    .toArray();
-  if (!row) return null;
-  const { proposal } = JSON.parse(row.proposal ?? "{}") as {
-    proposal?: { wires?: readonly ({ readonly id: WireId } & Partial<Target>)[] };
-  };
-  const wire = proposal?.wires?.[0];
-  const place = wire?.targetId === undefined && wire ? reviewGraph(loadGraph(sql)).wires.get(wire.id) : wire;
-  return place?.targetId === undefined
-    ? roomTarget(KITSHN_ROOM_ID)
-    : ({ targetKind: place.targetKind, targetId: place.targetId } as Target);
-}
 
 /**
  * Who says yes now and is not asked again: the new share is easier than the one that asks them. They have to see that
@@ -1545,16 +1519,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           undoBlocked: "The request is closed. Send it again instead.",
         });
       const asked = operationReference(sql, id);
-      if (!asked) {
-        // A share that its person confirmed in the review of the map. The page sends it by itself once everybody approved.
-        const place = sharedIn(sql, id, memberId);
-        if (place === null) return null;
-        const result = end((mine): Refusal | null =>
-          whole && mine ? null : { reason: "not-yours-to-take-back" },
-        );
-        if (result === true) noted(memberId, place);
-        return result;
-      }
+      if (!asked) return null;
       const graph = loadGraph(sql);
       const { app, spec } = asked.review;
       const { targetKind, targetId } =
@@ -1593,6 +1558,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
 export type DeployRequests = ReturnType<typeof deployRequests> & {
   /** `RequestTransport.checkConditions` */
   checkConditions?(member: MemberId, wire: PolicyWire): void;
+  /** `RequestTransport.checkTrust` */
+  checkTrust?(change: OpInput<"verification.set">): TrustSettings;
   /** `RequestTransport.readsSame` */
   readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
 };
@@ -1907,14 +1874,16 @@ export async function requestStatus(
           (view.state === "ready"
             ? "Everybody approved. kitshn starts it"
             : "Waiting for approval. The last one starts it") + " by itself, so do not send it again.",
-          { kind: "wait", onApproval: isShareCall(op) ? "takesEffect" : "startJob" },
+          { kind: "wait", onApproval: lastYesMakes(op) ? "takesEffect" : "startJob" },
         ]
       : made
         ? [
             "approved",
             op === "wire.delete"
               ? "Approved. The access ended with the last approval, so do not send the call again."
-              : "Approved. The access started with the last approval, so do not send the call again.",
+              : op === "verification.set"
+                ? "Approved. The settings changed with the last approval, so do not send the call again."
+                : "Approved. The access started with the last approval, so do not send the call again.",
             { kind: "done" },
           ]
         : ran?.cardId

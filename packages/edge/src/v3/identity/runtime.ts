@@ -1,13 +1,9 @@
 import { safely } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
-import type { ChangeSummary } from "@kitshn/core/history";
-import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
-import { identityEnabled, putMeta, addChange } from "../db/store.ts";
+import { identityEnabled } from "../db/store.ts";
 import { identitySnapshot, trustSettings } from "../db/identity-store.ts";
-import { encodePatch, sharingPatch } from "../kernel/changes.ts";
-import { isSharing, operationReference } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
@@ -33,9 +29,9 @@ import {
 import { STORED_REQUEST } from "../requests/lifecycle.ts";
 import { pastPage, withoutLines } from "../requests/past.ts";
 import { policyMap } from "../sharing/map.ts";
-import { readsSame, sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
+import { readsSame, sharingRoute } from "../sharing/adapter.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
-import { checkConditions, type SharingHooks } from "../sharing/policy.ts";
+import { checkConditions, checkTrust, type SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
 import { shownRequest } from "../kernel/shown-members.ts";
@@ -48,8 +44,7 @@ export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" 
   keyAuthority?(sessions: Sessions, member: MemberId): string | null;
   /** Without it, this installation has no signed checks. */
   allowed?: SharingHooks["allowed"];
-  // Extended writes require a transactional audit and external reconciliation handoff.
-  sharing?: Pick<SharingHooks, "extendedWrites" | "changed">;
+  sharing?: Pick<SharingHooks, "extendedWrites">;
 }
 
 /** Who asks and for what, as this reader may know it. */
@@ -155,12 +150,6 @@ function pastView(s: Sessions, member: MemberId, session: string | null) {
   };
 }
 
-/** One share reads in History as the same share does without combined approvals: who, what and which level. */
-function shareSummary(id: string, wires: ReturnType<typeof identitySnapshot>["wires"]): ChangeSummary {
-  const wire = wires.find((each) => each.id === id);
-  return wire ? `wire.set ${id} on ${wire.targetKind}:${wire.targetId}` : `wire.delete ${id}`;
-}
-
 export function runtimeRequests(
   s: Sessions,
   policy: RuntimePolicy,
@@ -185,52 +174,17 @@ export function runtimeRequests(
     signedChecks: policy.allowed !== undefined,
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
     extendedWrites: () => policy.sharing?.extendedWrites() === true,
-    changed: (before, after, member) => {
-      // A possible method alone cannot establish owner viability on an edit.
-      if (s.auth.passkeyPolicyPossible)
-        allow(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey(), { reason: "passkey-unconfirmed" });
-      steady(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
-      // Keep public keys, request details and evidence out of ordinary history. The patch names the rows, so Undo of
-      // an older change never brings back what this one took away.
-      const trust = before.trust.revision !== after.trust.revision;
-      const patch = sharingPatch(before, after);
-      const [share, ...more] = patch.filter((entry) => entry.table === "wires");
-      const id = addChange(s.sql, {
-        at: s.now(),
-        member,
-        summary: trust
-          ? "identity.trust"
-          : share === undefined || more.length > 0
-            ? "sharing.update"
-            : shareSummary(share.id, after.wires),
-        patch: encodePatch(patch),
-        undoes: null,
-        undoBlocked: "Review the current access before changing it again.",
-      });
-      putMeta(s.sql, SHARING_SYNC_KEY, String(id));
-      return undefined;
+  };
+  // This way answers requests and never makes or carries out one.
+  const kernelOf = (s: Sessions): Kernel => ({
+    ...operationKernel(operations(s, policy)),
+    reserve: () => {
+      throw new Error("Only dispatch may reserve a request");
     },
-  };
-  // Both kernels read the same graph, pins and methods. Only their frozen references differ.
-  // The response path never reserves or commits an originating operation.
-  const kernelOf = (s: Sessions): Kernel => {
-    const local = operationKernel(operations(s, policy));
-    const edits = sharingKernel(s, sharing);
-    /** The editor of the map shares with a login of its own. A call that shares is an operation like any other. */
-    const owner = ({ op, id }: { readonly op: string; readonly id: string }) =>
-      isSharing(op) && operationReference(s.sql, id) === null ? edits : local;
-    return {
-      ...local,
-      identity: (ref) => owner(ref).identity(ref),
-      operation: (ref) => owner(ref).operation(ref),
-      reserve: () => {
-        throw new Error("Only dispatch may reserve a request");
-      },
-      commit: () => {
-        throw new Error("Only the originating retry may commit");
-      },
-    };
-  };
+    commit: () => {
+      throw new Error("Only the originating retry may commit");
+    },
+  });
   const kernel = kernelOf(s);
   const maintenance = requestMaintenance(s, kernel);
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
@@ -374,6 +328,10 @@ export function runtimeRequests(
       allow(projectionReady(s.sql, now), { reason: "starting" });
       checkConditions(s, sharing, member, wire, now);
     },
+    checkTrust(change) {
+      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "verification-off" });
+      return checkTrust(s, sharing, change, s.now());
+    },
     readsSame(member, review, key) {
       askKey ??= key;
       return readsSame(s, sharing, member, review);
@@ -383,9 +341,7 @@ export function runtimeRequests(
       if (!kernel.enabled()) return null;
       const next = maintenance.nextDue();
       const aux = s.sql
-        .exec<{ due: number | null }>(
-          "SELECT min(at) AS due FROM (SELECT min(expires) AS at FROM sharing_receipts UNION ALL SELECT min(replay_until) FROM signed_check_receipts)",
-        )
+        .exec<{ due: number | null }>("SELECT min(replay_until) AS due FROM signed_check_receipts")
         .one().due;
       return next === null ? aux : aux === null ? next : Math.min(next, aux);
     },
@@ -393,7 +349,6 @@ export function runtimeRequests(
       if (!kernel.enabled()) return;
       maintenance.sweep();
       sweepSignedChecks(s.sql, s.now());
-      sweepSharing(s.sql, s.now());
     },
   };
 }

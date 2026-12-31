@@ -1,7 +1,6 @@
 import { lostRights } from "../kernel/app-rights.ts";
 import {
   ACCESS_WINDOW_MS,
-  ageLabel,
   approversIn,
   atLeast,
   asTarget,
@@ -32,6 +31,7 @@ import {
   targetKey,
   wireLimit,
   type MemberId,
+  type OpInput,
   type PolicyWire,
   type Target,
   type VerificationMethod,
@@ -42,7 +42,7 @@ import {
   type AskNames,
   utcTime,
 } from "@kitshn/core";
-import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { identitySnapshot, toPolicyWire, type TrustSettings } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
 import { askNames, targetText } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
@@ -55,6 +55,7 @@ import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
 import { impactTargets, policyInput, policyMap, reviewGraphs, type PolicyMap } from "./map.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
+import { sameTrust, trustAfter, trustLines } from "./trust.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
 export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stage"> {
@@ -71,8 +72,6 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
   readonly signedChecks?: boolean;
   /** Further restrict the installed adapters to this operation and exact parameters. */
   providers: Source["providers"];
-  /** Stage reconciler work, audit and revocation invalidations in this same transaction. */
-  changed(before: Snapshot, after: Snapshot, viewer: MemberId): undefined;
 }
 
 export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
@@ -409,6 +408,25 @@ export function checkConditions(
   checkOwners(after, now);
 }
 
+/** What `verification.set` writes, or why nobody can change it like this. The rule for the call says who may. */
+export function checkTrust(
+  s: Sessions,
+  h: SharingHooks,
+  change: OpInput<"verification.set">,
+  now: number,
+): TrustSettings {
+  const { snapshot } = current(s, h, identitySnapshot(s.sql));
+  const trust = trustAfter(snapshot.trust, change);
+  for (const pin of change.trust ?? [])
+    allow(h.allowed(pin as unknown as Pin) === true, { reason: "no-issuer", predicate: pin.predicate });
+  allow(!sameTrust(snapshot.trust, trust), { reason: "nothing-changed" });
+  checkOwners(current(s, h, { ...snapshot, trust: { ...snapshot.trust, ...trust } }), now);
+  // A possible method alone does not show that an owner can still get in.
+  if (s.auth.passkeyPolicyPossible)
+    allow(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey(), { reason: "passkey-unconfirmed" });
+  return trust;
+}
+
 export function prepare(
   s: Sessions,
   h: SharingHooks,
@@ -454,32 +472,8 @@ export function prepare(
     else allow(p.trust.providers.length === 0, { reason: "hidden" });
     const providers = map.admin ? p.trust.providers : prior.providers;
     trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
-    allow(
-      prior.defaultAgeMs !== trust.defaultAgeMs ||
-        canonicalJson(prior.providers) !== canonicalJson(providers),
-      { reason: "nothing-changed" },
-    );
-    say(
-      `Verification default · ${ageLabel(prior.defaultAgeMs)} → ${ageLabel(p.trust.defaultAgeMs)}`,
-      map.admin
-        ? "Replace trust and invalidate evidence and outstanding reviews bound to the old trust version."
-        : "Keep trusted providers unchanged. Invalidate evidence and outstanding reviews bound to the old trust version.",
-    );
-    for (const pin of [...prior.providers, ...providers]) {
-      const was = prior.providers.includes(pin);
-      if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
-        say(
-          [
-            (was ? "Remove " : "Trust ") + pin.id,
-            pin.issuer,
-            pin.predicate,
-            pin.subject,
-            "at most " + ageLabel(pin.maxLifetimeMs) + " old",
-            pin.algorithm,
-            canonicalJson(pin.publicKey),
-          ].join(" · "),
-        );
-    }
+    allow(!sameTrust(prior, trust), { reason: "nothing-changed" });
+    lines.push(...trustLines(prior, trust));
     // Only the rows that name no window follow the default, as a plain passkey share does.
     if (ordinaryConditions({ asks: null, needsPasskey: true }, trust.defaultAgeMs) === null)
       say(
