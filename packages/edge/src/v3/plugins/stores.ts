@@ -812,7 +812,10 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     };
     const keys = keysFor(context.caller.passkey ?? false);
     if (keys !== null) return keys;
-    if (keysFor(true) !== null) throw new PluginError("passkey", "Confirm with your passkey.");
+    if (keysFor(true) !== null)
+      throw new PluginError("passkey", "Confirm with your passkey.", [
+        { ...target, level: "control", op: "secrets.list" },
+      ]);
     // The same answer for a card that does not exist, so a caller cannot probe card ids.
     throw new PluginError("refused", `You may not list the keys of ${cardId}.`);
   }

@@ -82,7 +82,9 @@ function tellsCommit(
 const nameOfSpec = (spec: SubscriptionSpec) => JSON.stringify(spec.recipe?.name ?? spec.on);
 /** A recipe has more than this one, so a refusal says which one it is about. */
 export const withName = (spec: SubscriptionSpec, error: unknown) =>
-  error instanceof OpFailure ? new OpFailure(error.code, `${nameOfSpec(spec)}: ${error.message}`) : error;
+  error instanceof OpFailure
+    ? new OpFailure(error.code, `${nameOfSpec(spec)}: ${error.message}`, error.verify)
+    : error;
 
 /**
  * What only several people can give, of all that a call changes. `given`: what the people whom the caller can ask can

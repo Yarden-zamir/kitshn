@@ -18,7 +18,9 @@ import {
   type Gift,
   type Giver,
   approversOfGifts,
+  giftsNeed,
   moreThanHeld,
+  wireNeeds,
   OWN_RULES,
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
@@ -334,6 +336,7 @@ import {
   keepRepoLine,
   recordAnswer,
   requirementsText,
+  rightWords,
   repoRunOf,
   ranOnApproval,
   unusedApproval,
@@ -900,6 +903,8 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** Only a passkey of the caller is missing, so nobody else can answer. */
+        readonly onlyCaller?: true;
         /** The last approval starts the call, so nobody has to send it again. */
         readonly startsItself?: true;
         /** The client offered input only because it always does, and the command will get none. */
@@ -1018,7 +1023,12 @@ type AnyCall =
 /** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
 export class OpFailure extends Error {
   readonly code: OpError["code"];
-  /** `verify`: what a passkey would open, or that only a person on the spot may do it. */
+  /**
+   * `verify`: what a passkey would open, or that only a person on the spot may do it. Whoever asks for a passkey says
+   * it, because `verifyFirst` makes the link from it.
+   */
+  constructor(code: OpError["code"], message: string, verify: Verifying | undefined, needs?: NextStep);
+  constructor(code: Exclude<OpError["code"], "passkey">, message: string);
   constructor(
     code: OpError["code"],
     message: string,
@@ -1042,7 +1052,12 @@ export class MoreThanHeld extends OpFailure {
     super("refused", refusalSentence({ reason: "gives-more-than-held" }));
   }
 }
-type Verifying = SeveralCall | readonly Requirement[] | "in person";
+/** Without a `text`, the page behind the link says which rights the call needs. */
+type Verifying =
+  | SeveralCall
+  | readonly Requirement[]
+  | { readonly text: string; readonly requirements: readonly Requirement[] }
+  | "in person";
 
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
@@ -1505,21 +1520,22 @@ async function verifyFirst(
   const inMap = `${name} needs you in person, with your passkey. Do it in the map.`;
   const refusal = { result: { ok: false, error: { code: "refused", message: inMap } }, events: [] } as const;
   const { op } = plugins.registry.ops.get(name) ?? {};
-  const cardId = isRecord(rawInput) ? rawInput["cardId"] : undefined;
-  const onCard =
-    op && typeof cardId === "string"
-      ? [{ ...cardTarget(cardId as CardId), level: op.level, op: gateOf(name) }]
-      : null;
-  const needs = failed.verify ?? onCard;
+  const needs = failed.verify;
   if (!needs || needs === "in person" || decides(name)) return refusal;
-  const describe = async (requirements: readonly Requirement[]): Promise<SeveralCall> => {
-    const text = op
-      ? pluginAskText(loadGraph(storage.sql), { name, op, requirements }, rawInput).text
-      : requirementsText(name, requirements);
+  const describe = async (requirements: readonly Requirement[], said?: string): Promise<SeveralCall> => {
+    const graph = loadGraph(storage.sql);
+    const text =
+      said ??
+      (op?.ask
+        ? pluginAskText(graph, { name, op, requirements }, rawInput).text
+        : [...new Set(requirements.map((need) => rightWords(graph, need)))].join(", "));
     const hash = await askBinding(plugins.askKey, text, rawInput);
     return { op: name, text, hash, requirements, after: UNSTATED };
   };
-  const call = "op" in needs ? needs : await describe(needs);
+  const call =
+    "op" in needs
+      ? needs
+      : await ("text" in needs ? describe(needs.requirements, needs.text) : describe(needs));
   const now = Date.now();
   const proved = { caller: caller.memberId, passkey: true };
   // Somebody else would have to approve it after that, and the map asks both at once.
@@ -1999,7 +2015,8 @@ async function run(
     await several?.prepare();
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
-      if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
+      if (taken !== null && taken !== true && "requirements" in taken)
+        throw new OpFailure("passkey", "Confirm with your passkey.", taken);
       if (taken !== null && taken !== true) throw takeBackRefused(sql, taken, askId);
       const outcome: OpOutcome =
         taken === true
@@ -2070,7 +2087,10 @@ async function run(
       now,
     );
     if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
-      throw new OpFailure("passkey", "Confirm with your passkey.");
+      throw new OpFailure("passkey", "Confirm with your passkey.", {
+        text: `publish the page ${JSON.stringify(draft.name)}${address.map((host) => ` at ${host}`).join("")}`,
+        requirements,
+      });
     if (verdict.verdict === "refuse" && !pageShare?.requirements) {
       const limit =
         verdict.reason === "missing"
@@ -2774,7 +2794,9 @@ function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, n
   if (sees(caller.passkey ?? false)) return;
   const member = graph.members.get(caller.memberId);
   if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
-    throw new OpFailure("passkey", "Confirm with your passkey.");
+    throw new OpFailure("passkey", "Confirm with your passkey.", [
+      { ...cardTarget(card.id), level: "control", op: "secrets.list" },
+    ]);
   throw new OpFailure(
     "refused",
     `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
@@ -4069,7 +4091,7 @@ function capWire(
   const request = { caller: caller.memberId, passkey: caller.passkey, wire };
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
   if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
-    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`);
+    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`, wireNeeds(wire));
   throw refused({ reason: "more-than-you-hold" });
 }
 
@@ -6518,7 +6540,7 @@ function revokeApproval(
     const wire = wires.get(id)!;
     if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
       if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
-        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");
+        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.", wireNeeds(wire));
       throw refused({ reason: "revoke-lacks-level" });
     }
   }
@@ -6619,7 +6641,11 @@ async function answer(
   if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
     throw refused({ reason: "person-only" });
   if ((spec.personPasskey || spec.provers?.includes(caller.memberId)) && !caller.passkey)
-    throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+    throw new OpFailure(
+      "passkey",
+      "This answer needs a passkey: retry on /op/passkey/ask.answer.",
+      "in person",
+    );
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
@@ -6780,7 +6806,11 @@ async function answer(
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
-      throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+      throw new OpFailure(
+        "passkey",
+        "This answer needs a passkey: retry on /op/passkey/ask.answer.",
+        "in person",
+      );
     throw refusal(storage.sql, graph, caller.memberId, verdict, "ask.answer", now);
   }
   // After the rule, so nobody else learns from these messages which Members are guests.
@@ -6804,6 +6834,7 @@ async function answer(
         throw new OpFailure(
           "passkey",
           "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
+          "in person",
         );
       const share = "memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId;
       throw refused({ reason: "grant-above-approver", share });
@@ -7474,7 +7505,7 @@ function giveNoMore(before: Graph, after: Graph, givers: readonly Giver[], back:
   if (gifts.length === 0) return;
   const proved = givers.map((giver) => ({ ...giver, passkey: true }));
   if (moreThanHeld(before, after, proved, back, now).length === 0)
-    throw new OpFailure("passkey", "Confirm with your passkey.");
+    throw new OpFailure("passkey", "Confirm with your passkey.", giftsNeed(gifts));
   throw new MoreThanHeld(gifts);
 }
 /** The changes that can give somebody access. `commit` checks every change, so this only finds the right approver sooner. */

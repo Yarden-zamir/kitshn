@@ -1077,6 +1077,7 @@ export function gateSeveral(
         result: {
           ok: false,
           identityRequest: true,
+          ...(waitsForCaller(sql, id) ? { onlyCaller: true as const } : {}),
           // Whoever shares sends the call again and reads what it made. This is for a command, which has a Job.
           ...(call.run ? { startsItself: true as const } : {}),
           askId: id as AskId,
@@ -1432,7 +1433,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     takeBack(
       caller: Pick<Caller, "memberId" | "passkey" | "plugin" | "preview">,
       id: string,
-    ): true | Refusal | "passkey" | null {
+    ): true | Refusal | { readonly text: string; readonly requirements: readonly Requirement[] } | null {
       const { sql } = sessions;
       const asked = hooks.enabled() ? operationReference(sql, id) : null;
       if (!asked) return null;
@@ -1444,8 +1445,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         app && graph.cards.has(app.cardId) ? cardTarget(app.cardId) : spec.requirements[0]!;
       const target = { targetKind, targetId } as Target;
       // All of the control, alone. A share that needs an approval is not in this map.
-      const owns = (proved: boolean) =>
-        runs(graph, memberId, proved, { ...target, level: "control", op: null }, now);
+      const all: Requirement = { ...target, level: "control", op: null };
+      const owns = (proved: boolean) => runs(graph, memberId, proved, all, now);
       // A pull request and a plugin act with less than their Member.
       const whole = caller.plugin === null && !caller.preview;
       const identity = { memberId, plugin: null, preview: false };
@@ -1464,7 +1465,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
           const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
           const sees = [...cards, ...rooms].some((each) => each.id === targetId);
-          return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+          return whole && !passkey && sees && !owns(false) && owns(true)
+            ? { text: `take back the request to ${spec.text}`, requirements: [all] }
+            : result;
         }
       }
       endRestart(sql, id);
@@ -1750,6 +1753,16 @@ export function openRequests(
   return { mine, toAnswer };
 }
 
+/** Whether all that is still missing is what the caller proves themselves. */
+const waitsForCaller = (sql: SqlStorage, id: string) =>
+  sql
+    .exec<{ others: number }>(
+      `SELECT count(*) AS others FROM request_rows WHERE parent=?1 AND json_extract(requirement,'$.kind')<>'verification'
+        AND id NOT IN (SELECT row_id FROM request_answers WHERE parent=?1)`,
+      id,
+    )
+    .one().others === 0;
+
 /** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
 export async function requestStatus(
   hooks: OperationHooks,
@@ -1775,6 +1788,7 @@ export async function requestStatus(
   const { start, job, made } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
+  const callerName = nameOf(shownGraph(graph, viewer, sessions.now()), view.caller);
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
     start &&
@@ -1818,7 +1832,13 @@ export async function requestStatus(
                   ? [STATUS.stale[0], view.why, STATUS.stale[2]]
                   : code
                     ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-                    : STATUS[view.state];
+                    : view.state === "pending" && waitsForCaller(sessions.sql, id)
+                      ? [
+                          STATUS.pending[0],
+                          `Waiting for the passkey of ${callerName}. Only they can open askUrl and confirm it there. Then read this request again.`,
+                          STATUS.pending[2],
+                        ]
+                      : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");
@@ -1829,7 +1849,7 @@ export async function requestStatus(
     op,
     text,
     intent: null,
-    callerName: nameOf(shownGraph(graph, viewer, sessions.now()), view.caller),
+    callerName,
     approverName: byName,
     requestedDuration: "once",
     createdAt: expiresAt - ASK_TTL_MS,

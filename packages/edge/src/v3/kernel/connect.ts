@@ -3858,7 +3858,8 @@ export class ConnectBridge {
       if (!(error instanceof Error)) throw error;
       const text = `${error.message.replace(/\.?$/, ".")} The approvals count until ${utcTime(until)}, so try the same call again.`;
       if (error instanceof UnconfirmedCall) throw new UnconfirmedCall(text);
-      throw new PluginError(error instanceof PluginError ? error.code : "internal", text);
+      if (error instanceof PluginError) throw new PluginError(error.code, text, error.verify);
+      throw new PluginError("internal", text);
     }
   }
 
