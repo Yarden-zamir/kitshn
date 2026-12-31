@@ -2629,7 +2629,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         if (values.input !== undefined && rest[2] !== undefined)
           return usage("tool call takes its input as an argument or with --input, not both.");
         const json = values.input === undefined ? rest[2] : await inputText(io, values.input);
-        const caller = { ...mcp, credentials: identity?.credentials ?? auth };
+        const caller = { ...mcp, credentials: identity ? () => identity.renewed() : auth };
         return await toolCall(asking, caller, name, toolArguments(json, values.arg ?? []), {
           json: values.json ?? false,
           intent: values.intent,

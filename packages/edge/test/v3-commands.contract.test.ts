@@ -564,3 +564,34 @@ it("kitshn mcp takes a renewed login of the same person, and stops for another o
     expect(answered[2]).toContain("Another person signed in on this computer");
     expect(room(f.sql, "jo")).toBe(before);
   })());
+
+it.each(["op", "tool call"])(
+  "kitshn %s with a login from before combined approvals gives the link too",
+  (command) =>
+    inWorld(async () => {
+      const jo = logins.get("jo")!;
+      const { identity: _, ...old } = jo.read();
+      jo.write(old);
+      const args = command + ' room.rename {"roomId":"room-jo","name":"Renewed ' + command + '"}';
+      const { code, said } = await terminals.get("jo")!(args);
+      expect(code, said).toBe(3);
+      expect(jo.read().identity).toBeDefined();
+      expect(await settle(ASK.exec(said)![1]!)).toEqual(["jo verify 200"]);
+      expect((await terminals.get("jo")!(args)).code).toBe(0);
+      expect(room(f.sql, "jo")).toBe("Renewed " + command);
+    })(),
+);
+it("kitshn mcp with a login from before combined approvals gives the link too", () =>
+  inWorld(async () => {
+    const jo = logins.get("jo")!;
+    const { identity: _, ...old } = jo.read();
+    jo.write(old);
+    const params = { name: "room.rename", arguments: { roomId: "room-jo", name: "By an agent" } };
+    const line = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }) + "\n";
+    async function* input() {
+      yield new TextEncoder().encode(line);
+    }
+    const { said } = await terminals.get("jo")!("mcp", { input });
+    expect(said).toMatch(ASK);
+    expect(jo.read().identity).toBeDefined();
+  })());
