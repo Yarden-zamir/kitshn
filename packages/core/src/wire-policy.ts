@@ -352,7 +352,9 @@ export function policyOn(
       if (!decision || decision === true) continue;
       const selectedKeys = new Set(decision.rows.map(requirementKey));
       const covered: PolicyCall["verified"] = (_, row) => selectedKeys.has(requirementKey(row));
-      if (call.approversGive || canGrant(caller, covered)) {
+      // Only an approver gives in place of the caller.
+      const given = call.approversGive === true && decision.rows.some(({ kind }) => kind === "approval");
+      if (given || canGrant(caller, covered)) {
         // One person who can give everything is enough, also where the first shares would ask two.
         if (!best || decision.rows.length < best.rows.length) best = decision;
         if (best.rows.length <= fewest) return best;
