@@ -2877,9 +2877,10 @@ describe("/mcp", () => {
     const content = asked.result?.["structuredContent"] as { askId: string; askUrl: string; state: string };
     expect(asked.result?.["isError"]).toBe(false);
     expect(content).toMatchObject({ ok: false, state: "pending" });
-    expect(content.askUrl).toBe(`https://kit.example.com/ask/${content.askId}`);
+    const askUrl = `https://kit.example.com/ask/${content.askId}`;
+    expect(content.askUrl).toBe(`${askUrl}?request=1`);
     const read = await op(object, "ana", "ask.read", { askId: content.askId });
-    expect(read.body.data).toMatchObject({ state: "pending", intent: "launch day", askUrl: content.askUrl });
+    expect(read.body.data).toMatchObject({ state: "pending", intent: "launch day", askUrl });
     // The page of whoever approves says it too, for each kind of call.
     expect(await askOf(object, "ana", content.askId)).toMatchObject({ intent: "launch day" });
   });
