@@ -7,7 +7,6 @@ import { expect, it } from "vitest";
 import { READS, line, type PolicyWire, type RequestAction, type WireRequirement } from "@kitshn/core";
 import { classified } from "../src/v3/kernel/asks.ts";
 import { M, identity, leaf, onCard, set, wire, world } from "../../core/src/testkit.ts";
-import { identitySchema } from "../src/v3/db/identity-schema.ts";
 import { REQUEST_SCHEMA } from "../src/v3/db/request-schema.ts";
 import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { signedCheckSchema } from "../src/v3/plugins/signed-check.ts";
@@ -43,7 +42,6 @@ const refusal = (call: () => unknown) => {
 
 async function fixture(storage: DurableObjectStorage) {
   const { sql } = storage;
-  for (const statement of [...identitySchema, ...REQUEST_SCHEMA, ...signedCheckSchema]) sql.exec(statement);
   sql.exec(
     "CREATE TABLE IF NOT EXISTS command_receipts(scope TEXT PRIMARY KEY,id TEXT,op TEXT,binding TEXT,accepted_at INTEGER,outcome TEXT,result TEXT)",
   );

@@ -64,7 +64,7 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     await expect.poll(files).toEqual([]);
 
     expect((await cloudflare.as("bob@example.com", "/api/state")).status).toBe(403);
-    expect(await (await cloudflare.as(ANA, "/api/state")).json()).toMatchObject({
+    expect(await (await cloudflare.map(ANA)).json()).toMatchObject({
       returned: "waits",
       pauseMode: "lockdown",
     });
@@ -134,7 +134,7 @@ describe("a kitshn with data", { timeout: 240_000 }, () => {
     expect(readFileSync(file)).toEqual(Buffer.from(await (await download()).arrayBuffer()));
     expect((await op(ANA, "room.create", { name: "Later", parentRoomId: null })).ok).toBe(true);
     const rooms = async () =>
-      ((await (await cloudflare.as(ANA, "/api/state")).json()) as { rooms: { name: string }[] }).rooms.map(
+      ((await (await cloudflare.map(ANA)).json()) as { rooms: { name: string }[] }).rooms.map(
         (room) => room.name,
       );
     expect(await rooms()).toContain("Later");

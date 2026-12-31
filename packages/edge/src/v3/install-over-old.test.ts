@@ -286,7 +286,9 @@ it.each(["b01d1f5f7393", "22cfa4ad479d"] as const)(
     const back = await cloudflare.install({ KITSHN_IMPORT: path, KITSHN_IMPORT_KEY: key });
     expect(back.status, back.text).toBe(0);
     // This kitshn has a key of its own, so `works` reads the secret in place of its row.
-    const kept = (table: string, row: Row) => moves(table, row) && row["encrypted"] !== 1;
+    // It also draws the number of its trust settings anew.
+    const kept = (table: string, row: Row) =>
+      table !== "trust_settings" && moves(table, row) && row["encrypted"] !== 1;
     expect(lost(then, data().map, kept)).toEqual([]);
     await op("pause.set", { paused: false }, true);
     // The rows of a Site are in no copy.

@@ -4,7 +4,6 @@ import { env } from "cloudflare:workers";
 import { SignJWT, base64url, createRemoteJWKSet, errors, exportJWK, generateKeyPair } from "jose";
 import { expect, it, vi } from "vitest";
 import type { V3Env } from "../src/v3/worker.ts";
-import { identitySchema } from "../src/v3/db/identity-schema.ts";
 import { digest, Refused, Sessions, type Authority } from "../src/v3/identity/session.ts";
 import { issue, pending } from "../src/v3/identity/challenge.ts";
 import {
@@ -24,7 +23,6 @@ import {
 } from "../src/v3/identity/proof.ts";
 
 async function fixture(storage: DurableObjectStorage) {
-  for (const statement of identitySchema) storage.sql.exec(statement);
   const time = { now: 1800000000000, cutoff: 0, version: "1", policy: true, trusted: 0 };
   const keys = await generateKeyPair("RS256");
   const auth: Authority = {
