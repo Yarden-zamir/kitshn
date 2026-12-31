@@ -109,6 +109,19 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
 
   /** The logins that the command line keeps for a person. */
   const signedIn = new Map<string, LoginTokens>();
+  /** The first command of each then gets the login of kitshn by itself. */
+  async function signIn(...emails: string[]) {
+    for (const email of emails)
+      signedIn.set(email, {
+        kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
+        sessions: await cloudflare.login({ email }, "sessions"),
+        passkey: null,
+      });
+    // `login` signs one second ahead.
+    await sleep(1100);
+  }
+  /** Whether each command of somebody with a login waits here. Else it starts again after the approval. */
+  let waits = false;
   /** The address of kitshn as a person knows it, with Access in front of it. */
   const visit = (async (address: string | URL, { signal: _signal, ...init }: RequestInit = {}) => {
     const { pathname, search } = new URL(address);
@@ -147,8 +160,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
         GITHUB_REPOSITORY: "ana/shop",
         XDG_CONFIG_HOME: join(home, "cli"),
-        // Whoever has a login of kitshn lets each command wait here. The others start it again after the approval.
-        ...(signedIn.has(email) ? { KITSHN_WAIT_FOR_APPROVAL: "60" } : {}),
+        ...(waits && signedIn.has(email) ? { KITSHN_WAIT_FOR_APPROVAL: "60" } : {}),
       },
       sshCommand: ["bun", SSH_PROXY],
       cwd: app,
@@ -413,6 +425,7 @@ globalThis.fetch = Object.assign(
     // It only finds the app, so the one request is the one of the deploy.
     const found = await cloudflare.as(BOB, "/op/deploy.ensure_card", first);
     expect(await found.json()).toMatchObject({ ok: true, data: { cardId, created: false } });
+    await signIn(BOB);
     writeSlow("three");
     step.fails = true;
     await approve(deploy(BOB));
@@ -724,14 +737,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       people.ana = viewer;
       people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
       people.box = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
-      // The first command of each gets the login of kitshn by itself.
-      for (const email of [ANA, BOB])
-        signedIn.set(email, {
-          kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
-          sessions: await cloudflare.login({ email }, "sessions"),
-          passkey: null,
-        });
-      await sleep(1100);
+      await signIn(ANA, BOB);
+      waits = true;
       const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
       await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
     });
