@@ -49,7 +49,7 @@ import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
 import { crowd, things, told } from "../kernel/crowd.ts";
-import { impactOf, needsText, placeText } from "./impact.ts";
+import { givesOf, impactOf, needsText, placeText } from "./impact.ts";
 import { policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
 import { mapFor } from "./proved.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
@@ -281,7 +281,9 @@ function whatEnds(s: Sessions): readonly string[] {
   return [
     "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
     ...(waits.length > 0
-      ? ["Requests that wait for an answer end. Whoever asked has to send them again."]
+      ? [
+          "Requests that wait for an answer end if a share with a passkey counts for them. Whoever asked has to send them again.",
+        ]
       : []),
     ...(devices ? ["Trusted devices stop to count. Whoever has one adds it again."] : []),
   ];
@@ -359,8 +361,9 @@ export function prepare(
   const needs = (w: PolicyWire) => needsText(w, trust.defaultAgeMs, name);
   const share = (w: PolicyWire, place = "", end = true) => describe(w, place, end, trust.defaultAgeMs);
   /** The conditions with all that a program needs, for Details. */
-  const exactly = (w: PolicyWire) =>
-    line.detail(`${name(w.who)}: ${describeRequirements(w, trust.defaultAgeMs, name)}`);
+  const terms = (w: PolicyWire) => describeRequirements(w, trust.defaultAgeMs, name);
+  const exactly = (w: PolicyWire) => line.detail(`${name(w.who)}: ${terms(w)}`);
+  const exact = (w: PolicyWire) => canonicalJson(normalizeWireRequirements(w));
   if (p.trust) {
     allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
@@ -449,7 +452,11 @@ export function prepare(
             : `${name(wire.who)} needs ${has} for it.`,
         );
         if (has !== null) lines.push(exactly(wire));
-      }
+      } else if (same && exact(old) !== exact(wire))
+        // The short words are the same, and the terms are not: another issuer, or a time of its own.
+        say(
+          `What ${name(wire.who)} needs for ${wire.level} on ${on(wire)} changes. Before: ${terms(old)}. From now on: ${terms(wire)}.`,
+        );
       if (!old && wire.targetKind === "room") say("This also covers what somebody puts there later.");
       const approvers = approversIn(wire);
       const isGroup = (id: MemberId) =>
@@ -518,9 +525,9 @@ export function prepare(
     edited: wire?.id ?? null,
     said:
       old && !wire
-        ? { who: old.who, was: old.level, is: null }
+        ? { who: old.who, was: givesOf(old), is: null }
         : wire && !old
-          ? { who: wire.who, was: null, is: wire.level }
+          ? { who: wire.who, was: null, is: givesOf(wire) }
           : null,
   });
   if (

@@ -374,6 +374,29 @@ describe("access dispatch", () => {
     expect(r.code).toBe(1);
     expect(r.error).toContain("/ask/pending");
   });
+  it("counts for whom access changes, and names strangers without --names", async () => {
+    const [first] = audience.grants;
+    const other = { ...first, level: "control" };
+    const everyone = { ...first, leafId: "everyone" };
+    const changed = {
+      ...impact,
+      targets: [
+        {
+          target: impact.targets[0]!.target,
+          current: { grants: [first] },
+          resulting: { grants: [other, everyone], site: { ...audience.site, public: true, anyLogin: false } },
+        },
+      ],
+    };
+    const r = await cli(create + " --preview", [catalog(), ok(state), ok(changed)]);
+    const text = r.text + r.error;
+    expect(text).toContain("Who has access on book: 1 now, 2 after. It changes for 2.");
+    expect(text).toContain("Anyone on the internet gets access on book.");
+    expect(text).toContain(
+      "The Site on book opens to anyone on the internet. Before: nobody without a name.",
+    );
+    expect(text).toContain("Add --names to read who.");
+  });
   it("names the exact end after a grant, because the same command again means another one", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-28T10:00:00Z"), toFake: ["Date"] });
     try {

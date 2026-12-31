@@ -30,6 +30,10 @@ const IN_INBOX =
   "Nothing changed yet. It happens by itself once everybody approved. If it needs your passkey, give it in the Inbox.";
 const ENDED = "This change did not go ahead. Look at who has access before you share again.";
 
+/** What somebody read: each line with what stands behind it, because a number can stay while its names change. */
+const linesOf = ({ effects, details }: IdentityReview) =>
+  effects.map((effect, i) => (details?.[i] === undefined ? effect : effect + "\n" + details[i]));
+
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
   /** `asked`: the request of a change that waits for an approval or a passkey first, so nothing changed yet. */
@@ -95,9 +99,10 @@ export function useIdentityReview(
         lock.current = false;
         return await finish(review.proposal, review);
       }
-      const added = seen === null ? [] : review.effects.filter((effect) => !seen.includes(effect));
-      const changed = seen !== null && (added.length > 0 || review.effects.length !== seen.length);
-      setStage({ kind: "review", review, seen: seen ?? review.effects, added, changed });
+      const read = linesOf(review);
+      const added = seen === null ? [] : read.filter((each) => !seen.includes(each));
+      const changed = seen !== null && (added.length > 0 || read.length !== seen.length);
+      setStage({ kind: "review", review, seen: seen ?? read, added, changed });
     } catch (error) {
       failed(
         over.current ??
@@ -123,7 +128,7 @@ export function useIdentityReview(
         setStage({ kind: "editing" });
         onCommitted(edit, result.ok ? undefined : result.askId);
       } else if (review && result.error.message === CHANGED_SINCE_READ)
-        setStage({ kind: "review", review, seen: review.effects, added: [], changed: false, refused: true });
+        setStage({ kind: "review", review, seen: linesOf(review), added: [], changed: false, refused: true });
       else failed(result.error.message);
     } finally {
       lock.current = false;
@@ -143,7 +148,7 @@ export function useIdentityReview(
         onCommitted(proposal);
       } else if (result === "stale") {
         lock.current = false;
-        await check(proposal, review?.effects ?? null);
+        await check(proposal, review ? linesOf(review) : null);
       } else setStage({ kind: "pending", proposal });
     } catch (error) {
       if (error instanceof RecoveryUnavailable)
@@ -184,11 +189,11 @@ export function useIdentityReview(
   useEffect(() => {
     if (!moved || stage.kind !== "review") return;
     // New lines count as read once the button was ready. Until then their marks stay.
-    void check(review.proposal, news !== null && read !== news ? stage.seen : review.effects);
+    void check(review.proposal, news !== null && read !== news ? stage.seen : linesOf(review));
   }, [moved, identity?.revision, review]);
   // The new state comes a moment after the refusal, and the effect above reads it. Not each change brings one.
   const refused = stage.kind === "review" && stage.refused === true;
-  const readAnyway = useEffectEvent(() => void (review && check(review.proposal, review.effects)));
+  const readAnyway = useEffectEvent(() => void (review && check(review.proposal, linesOf(review))));
   useEffect(() => {
     if (!refused || moved) return;
     const timer = setTimeout(readAnyway, 1000);
@@ -234,7 +239,9 @@ export function useIdentityReview(
             const detail = review.details?.[i];
             const says = (
               <>
-                {stage.kind === "review" && stage.added.includes(effect) && <Tag tone="accent">New</Tag>}{" "}
+                {stage.kind === "review" && stage.added.includes(linesOf(review)[i]!) && (
+                  <Tag tone="accent">New</Tag>
+                )}{" "}
                 {effect}
               </>
             );

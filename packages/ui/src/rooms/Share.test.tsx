@@ -1013,6 +1013,29 @@ it("names everybody behind a number of a review with one press", async () => {
   expect(details.textContent).toContain("Ada, Ben, Cleo");
   expect(screen.getByText("Nothing else.").closest("details")).toBeNull();
 });
+it("says that access changed when only the names behind a number did", async () => {
+  const identity = identityFixture();
+  let names = "Ada, Ben, Cleo, Dan";
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: names,
+    effects: ["4 people lose view on the Room Garden and all in it."],
+    details: { 0: names },
+  }));
+  vi.mocked(identity.commit).mockImplementation(async () => {
+    names = "Ada, Ben, Cleo, Eve";
+    return "stale";
+  });
+  const { click } = fixture();
+  render(<IdentitySettings identity={{ ...identity, trust: { defaultAgeMs: 600000, providers: [] } }} />);
+  await click("1 hour");
+  await click("Review settings");
+  await screen.findByText(/4 people lose view/);
+  expect(screen.queryByText(/changed access meanwhile/)).toBeNull();
+  await click(/^(Confirm|Save|Apply)/);
+  await screen.findByText(/changed access meanwhile/);
+  expect(screen.getByText("New").closest("details")!.textContent).toContain("Eve");
+});
 it("reviews only public pin fields and checks independent proof refusal before saving", async () => {
   const identity = identityFixture();
   vi.mocked(identity.review).mockImplementation(async (proposal) => ({

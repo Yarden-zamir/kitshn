@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { identityClient } from "./identity.ts";
-import { decodeOpInput, isPlainWireSet } from "@kitshn/core";
+import { decodeOpInput, EVERYONE_MEMBER_ID, isPlainWireSet } from "@kitshn/core";
 import {
   canonicalJson,
   legacyConditions,
@@ -215,9 +215,27 @@ function showReview(
   line(impact.proposed ? "Proposed · " + conditions(impact.proposed) : "Remove this Wire.");
   for (const effect of impact.effects) line(effect);
   if (!names) {
-    const people = (view: Audience) => new Set(view.grants.map((grant) => grant.leafId)).size;
-    for (const { target, current, resulting } of impact.targets)
-      line(`Who has access on ${target.targetId}: ${people(current)} now, ${people(resulting)} after.`);
+    const people = (view: Audience) => Map.groupBy(view.grants, ({ leafId }) => leafId);
+    const strangers = ({ site }: Audience) =>
+      [site?.public && "anyone on the internet", site?.anyLogin && "anyone who signs in"]
+        .filter(Boolean)
+        .join(" and ") || "nobody without a name";
+    for (const { target, current, resulting } of impact.targets) {
+      const [now, after] = [people(current), people(resulting)];
+      const other = [...new Set([...now.keys(), ...after.keys()])].filter(
+        (id) => !same(now.get(id) ?? [], after.get(id) ?? []),
+      );
+      line(
+        `Who has access on ${target.targetId}: ${now.size} now, ${after.size} after. It changes for ${other.length}.`,
+      );
+      // A number never hides that something opens to strangers.
+      if (other.includes(EVERYONE_MEMBER_ID))
+        line(
+          `Anyone on the internet ${after.has(EVERYONE_MEMBER_ID) ? "gets access" : "loses access"} on ${target.targetId}.`,
+        );
+      const [was, is] = [strangers(current), strangers(resulting)];
+      if (was !== is) line(`The Site on ${target.targetId} opens to ${is}. Before: ${was}.`);
+    }
     return line("Add --names to read who.");
   }
   for (const t of impact.targets) {
