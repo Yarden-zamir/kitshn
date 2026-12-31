@@ -726,12 +726,13 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
 
 describe.concurrent("a kitshn that has not changed over to the approvals of 3.0", { timeout: 60_000 }, () => {
   const refuses = { map: false, kernel: null, alarm: false, connected: 0, reached: 0, pages: [] };
-  const three = "https://github.com/Yarden-zamir/kitshn/releases/download/edge-9ce3165ad759";
+  const [, name, build] = /OVER_NAME=(\S+) OVER_BUILD=(\S+)/.exec(readFileSync(installer, "utf8"))!;
+  const way = `https://github.com/Yarden-zamir/kitshn/releases/download/${build}`;
   const steps = (
-    command = `curl -fsSL ${three}/kitshn-install.sh | KITSHN_BUNDLE=${three}/kitshn-edge.tar.gz sh`,
+    command = `curl -fsSL ${way}/kitshn-install.sh | KITSHN_BUNDLE=${way}/kitshn-edge.tar.gz sh`,
   ) =>
     `Take three steps:
-1. Install kitshn 3.0, with the same settings:
+1. Install kitshn ${name}, with the same settings:
   ${command}
 2. Open the map as an owner, and wait until it says "kitshn has changed over to the new approvals". That takes about five minutes.
    If it takes longer, resume kitshn if it is paused, then open Health and do what "New approvals" says there.
@@ -753,7 +754,7 @@ describe.concurrent("a kitshn that has not changed over to the approvals of 3.0"
   });
   it("names the command for Windows there", async () => {
     const { err } = await update(over(), { windows: true });
-    expect(err).toContain(`$env:KITSHN_BUNDLE='${three}/kitshn-edge.tar.gz'; & (`);
+    expect(err).toContain(`$env:KITSHN_BUNDLE='${way}/kitshn-edge.tar.gz'; & (`);
   });
   it("goes back also where another failure could not", async () => {
     const cloud = over({ old: (after) => (after < 0 ? null : {}) });

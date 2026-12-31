@@ -395,7 +395,7 @@ describe("the file", { timeout: 60_000 }, () => {
     ],
     [
       "a kitshn that had not changed over",
-      /still approved in the way from before 3\.0, .*Nothing changed\. Take three steps:\n1\. .*:\n {2}curl .*edge-9ce3165ad759\/kitshn-install\.sh .*\n2\. Press Resume\. Open the map as an owner, .*\n.*"New approvals" says there\.\n3\. Run this setup again without KITSHN_IMPORT\./,
+      /still approved in the way from before 3\.0, .*Nothing changed\. Take three steps:\n1\. .*:\n {2}curl .*edge-[0-9a-f]{12}\/kitshn-install\.sh .*\n2\. Press Resume\. Open the map as an owner, .*\n.*"New approvals" says there\.\n3\. Run this setup again without KITSHN_IMPORT\./,
       text.replace('"combinedApprovals":true', '"combinedApprovals":false'),
     ],
     ["no schema", "is no whole copy of a kitshn", text.replace('"schema":21,', "")],

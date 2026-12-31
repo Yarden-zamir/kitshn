@@ -34,6 +34,10 @@ const RELEASES = {
   },
 } as const;
 type Old = keyof typeof RELEASES;
+/** The one that the installer names. After a change there, it needs its checksums above. */
+const [, NAME, OVER] = /OVER_NAME=(\S+) OVER_BUILD=edge-(\S+)/.exec(
+  readFileSync(join(import.meta.dirname, "../../public/install"), "utf8"),
+) as unknown as [string, string, Old];
 const ANA = "ana@example.com";
 const BOB = "bob@example.com";
 const SECRET = "s3cret-of-the-shop";
@@ -245,18 +249,18 @@ it.each(["b01d1f5f7393", "22cfa4ad479d"] as const)(
     expect(early.text).toContain("bbbbbbbbbbbb does not start here");
     expect(early.text).toContain("It changed none of your data.");
     expect(early.text).toContain(
-      "Take three steps:\n1. Install kitshn 3.0, with the same settings:\n  curl ",
+      `Take three steps:\n1. Install kitshn ${NAME}, with the same settings:\n  curl `,
     );
-    expect(early.text).toContain("/edge-9ce3165ad759/kitshn-install.sh");
+    expect(early.text).toContain(`/edge-${OVER}/kitshn-install.sh`);
     expect(cloudflare.variable("KITSHN_VERSION")).toBe(old);
     expect(lost(before.map, data().map, stays)).toEqual([]);
     expect(data().sites).toEqual(before.sites);
     await works(filled);
 
     const three = await cloudflare.install(
-      { KITSHN_BUNDLE: file("9ce3165ad759", "kitshn-edge.tar.gz") },
+      { KITSHN_BUNDLE: file(OVER, "kitshn-edge.tar.gz") },
       undefined,
-      file("9ce3165ad759", "kitshn-install.sh"),
+      file(OVER, "kitshn-install.sh"),
     );
     expect(three.status, three.text).toBe(0);
     // It waits until the rules of the machines ran out, two minutes.

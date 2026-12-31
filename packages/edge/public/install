@@ -72,14 +72,17 @@ too_old() {
 2. Open the map once, then run this setup again$2."
 }
 
-# change_over_first WHERE HOW ARGUMENTS...: the way through 3.0, for a kitshn that still approves in the way from before it.
+# The supported version that changes an older kitshn over, and its build. Only this line names them.
+OVER_NAME=3.0 OVER_BUILD=edge-9ce3165ad759
+# change_over_first WHERE HOW ARGUMENTS...: the way through that version, for a kitshn that still approves in the way from
+# before 3.0.
 # WHERE: what one does on the map first. HOW: how the run after it differs. ARGUMENTS: those of this script.
 changing_over='Open the map as an owner, and wait until it says "kitshn has changed over to the new approvals". That takes about five minutes.
    If it takes longer, resume kitshn if it is paused, then open Health and do what "New approvals" says there.'
 change_over_first() {
-  step=$(with_build edge-9ce3165ad759 "${3:-}")
+  step=$(with_build "$OVER_BUILD" "${3:-}")
   printf '%s\n' "Take three steps:
-1. Install kitshn 3.0, with the same settings:
+1. Install kitshn $OVER_NAME, with the same settings:
   $step
 2. $1$changing_over
 3. Run this setup again$2."
