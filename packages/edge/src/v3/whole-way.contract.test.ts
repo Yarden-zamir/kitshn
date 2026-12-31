@@ -1129,6 +1129,17 @@ export default defineApps({
         needsPasskey: false,
         endsAt: null,
       });
+      // His page names only the first approver of a share, in the order of their IDs. This one shows him Kim either way.
+      const { wireId: bobs } = await op("wire.set", {
+        ...wire,
+        targetId: shed.room.id,
+        who: people.bob,
+        level: "view",
+        ops: null,
+        asks: people.kim,
+        needsPasskey: false,
+        endsAt: null,
+      });
       const pages = await openPages(cloudflare);
       const problems: string[] = [];
       try {
@@ -1144,7 +1155,7 @@ export default defineApps({
         await pages.close();
       }
       expect(problems, log.slice(-3000)).toEqual([]);
-      for (const each of [wireId, kims]) await op("wire.delete", { wireId: each });
+      for (const each of [wireId, kims, bobs]) await op("wire.delete", { wireId: each });
       await op("actions.configure", { cardId: placeId, actions: null });
     });
 

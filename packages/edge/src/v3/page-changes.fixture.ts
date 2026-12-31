@@ -292,9 +292,15 @@ export async function lost(
  */
 export async function openPages(cloudflare: LocalCloudflare) {
   const logins = new Map<string, Promise<string>>();
+  /** It signs one second ahead, and kitshn takes no login before its time. */
+  const signIn = async (email: string, audience: string) => {
+    const login = await cloudflare.login({ email }, cloudflare.variable(audience)!);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    return login;
+  };
   const loginOf = (email: string, audience: string) => {
     const key = `${email} ${audience}`;
-    if (!logins.has(key)) logins.set(key, cloudflare.login({ email }, cloudflare.variable(audience)!));
+    if (!logins.has(key)) logins.set(key, signIn(email, audience));
     return logins.get(key)!;
   };
   const { server } = door(
