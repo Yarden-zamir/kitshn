@@ -2406,7 +2406,11 @@ describe("CLI passkey login", () => {
     // Another person sees neither the page nor the poll, and cannot approve.
     const otherView = await view(handoff.id, "second@example.com");
     expect(otherView.status).toBe(403);
-    expect(await otherView.text()).toContain("/cdn-cgi/access/logout");
+    // It leads back to kitshn, and does not name the code of the other person.
+    const links = (await otherView.text()).match(/href="[^"]*"/g)!;
+    expect(links).toEqual([
+      expect.stringMatching(/^href="\/cdn-cgi\/access\/logout\?returnTo=https%3A%2F%2F[a-z.]+%2F"$/),
+    ]);
     expect((await poll(handoff.id, handoff.pollToken, "second@example.com")).status).toBe(404);
     const csrf = csrfOf(await (await view(handoff.id)).text());
     expect((await approve(handoff.id, csrf, "second@example.com")).status).toBe(403);

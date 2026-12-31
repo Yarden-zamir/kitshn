@@ -9,6 +9,7 @@ import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
+import { samePerson } from "./ask-keep.ts";
 import { hasProof } from "../identity/proof.ts";
 import { noRequest } from "@kitshn/core";
 import { endConnections } from "./client-grants.ts";
@@ -141,6 +142,7 @@ import {
   CLIENT_HEADER,
   MEMBER_HEADER,
   REQUEST_HEADER,
+  SIGN_IN_HEADER,
   type OpError,
   type OpInput,
   type RouteOpName,
@@ -646,6 +648,7 @@ import {
   PASSKEY_CLI_PATH,
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
+  IDENTITY_PREFIX,
   identityPath,
   HELD_READ_PREFIX,
   PROOF_PREFIX,
@@ -6326,8 +6329,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // An open tab learns here that an owner turned identity on or off after its page loaded.
       if (response.status !== 101 && tellsIdentity(pathname))
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
+      if ([401, 403].includes(response.status) || pathname === IDENTITY_PREFIX + "logout")
+        this.tellsSignIn(request, response);
       return response;
     });
+  }
+
+  /** Whether Cloudflare signs people in here. A local kitshn does it alone, and has no sign-out to send anybody to. */
+  protected signsInAtCloudflare(): boolean {
+    return true;
+  }
+  private tellsSignIn(request: Request, response: Response): void {
+    const caller = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
+      request.headers.get(CALLER_HEADER) ?? "",
+    );
+    if (Option.isNone(caller) || !this.signsInAtCloudflare()) return;
+    const { verifier, passkey, login, issuedAt } = caller.value;
+    if (verifier !== "person" || passkey) return;
+    const everybody = (issuedAt ?? 0) * 1000 < signedOutAt(this.ctx.storage.sql);
+    if (everybody || this.loginEnded(login)) response.headers.set(SIGN_IN_HEADER, "ended");
   }
 
   /** The Worker read this request for its caller, and waits here for the next change. */
@@ -6511,22 +6531,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
-    const olderPasskey = () => {
-      if (forwarded.value.login === undefined || !forwarded.value.passkey) return false;
+    /** Why the passkey login does not count beside the login of the browser or program that it comes with, or null. */
+    const passkeyProblem = (): Response | null => {
+      if (forwarded.value.login === undefined || !forwarded.value.passkey) return null;
       // Without combined approvals no login of kitshn is left to come with it.
-      if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return false;
-      if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return false;
+      if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return null;
+      if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return null;
       const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
       const issued = (forwarded.value.issuedAt ?? 0) * 1000;
       const handle = namedLogin(request.headers);
-      return member !== null && passkeyEnded(sql, { member, issued, handle }, Date.now());
-    };
-    if (olderPasskey())
+      if (member === null) return null;
+      const has = handle === undefined ? null : (this.identityRuntime()?.sessions.memberOf(handle) ?? null);
+      // Cloudflare keeps a passkey login for ten minutes, also when somebody else uses the browser by then.
+      if (has !== null && has !== member && !samePerson(loadGraph(sql), has as MemberId, member as MemberId))
+        return error(403, "refused", refusalSentence({ reason: "passkey-of-another" }));
+      if (!passkeyEnded(sql, { member, issued, handle }, Date.now())) return null;
       return error(
         403,
         "passkey",
         "You signed a login out after this passkey login, and this browser or program names no login that goes on. Sign in to kitshn here again, or confirm with your passkey in ten minutes.",
       );
+    };
+    const notHere = passkeyProblem();
+    if (notHere) return notHere;
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
       this.recordOperation(tool.name, "mcp");
@@ -6875,7 +6902,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let caller: Caller = {
       memberId,
       current: () =>
-        !olderPasskey() &&
+        passkeyProblem() === null &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
