@@ -201,7 +201,14 @@ export const seenTargets = (sql: SqlStorage, viewer: MemberId, now: number) => {
  * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
  * Access Matrix of such a viewer needs them.
  */
-export function visibleGraph(graph: Graph, viewer: MemberId, now: number, authority = graph) {
+export function visibleGraph(
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+  authority = graph,
+  /** Everybody who approves a Wire that needs several, as `Wire.asks` names only the first. */
+  approversOf: (id: WireId) => readonly MemberId[] = () => [],
+) {
   const controlled = new Set<string>();
   const leaves = callerLeaves(graph, viewer);
   let grantsAccess = false;
@@ -226,16 +233,17 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
     ...[...roomIds].map((id) => targetKey(roomTarget(id))),
   ]);
   // An expired Wire that the alarm has not deleted yet names a target that the viewer no longer reaches.
+  const own = (wire: Wire) => [...leaves].some((leaf) => leavesOf(graph, wire.who).has(leaf));
   const wires = [...graph.wires.values()].filter(
-    (wire) =>
-      shownTargets.has(targetKey(wire)) &&
-      ([...leaves].some((leaf) => leavesOf(graph, wire.who).has(leaf)) || controlled.has(targetKey(wire))),
+    (wire) => shownTargets.has(targetKey(wire)) && (own(wire) || controlled.has(targetKey(wire))),
   );
   const memberIds = new Set<MemberId>([viewer]);
   for (const wire of wires) {
     memberIds.add(wire.who);
     const asked = askedMember(wire.asks);
     if (asked !== null) memberIds.add(asked);
+    // Each request of the viewer names them, and a share that the viewer gives has to name them too.
+    if (own(wire)) for (const id of approversOf(wire.id)) memberIds.add(id);
   }
   if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
   return {

@@ -6830,7 +6830,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const old = error(
           403,
           "refused",
-          "Your login is from before combined approvals. Run kitshn login, or reload the page.",
+          // A page reloads itself then (`rulesChanged`), and has no use for a command.
+          request.headers.has(CLIENT_HEADER)
+            ? "Your login is from before combined approvals. Run kitshn login."
+            : "The rules of kitshn changed. Reload the page.",
         );
         // A command line gets a new login by itself then.
         old.headers.set("Kitshn-Identity", "on");

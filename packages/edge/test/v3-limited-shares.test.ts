@@ -412,7 +412,7 @@ inside("each request that the login of a person starts names that login", async 
 });
 
 inside(
-  "tells a viewer of each approver, and of one whom they do not see only that there is one",
+  "names each approver of a viewer's own share, and counts those of another share whom they do not see",
   async (storage) => {
     const { sql } = storage;
     const { share, unshare } = setup(storage);
@@ -427,6 +427,17 @@ inside(
       };
     };
     share(TWO, { targetId: "r1" });
+    const own = all();
+    expect(own.approvers).toEqual({ share: ["jo", "owner"] });
+    // Only their name: neither their address nor any share of theirs.
+    const { visible } = policyMap(identitySnapshot(sql), sam, now);
+    expect(visible.members.find(({ id }) => id === "owner")).toMatchObject({ externalId: "" });
+    expect(visible.wires.filter(({ who }) => who === "owner")).toEqual([]);
+    unshare();
+    // The share of somebody else, on what this person controls.
+    const control = { id: "sams", who: "sam", targetKind: "room", targetId: "r1", level: "control" } as const;
+    putWire(sql, { ...control, ops: null, endsAt: null, asks: null, needsPasskey: false } as never);
+    share(TWO, { targetId: "r1", who: "alice" });
     const seen = all();
     expect(seen.approvers).toEqual({ share: ["jo", unseenApprover(1)] });
     // The page and the command line read each of these.
@@ -520,16 +531,12 @@ inside("a refused share says what works instead, and only when it works for this
   const refused = async (input: object) => reason(await call(storage, "wire.share", input));
   const MAP = "In the map you can share it with somebody whom you see there.";
 
-  // The holder does not see the second approver, so the map cannot keep both approvals for them.
-  share(TWO, card);
-  expect(await refused(add)).toMatch(/Ask an owner to share this\.$/);
-  expect(await refused(known)).toMatch(
-    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to share this\.$/,
-  );
-  // With requirements that name nobody hidden, the map works.
-  share([verification(60_000, "access-passkey")], card);
-  expect(await refused(add)).toContain(`${ASK_OWNER} ${MAP}`);
-  expect(await refused(known)).toContain(ASKS);
+  // The holder sees both approvers, so the map can keep both approvals.
+  for (const requirements of [TWO, [verification(60_000, "access-passkey")]]) {
+    share(requirements, card);
+    expect(await refused(add)).toContain(`${ASK_OWNER} ${MAP}`);
+    expect(await refused(known)).toContain(ASKS);
+  }
   // This share never covered sharing.
   share(TWO, { ...card, ops: ["card.set_tags"] });
   expect(await refused(add)).not.toContain(HOLDS);
