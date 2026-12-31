@@ -163,7 +163,13 @@ const endOf = (view: RequestView | undefined) =>
 const APPLIED = "Change applied.";
 const THEN = "It happens by itself after that, while this tab stays open.";
 /** The last approval makes these, wherever their caller is then. */
-const BY_ITSELF = operationSet("wire.set", "wire.share", "wire.delete", "verification.set");
+const BY_ITSELF = operationSet(
+  "wire.set",
+  "wire.share",
+  "wire.delete",
+  "verification.set",
+  "organize.createRoomAndMove",
+);
 const thenOf = ({ op, retry }: Pending) =>
   op !== undefined && BY_ITSELF.has(op)
     ? "It happens by itself after that."
