@@ -508,7 +508,9 @@ export async function identityHttp(
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
       // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
       allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
-      return json(await requests.sharing(actor, path, body));
+      const answer = (await requests.sharing(actor, path, body)) as object;
+      // The page checks with each answer that it is still for the person who opened it.
+      return json({ ...answer, person: person(s, actor), expiresAt: actor.expires });
     }
     // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.
     if (access && path === "shares") {

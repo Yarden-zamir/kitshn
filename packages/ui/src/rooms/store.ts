@@ -6,7 +6,6 @@ import {
   localConnection,
   isGraphGated,
   operationSet,
-  type AskId,
   type Card,
   type CardId,
   type ChangeId,
@@ -70,7 +69,6 @@ import {
 } from "./source.ts";
 import { holdPage, holdWhile, loginExpired, loginWorks, reloadView } from "../lib/reload.ts";
 import { onVisibility, tabHidden, whenVisible, type VisibleWork } from "../lib/visible.ts";
-import { REQUEST_CLOSED, waitingChanges } from "../lib/waiting.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
 export const RELOAD_FAILED = "Could not reload the map";
@@ -254,18 +252,6 @@ async function sendCalls(
     if (!result.ok) break;
   }
   return results;
-}
-
-/**
- * What an `ask.read` says about a command that waits. `retryExact` permits another send. After `done` the same call only
- * answers what its approval made.
- */
-function nextOf(result: OpResult<"ask.read">): "wait" | "send" | "closed" {
-  // Any other failure says nothing about the Ask.
-  if (!result.ok) return "error" in result && result.error.code === "not-found" ? "closed" : "wait";
-  const { state, nextAction: next } = result.data;
-  if (next?.kind === "retryExact" || next?.kind === "done") return "send";
-  return state === "pending" || (next?.kind === "verify" && next.reason === "paused") ? "wait" : "closed";
 }
 
 /** A message about a change that is done, with the changes that the Undo button beside it takes back. */
@@ -535,30 +521,6 @@ export function useRooms(
   const reload = async () => {
     await refresh(true);
   };
-  // An approval allows one retry of this exact command, including its request id.
-  const [waiting] = useState(() => waitingChanges<{ readonly call: Call; readonly options: BatchOptions }>());
-  /** Ends the wait of the command for `askId`, and sends it when `approved`. False: it does not wait. */
-  const endWaiting = (askId: string, approved = false) =>
-    waiting.end(
-      askId,
-      approved ? ({ call, options }) => runBatch([call], { ...options, click: false }) : undefined,
-    );
-  /** Counts the answers that a command may have missed while its own request was under way. */
-  const answers = useRef(0);
-  /** Reads how each waiting request stands. The live event of an answer never comes again once the tab missed it. */
-  const checkWaiting = () => {
-    answers.current += 1;
-    for (const [askId] of waiting.entries())
-      source.call("ask.read", { askId: askId as AskId }).then(
-        (result) => {
-          const next = nextOf(result);
-          if (next !== "wait" && endWaiting(askId, next === "send") && next === "closed")
-            setNotice(REQUEST_CLOSED);
-        },
-        // The next return asks again.
-        () => {},
-      );
-  };
   /** Reads the state again for a change that this tab only heard of. A hidden tab reads once, when it is visible. */
   const reread = useRef<VisibleWork | null>(null);
   /** For a view that this map does not fit. A load that is under way answers it too. Whether a new map comes. */
@@ -634,18 +596,11 @@ export function useRooms(
               addOptimistic({ call, batch, index });
             });
           }
-          const answered = answers.current;
           const placing = calls.some(({ name }) => CHANGES_ROOM.has(name)) && placesFirst?.current?.();
           if (placing) await placing;
           const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
             markPasskey(owner),
           );
-          const first = calls[0];
-          const answer = results[0];
-          if (first?.name === "organize.createRoomAndMove" && answer && !answer.ok && "askId" in answer) {
-            waiting.add(answer.askId, { call: first, options });
-            if (answers.current !== answered) checkWaiting();
-          }
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -743,9 +698,6 @@ export function useRooms(
     });
 
   const handle = useEffectEvent((event: LiveEvent) => {
-    if (event.type === "ask.used") endWaiting(event.askId);
-    if (event.type === "ask.answered" && !endWaiting(event.askId, event.state === "approved"))
-      answers.current += 1;
     // Live badge updates need no state reload.
     if (event.type === "card.health") {
       setSnapshot((current) =>
@@ -810,8 +762,6 @@ export function useRooms(
     onEvent(event);
   });
 
-  const onReturn = useEffectEvent(checkWaiting);
-
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -838,20 +788,16 @@ export function useRooms(
         dropped = false;
         // Any event can be missing, so everything is due once, as after a change that nobody named.
         handle({ type: "graph.changed", changeId: null });
-        // Also in a hidden tab: somebody approved this and waits for it.
-        onReturn();
       }
     });
     const stopVisible = onVisibility(() => {
       // /stop runs without the kernel. Queue one check on return, shared with any socket changes.
       if (tabHidden()) again.run();
-      else onReturn();
     });
     return () => {
       again.cancel();
       stopVisible();
       unsubscribe();
-      waiting.clear();
     };
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);

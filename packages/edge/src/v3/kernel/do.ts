@@ -1207,7 +1207,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           const requests = name === READ_MAP ? await this.openRequestsOf(caller.memberId) : undefined;
           const now = s.now();
           const target = name === "state.access" ? provedTarget(input) : null;
-          const looked = mapFor(s, actor.id, caller.memberId, target, identitySnapshot(s.sql), now);
+          const source = identitySnapshot(s.sql);
+          const looked = mapFor(s, actor.id, caller.memberId, target, source, now);
           const map = target === null || !asksProved(input) ? looked.before : looked.map;
           if (
             !canReadState(map.authority, caller.memberId) ||
@@ -1231,13 +1232,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   undefined,
                   requests,
                 )
-              : policyAccess(s.sql, caller, now, input, {
-                  map,
-                  before: looked.before,
-                  until: looked.until,
-                  // A proof that this read leaves out is as good as none: the button is there, and needs no new passkey.
-                  waits: looked.waits || map !== looked.map,
-                });
+              : {
+                  revision: source.revision,
+                  ...policyAccess(s.sql, caller, now, input, {
+                    map,
+                    before: looked.before,
+                    until: looked.until,
+                    // A proof that this read leaves out is as good as none: the button is there, and needs no new passkey.
+                    waits: looked.waits || map !== looked.map,
+                  }),
+                };
           return { result: { ok: true, data }, events: [] };
         }
         // It reads what is there and asks nobody.
@@ -3931,7 +3935,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             : "Something changed, so a new request waits for approval.",
           true,
         );
-      if (result.error.message === ANOTHER_SHARE) throw end(ANOTHER_SHARE);
+      for (const why of [ANOTHER_SHARE, refusalSentence({ reason: "request-closed", state: "stale" })])
+        if (result.error.message === why) throw end(why);
       throw new NotStarted(
         result.error.code === "offline" ? startsLater(result.error.message) : result.error.message,
       );

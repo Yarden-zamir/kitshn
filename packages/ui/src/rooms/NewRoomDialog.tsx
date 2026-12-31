@@ -14,7 +14,7 @@ const MAX_NAME = 80;
 const FORM_ID = "new-room-form";
 
 export interface NewRoomDialogProps {
-  readonly store: Pick<RoomsStore, "runBatch" | "setNotice">;
+  readonly store: Pick<RoomsStore, "run" | "runBatch" | "setNotice">;
   readonly onClose: () => void;
 }
 

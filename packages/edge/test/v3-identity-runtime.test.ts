@@ -1893,10 +1893,12 @@ scenario("the approver and the ended login hear at once that a request was close
   const sam = await login("sam", true);
   const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
   const [approver, ended] = [await admin.listen(), await thief.listen()];
-  const heard = new Promise((resolve) => approver.addEventListener("message", (e) => resolve(e.data)));
+  const heard: unknown[] = [];
+  approver.addEventListener("message", (e) => heard.push(e.data));
   const closed = new Promise((resolve) => ended.addEventListener("close", (e) => resolve(e.code)));
   expect((await disown(sam, askId))[0]).toBe(200);
-  expect(await heard).toBe('{"type":"changed"}');
+  // The map changed too, and a page may wait with that.
+  await expect.poll(() => heard).toContain('{"type":"changed"}');
   expect(await closed).toBe(4001);
   expect(await admin.inbox()).toEqual([]);
 });

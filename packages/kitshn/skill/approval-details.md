@@ -137,6 +137,8 @@ A command that a machine also starts while it is offline, and an event that star
 - A change with `asks` and `needsPasskey` alone is refused if the share has more conditions, so none goes away unseen.
 - `wire.share` and a new Room with shares take no `requirements`.
 
+**A new Room or Folder for Cards** (`organize.createRoomAndMove`) is made by the last approval in the same way, with its shares. If a Card or a share that it moves changed meanwhile, nothing is made, and you ask again. A place that you chose on the map for a new Folder needs your open page. Without it, the Folder stands at a free place.
+
 ## Machines
 
 **Add machine** and **Connect again** ask once. After the approvals, press the same button again. The code shows once, and lets one computer in within an hour. Taking the request back ends it, and so does asking again for the same machine. The old computer then keeps its access. **Sign out everywhere** ends every unused code.

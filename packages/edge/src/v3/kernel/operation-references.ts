@@ -121,7 +121,8 @@ export type Projection = {
 const SHARES = operationSet("wire.share", "wire.set", "wire.delete");
 export const isShareCall = (name: string) => SHARES.has(name);
 /** The last approval carries these out on the server, so whoever asked has nothing left to send. */
-export const lastYesMakes = (name: string) => isShareCall(name) || name === "verification.set";
+export const lastYesMakes = (name: string) =>
+  isShareCall(name) || name === "verification.set" || name === "organize.createRoomAndMove";
 /** Its files stay readable on its approvals for a day (`copied`). */
 export const COPY_OP = "site.export";
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
