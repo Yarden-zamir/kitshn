@@ -9,6 +9,9 @@ import { operationSet } from "@kitshn/core/client";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
+  ACCESS_WINDOW_MS,
+  ageLabel,
+  methodLabel,
   approversIn,
   CHANGED_SINCE_READ,
   refusalLine,
@@ -31,6 +34,7 @@ import {
   type Gift,
   type Giver,
   approversOfGifts,
+  approversOfKitshn,
   ALL_OF_KITSHN,
   giftsNeed,
   holdsKitshn,
@@ -1651,6 +1655,16 @@ async function dispatch(
       caller.memberId !== EVERYONE_MEMBER_ID
     )
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
+    // The call asks for the passkey first. The look goes on as if it were given, for whoever is asked after that.
+    const { looks } = plugins;
+    if (looks && !caller.passkey && error instanceof OpFailure && error.code === "passkey") {
+      const label = `${methodLabel(methods.access)} · ${ageLabel(ACCESS_WINDOW_MS)}`;
+      const first = { kind: "verification", label };
+      return dispatch(storage, { ...caller, passkey: true }, name, rawInput, now, {
+        ...plugins,
+        looks: (whom) => looks({ ...whom, rows: [first, ...whom.rows] }),
+      });
+    }
     const domain = plugins.unknownDomain && withoutDomain(error);
     if (domain) {
       const graph = loadGraph(storage.sql);
@@ -2407,7 +2421,14 @@ async function run(
         }
       : {}),
     ...(requestedWire ? { requestedWire } : {}),
-    givesTooMuch: () => capShares({ ...caller, passkey: true }),
+    givesTooMuch: () => {
+      capShares({ ...caller, passkey: true });
+      if (
+        call.op === "verification.set" &&
+        easesTrust(trustSettings(sql), trustAfter(trustSettings(sql), call.input))
+      )
+        holdAll(graph, [{ memberId: caller.memberId, passkey: true }], now);
+    },
     ...(share
       ? {
           share,
@@ -2623,33 +2644,32 @@ async function run(
   }
   /** Whom this call asks now, by the same decision that it then runs on. It writes nothing. */
   const asksNow = (): Whom => {
-    let found = ASKS_NOBODY;
+    let found: Whom | undefined;
     const looker = { ...caller, ask: { ...caller.ask, noAsk: true } };
     const { command: _command, ...without } = plugins;
     const several = severalOf(sql, call.op, graph, looker, without);
     const looks = (now: Whom) => void (found = now);
-    try {
-      gate(storage, graph, looker, { ...asked, tryOut: attempt, looks }, paused, now, undefined, several);
-    } catch (error) {
-      // Nobody else is asked then. The call itself asks for the passkey.
-      if (!(error instanceof OpFailure && error.code === "passkey")) throw error;
-      found = { ...ASKS_NOBODY, rows: [{ kind: "verification", label: "your passkey" }] };
-    }
-    return found;
+    gate(storage, graph, looker, { ...asked, tryOut: attempt, looks }, paused, now, undefined, several);
+    // It would run at once, so what refuses it then counts here too.
+    if (!found) check(false);
+    return found ?? ASKS_NOBODY;
   };
   if (plugins.looks) {
     plugins.looks(asksNow());
     return { result: { ok: true, data: null }, events: [] } satisfies OpOutcome;
   }
   const read = isRecord(reviewed?.["reviewedWire"]) ? reviewed["reviewedWire"]["review"] : undefined;
-  // A stored call goes on for the people who approved it, and a passkey answers what the look asked for.
-  if (
-    read !== undefined &&
-    !caller.passkey &&
-    caller.onlyOn === undefined &&
-    !plugins.combined?.()?.asksSame?.(caller.memberId, read, plugins.askKey, asksNow())
-  )
-    throw invalid(CHANGED_SINCE_READ);
+  const asksSame = () => {
+    try {
+      return plugins.combined?.()?.asksSame?.(caller.memberId, read, plugins.askKey, asksNow()) === true;
+    } catch (error) {
+      if (error instanceof OpFailure && error.code === "passkey") return true;
+      throw error;
+    }
+  };
+  // Once somebody verified or approved, it goes on for that answer.
+  const answered = caller.passkey || caller.lately || caller.onlyOn !== undefined;
+  if (read !== undefined && !answered && !asksSame()) throw invalid(CHANGED_SINCE_READ);
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -3726,9 +3746,20 @@ function decideCall(
       : null;
   const next = makes && !caller.over && !open && bare.verdict !== "run" ? makes.map() : null;
   if (next) viewGivesNoMore(graph, next, caller, now);
-  const approvers = next && approversOfGifts(graph, next, giver, back, now);
+  const approvers = next
+    ? approversOfGifts(graph, next, giver, back, now)
+    : call.eases && !caller.over && bare.verdict !== "run"
+      ? approversOfKitshn(graph, giver, now)
+      : null;
   // One person gives all of it. Several people can hold it together, which `gateSeveral` looks at.
-  const less = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
+  const weak = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
+  // Nobody whom one share names alone holds enough for easier conditions. `gateSeveral` looks whether several people do.
+  const together =
+    call.eases === true &&
+    weak.length > 0 &&
+    askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives, weak).verdict ===
+      "refuse";
+  const less = together ? [] : weak;
   const gains =
     bare.verdict === "run"
       ? []
@@ -3763,7 +3794,7 @@ function decideCall(
             ...(approvers && !owner ? { proves: approvers.provers } : {}),
             personPasskey: false,
             gaining: gains,
-            ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
+            ...(approvers && (bare.verdict === "refuse" || together) ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
             ...(forView ? { asksOwner: true as const, forView, hash: hashForView(call, caller) } : {}),
@@ -4245,7 +4276,14 @@ function capChange(
   // One that they do not see and one that is not there answer the same.
   const known =
     reviewGraph(graph).wires.has(wire.wireId!) && mayKnow(sql, graph, caller, wire.wireId!, "wire.set", now);
-  if (!known || !plugins.combined?.()?.staysWithin(caller.memberId, wire)) capWire(graph, caller, wire, now);
+  if (known) {
+    if (plugins.combined?.()?.staysWithin(caller.memberId, wire)) return;
+    // Their share needs somebody's approval besides, so nobody gives their passkey only to hear that they hold too little.
+    const requirements = requirementsOf(graph, { op: "wire.set", input: wire });
+    const proved = { caller: caller.memberId, passkey: true, requirements };
+    if (evaluateRule(graph, proved, now).verdict === "ask") throw refused({ reason: "more-than-you-hold" });
+  }
+  capWire(graph, caller, wire, now);
 }
 
 /** What only combined approvals can check: whether these people exist, may be named, and can meet the conditions. */

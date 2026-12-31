@@ -48,7 +48,7 @@ import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/evidence.ts";
-import type { Source, Operation } from "../requests/planning.ts";
+import type { Source } from "../requests/planning.ts";
 import { crowd, things, told } from "../kernel/crowd.ts";
 import { givesOf, impactOf, needsText, placeText } from "./impact.ts";
 import { policyInput, reviewGraphs, type PolicyMap } from "./map.ts";

@@ -208,7 +208,8 @@ export function IdentitySettings({
                 {inherited.length === 1 ? "1 share follows" : `${inherited.length} shares follow`} this time.
                 A share with a time of its own stays as it is.
               </p>
-              {identity.signedChecks === false && !providers.length ? null : !identity.partial ? (
+              {identity.signedChecks === false && !providers.length ? null : identity.manageTrust &&
+                !identity.partial ? (
                 <>
                   <h3>Signed checks</h3>
                   <p>

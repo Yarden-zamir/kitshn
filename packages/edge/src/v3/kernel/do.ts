@@ -1071,6 +1071,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         runtime.requests!.checkConditions!(member, wire, { session: login?.sessionRef ?? null, asked }),
       checkTrust: (change) => runtime.requests!.checkTrust!(change),
       readsSame: (...call) => runtime.requests!.readsSame!(...call, login?.sessionRef ?? null),
+      asksSame: (...call) => runtime.requests!.asksSame!(...call),
       gate: (...call) => announced(() => requests.gate(...call)),
       endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
       takeBack: (...call) => announced(() => requests.takeBack(...call)),

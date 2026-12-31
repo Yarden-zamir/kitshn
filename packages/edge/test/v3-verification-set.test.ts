@@ -2,6 +2,7 @@
 import { CHANGED_SINCE_READ, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { expect, it } from "vitest";
 import { trustSettings, type TrustSettings } from "../src/v3/db/identity-store.ts";
+import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
 import { easesTrust, trustLines } from "../src/v3/sharing/trust.ts";
 import { accessToken } from "./access.ts";
 import { scenario as withLogins, verification } from "./identity-login.ts";
@@ -402,4 +403,109 @@ scenario("a guard that names neither the old share nor a review is none", async 
     error: { code: "invalid" },
   });
   expect(await set(f, "owner", { input: SHORTER, reviewedWire })).toMatchObject({ ok: false });
+});
+scenario("an approver who holds less is not asked in vain: an owner decides at once", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "jos", ops: ["verification.set"] });
+  f.shareAll([{ id: "kims", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [approval("jo")] }]);
+  const asked = await set(f, "kim", LONGER);
+  expect((await f.view("kim", asked.askId!))!.rows).toMatchObject([{ label: "an owner" }]);
+  // Nothing gets easier by this one, so jo decides.
+  expect((await f.view("kim", (await set(f, "kim", SHORTER)).askId!))!.rows).toMatchObject([{ label: "jo" }]);
+  // Jo holds all of it now, and decides on both.
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "jos" });
+  const later = await set(f, "kim", { defaultAgeMs: 24 * HOUR });
+  expect((await f.view("kim", later.askId!))!.rows).toMatchObject([{ label: "jo" }]);
+  await f.approve("jo", later.askId);
+  await f.settle();
+  expect(age(f)).toBe(24 * HOUR);
+});
+scenario(
+  "whoever is no owner changes only the time, and the issuers that they do not see stay",
+  async (f) => {
+    f.trust([CI]);
+    // Kim sees the whole map, and holds it for an hour.
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "kims", endsAt: Date.now() + HOUR });
+    const { viewer, revision, trust } = await f.identity<Record<string, never>>(
+      "kim",
+      "sharing/snapshot",
+      {},
+    );
+    expect(trust).toMatchObject({ providers: [] });
+    const read = async (providers: readonly object[]) => {
+      const proposal = { viewer, revision, requestId: crypto.randomUUID(), trust: { ...SHORTER, providers } };
+      return {
+        proposal,
+        ...(await f.identity<{ effects?: string[]; reviewKey: string }>("kim", "sharing/review", proposal)),
+      };
+    };
+    const { proposal, reviewKey, effects } = await read([]);
+    expect(effects!.join(" ")).not.toContain("ci");
+    expect((await read([{ ...CI, id: "mine" }])).effects).toBeUndefined();
+    const reviewedWire = { viewerId: "kim", review: { proposal, reviewKey } };
+    expect(await set(f, "kim", { input: SHORTER, reviewedWire })).toMatchObject({ ok: true });
+    expect(trustSettings(f.sql).providers).toEqual([CI]);
+  },
+);
+scenario("nobody gives their passkey only to hear that an owner decides", async (f) => {
+  f.shareAll([
+    {
+      id: "kims",
+      targetId: KITSHN_ROOM_ID,
+      who: "kim",
+      ops: ["verification.set"],
+      requirements: [verification],
+    },
+  ]);
+  const asked = await set(f, "kim", LONGER);
+  expect((await f.view("kim", asked.askId!))!.rows).toMatchObject([{ label: "an owner" }]);
+});
+scenario("the review of the settings names the passkey that comes first", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "kim", { id: "all", needsPasskey: true });
+  f.grant(KITSHN_ROOM_ID, "kim", { id: "this", ops: ["verification.set"] });
+  const { viewer, revision, trust } = await f.identity<Record<string, never>>("kim", "sharing/snapshot", {});
+  const requestId = crypto.randomUUID();
+  const says = async (change: object) => {
+    const proposal = { viewer, revision, requestId, trust: Object.assign({}, trust, change) };
+    const { effects } = await f.identity<{ effects: string[] }>("kim", "sharing/review", proposal);
+    return effects.filter((each) => each.startsWith("Required "));
+  };
+  expect(await says(LONGER)).toEqual(["Required verification · Passkey login at Cloudflare · 10 minutes"]);
+  expect(await says(SHORTER)).toEqual([]);
+});
+scenario("the review of the settings names the group where one of it holds enough", async (f) => {
+  putMember(f.sql, { kind: "set", id: "team", body: { name: "team" } });
+  for (const who of ["jo", "owner"]) addMemberEdge(f.sql, "team", who);
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "jos", ops: ["verification.set"] });
+  f.shareAll([{ id: "kims", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [approval("team")] }]);
+  const { viewer, revision, trust } = await f.identity<Record<string, never>>("kim", "sharing/snapshot", {});
+  const proposal = {
+    viewer,
+    revision,
+    requestId: crypto.randomUUID(),
+    trust: Object.assign({}, trust, LONGER),
+  };
+  const { effects } = await f.identity<{ effects: string[] }>("kim", "sharing/review", proposal);
+  expect(effects).toContain("Required approval · team");
+  const asked = await set(f, "kim", LONGER);
+  expect((await f.view("kim", asked.askId!))!.rows).toMatchObject([{ label: "team" }]);
+});
+scenario("two who hold it are asked, also beside a share that asks somebody who holds less", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "jos" });
+  f.grant(KITSHN_ROOM_ID, "bot", { id: "bots", ops: ["verification.set"] });
+  f.shareAll([
+    { id: "one", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [approval("bot")] },
+    { id: "two", targetId: KITSHN_ROOM_ID, who: "kim", requirements: TWO },
+  ]);
+  const { viewer, revision, trust } = await f.identity<Record<string, never>>("kim", "sharing/snapshot", {});
+  const proposal = {
+    viewer,
+    revision,
+    requestId: crypto.randomUUID(),
+    trust: Object.assign({}, trust, LONGER),
+  };
+  const { effects } = await f.identity<{ effects: string[] }>("kim", "sharing/review", proposal);
+  const asked = await set(f, "kim", LONGER);
+  const labels = (await f.view("kim", asked.askId!))!.rows.map(({ label }) => label).sort();
+  expect(labels).toEqual(["jo", "owner"]);
+  for (const label of labels) expect(effects).toContain(`Required approval · ${label}`);
 });

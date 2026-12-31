@@ -1746,6 +1746,9 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const seen = { ...(await page.check()), review: identityFixture().review, manageTrust: false };
     page.check.mockResolvedValue(seen as never);
     await page.newMap();
+    // Only an owner reads whose signed checks count, so nobody else edits that list.
+    expect(await screen.findByText("Trusted providers are hidden and will stay unchanged.")).toBeTruthy();
+    expect(screen.queryByText("+ Add trusted provider")).toBeNull();
     await page.click("9 hours");
     await page.click("Review settings");
     await page.click("Confirm changes");

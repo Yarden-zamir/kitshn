@@ -538,10 +538,32 @@ export function index(source: Source, trustVersion: string) {
    */
   const staysWithin = (caller: MemberId, gives: PolicyGrant, now: number) =>
     policy.holds(caller, gives, now, () => false);
-  /** Whether a share asks for less later than what asks its approvers now. */
-  function asksLess(...[caller, needs, now, gains, gives]: Parameters<typeof readers>) {
-    const decision = gives && probed(caller, needs, now, gains, gives);
-    if (!decision || decision.verdict === "refuse") return false;
+  /**
+   * Whether a share asks for less later than what asks its approvers now. `own`: than the share of the caller, where
+   * somebody else decides in the place of its approvers.
+   */
+  function asksLess(
+    caller: MemberId,
+    needs: readonly PolicyRequirement[],
+    now: number,
+    gains: readonly MemberId[] | undefined,
+    gives: PolicyGrant,
+    own = false,
+  ) {
+    const decision = probed(
+      caller,
+      needs,
+      now,
+      gains,
+      own ? undefined : gives,
+      policy,
+      undefined,
+      undefined,
+      undefined,
+      // Nobody whom the share names has to hold it: that is why somebody else decides.
+      own || undefined,
+    );
+    if (decision.verdict === "refuse") return false;
     const next = normalizeWireRequirements(gives);
     // Whether each of them exists is checked with the change itself.
     const leaves = (id: MemberId) => [...(graph.leavesOf.get(id) ?? [])];
@@ -567,6 +589,7 @@ export function index(source: Source, trustVersion: string) {
     cannotVerify?: boolean,
     approversProve?: VerificationRow,
     grants?: readonly PolicyGrant[],
+    named?: true,
   ) {
     const probe: Locator = {
       id: "",
@@ -587,6 +610,7 @@ export function index(source: Source, trustVersion: string) {
       gains,
       cannotVerify,
       approversProve,
+      ...(named ? { named } : {}),
       ...(gives ? { requestedWire: gives, approversGive: true } : {}),
       ...(grants ? { requestedGrants: grants, approversGive: true } : {}),
       verified: no,
