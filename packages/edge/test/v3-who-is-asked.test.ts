@@ -128,6 +128,14 @@ function wrongForApp(
     );
   const mine = near(shares, who, op, "garden").flat();
   const all = rows.flat();
+  // The caller has one share, which names a person or a group: whoever of them holds all of it is asked, and nobody else.
+  const own = shares.filter((share) => share.who === who);
+  const named = own.length === 1 && mine.length === 1 ? mine[0]!.asks : [];
+  const can = (named[0] === "team" ? TEAM : named).filter(
+    (person) => !ONE.includes(person) && room(person) && zone(person),
+  );
+  if (named.length === 1 && can.some((person) => !rows[0]?.includes(person)))
+    return "whom the share names can say yes, and is not asked";
   if (got === "runs") return room(who) && zone(who) ? null : "it runs, and the caller lacks a part";
   if (got !== "no") {
     if (mine.length === 0) return "somebody is asked by a caller without a share of the Room";
@@ -139,13 +147,7 @@ function wrongForApp(
     return null;
   }
   if (room(who) && zone(who)) return "refused, and the caller holds all of it";
-  // One share for all, and one person whom it names holds all: then nobody is refused.
-  const own = shares.filter((share) => share.who === who);
-  const named = own.length === 1 && mine.length === 1 ? mine[0]!.asks : [];
-  const can = named.length === 1 ? (named[0] === "team" ? TEAM : named) : [];
-  return can.some((person) => !ONE.includes(person) && room(person) && zone(person))
-    ? "refused, and somebody could say yes"
-    : null;
+  return null;
 }
 const asksText = (rows: readonly (readonly string[])[]) =>
   "asks " +
