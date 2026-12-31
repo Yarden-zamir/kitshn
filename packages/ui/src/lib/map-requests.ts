@@ -87,6 +87,35 @@ const LOST =
 /** Whose changes still waited as the page stopped following their requests. */
 let lostOf: string | undefined;
 
+/** A place that shows how a change goes on, instead of the notice of the map. It only listens: the change waits without it. */
+export interface Listener {
+  readonly waits: (text: string) => void;
+  readonly ended: () => void;
+}
+const listeners = new Map<string, Listener>();
+/** What this page heard of each request last, for a place that comes later. null: it is over. */
+const heard = new Map<string, string | null>();
+/** false: no place shows it, so the notice of the map does. */
+function tellPlace(id: string, text: string | null): boolean {
+  heard.set(id, text);
+  const place = listeners.get(id);
+  if (!place) return false;
+  if (text === null) place.ended();
+  else place.waits(text);
+  return true;
+}
+export function listenTo(id: string, listener: Listener): () => void {
+  listeners.set(id, listener);
+  const text = heard.get(id);
+  if (text === null) listener.ended();
+  else if (text !== undefined) listener.waits(text);
+  return () => {
+    if (listeners.get(id) === listener) listeners.delete(id);
+  };
+}
+/** Its person took it back here, so nobody has to hear how it ended. */
+export const waitsNoMore = (id: string) => void waiting.end(id);
+
 /** Follows a request until somebody answers it. The function that it gives back ends that. */
 type Watch = (id: string, operation: Pending) => () => void;
 let watch: Watch | undefined;
@@ -196,6 +225,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         }
         if (exact && view.state === "pending") {
           const text = waitingText(view, operation);
+          if (tellPlace(id, readerText(view))) continue;
           // Once in one place: a notice would stay after Stop waiting.
           if (show(id, operation, text)) continue;
           if (!told.has(id)) finish(text);
@@ -204,6 +234,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         }
         if (!exact || view.state !== "ready") {
           mine.end(id);
+          if (tellPlace(id, null)) continue;
           inDialog(operation, (dialog) => dialog.close());
           finish(endOf(view));
           continue;
@@ -220,6 +251,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
           retry().then(
             (result) => {
               const { dialog } = operation;
+              if (result.ok && tellPlace(id, null)) return;
               if (result.ok && dialog?.went && dialogs.includes(dialog)) dialog.went();
               else if (watch === register)
                 finish(

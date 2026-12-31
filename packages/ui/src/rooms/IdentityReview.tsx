@@ -1,7 +1,7 @@
 import { MapSharing } from "./MapSharing.tsx";
 import { RecoveryUnavailable } from "../ask/sharing-client.ts";
 import { canonicalJson } from "@kitshn/core/client";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
@@ -24,7 +24,9 @@ type Stage =
   | { kind: "pending" | "checking receipt"; proposal: Proposal }
   | { kind: "saving" };
 
-const IN_INBOX = "Nothing changed yet. This change waits in your Inbox for your passkey or for an approval.";
+const IN_INBOX =
+  "Nothing changed yet. It happens by itself once everybody approved. If it needs your passkey, give it in the Inbox.";
+const ENDED = "This change did not go ahead. Look at who has access before you share again.";
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
@@ -139,6 +141,16 @@ export function useIdentityReview(
     stage.kind === "pending"
       ? runtime?.receipts.find(({ id }) => id === stage.proposal.requestId)
       : undefined;
+  const ended = receipt?.state === "committed" || receipt?.state === "stale" ? receipt.state : null;
+  const end = useEffectEvent((how: "committed" | "stale") => {
+    if (stage.kind !== "pending") return;
+    if (how === "stale") return failed(ENDED);
+    setStage({ kind: "editing" });
+    onCommitted(stage.proposal);
+  });
+  useEffect(() => {
+    if (ended !== null) end(ended);
+  }, [ended]);
   const stale = review !== null && !allowed(review.proposal);
   // New lines came in under the finger, so the button rests for a moment.
   const news = stage.kind === "review" && stage.changed ? stage.review.reviewKey : null;

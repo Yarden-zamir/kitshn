@@ -27,8 +27,6 @@ export interface Things {
 }
 interface Change {
   readonly press: (page: Page, things: Things) => Promise<unknown>;
-  /** What the person still does after the others said yes. Most changes then go on by themselves. */
-  readonly afterYes?: (page: Page) => Promise<unknown>;
   /** Whether the page shows it: no before, yes after, and yes after a reload. */
   readonly there: (page: Page, things: Things) => Promise<boolean>;
   /** The page shows it once, so nobody looks for it after a reload. */
@@ -129,14 +127,6 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       for (const name of approvers) await asks.getByRole("button", { name, exact: true }).click();
       await page.getByRole("button", { name: /Review access/ }).click();
       await page.getByRole("button", { name: "Confirm changes" }).click();
-    },
-    // A share with several approvers goes by a way of its own, whose last step stands in the Inbox.
-    async afterYes(page) {
-      await page.getByRole("button", { name: "Continue in Inbox" }).click();
-      const changes = page.getByRole("region", { name: "Sharing changes" });
-      await changes.getByRole("button", { name: "Check result" }).click();
-      await changes.getByRole("button", { name: "Retry reviewed change" }).click();
-      await changes.waitFor({ state: "detached" });
     },
     async there(page, { tile, guest }) {
       await open(page, tile);
@@ -273,7 +263,7 @@ export async function lost(
     await page.goto(url);
     await gridOf(page, things).waitFor();
   };
-  for (const [name, { press, afterYes, there, once, owner }] of Object.entries(CHANGES)) {
+  for (const [name, { press, there, once, owner }] of Object.entries(CHANGES)) {
     if ((approve && owner) || (only && !name.includes(only))) continue;
     const shows = async () => {
       for (const end = Date.now() + 10_000; Date.now() < end; await page.waitForTimeout(100))
@@ -293,7 +283,6 @@ export async function lost(
         await page.waitForTimeout(500);
         said = await says();
         await approve();
-        await afterYes?.(page);
       }
       if (!(await shows())) throw new Error("the page does not show it");
       if (!once) {

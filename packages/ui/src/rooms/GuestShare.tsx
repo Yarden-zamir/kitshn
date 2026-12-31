@@ -14,7 +14,7 @@ import {
   type OpResult,
 } from "@kitshn/core/client";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { mapRequestWatcher } from "../lib/map-requests.ts";
+import { listenTo, mapRequestWatcher, waitsNoMore } from "../lib/map-requests.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 import { Address, AddressCheck } from "../primitives/Address.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -176,10 +176,10 @@ export function useGuestShare(props: {
   };
   const asked = stage?.lost ? null : (stage?.askId ?? null);
   const answered = useEffectEvent(() => void (stage && asked && locked(() => finish(stage, asked))));
-  /** The notice of the map takes over again once the person leaves. */
-  const cancelled = useRef<AskId | null>(null);
-  const leave = useEffectEvent((askId: AskId, { input, requestId }: Request) => {
-    if (cancelled.current === askId) return;
+  /** A tab that loaded anew does not follow the request yet. One that does stays as it is. */
+  const follow = useEffectEvent((askId: AskId) => {
+    if (!stage) return;
+    const { input, requestId } = stage;
     const again = () =>
       runCall(
         { name: "wire.share", input },
@@ -189,24 +189,18 @@ export function useGuestShare(props: {
   });
   // Nobody has to press: the text to send shows here as soon as the approval made the share.
   useEffect(() => {
-    const follow = mapRequestWatcher();
-    if (asked === null || !stage || !follow) return;
-    let over = false;
-    const end = () => {
-      over = true;
-      setWaitsFor(null);
-      answered();
-    };
-    const stop = follow(asked, {
-      op: "wire.share",
-      retry: null,
-      reader: { waits: setWaitsFor, ready: end, closed: end, lost: () => setWaitsFor(null) },
+    if (asked === null) return;
+    const stop = listenTo(asked, {
+      waits: setWaitsFor,
+      ended: () => {
+        setWaitsFor(null);
+        answered();
+      },
     });
+    follow(asked);
     return () => {
-      setWaitsFor(null);
-      if (over) return;
       stop();
-      leave(asked, stage);
+      setWaitsFor(null);
     };
   }, [asked]);
   const cancel = ({ requestId, askId, lost }: Request) =>
@@ -221,7 +215,7 @@ export function useGuestShare(props: {
         setStage((now) => now && { ...now, error: answer.error.message });
         return;
       }
-      cancelled.current = askId;
+      waitsNoMore(askId);
       remember(requestId);
       setStage(null);
     });
