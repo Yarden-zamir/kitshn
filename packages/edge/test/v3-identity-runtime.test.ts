@@ -479,7 +479,7 @@ scenario(
     });
     expect(
       await (await admin.op("state.access", { _passive: true, cardId: "orchard" })).json(),
-    ).toMatchObject({ data: { canRemove: false, canInvite: false, site: { public: false } } });
+    ).toMatchObject({ data: { canRemove: true, canInvite: false, site: { public: false } } });
   },
 );
 

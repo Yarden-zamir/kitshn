@@ -409,19 +409,13 @@ export function useSharing(props: Props) {
       });
     },
     (proposal) => {
-      if (
-        !lookup ||
-        !identity ||
-        !("wires" in proposal) ||
-        snapshot.viewer !== identity.viewer ||
-        snapshot.pauseMode !== "off" ||
-        error
-      )
+      if (!lookup || !identity || !("wires" in proposal) || snapshot.viewer !== identity.viewer || error)
         return false;
       const next = proposal.wires[0];
       const before = lookup.wires.find((w) => w.id === next.id);
       if ("delete" in next) return lookup.canRemove && !!before;
       return (
+        snapshot.pauseMode === "off" &&
         !!lookup.canInvite &&
         !installation &&
         !privateRoom &&

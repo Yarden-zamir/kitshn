@@ -28,7 +28,7 @@ const names = new Intl.ListFormat("en", { type: "conjunction" });
 function enabled(s: Sessions, h: SharingHooks) {
   return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
-/** Why this kitshn takes no change of sharing now, or null. */
+/** Why this kitshn takes no change of sharing now, or null. During a Pause it still takes a share away. */
 function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "starting" | "paused" | null {
   if (!enabled(s, h) || h.extendedWrites() !== true) return "switched-off";
   if (!projectionReady(s.sql, now)) return "starting";
@@ -92,7 +92,8 @@ export type Looks = (call: ReviewedCall) => Promise<Whom>;
 function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string | null) {
   const now = s.now();
   const reason = blocked(s, h, now);
-  allow(reason === null, { reason: reason! });
+  const [wire] = proposal.wires ?? [];
+  allow(reason === null || (reason === "paused" && wire && "delete" in wire), { reason: reason! });
   const before = current(s, h, identitySnapshot(s.sql));
   // Includes the current person mapping, membership generation and Access authority.
   const authority = s.keyAuthority(proposal.viewer);
@@ -200,6 +201,7 @@ export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const map = policyMap(state.snapshot, member, now, state.source.input);
   const manageTrust = viewer(state, member, now);
   const changesTrust = mayChangeTrust(state, member, now);
+  const reason = blocked(s, h, now);
   const { revision: _, ...trust } = state.snapshot.trust;
   return {
     viewer: member,
@@ -207,9 +209,10 @@ export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
     trust: map.admin && manageTrust ? trust : { ...trust, providers: [] },
     wires: map.sources,
     methods: state.source.settings.methods(member),
-    extendedWrites: (changesTrust || map.canEdit) && blocked(s, h, now) === null,
+    /** During a Pause only to take a share away. */
+    extendedWrites: (changesTrust || map.canEdit) && (reason === null || reason === "paused"),
     /** Why nobody can change sharing now, or null. */
-    blocked: blocked(s, h, now),
+    blocked: reason,
     /** An owner. */
     manageTrust,
     /** May change the settings for verification, or ask for it. */

@@ -791,8 +791,10 @@ function readAccess(
       (map ? map.canReview(target, "wire.set") : allowed("wire.set", target) !== "refuse"),
     canRemove:
       room?.id !== PRIVATE_ROOM_ID &&
-      (removal === "run" ||
-        (context.pauseMode === "off" && (map ? map.canReview(target, "wire.delete") : removal === "ask"))),
+      // A Pause stops nobody from taking a share away.
+      (map
+        ? map.canReview(target, "wire.delete")
+        : removal === "run" || (context.pauseMode === "off" && removal === "ask")),
     canEnroll:
       context.pauseMode === "off" &&
       (map ? map.canEnroll : allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run"),

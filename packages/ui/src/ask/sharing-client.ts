@@ -30,6 +30,7 @@ type Snapshot = Pick<
   | "changesTrust"
   | "partial"
   | "signedChecks"
+  | "paused"
   | "wires"
 >;
 const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
@@ -94,6 +95,7 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
     changesTrust,
     partial: !map.admin,
     signedChecks: data.signedChecks !== false,
+    paused: data.blocked === "paused",
   };
 }
 
