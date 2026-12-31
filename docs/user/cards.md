@@ -121,7 +121,7 @@ A machine can use a Card itself, for example a Card that its scripts call. Name 
 kitshn access grant models machine:attic machine:cellar --level use --permanent
 ```
 
-**Whoever can run commands on the machine gets this access too.** The request says so for each machine. An agent on the machine is somebody else and gets nothing by it. To check the access first without asking, use `kitshn ready wire.set models machine:attic --level use --permanent`.
+**Whoever can run commands on the machine gets this access too.** The request says so for each machine. An agent on the machine is somebody else and gets nothing by it. To see first whom kitshn finds under that name, add `--preview`. That asks nobody.
 
 ## Put a new version on a Card
 

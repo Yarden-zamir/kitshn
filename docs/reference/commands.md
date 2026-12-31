@@ -110,23 +110,17 @@ kitshn show groceries search
 ### `ready` (npm and daemon)
 
 ~~~text
-kitshn ready wire.set <card-id> <member-id> --level <level> (--until <time> | --permanent) [flags]
 kitshn ready [<operation> <card-id> [<value>]] [--json]
-kitshn ready wire.delete <wire-id> [--json]
 ~~~
 
-**Flags**  `--json`, `--level <level>` (wire.set only), `--until <time>` (wire.set only), `--permanent` (wire.set only), `--op <pattern>...` (wire.set only), `--unrestricted` (wire.set only), `--approver <member>` (wire.set only), `--no-approver` (wire.set only), `--ask-at-page` (wire.set only), `--require-passkey` (wire.set only), `--no-require-passkey` (wire.set only), `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
-
-- `wire.set` — check an explicit Card grant
-- `wire.delete` — check the removal of a Wire
 
 **Examples**
 
 ~~~text
 kitshn ready exec.run kitchen
-kitshn ready wire.set menu sam --level use --until 2099-01-01T12:00Z
 kitshn ready card.delete old-forum
 kitshn ready release.activate menu r1 --json
 ~~~

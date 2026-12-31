@@ -93,15 +93,12 @@ function kindOf(completes: Completes | undefined): keyof typeof WORDS | null {
   }
 }
 
-const GRANT = "--level use --permanent";
+const GRANT = "--level view --permanent";
 /** A line for each place. `@` is the word that Tab writes there. */
 const LINES: Readonly<Record<string, string>> = {
   "ls 0": "ls @",
   "show 0": "show @",
   "ready 1": "ready exec.run @",
-  "ready wire.set 0": `ready wire.set @ m-1 ${GRANT}`,
-  "ready wire.set 1": `ready wire.set x7fk2p @ ${GRANT}`,
-  "ready wire.set --approver": `ready wire.set x7fk2p m-0 ${GRANT} --approver @`,
   "deploy --room": "deploy --room @",
   "deploy --to": "deploy --to @",
   "redeploy 0": "redeploy @",
@@ -305,4 +302,9 @@ it.each([
 it("sends a name only to ops whose answer the edge proves", () => {
   // `diagnostics.read` belongs to `inspect` of the daemon.
   expect([...named, "diagnostics.read"].sort()).toEqual(Object.keys(NAMED_OPS).sort());
+});
+
+it("says where to look for a share, which ready does not check", async () => {
+  for (const line of ["ready wire.set x7fk2p m-1", "ready wire.delete w-1"])
+    expect((await cli(line.split(" "))).join("\n")).toContain("Add --preview to kitshn access grant");
 });
