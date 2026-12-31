@@ -1,5 +1,5 @@
 // A passkey login of Cloudflare counts for ten minutes in a browser. The person who uses it can change meanwhile.
-import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { KITSHN_ROOM_ID, VIEWER_HEADER } from "@kitshn/core";
 import { expect } from "vitest";
 import { addMemberEdge, deleteMember, putMember } from "../src/v3/db/store.ts";
 import { signOutEverybody } from "../src/v3/kernel/content.ts";
@@ -104,4 +104,70 @@ scenario("whoever may pause can always pause", async (f) => {
     },
   );
   expect(pause).toMatchObject({ ok: true });
+});
+
+// The page names the person whom it shows, and the same rule compares them.
+const otherPage = {
+  code: "refused",
+  message:
+    "This browser has another account now, so kitshn did nothing. Reload the page to go on with that account.",
+};
+const bothControl = (f: Fixture, on = "garden") =>
+  f.shareAll(["kim", "jo"].map((who) => ({ id: who + "s", targetId: on, who, requirements: [] })));
+/** A change of `who`, from a page that shows `shown`. `cookie`: with a passkey, beside this login. */
+const fromPage = (f: Fixture, who: string, shown: string, op: string, input: object, cookie?: string) =>
+  f.onPage(who, null, "/op/" + op, input, {
+    passkey: cookie !== undefined,
+    more: { [VIEWER_HEADER]: shown, ...(cookie && { cookie }) },
+  });
+const shed = { roomId: "garden", name: "Shed" };
+
+for (const passkey of [false, true]) {
+  const how = passkey ? "with a passkey" : "without a passkey";
+  scenario(`a page counts for a linked account of the person whom it shows, ${how}`, async (f) => {
+    bothControl(f);
+    const cookie = passkey ? await signsIn(f, "jo") : undefined;
+    // Kim's page, and Jo is signed in. Then the passkey is Kim's.
+    const send = () =>
+      fromPage(f, passkey ? "kim" : "jo", passkey ? "jo" : "kim", "room.rename", shed, cookie);
+    expect(await send()).toMatchObject({ status: 403, error: passkey ? says : otherPage });
+    putMember(f.sql, { id: "both", kind: "identity", body: { name: "Kim" } });
+    for (const leaf of ["kim", "jo"]) addMemberEdge(f.sql, "both", leaf);
+    f.changed();
+    expect(await send()).toMatchObject({ ok: true });
+    expect(nameOf(f)).toBe("Shed");
+  });
+
+  for (const lockdown of [false, true])
+    scenario(`a page of somebody else can ${lockdown ? "lock down" : "pause"}, ${how}`, async (f) => {
+      bothControl(f, KITSHN_ROOM_ID);
+      const cookie = passkey ? await signsIn(f, "jo") : undefined;
+      const input = { paused: true, ...(lockdown && { lockdown }) };
+      expect(await fromPage(f, "jo", "kim", "pause.set", input, cookie)).toMatchObject({ ok: true });
+      // To open kitshn again gives access back, so that is an ordinary change.
+      expect(await fromPage(f, "jo", "kim", "pause.set", { paused: false }, cookie)).toMatchObject({
+        error: otherPage,
+      });
+    });
+}
+
+scenario("where the page and the passkey are both of somebody else, only the page is named", async (f) => {
+  bothControl(f);
+  const jos = await signsIn(f, "jo");
+  // The browser still has the login of the page, so another passkey helps, and a new page does not.
+  expect(await fromPage(f, "kim", "jo", "room.rename", shed, jos)).toMatchObject({ error: says });
+  // The browser has another login than the page. A new page comes first, whoever has the passkey.
+  for (const who of ["jo", "kim", "owner"])
+    expect(await fromPage(f, who, "kim", "room.rename", shed, jos)).toMatchObject({ error: otherPage });
+  // Nobody signed in here beside the passkey.
+  expect(await fromPage(f, "jo", "kim", "room.rename", shed, "")).toMatchObject({ error: otherPage });
+  expect(await fromPage(f, "kim", "kim", "room.rename", shed, "")).toMatchObject({ ok: true });
+});
+
+scenario("a page goes on after its Member gets another login, and not with the old one", async (f) => {
+  bothControl(f);
+  f.sql.exec("UPDATE members SET external_id='new-kim@example.com' WHERE id='kim'");
+  f.changed();
+  expect(await fromPage(f, "kim", "kim", "room.rename", shed)).toMatchObject({ error: otherPage });
+  expect(await fromPage(f, "new-kim", "kim", "room.rename", shed)).toMatchObject({ ok: true });
 });
