@@ -26,6 +26,7 @@ import {
   targetKey,
   type Wire,
   type WireRequirement,
+  workloadDriver,
 } from "@kitshn/core";
 import { givesOf, impactOf, type Names, type ReviewGraphs } from "../sharing/impact.ts";
 import { impactTargets, reviewGraphs } from "../sharing/review-graphs.ts";
@@ -246,10 +247,12 @@ export function lookedAt(
     const card = target.targetKind === "card" ? review.cards.get(target.targetId) : undefined;
     return canonicalJson([
       chain.map(targetKey),
-      card && addresses ? [cardHostnames(card), machinePlace(card), cardPort(card) ?? null] : null,
+      card && addresses
+        ? [cardHostnames(card), workloadDriver(card), machinePlace(card), cardPort(card) ?? null]
+        : null,
     ]);
   });
-  return [places.sort(), shares.sort(), timed ? ageMs : null];
+  return [places.sort(), shares.sort(), [...people].sort(), timed ? ageMs : null];
 }
 
 /** Without the maps of kitshn, such as in the demo: what the readers see is all there is. */

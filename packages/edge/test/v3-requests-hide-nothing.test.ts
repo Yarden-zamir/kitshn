@@ -394,6 +394,28 @@ describe("a request that waits", () => {
     const share = () => has(f, "y", "ben", "two");
     expect(await waits(f, "verification.set", { defaultAgeMs: HOUR }, share)).toBe(true);
   });
+  scenario("ends when a Site becomes another kind of app at the same address", async (f) => {
+    start(f);
+    has(f, "open", "everyone", "one");
+    has(f, "login", KERNEL_SETS.signedIn.id, "one");
+    const gone = await own(f, "wire.delete", { wireId: "open" });
+    const { data } = await gone.json<{ data: { changeId: string } }>();
+    const back = await own(f, "change.undo", { changeId: data.changeId });
+    expect(await back.json()).toMatchObject({ ok: true });
+    expect(await end(f, "open")).toContain(
+      "Anyone on the internet can no longer open one.example.com. Anyone who signs in still can.",
+    );
+    // Only a Site on Cloudflare knows a login of anybody.
+    const worker = () =>
+      putCard(f.sql, {
+        ...card("one", {
+          roomId: "garden",
+          capabilities: { workload: { driver: "cf-worker", script: "one", hostnames: ["one.example.com"] } },
+        }),
+        name: "Site one",
+      });
+    expect(await waits(f, "wire.delete", { wireId: "open" }, worker)).toBe(false);
+  });
   /** What happens while sam waits to bring the share of Team on the Garden back, and whether the request goes on. */
   const MEANWHILE: Readonly<Record<string, readonly [goesOn: boolean, change: (f: Fixture) => unknown]>> = {
     "somebody joins the group": [false, (f) => addMemberEdge(f.sql, "team", "cleo")],
