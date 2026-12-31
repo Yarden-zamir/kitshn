@@ -242,6 +242,11 @@ export interface AccessMatrixProps {
 
 export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: AccessMatrixProps) {
   const surface = useSharingSurface(props.store?.access, props.target);
+  // The last map whose shares are here, so that the view never mixes two of them.
+  const [pair, setPair] = useState({ graph: props.graph, snapshot: props.snapshot });
+  const fits = !surface?.map || surface.map.graph === props.snapshot.graph;
+  if (fits && (pair.snapshot !== props.snapshot || pair.graph !== props.graph))
+    setPair({ graph: props.graph, snapshot: props.snapshot });
   if (surface) {
     const status = (
       <div
@@ -276,6 +281,7 @@ export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: Access
             key={surface.key + targetKey(props.target)}
             ref={ref}
             {...props}
+            {...(fits ? {} : pair)}
             identity={surface.identity}
             store={{ ...props.store, access: surface.access }}
           />

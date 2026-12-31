@@ -401,9 +401,13 @@ export function useSharing(props: Props) {
           requestId: crypto.randomUUID(),
           reviewedWire: {
             viewerId: snapshot.viewer,
-            expectedWire: before ? comparedWire(before as Wire) : null,
-            ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
-            ...(review && { review: { proposal: review.proposal, reviewKey: review.reviewKey } }),
+            // A review names the share as it was read, so it needs nothing else.
+            ...(review
+              ? { review: { proposal: review.proposal, reviewKey: review.reviewKey } }
+              : {
+                  expectedWire: before ? comparedWire(before as Wire) : null,
+                  ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
+                }),
           },
         },
       });
@@ -427,6 +431,8 @@ export function useSharing(props: Props) {
   const passkeyEnds = useEffectEvent(() => {
     changes.interrupt("Your passkey does not count any more. Press Show all shares here and choose again.");
     setProved(false);
+    // Nobody took away a share that only the passkey showed, so its editor closes.
+    if (typeof editor === "object" && editor && !props.graph.wires.has(editor.id)) setEditor(null);
     // Another line can name somebody whom only the passkey showed. That of a request stays, and goes on with it.
     setSaid((last) => (last.asked !== undefined || last.ofRequest ? last : { status: "" }));
   });
@@ -442,6 +448,15 @@ export function useSharing(props: Props) {
     const timer = setTimeout(() => forget(), forMs);
     return () => clearTimeout(timer);
   }, [lookup]);
+  /** Reads of the list. With changes faster than the answers, each answer counts that is not older than the shown one. */
+  const lists = useRef({ asked: 0, shown: 0 });
+  useEffect(() => {
+    const { current } = lists;
+    // What was asked before this says nothing about now.
+    const forgets = () => void (current.shown = current.asked + 1);
+    forgets();
+    return forgets;
+  }, [snapshot.viewer, version, proved]);
   useEffect(() => {
     let active = true;
     if (!read || error || (intent && review)) return;
@@ -453,11 +468,13 @@ export function useSharing(props: Props) {
           throw Error("Access changed since the request. Check the current Wires.");
         setReview(result);
       } else {
+        const turn = ++lists.current.asked;
         const result = await read({
           ...listOf(target),
           ...(proved && { proved }),
         });
-        if (!active) return;
+        if (turn < lists.current.shown) return;
+        lists.current.shown = turn;
         if (
           result.caller !== snapshot.viewer ||
           !(
@@ -762,6 +779,8 @@ export function useSharing(props: Props) {
   }, [step]);
   const active = step !== "idle" || busy;
   const selected = typeof editor === "object" ? editor : null;
+  /** The edited share as it is now. null: somebody took it away. */
+  const current = (selected && (lookup?.wires.find((w) => w.id === selected.id) as Wire | undefined)) ?? null;
   const publicAccess = lookup?.grants.some(
     (g) =>
       g.leafId === EVERYONE_MEMBER_ID &&
@@ -904,18 +923,13 @@ export function useSharing(props: Props) {
         <div hidden={!!intent || !!error || changes.active || guests.active}>
           <WireEditor
             currentAccess={
-              selected && (
-                <WireInfo identity={identity} graph={graph} lookup={lookup} wire={selected} now={now} />
+              current && (
+                <WireInfo identity={identity} graph={graph} lookup={lookup} wire={current} now={now} />
               )
             }
             identity={identity}
-            stale={
-              !!identity &&
-              (identity.viewer !== snapshot.viewer ||
-                (!!selected &&
-                  canonicalJson(selected) !==
-                    canonicalJson(lookup.wires.find((w) => w.id === selected.id) ?? null)))
-            }
+            stale={!!identity && identity.viewer !== snapshot.viewer}
+            {...(selected && { current })}
             onReviewIdentity={changes.start}
             sent={kept || guests.sent}
             key={typeof editor === "string" ? editor : editor.id}

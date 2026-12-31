@@ -71,7 +71,7 @@ const SAID: Readonly<Record<string, string>> = {
   "share-gone": "No wire",
   "last-owner": "Nobody would keep full control of this kitshn.",
   "last-plain-owner": "Nobody would keep full control while combined approvals are off.",
-  "already-shared": "This share already exists.",
+  "already-shared": "This share already exists. Edit that one to change when it ends.",
   "not-a-person": "Only a person can verify, and bot is not one person.",
   "nobody-can-approve": "Not enough different people can approve. This share needs jo and solo.",
   "member-gone": "Somebody in this share is no longer in this kitshn.",
@@ -313,6 +313,28 @@ for (const [way, { review, why, reads }] of Object.entries(WAYS)) {
         addMemberEdge(f.sql, "solo", "jo");
         await refuses(f, by, give, reason);
       });
+    scenario(
+      "whoever shares only with a yes asks for a longer end, because they cannot edit the share",
+      async (f) => {
+        const hour = 3_600_000;
+        const soon = {
+          targetKind: "card",
+          targetId: "app",
+          who: "kim",
+          level: "use",
+          endsAt: Date.now() + hour,
+        };
+        f.shareAll([
+          { id: "kims", targetId: "garden", who: "kim", requirements: [approval("owner")] },
+          { ...soon, id: ID, requirements: [] },
+        ]);
+        const longer = { who: "kim", level: "use", endsAt: Date.now() + 24 * hour, requirements: [] };
+        expect(await give(f, "kim", longer)).toMatchObject({ said: "asked" });
+        // Jo may share here alone, so the other end belongs to the share that is there.
+        await refuses(f, "jo", longer, "already-shared");
+        expect(await give(f, "jo", { ...longer, id: ID })).toEqual({ said: "made" });
+      },
+    );
     scenario("somebody who does not see all shares gives it to a group that they see", async (f) => {
       putMember(f.sql, person("hidden"));
       for (const id of ["family", "secret"]) {

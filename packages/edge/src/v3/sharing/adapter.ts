@@ -5,8 +5,6 @@ import {
   ASK_BINDING_KEY_BYTES,
   canonicalJson,
   isRecord,
-  normalizeWireRequirements,
-  targetKey,
   type MemberId,
   type OpInput,
   type PolicyWire,
@@ -20,7 +18,7 @@ import type { Authenticated } from "../requests/adapter.ts";
 import { live } from "../requests/evidence.ts";
 import type { Whom } from "../kernel/operation-requests.ts";
 import { policyMap } from "./map.ts";
-import { current, mayChangeTrust, prepare, viewer, type SharingHooks } from "./policy.ts";
+import { current, mayChangeTrust, prepare, termsOf, viewer, type SharingHooks } from "./policy.ts";
 import { sameTrust, trustAfter } from "./trust.ts";
 import { checkKeys, decodeProposal, type Proposal } from "./proposal.ts";
 
@@ -52,16 +50,11 @@ function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, 
   const { wireId, ...sent } = input as OpInput<"wire.set">;
   // A new share gets its ID from the call, so the review has one of its own.
   const there = before.wires.some(({ id }) => id === wire.id) ? wire.id : null;
-  const terms = (each: PolicyWire) =>
-    canonicalJson([
-      each.who,
-      targetKey(each),
-      each.level,
-      each.endsAt,
-      each.ops && [...each.ops].sort(),
-      normalizeWireRequirements(each),
-    ]);
-  return wireId === there && terms(toPolicyWire(wire)) === terms({ ...sent, id: wire.id } as PolicyWire);
+  return (
+    wireId === there &&
+    wire.endsAt === sent.endsAt &&
+    termsOf(toPolicyWire(wire)) === termsOf({ ...sent, id: wire.id } as PolicyWire)
+  );
 }
 
 /** The ordinary call for what somebody reviews. */
@@ -128,8 +121,8 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
 }
 
 /**
- * Whether a review still says what its reader saw, with all that it binds: who is in a group, who can open something and
- * who approves. The ordinary call for a share names the review, and the map can change until it arrives.
+ * Whether a review still says what its reader saw, with all that it binds: who is in a group that gets something, who can
+ * open something and which people or groups approve, but not who is in a group that approves. The ordinary call for a share names the review, and the map can change until it arrives.
  */
 export function readsSame(
   s: Sessions,

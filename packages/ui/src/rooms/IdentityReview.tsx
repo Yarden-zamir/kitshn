@@ -4,7 +4,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
 import type { AskId, OpName, OpResult } from "@kitshn/core/client";
-import { reasonFor } from "../ask/identity.ts";
+import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
 type Stage =
@@ -27,6 +27,16 @@ type Stage =
 const linesOf = ({ effects, details }: IdentityReview) =>
   effects.map((effect, i) => (details?.[i] === undefined ? effect : effect + "\n" + details[i]));
 
+/** What to say when no answer came, or one that nobody can use. Only the first is about the connection. */
+const unread = (error: unknown) =>
+  error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError")
+    ? "Could not review this change. Check your connection and try again."
+    : "kitshn could not say what this change does. Try it again.";
+
+/**
+ * A change that somebody reads before they send it. It stays while others change the map: the Worker compares what the person
+ * read with what the change does as it arrives, so nothing here waits for the newest map.
+ */
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
   /** `asked`: the request of a change that waits for an approval or a passkey first, so nothing changed yet. */
@@ -39,13 +49,21 @@ export function useIdentityReview(
   canConfirm: (proposal: Proposal) => boolean = () => true,
 ) {
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
-  const lock = useRef(false);
+  /** Only one goes out at a time. */
+  const sending = useRef(false);
+  /** Which read of a review counts. A newer one, Confirm or Back takes its place. */
+  const reading = useRef(0);
+  /** The read that is under way. */
+  const running = useRef(0);
   const busy = stage.kind === "saving" || stage.kind === "checking";
   const active = stage.kind !== "editing";
   useHold(active, ASK_HOLD_MS);
   useHold(active);
   const back = () => {
-    if (!busy) setStage({ kind: "editing" });
+    if (busy) return;
+    // The review can be read again just now, and that answer opens nothing any more.
+    reading.current += 1;
+    setStage({ kind: "editing" });
   };
   const failed = (message: string) => setStage({ kind: "failed", message });
   /** Why the review that is read now does not count any more, so its answer opens none. */
@@ -60,11 +78,12 @@ export function useIdentityReview(
     identity?.extendedWrites &&
     canConfirm(proposal) &&
     identity.viewer === proposal.viewer &&
-    identity.revision === proposal.revision &&
     (!("trust" in proposal) || identity.changesTrust);
   /** Reads what the change does now. `seen`: the lines that the person read before somebody else changed access. */
   const check = async (edit: IdentityEdit, seen: readonly string[] | null) => {
-    if (!identity || lock.current) return;
+    if (!identity || sending.current) return;
+    // With a change every second, each read ends before the next one begins. Otherwise none would ever count.
+    if (seen !== null && running.current === reading.current) return;
     const proposal: Proposal = {
       ...("trust" in edit ? { trust: edit.trust } : { wires: edit.wires }),
       revision: identity.revision,
@@ -72,12 +91,15 @@ export function useIdentityReview(
       requestId: crypto.randomUUID(),
     };
     if (!allowed(proposal)) return failed("You cannot make this change now. Look at who has access.");
-    lock.current = true;
+    const turn = ++reading.current;
+    running.current = turn;
     over.current = null;
     if (seen === null) setStage({ kind: "checking" });
     try {
       const expected = canonicalJson(proposal);
       const review = await identity.review(proposal);
+      if (turn !== reading.current) return;
+      running.current = 0;
       if (over.current !== null) return failed(over.current);
       if (
         !review.reviewKey?.trim() ||
@@ -90,12 +112,13 @@ export function useIdentityReview(
       const changed = seen !== null && (added.length > 0 || read.length !== seen.length);
       setStage({ kind: "review", review, seen: seen ?? read, added, changed });
     } catch (error) {
-      failed(
-        over.current ??
-          reasonFor(error, "Could not review this change. Check your connection and try again."),
-      );
-    } finally {
-      lock.current = false;
+      if (turn !== reading.current) return;
+      running.current = 0;
+      // The page itself ended this read, such as with its login. That says nothing about the change.
+      if (error instanceof DOMException && error.name === "AbortError") return setStage({ kind: "editing" });
+      // What the person reads still counts, and Confirm says it if it does not.
+      if (seen !== null && !refused && !(error instanceof Refusal)) return;
+      failed(over.current ?? reasonFor(error, unread(error)));
     }
   };
   const start = async (edit: IdentityEdit, atOnce = false) => {
@@ -104,9 +127,10 @@ export function useIdentityReview(
     else await check(edit, null);
   };
   const send = async (edit: IdentityEdit, review?: IdentityReview) => {
-    if (lock.current) return;
+    if (sending.current) return;
+    reading.current += 1;
     const sent = call(edit, review);
-    lock.current = true;
+    sending.current = true;
     setStage({ kind: "saving" });
     try {
       const result = await sent;
@@ -119,13 +143,14 @@ export function useIdentityReview(
     } catch (error) {
       failed(reasonFor(error, "Change unconfirmed. Look at who has access before you try again."));
     } finally {
-      lock.current = false;
+      sending.current = false;
     }
   };
   const review = stage.kind === "review" ? stage.review : null;
+  const refused = stage.kind === "review" && stage.refused === true;
   const stale = review !== null && !allowed(review.proposal);
   // New lines came in under the finger, so the button rests for a moment.
-  const news = stage.kind === "review" && stage.changed ? stage.review.reviewKey : null;
+  const news = stage.kind === "review" && stage.changed ? canonicalJson(linesOf(stage.review)) : null;
   const [read, setRead] = useState<string | null>(null);
   useEffect(() => {
     if (news === null) return;
@@ -141,7 +166,6 @@ export function useIdentityReview(
     void check(review.proposal, news !== null && read !== news ? stage.seen : linesOf(review));
   }, [moved, identity?.revision, review]);
   // The new state comes a moment after the refusal, and the effect above reads it. Not each change brings one.
-  const refused = stage.kind === "review" && stage.refused === true;
   const readAnyway = useEffectEvent(() => void (review && check(review.proposal, linesOf(review))));
   useEffect(() => {
     if (!refused || moved) return;
