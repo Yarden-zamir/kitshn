@@ -623,6 +623,8 @@ const lookup = {
   passkeyShows: Schema.optionalKey(Schema.Literal(true)),
   /** The people of these shares whom the map does not show. */
   people: Schema.optionalKey(Schema.Array(PersonView)),
+  /** How long the passkey still counts. A page forgets them then. */
+  peopleForMs: Schema.optionalKey(Schema.Number),
 };
 const AccessResult = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("card"), ...lookup, cardId: CardIdSchema }),
@@ -663,7 +665,17 @@ export function policyAccess(
   caller: OpContext["caller"],
   now: number,
   input: unknown,
-  { map, waits, before }: { readonly map: PolicyMap; readonly waits: boolean; readonly before: PolicyMap },
+  {
+    map,
+    waits,
+    before,
+    until = null,
+  }: {
+    readonly map: PolicyMap;
+    readonly waits: boolean;
+    readonly before: PolicyMap;
+    readonly until?: number | null;
+  },
 ) {
   let decoded;
   try {
@@ -684,10 +696,12 @@ export function policyAccess(
         ? wire.requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))
         : []),
     ]),
-    ...read.grants.map(({ leafId }) => leafId),
+    ...[read, ...(read.kind === "room" ? read.descendants : [])].flatMap(({ grants }) =>
+      grants.flatMap(({ leafId, who }) => [leafId, who]),
+    ),
   ]);
   const people = map.visible.members.filter(({ id }) => named.has(id) && !known.has(id));
-  return { ...read, people: people.map(personView) };
+  return { ...read, people: people.map(personView), ...(until === null ? {} : { peopleForMs: until - now }) };
 }
 
 function readAccess(

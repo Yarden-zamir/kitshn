@@ -1227,6 +1227,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : policyAccess(s.sql, caller, now, input, {
                   map,
                   before: looked.before,
+                  until: looked.until,
                   // A proof that this read leaves out is as good as none: the button is there, and needs no new passkey.
                   waits: looked.waits || map !== looked.map,
                 });

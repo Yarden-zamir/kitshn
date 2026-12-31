@@ -140,4 +140,63 @@ describe("all shares here", () => {
     expect(seen.error).toBeUndefined();
     expect(await review(wire("app", "card"))).toMatchObject({ error: { code: "refused" } });
   });
+
+  /** nia has a share of another card in the Garden, and nothing else. */
+  function withNia(f: Fixture) {
+    start(f, [passkey()]);
+    const nia = { kind: "leaf", id: "nia", verifier: "person", externalId: "nia@example.com" } as const;
+    putMember(f.sql, { ...nia, body: { name: "Nia" } } as never);
+    f.grant("site", "nia", { id: "nias", targetKind: "card", level: "view" });
+    f.changed();
+  }
+  scenario("of one card say nothing of another card in the same Room", async (f) => {
+    withNia(f);
+    const jo = await login(f);
+    const review = async (each: object) =>
+      jo.share("review", {
+        viewer: "jo",
+        requestId: crypto.randomUUID(),
+        revision: (await jo.share("snapshot", {})).revision,
+        wires: [each],
+      });
+    const share = {
+      targetKind: "card",
+      targetId: "app",
+      level: "use",
+      ops: null,
+      endsAt: null,
+      requirements: [],
+    };
+    const give = async (to: string) => (await review({ ...share, id: crypto.randomUUID(), who: to })).error;
+    expect(await jo.prove(APP)).toEqual({ accepted: true });
+    expect(await give("mia")).toBeUndefined();
+    // She answers like somebody who is not there.
+    const gone = await give("nobody");
+    expect(gone).toMatchObject({ code: "refused" });
+    expect(await give("nia")).toEqual(gone);
+    // And so does her share, also where the change names this card.
+    const taken = async (id: string) => (await review({ ...share, id, who: "mia" })).error;
+    expect(JSON.stringify(await review({ ...share, id: "nias", who: "mia" }))).not.toContain("Nia");
+    expect(await taken("nias")).toEqual(await taken("no-share"));
+    expect(JSON.stringify(await jo.look(APP))).not.toMatch(/nia/i);
+  });
+  scenario("of a Room name also whoever has a share of a card in it", async (f) => {
+    withNia(f);
+    const jo = await login(f);
+    await jo.prove(GARDEN);
+    const { descendants, people } = await jo.look(GARDEN);
+    expect(JSON.stringify(descendants)).toContain('"nia"');
+    expect(people.map(({ name }: { name: string }) => name).toSorted()).toEqual(["Mia", "Nia"]);
+  });
+  scenario("say for how long the passkey counts", async (f) => {
+    start(f, [passkey()]);
+    const jo = await login(f);
+    await jo.prove(GARDEN);
+    const first = (await jo.look(GARDEN)).peopleForMs;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThanOrEqual(600_000);
+    f.advance(100_000);
+    expect((await jo.look(GARDEN)).peopleForMs).toBeLessThanOrEqual(first - 100_000);
+    expect(await jo.look(GARDEN, false)).not.toHaveProperty("peopleForMs");
+  });
 });

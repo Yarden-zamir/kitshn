@@ -2968,6 +2968,7 @@ export type AdapterOperations = {
             readonly verifier: string | null;
             readonly externalId: string | null;
           }>;
+          readonly peopleForMs?: number;
           readonly cardId: string;
         }
       | {
@@ -3158,6 +3159,7 @@ export type AdapterOperations = {
             readonly verifier: string | null;
             readonly externalId: string | null;
           }>;
+          readonly peopleForMs?: number;
           readonly roomId: string;
           readonly descendants: globalThis.ReadonlyArray<{
             readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };

@@ -1684,6 +1684,28 @@ it("shows all shares of this one card after a passkey, and forgets them once the
   await vi.waitFor(() => expect(read.mock.lastCall![0]).not.toHaveProperty("proved"));
 });
 
+it("forgets what a passkey showed when it stops counting, also while nothing happens on the map", async () => {
+  const { open, click, read } = fixture(true);
+  const normal = read.getMockImplementation()!;
+  let proof = false;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    if (result.kind !== "card") return result;
+    if (!proof || !("proved" in query)) return { ...result, passkeyShows: true };
+    const mia = { id: "mia", kind: "leaf", name: "Mia", verifier: "person", externalId: null } as const;
+    const wires = [direct, wire("mias", target, "mia", { endsAt: now + 3600000 })];
+    return { ...result, directWiresComplete: true, wires, people: [mia], peopleForMs: 300 };
+  });
+  open(graph, { ...identityFixture(), showAll: vi.fn(async () => void (proof = true)) });
+  await click("Show all shares here");
+  // Her share is open for a change as the time ends.
+  await click(/Mia/);
+  await vi.waitFor(() => expect(screen.queryByText(/Mia/)).toBeNull());
+  await screen.findByRole("button", { name: "Show all shares here" });
+  expect(document.body.textContent).not.toContain("Mia");
+  expect(read.mock.lastCall![0]).not.toHaveProperty("proved");
+});
+
 it("offers no button where a passkey shows nothing more, and says why the passkey did not count", async () => {
   const none = fixture(true);
   const { unmount } = none.open(graph, { ...identityFixture(), showAll: vi.fn() });

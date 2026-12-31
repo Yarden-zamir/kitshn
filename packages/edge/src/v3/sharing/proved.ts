@@ -1,7 +1,10 @@
 // "Show all shares here" (`access/shares-after-a-passkey`): a person whose control waits only for their own passkey reads who
 // has access to one Room or card, after that passkey. They never read more than the same share without it shows.
 import {
+  asTarget,
   callerLeaves,
+  normalizeWireRequirements,
+  type WireConditions,
   type CardId,
   cardTarget,
   type RoomId,
@@ -86,8 +89,8 @@ export function proveShares(
   });
 }
 
-/** Whether this login proved itself for the target. The proof ends with the login, a Pause and its ten minutes. */
-function proves(s: Sessions, session: string, target: Target): boolean {
+/** Until when the proof of this login for the target counts. It ends with the login and a Pause too. null: there is none. */
+function provedUntil(s: Sessions, session: string, target: Target): number | null {
   try {
     return (
       reusableProof(s, {
@@ -98,12 +101,48 @@ function proves(s: Sessions, session: string, target: Target): boolean {
         // No share that a passkey login can open names a shorter time (`supportsVerification`).
         maxAgeMs: accessWindow,
         deadline: Infinity,
-      }) !== null
+      })?.expires ?? null
     );
   } catch (error) {
-    if (error instanceof Refused) return false;
+    if (error instanceof Refused) return null;
     throw error;
   }
+}
+
+/**
+ * What the passkey opened, and nothing of another place. The share behind it can be of a whole Room, and the proof was for one
+ * card in it. So beside `before` there are only the shares that count here, and the people whom they name.
+ */
+function only(before: PolicyMap, after: PolicyMap, target: Target): PolicyMap {
+  const chainOf = (on: Target) => inheritanceChain(after.display, on).map(targetKey);
+  const above = new Set(chainOf(target));
+  const known = new Set(before.visible.wires.map(({ id }) => id));
+  // A share of the place or of what it lies in, and for a Room each one of what lies in it.
+  const more = after.visible.wires.filter(
+    (wire) =>
+      !known.has(wire.id) &&
+      (above.has(targetKey(wire)) || chainOf(asTarget(wire)).includes(targetKey(target))),
+  );
+  const ids = new Set([...known, ...more.map(({ id }) => id)]);
+  const people = new Set<string>([
+    ...before.visible.members.map(({ id }) => id),
+    ...more.flatMap((wire) => [
+      wire.who,
+      ...normalizeWireRequirements({ ...wire, ...after.conditions(wire.id) } as WireConditions).flatMap(
+        (row) => (row.kind === "approval" ? [row.memberId] : []),
+      ),
+    ]),
+  ]);
+  return {
+    ...after,
+    visible: {
+      ...before.visible,
+      wires: after.visible.wires.filter(({ id }) => ids.has(id)),
+      members: after.visible.members.filter(({ id }) => people.has(id)),
+    },
+    sources: after.sources.filter(({ id }) => ids.has(id)),
+    conditions: (id) => (ids.has(id) ? after.conditions(id) : {}),
+  };
 }
 
 /**
@@ -122,8 +161,10 @@ export function mapFor(
   const map = policyMap(snapshot, member, now, input);
   const { trust } = snapshot;
   const shares = target ? waitsForPasskey(map, member, target, now, trust.defaultAgeMs) : [];
-  if (shares.length === 0) return { map, waits: false, before: map };
-  if (!proves(s, session, target!)) return { map, waits: s.canPlanPasskey(), before: map };
+  if (!target || shares.length === 0) return { map, waits: false, before: map, until: null };
+  const until = provedUntil(s, session, target);
+  if (until === null) return { map, waits: s.canPlanPasskey(), before: map, until };
   const proved = new Set(shares.map(({ id }) => id));
-  return { map: policyMap(snapshot, member, now, input, proved), waits: false, before: map };
+  const opened = policyMap(snapshot, member, now, input, proved);
+  return { map: only(map, opened, target), waits: false, before: map, until };
 }

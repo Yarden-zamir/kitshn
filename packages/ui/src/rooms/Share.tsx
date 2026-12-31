@@ -287,6 +287,17 @@ export function useSharing(props: Props) {
     () => (people?.length ? withPeople(props.graph, people) : props.graph),
     [props.graph, people],
   );
+  // The passkey stops counting also while nothing on the map changes, and then this panel would read nothing by itself.
+  const forMs = lookup?.peopleForMs;
+  useEffect(() => {
+    if (forMs === undefined) return;
+    const timer = setTimeout(() => {
+      setProved(false);
+      setLookup(null);
+      setVersion((v) => v + 1);
+    }, forMs);
+    return () => clearTimeout(timer);
+  }, [lookup]);
   const [requests, setRequests] = useState(() => savedShares(key));
   const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
