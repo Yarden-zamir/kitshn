@@ -689,12 +689,27 @@ const CHECKS: readonly Check[] = [
   },
   list("1", async () => {}),
   list("large", async () => {}, "large"),
-  list("folded", (page) => page.getByRole("button", { name: "Fold all" }).click(), "large"),
+  list(
+    "folded",
+    (page) =>
+      page
+        .locator('[data-stop="room"]')
+        .first()
+        .click({ modifiers: ["Alt"] }),
+    "large",
+  ),
   list("folder", (page) => page.locator('[data-stop="folder"]').first().click()),
-  list("select", async (page) => {
-    await page.getByRole("button", { name: "Select", exact: true }).click();
-    await page.locator("[data-card]").first().click();
-  }),
+  list(
+    "select",
+    async (page) => {
+      await page
+        .locator("[data-card]")
+        .first()
+        .click({ modifiers: ["ControlOrMeta"] });
+      await page.getByRole("button", { name: "Select all" }).click();
+    },
+    "large",
+  ),
   // The card of a link stands in view, and so does a card whose panel opens.
   {
     ...list("link", async (page) => page.locator('[data-card="gitea"]').click({ trial: true }), "large"),

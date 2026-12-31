@@ -44,64 +44,18 @@
   top: 12px;
   right: 12px;
 }
-.list-tools {
+.list-found {
   flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-height: 46px;
-  padding: 6px 12px;
+  margin: 0;
+  padding: 8px 12px 6px;
   font-size: 0.8rem;
-  & .grow {
-    flex: 1;
-  }
 }
-/* One line on a phone too. */
-.stacked .list-tools {
-  gap: 6px;
-  & .grow {
-    margin-inline: -3px;
-  }
-}
-.columns .list-tools {
-  padding: 8px 16px 6px;
+.columns .list-found {
+  padding: 10px 16px 0;
 }
 /* A name in another script keeps its own direction, and still stands beside its icon like every other one. */
 .list-view [dir="auto"] {
   text-align: left;
-}
-.list-jump {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 8px;
-  font: inherit;
-  white-space: nowrap;
-  color: var(--muted);
-  background: var(--surface);
-  border: var(--bw) solid var(--hairline);
-  border-radius: var(--r-ctl);
-  cursor: pointer;
-  & .icon {
-    width: 0.7rem;
-    height: 0.7rem;
-  }
-  &:hover {
-    color: var(--ink);
-  }
-}
-.list-jump-item {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 11rem;
-  & .list-count {
-    margin-inline-start: auto;
-    padding-inline-start: 16px;
-  }
 }
 .list-rooms {
   /* The hidden texts for screen readers stay inside. Without it they make the page itself scroll. */
@@ -120,7 +74,7 @@
   gap: 12px;
   overflow: auto hidden;
   overscroll-behavior: contain;
-  padding: 2px calc(16px + var(--covered-right)) 14px 16px;
+  padding: 14px calc(16px + var(--covered-right)) 14px 16px;
   scroll-padding-inline: 16px;
 }
 
@@ -214,6 +168,12 @@
     font-weight: 700;
     font-size: 0.9rem;
   }
+}
+/* Holding the arrow folds all Rooms, so it selects no text. */
+.list-head [data-stop] {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 /* The name of the Room stays on top of its cards. It reaches over the shadow of the cards on both sides. */
 .stacked .list-section > .list-head {
@@ -443,7 +403,7 @@
   min-height: 52px;
   padding: 7px 9px;
 }
-.list-view :is([data-stop], .list-waits, .list-jump):focus-visible {
+.list-view :is([data-stop], .list-waits, .list-pick-all):focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 1px;
   box-shadow: 0 0 0 5px var(--focus);
@@ -711,17 +671,7 @@ span.list-waits .pending-sticker {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
-  & strong {
-    flex: 1;
-    text-align: center;
-    white-space: nowrap;
-  }
-  & small {
-    display: block;
-    white-space: normal;
-    font-weight: 400;
-    color: var(--muted);
-  }
+  container-type: inline-size;
   & .btn {
     min-width: 44px;
     min-height: 44px;
@@ -729,15 +679,55 @@ span.list-waits .pending-sticker {
 }
 .columns .list-bar {
   inset-inline: auto;
-  left: 50%;
+  left: calc((100% - var(--covered-right)) / 2);
   translate: -50% 0;
-  width: min(34rem, calc(100% - 32px));
+  width: min(26rem, calc(100% - var(--covered-right) - 32px));
+}
+.list-picked {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding-inline-start: 4px;
+  white-space: nowrap;
+}
+.list-pick-all {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  font: inherit;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: none;
+  border: 0;
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+  &:hover {
+    color: var(--ink);
+  }
+}
+/* Three digits beside "All" stand alone on a phone, and every number on the narrowest. A screen reader hears the word. */
+.list-picked.tight strong > span {
+  @container (max-width: 380px) {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+.list-picked {
+  @container (max-width: 380px) {
+    padding-inline-start: 0;
+    margin-inline-end: -8px;
+  }
+  & strong > span {
+    @container (max-width: 320px) {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+  }
 }
 @media (pointer: coarse) {
-  .list-tools .btn,
-  .list-jump {
-    min-height: 44px;
-  }
   .list-head .btn.icon.list-more {
     width: 44px;
     height: 44px;
