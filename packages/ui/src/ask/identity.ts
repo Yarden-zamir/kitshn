@@ -2,6 +2,7 @@ import { isRecord, refusalIn } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { mapRequestsWait } from "../lib/map-requests.ts";
 import { checkPlan, identityLogin, isRedirectResponse } from "../lib/op.ts";
+import { joined } from "../lib/joined.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
 
 import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
@@ -227,6 +228,8 @@ type Queue = Awaited<ReturnType<Identity["inbox"]>>;
 const READ_WAIT_MS = 3_000;
 /** More reads than a person and their requests can cause. From then on each one waits, and those that come meanwhile share it. */
 export const MANY_READS = { within: 10_000, most: 12, gap: 2_000 };
+/** Changes of the map that come closer together than this share one look. */
+export const JOIN_MS = 2_000;
 /** kitshn takes no more of them in one read. */
 const OPENED_MAX = 50;
 /** What the answer of this person to a request has to prove first. */
@@ -297,12 +300,17 @@ export class Identity {
     const unseen = whenVisible(() => {
       if (!this.lifetime.signal.aborted) this.invalidate();
     }, mapRequestsWait);
-    this.lifetime.signal.addEventListener("abort", unseen.cancel);
+    const looks = joined(unseen.run, JOIN_MS);
+    this.lifetime.signal.addEventListener("abort", () => {
+      looks.cancel();
+      unseen.cancel();
+    });
     this.socket = connectLive({
       url: liveUrl(location, api + "events"),
-      onMessage: unseen.run,
+      // A change of the map can end any request here. What is about a request itself never waits.
+      onMessage: (message) => (isRecord(message) && message.map === true ? looks.run() : looks.now()),
       onStatus: (status) => {
-        if (status !== "connecting") unseen.run();
+        if (status !== "connecting") looks.now();
       },
     });
     this.schedule();
