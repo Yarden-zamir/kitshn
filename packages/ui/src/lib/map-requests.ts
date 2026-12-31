@@ -1,4 +1,4 @@
-import type { RequestView } from "@kitshn/core/client";
+import { wentAhead, type RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
 import { REQUEST_CLOSED, REQUEST_DENIED, waitingChanges } from "./waiting.ts";
 
@@ -114,6 +114,13 @@ function readerText({ rows }: RequestView) {
     : `Waiting for ${list(open)} to approve.`;
 }
 
+/** How a request ended that this page waited for. kitshn carries some changes out itself, such as a share by address. */
+const endOf = (view: RequestView | undefined) =>
+  view?.state === "denied"
+    ? REQUEST_DENIED
+    : view?.state === "consumed" && wentAhead(view.ran)
+      ? "Everybody approved, and it went ahead."
+      : REQUEST_CLOSED;
 const THEN = "It happens by itself after that, while this tab stays open.";
 const thenOf = ({ retry }: Pending) => (retry ? THEN : "After that, send it again here.");
 
@@ -198,7 +205,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         if (!exact || view.state !== "ready") {
           mine.end(id);
           inDialog(operation, (dialog) => dialog.close());
-          finish(view?.state === "denied" ? REQUEST_DENIED : REQUEST_CLOSED);
+          finish(endOf(view));
           continue;
         }
         const { retry } = operation;

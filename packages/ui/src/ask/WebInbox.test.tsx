@@ -127,7 +127,14 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
 });
 
-it("says that somebody said no to a change, which kitshn tells only whoever asks for that request", async () => {
+it.each([
+  ["somebody said no to a change", { state: "denied" }, REQUEST_DENIED],
+  [
+    "a change went through that kitshn carried out itself",
+    { state: "consumed" },
+    "Everybody approved, and it went ahead.",
+  ],
+])("says that %s, which kitshn tells only whoever asks for that request", async (_, end, text) => {
   // Only an open request comes by itself. One that is over comes when the page names it.
   let answered = { ...request, id: "mine", caller: "sam", state: "pending" };
   const calls = vi.fn(async (path: string, init: RequestInit) => {
@@ -142,9 +149,9 @@ it("says that somebody said no to a change, which kitshn tells only whoever asks
   await waitFor(() => expect(mapRequestWatcher()).toBeDefined());
   act(() => void mapRequestWatcher()!("mine", { retry: vi.fn() }));
   await waitFor(() => expect(said).toEqual([expect.stringContaining("Waiting for Maintainer")]));
-  answered = { ...answered, state: "denied" };
+  answered = { ...answered, ...end };
   await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
-  await waitFor(() => expect(said.at(-1)).toBe(REQUEST_DENIED));
+  await waitFor(() => expect(said.at(-1)).toBe(text));
 });
 
 it("reads nothing in a hidden tab, and catches up when it returns", async () => {
