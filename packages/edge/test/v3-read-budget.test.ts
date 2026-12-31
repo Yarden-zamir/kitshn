@@ -32,7 +32,6 @@ import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
-import { MOVE_KEY } from "../src/v3/kernel/identity-move.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { AccessTable } from "../../daemon/src/v3/grants.ts";
 import { type Policy, V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
@@ -64,8 +63,6 @@ const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
 const owner = { verifier: "person", externalId: "owner@example.com", passkey: false, preview: false };
 const config = { allowInPreviews: false };
 function seed(sql: SqlStorage, n: number) {
-  // Its first alarm wrote this down once, long ago (kernel/identity-move.ts).
-  store.putMeta(sql, MOVE_KEY, JSON.stringify({ due: Date.now() + 60 * DAY }));
   for (let i = 1; i < 21; i++) store.putRoom(sql, { id: "room" + i, name: "Room " + i, parentRoomId: null });
   store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
   store.putMember(sql, {

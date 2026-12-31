@@ -230,7 +230,6 @@ export class FakeSites {
 }
 
 /** Whether a new kitshn has combined approvals, as it does for people. `v3-return.test.ts` starts without them. */
-export const testApprovals = { combined: true };
 const turnedOn = new Set<string>();
 /** The database that a new object starts with, as an older kitshn left it. Empty: none, so kitshn makes it. */
 export const testDatabase = { text: "" };
@@ -263,15 +262,14 @@ export class TestKitshnV3 extends KitshnV3 {
     if (testDatabase.text && !turnedOn.has(ctx.id.toString()))
       ctx.storage.transactionSync(() => {
         for (const statement of testDatabase.text.split("\n--\n")) ctx.storage.sql.exec(statement);
+        turnOn(ctx.storage);
       });
-    if (testApprovals.combined && !turnedOn.has(ctx.id.toString())) turnOn(ctx.storage);
     turnedOn.add(ctx.id.toString());
     super(ctx, env);
     this.background = new Background(ctx);
   }
 
   protected override identityBindings(): IdentityBindings | null {
-    if (!testApprovals.combined) return null;
     return {
       ...testBindings(publishedKeys()),
       runtime: {
@@ -673,7 +671,6 @@ export default {
       (await routeJoin(each, stub)) ??
       (await routeKernel(each, stub, verify)) ??
       new Response("Not found", { status: 404 });
-    if (!testApprovals.combined) return forward(request);
     const read = <T>(look: (sql: SqlStorage) => T): Promise<T> =>
       runInDurableObject(stub, (_: KitshnV3, { storage }: DurableObjectState) => look(storage.sql));
     return (await answersNew(request, loginOf(request), read, forward)) ?? forward(request);

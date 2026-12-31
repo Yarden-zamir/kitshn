@@ -1,4 +1,4 @@
-import { INITIAL_VERIFICATION_AGE_MS } from "@kitshn/core/client";
+import { INITIAL_VERIFICATION_AGE_MS, LEASE_MS } from "@kitshn/core/client";
 import { signedCheckSchema } from "../plugins/signed-check.ts";
 import { graphTriggers } from "./graph-revision.ts";
 import { identitySchema } from "./identity-schema.ts";
@@ -7,8 +7,16 @@ import { REQUEST_SCHEMA } from "./request-schema.ts";
 import { there } from "./there.ts";
 
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
-/** Whether an owner turned identity on (`kernel/identity-switch.ts`). Never in a backup: a restore starts off. */
+// MachinePolicy accepts an issuer clock up to five seconds ahead. A delayed frame
+// cannot extend its absolute deadline. Pre-4.4 policies had no lease at all.
+export const DRAIN_MS = LEASE_MS + 5000;
+/** Says that this kitshn asks for approvals in the way of 3.0. A new one says so from its first start. Never in a copy. */
 export const IDENTITY_SWITCH_KEY = "identity-switch";
+/** Whether kitshn has changed over to it. Only 3.0 and the versions right after it change an older one over. */
+export const CHANGED_OVER = `SELECT 1 FROM meta WHERE key='${IDENTITY_SWITCH_KEY}' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')='on' END`;
+/** A new kitshn: no machine ever had rules of the older way, so none have to end first. */
+export const STARTS_CHANGED_OVER = `INSERT INTO meta (key,value) VALUES
+  ('${IDENTITY_SWITCH_KEY}','{"state":"on"}'),('${PROJECTION_DRAIN_KEY}','${DRAIN_MS}')`;
 
 export const PRIVATE_IDENTITY_TABLES = [
   "past_requests",

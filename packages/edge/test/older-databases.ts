@@ -23,7 +23,7 @@ export const wanted = (folder: string) =>
 
 /** Runs the statements of such a database. */
 export const fill = (sql: SqlStorage, text: string) => {
-  for (const statement of text.split("\n--\n")) sql.exec(statement);
+  for (const statement of text.split("\n--\n")) sql.exec(statement).toArray();
 };
 /** All of a database as statements, with a line `--` between them, as `fill` takes it. */
 export function databaseOf(sql: SqlStorage, of: string): string {

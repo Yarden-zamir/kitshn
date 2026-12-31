@@ -61,21 +61,13 @@ import { invalidate, transport, type IdentityBindings } from "../identity/transp
 import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
 import {
-  completeIdentitySwitch,
-  identityPlugin,
-  identitySwitchDue,
-  type IdentitySwitchSource,
-} from "./identity-switch.ts";
-import {
-  moveAtOnce,
-  moveByItself,
+  identitySwitchedOn,
   movedFor,
-  moveWaits,
   passkeyOnly,
+  type PasskeyProblem,
   sharesSinceMove,
-} from "./identity-move.ts";
+} from "./identity-on.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { Copies, within } from "./copies.ts";
@@ -193,7 +185,7 @@ import {
   type AttestPayload,
 } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
-import { migrateV3 } from "../db/schema.ts";
+import { checkChangedOver, migrateV3 } from "../db/schema.ts";
 import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
 import { meterStorageSql, sampleSql } from "../db/cost.ts";
 import {
@@ -1016,30 +1008,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return store.identityEnabled(this.ctx.storage.sql) && !!this.identityBindings()?.runtime;
   }
 
-  /** What this Worker lacks for identity, and the live check of its passkey policy; the base class has no Access. */
-  protected identitySetup(): Pick<IdentitySwitchSource, "setup" | "passkeyPolicy"> {
-    return {
-      setup: () => [{ code: "setup", message: "This kitshn has no Cloudflare Access login." }],
-      passkeyPolicy: () => Promise.resolve(null),
-    };
-  }
-
-  private identitySwitch(): IdentitySwitchSource {
-    const { setup, passkeyPolicy } = this.identitySetup();
-    return {
-      storage: this.ctx.storage,
-      setup,
-      passkeyPolicy,
-      copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
-      machine: (placeId) => this.bridge()?.speaksIdentity(placeId) ?? null,
-      maybeOld: (placeId) => this.bridge()?.maybeOld(placeId) ?? false,
-      changed: async () => {
-        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-        this.pushGrants();
-        await this.reconcileSoon();
-        await this.scheduleAlarm(null);
-      },
-    };
+  /** Why no passkey counts here now, by the settings of this Worker and a look at Cloudflare; the base class has no Access. */
+  protected passkeyProblem(): Promise<PasskeyProblem | null> {
+    return Promise.resolve(null);
   }
 
   /** Made with the plugins, before any machine connects. */
@@ -1408,6 +1379,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
+    // Before a copy comes back too, which notes that it began.
+    if (this.importSetting()) checkChangedOver(ctx.storage.sql);
     // A copy comes back before anything else, because it needs an empty database.
     const asked = this.returns.pending(this.importSetting());
     // Else synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
@@ -2920,14 +2893,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** What an owner has to repair at Cloudflare before a passkey counts, or null. An outage repairs itself. */
   private async passkeyLogin(): Promise<InstallationRead["passkeyLogin"]> {
     const { sql } = this.ctx.storage;
-    const problem = await this.identitySetup().passkeyPolicy();
+    const problem = await this.passkeyProblem();
     // The same cases as `passkeyRefusal`, so Health never stays quiet about a passkey that kitshn refuses.
     if (problem?.code === "passkey-token") {
       if (store.identityEnabled(sql) || passkeyTrustedFrom(sql) === Infinity)
         return { text: problem.message, at: "token" };
     } else if (passkeyTrustedFrom(sql) === Infinity) return { text: PROVIDER_STANDS_IN, at: "account" };
     else if (problem && problem.code !== "passkey-policy-unknown" && store.identityEnabled(sql))
-      return { text: problem.message, at: "app" };
+      return { text: problem.message, at: problem.code === "setup" ? "setup" : "app" };
     return null;
   }
   /** Only whoever manages the map reads what is wrong at Cloudflare. */
@@ -2953,8 +2926,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     const enabled = store.identityEnabled(sql);
-    const recovers = op === "identity.status" || pausesNow(sql, op, input);
-    if (recovers) return enabled ? "unchecked" : null;
+    if (pausesNow(sql, op, input)) return enabled ? "unchecked" : null;
     // While the account let a sign-in provider stand in for the passkey, this login proved none.
     const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
     // No other code: a browser would ask for the passkey at once, and Cloudflare would hand out the same login.
@@ -2962,13 +2934,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const never = () => passkeyTrustedFrom(sql) === Infinity;
     if (!enabled) {
       // The approvals from before promise no more than the passkey itself, so only a login that proves none is refused.
-      const problem = await this.identitySetup().passkeyPolicy();
+      const problem = await this.passkeyProblem();
       if (never()) return this.passkeyDoesNotCount(caller.externalId, problem?.message ?? PROVIDER_STANDS_IN);
       return early() ? wait() : null;
     }
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
-    // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
-    const problem = old() ? null : await this.identitySetup().passkeyPolicy();
+    const problem = old() ? null : await this.passkeyProblem();
     if (problem !== null)
       return problem.code === "passkey-policy-unknown"
         ? error(503, "offline", problem.message)
@@ -4300,7 +4271,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
-    const identity = identityPlugin(this.identitySwitch());
     const backupJobs = this.backups();
     const oauth = oauthPlugin({
       storage: this.ctx.storage,
@@ -4319,7 +4289,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
     const kernel = [
       ...introspection,
-      identity,
       oauth,
       deploy,
       release,
@@ -6102,37 +6071,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
-  /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
-  protected firstOwner = false;
-  /** This start filled the map with the examples of local development. */
-  protected demo = false;
-  /** The first request waits for it, so that nobody sees the map change its rules a moment later. */
-  private async freshOwner(): Promise<void> {
-    if (!this.firstOwner) return;
-    this.firstOwner = false;
-    const now = Date.now();
-    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, now));
-    await this.moveStep(now);
-    await completeIdentitySwitch(this.identitySwitch(), Date.now()).catch((error: unknown) =>
-      console.error("v3 identity start not completed", error),
-    );
-    this.planInBackground(null);
-  }
-  private async moveStep(now: number): Promise<void> {
-    try {
-      const { storage } = this.ctx;
-      await moveByItself(
-        {
-          ...this.identitySwitch(),
-          bookmark: async () => storage.getCurrentBookmark(),
-          demo: this.demo,
-        },
-        now,
-      );
-    } catch (error) {
-      console.error("v3 move to combined approvals not started", error);
-    }
-  }
   /** Only ordinary requests may bootstrap a fresh installation. */
   protected bootstrap(_request: Request): Promise<void> | undefined {
     return undefined;
@@ -6640,7 +6578,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (seed) {
         await seed;
         this.startPages();
-        await this.freshOwner();
       }
     }
     // The CLI page only hands over the token, which is checked at each use.
@@ -6822,14 +6759,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const name = tool?.name ?? opName;
       // A person's map must not hide who else holds access.
       const map = path === STATE_PATH || checkIds !== undefined || IN_ITS_STATE.has(name);
-      if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0) {
+      const bindings = map ? this.identityBindings() : null;
+      if (bindings?.runtime && omittedWires(graph) > 0) {
         const old = error(
           403,
           "refused",
           // A page reloads itself then (`rulesChanged`), and has no use for a command.
-          request.headers.has(CLIENT_HEADER)
-            ? "Your login is from before combined approvals. Run kitshn login."
-            : "The rules of kitshn changed. Reload the page.",
+          url.origin !== bindings.origin
+            ? `kitshn moves to ${bindings.origin}. Use it there.`
+            : request.headers.has(CLIENT_HEADER)
+              ? "Your login is from before combined approvals. Run kitshn login."
+              : "The rules of kitshn changed. Reload the page.",
         );
         // A command line gets a new login by itself then.
         old.headers.set("Kitshn-Identity", "on");
@@ -7170,7 +7110,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               github: await this.githubHook.missing(),
               newest: newest?.version ?? null,
               ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
-              approvalsWait: all ? moveWaits(sql, now) : null,
               passkeyLogin: await this.passkeyLogin(),
               passkeyOnly: passkeyOnly(loadGraph(sql), now),
               sharesSinceMove: all ? sharesSinceMove(sql, now) : [],
@@ -8555,7 +8494,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (settingsError) {
       console.error("v3 settings of Sites not read", settingsError);
     }
-    const switchDue = identitySwitchDue(sql);
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
     const requestDue = identity?.requests?.nextDue() ?? null;
@@ -8566,7 +8504,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const next = (time: number | null, served = this.alarmBegan) =>
       time === null || time > now ? time : time > served ? now : late;
     const times = [
-      next(switchDue),
       next(promptDue),
       next(sessionDue),
       next(requestDue),
@@ -8881,12 +8818,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.unlessRefused("end of a look inside", () => {
         if (this.endLooks()) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       });
-      try {
-        await completeIdentitySwitch(this.identitySwitch(), now);
-      } catch (switchError) {
-        console.error("v3 identity start not completed", switchError);
-      }
-      await this.moveStep(now);
       try {
         const identity = this.identityRuntime();
         if (identity) {

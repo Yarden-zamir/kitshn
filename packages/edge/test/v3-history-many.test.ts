@@ -5,7 +5,6 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { REQUEST_HISTORY_REPAIR } from "../src/v3/db/request-schema.ts";
 import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { olderKitshn } from "../src/v3/kernel/op.ts";
 import {
   approval,
   disown,
@@ -226,9 +225,7 @@ scenario("an ordinary request says Changed when another one or the app itself to
   const sam = await f.login("sam", true);
   // It is from before combined approvals were on.
   f.flags.enabled = false;
-  olderKitshn.asks = true;
   expect((await sam.legacy("/op/room.rename", input)).ok).toBe(true);
-  olderKitshn.asks = false;
   f.flags.enabled = true;
   const row = async () => rows(await f.admin.history())[0];
   expect(await row()).toMatchObject({ state: "pending" });

@@ -5,6 +5,7 @@ import { publishedKeys } from "./access.ts";
 import { testBindings } from "./turned-on.ts";
 
 Object.assign(ProductionKitshnV3.prototype, {
+  passkeyProblem: async () => null,
   passkeyLook: () => ({
     prepare: async () => {},
     confirmed: () => true,

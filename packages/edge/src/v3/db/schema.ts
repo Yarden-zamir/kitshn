@@ -34,6 +34,7 @@ import {
 } from "@kitshn/core/client";
 import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import {
+  CHANGED_OVER,
   identityMigration,
   IMMUTABLE_REQUIREMENTS,
   IDENTITY_SWITCH_KEY,
@@ -41,6 +42,7 @@ import {
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
   REQUEST_STANDING,
+  STARTS_CHANGED_OVER,
   END_OLD_SHARING,
 } from "./identity-migration.ts";
 import { there } from "./there.ts";
@@ -1284,7 +1286,7 @@ export const ADDITIONS: readonly Addition[] = [
   REQUEST_STANDING,
   END_OLD_SHARING,
   {
-    when: `SELECT 1 FROM meta WHERE key='${IDENTITY_SWITCH_KEY}' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')='on' END`,
+    when: CHANGED_OVER,
     run: [END_OLDER_REQUESTS],
   },
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
@@ -1362,10 +1364,27 @@ export function runAdditions(sql: SqlStorage, additions: readonly Addition[]): v
   flush();
 }
 
+/** What `/deploy/check` calls it, so that the installer names the way (`public/install`). */
+export const NOT_CHANGED_OVER = "not-changed-over";
+/** Throws for a kitshn that never changed over, and writes nothing. A new one has no data yet. */
+export function checkChangedOver(sql: SqlStorage): void {
+  const [meta] = sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").toArray();
+  if (!meta || olderKitshn.starts) return;
+  const { version, on } = sql
+    .exec<{ version: string | null; on: number }>(
+      `SELECT (SELECT value FROM meta WHERE key='${V3_VERSION_KEY}') AS version, EXISTS (${CHANGED_OVER}) AS "on"`,
+    )
+    .one();
+  if (version !== null && !(Number(version) >= IDENTITY_SCHEMA_VERSION && on))
+    throw new Error(NOT_CHANGED_OVER);
+}
+/** Only for the tests of what goes with the older way: a kitshn starts as one before 3.0 did. */
+export const olderKitshn = { starts: false };
 /**
- * Install migrations and the minimum compatible reader version in one transaction.
- * Preserve 19 until LAN workloads require 20. Only explicit Identity activation advances
- * to 21. A numeric target constructs an older fixture and never downgrades live data.
+ * Brings the stored data to the form of this version, in one transaction. A new kitshn asks for approvals in the way of
+ * 3.0 from here on. One that never changed over to it stays as it is: this throws before it writes anything, so the
+ * version before goes on with the same data.
+ * With `requested`, a test or a copy makes the form of an older version. That never lowers the version of live data.
  * `before` runs just before the form of stored data changes, and never for a new database.
  */
 export function migrateV3(
@@ -1389,6 +1408,8 @@ export function migrateV3(
     throw new Error(
       `v3 schema version ${from} is older than ${OLDEST_SCHEMA_VERSION}, the oldest one that this code reads`,
     );
+  const starts = requested === undefined && !olderKitshn.starts;
+  if (starts) checkChangedOver(sql);
   if (
     !Number.isInteger(target) ||
     (!active && target < Math.max(from, OLDEST_SCHEMA_VERSION)) ||
@@ -1449,10 +1470,11 @@ export function migrateV3(
       // Only now, because an addition can bring what the check looks for. If it fails, nothing of this update stays.
       if (active) checkIdentitySchema(sql);
     }
-    if (!active && requested === "activate-identity") {
+    if (!active && (starts || requested === "activate-identity")) {
       for (const statement of identityMigration) sql.exec(statement);
       installed = IDENTITY_SCHEMA_VERSION;
     }
+    if (starts && from === 0) sql.exec(STARTS_CHANGED_OVER);
     if (from !== installed)
       sql.exec(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

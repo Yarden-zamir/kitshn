@@ -695,7 +695,6 @@ export function demoPanelsSource({
         history: { kept: keeps, changes: 1240, bytes: 12_400_000 },
         github: [],
         oldPrograms: [],
-        approvalsWait: null,
         passkeyLogin: null,
         passkeyOnly: false,
         sharesSinceMove: [],

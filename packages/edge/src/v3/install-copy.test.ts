@@ -6,7 +6,7 @@ import { COPIES_PATH, type ReturnedCopy } from "@kitshn/core/client";
 
 /** A copy comes back through the installer, from the file to Resume, with the real script, Worker and bucket. */
 
-const COPY = join(import.meta.dirname, "../../test/copies/form-1-schema-21-f8881d64.txt");
+const COPY = join(import.meta.dirname, "../../test/copies/form-2-schema-21-on-9eaa2ed0.txt");
 /** The key and the secret of the stored copy (`test/copy.ts`, `test/installation.ts`). */
 const KEY = "recovery-key-with-at-least-32-characters";
 const SECRET = "s3cret-of-the-shop";
@@ -387,11 +387,16 @@ describe("the file", { timeout: 60_000 }, () => {
     ["nothing", "KITSHN_IMPORT names no readable file", null],
     ["a part", "is no whole copy of a kitshn", text.slice(0, -200)],
     ["another JSON file", "is no whole copy of a kitshn", "{}"],
-    ["a newer form", "comes from a newer kitshn", text.replace('{"form":1', '{"form":3')],
+    ["a newer form", "comes from a newer kitshn", text.replace('{"form":2', '{"form":3')],
     [
       "an old schema",
       /from before 18 December 2026, and .*\n1\. .*:\n {2}curl .*edge-7cd5d3534c44\/kitshn-install\.sh .*\n2\. Open the map once, then run this setup again without KITSHN_IMPORT\./,
       text.replace('"schema":21', '"schema":18'),
+    ],
+    [
+      "a kitshn that had not changed over",
+      /still approved in the way from before 3\.0, .*Nothing changed\. Take three steps:\n1\. .*:\n {2}curl .*edge-9ce3165ad759\/kitshn-install\.sh .*\n2\. Press Resume\. Open Health on the map\..*\n3\. Run this setup again without KITSHN_IMPORT\./,
+      text.replace('"combinedApprovals":true', '"combinedApprovals":false'),
     ],
     ["no schema", "is no whole copy of a kitshn", text.replace('"schema":21,', "")],
     ["no seal", "has no seal", text.replace(/,"seal":"[^"]*"/, "")],

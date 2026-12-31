@@ -7,8 +7,7 @@ import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import { notePasskeyTrust, PROVIDER_STANDS_IN } from "./identity/passkey-trust.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
-import { identitySwitchedOn } from "./kernel/identity-on.ts";
-import { type Blocker, type IdentitySwitchSource } from "./kernel/identity-switch.ts";
+import { identitySwitchedOn, type PasskeyProblem } from "./kernel/identity-on.ts";
 import { devIdentity, isLocalhost, LOCAL_POLICY, LocalLogin } from "./local-login.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
@@ -150,7 +149,7 @@ import { COPIES_PREFIX } from "./kernel/copies.ts";
 
 import { isRelease } from "../../../daemon/src/v3/protocol.ts";
 import { DAEMON_STAMP, SUMS_STAMP, sumsOf } from "./daemon-version.ts";
-import { READS_DATA } from "./db/schema.ts";
+import { NOT_CHANGED_OVER, READS_DATA } from "./db/schema.ts";
 
 /** The checksums of the CLI of this release, and of the daemons that it names. */
 const { "kitshn.mjs": cliSum, ...daemonSums } = sumsOf(SUMS_STAMP);
@@ -315,12 +314,17 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
     : [env.KITSHN_HOST];
 }
 
+/** Without a passkey login the approvals work, and only what needs a passkey is refused. Health says why. */
+const NO_PASSKEY: Pick<AccessPolicy, "prepare" | "possible" | "confirmed"> = {
+  prepare: () => Promise.resolve(),
+  possible: () => false,
+  confirmed: () => false,
+};
 /** How long a call waits for Cloudflare to confirm the passkey login. */
 const POLICY_WAIT_MS = 3_000;
 
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
-  /** Identity runs only while an owner has it on (`identity.set`). */
   protected installationPolicy(): RuntimePolicy | null {
     const { sql } = this.ctx.storage;
     return {
@@ -345,106 +349,80 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return super.fetch(this.local ? await this.local.sign(request, passkey) : request);
   }
   private observedPasskey?: AccessPolicy;
-  /** The live passkey policy of this installation, or null while a setting that it needs is missing. */
-  private passkeyAccess(): AccessPolicy | null {
-    return audTags(this.env.ACCESS_PASSKEY_AUD).length === 1 ? this.passkeyLook() : null;
+  /** The passkey login of the map. During a move to another address the old one has a login too, and the new one stands first. */
+  private passkeyAudience(): string {
+    const [first = ""] = audTags(this.env.ACCESS_PASSKEY_AUD);
+    return first === audTags(this.env.ACCESS_ADMIN_AUD)[0] ? "" : first;
   }
-  /** The same during a move to another address, where kitshn looks at the account alone. */
+  /** The live passkey policy of this installation, or null while a setting that it needs is missing. */
   private passkeyLook(): AccessPolicy | null {
-    const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
-    if (audiences.length === 0) return null;
+    const audience = this.passkeyAudience();
+    if (audience === "") return null;
     if (!this.observedPasskey) {
       if (!this.env.CLOUDFLARE_API_TOKEN || !this.env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
         return null;
       this.observedPasskey = new AccessPolicy(
         policyInventory(tokenApi(this.env.CLOUDFLARE_API_TOKEN), this.env.CLOUDFLARE_ACCOUNT_ID),
         this.env.KITSHN_HOST,
-        audiences.length === 1 ? audiences[0]! : null,
+        audience,
         Date.now,
         (provider, now) => notePasskeyTrust(this.ctx.storage.sql, provider, now),
       );
     }
     return this.observedPasskey;
   }
-  /** The same conditions as `identityBindings` and `identityActivation`, with the reason of each. */
-  protected override identitySetup(): Pick<IdentitySwitchSource, "setup" | "passkeyPolicy"> {
-    const { env } = this;
-    if (this.local) return { setup: () => [], passkeyPolicy: () => Promise.resolve(null) };
-    return {
-      setup: () => {
-        const admin = audTags(env.ACCESS_ADMIN_AUD);
-        const proof = audTags(env.ACCESS_PASSKEY_AUD);
-        const problems: Blocker[] = [];
-        if (!env.ACCESS_TEAM_DOMAIN || !env.KITSHN_HOST || admin.length !== 1)
-          problems.push({
-            code: "setup",
-            message: "This kitshn needs its host, ACCESS_TEAM_DOMAIN and one ACCESS_ADMIN_AUD.",
-          });
-        if (proof.length !== 1 || proof[0] === admin[0])
-          problems.push({
-            code: "setup",
-            message: "This kitshn needs one ACCESS_PASSKEY_AUD of its own passkey login.",
-          });
-        if (adminHosts(env).length !== 1)
-          problems.push({
-            code: "admin-host",
-            message: "Finish the move to the new admin host and remove KITSHN_OLD_HOST.",
-          });
-        if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
-          problems.push({
-            code: "cloudflare",
-            message: "Turn on the Cloudflare reconciler, which keeps the passkey login correct.",
-          });
-        return problems;
-      },
-      passkeyPolicy: async (): Promise<Blocker | null> => {
-        const policy = this.passkeyLook();
-        // `setup` names the missing setting.
-        if (policy === null) return null;
-        const waited = new AbortController();
-        try {
-          // A hanging Cloudflare must not hold up the answer of a turn off, which has already happened.
-          await Promise.race([
-            policy.prepare(),
-            scheduler
-              .wait(POLICY_WAIT_MS, { signal: waited.signal })
-              .then(() => Promise.reject(new Error("No answer from Cloudflare"))),
-          ]);
-          return policy.confirmed()
-            ? null
-            : policy.takesProvider()
-              ? {
-                  code: "passkey-account",
-                  message: PROVIDER_STANDS_IN,
-                }
-              : {
-                  code: "passkey-policy",
-                  message:
-                    "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
-                };
-        } catch {
-          if (policy.unreadable)
-            return {
-              code: "passkey-token",
+  protected override async passkeyProblem(): Promise<PasskeyProblem | null> {
+    if (this.local) return null;
+    if (this.passkeyAudience() === "")
+      return {
+        code: "setup",
+        message: "This kitshn has no passkey login of its own, so whatever needs a passkey is refused.",
+      };
+    const policy = this.passkeyLook();
+    if (policy === null)
+      return {
+        code: "setup",
+        message:
+          "This kitshn cannot look at its passkey login in Cloudflare, so whatever needs a passkey is refused.",
+      };
+    const waited = new AbortController();
+    try {
+      // A hanging Cloudflare must not hold up the call.
+      await Promise.race([
+        policy.prepare(),
+        scheduler
+          .wait(POLICY_WAIT_MS, { signal: waited.signal })
+          .then(() => Promise.reject(new Error("No answer from Cloudflare"))),
+      ]);
+      return policy.confirmed()
+        ? null
+        : policy.takesProvider()
+          ? { code: "passkey-account", message: PROVIDER_STANDS_IN }
+          : {
+              code: "passkey-policy",
               message:
-                'Cloudflare does not let the token of kitshn read how the account asks for a passkey, so kitshn takes no passkey now. The token has to be valid, with the rights "Account > Access: Organizations, Identity Providers, and Groups > Read" and "Account > Access: Apps and Policies > Read".',
+                "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
             };
-          return {
-            code: "passkey-policy-unknown",
-            message: "Could not read the passkey login from Cloudflare. Try again in a minute.",
-          };
-        } finally {
-          waited.abort();
-        }
-      },
-    };
+    } catch {
+      if (policy.unreadable)
+        return {
+          code: "passkey-token",
+          message:
+            'Cloudflare does not let the token of kitshn read how the account asks for a passkey, so kitshn takes no passkey now. The token has to be valid, with the rights "Account > Access: Organizations, Identity Providers, and Groups > Read" and "Account > Access: Apps and Policies > Read".',
+        };
+      return {
+        code: "passkey-policy-unknown",
+        message: "Could not read the passkey login from Cloudflare. Try again in a minute.",
+      };
+    } finally {
+      waited.abort();
+    }
   }
   protected identityActivation(): Activation | null {
     const runtime = this.installationPolicy();
     const sql = this.ctx.storage.sql;
     if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
-    const policy = this.local ? LOCAL_POLICY : this.passkeyAccess();
-    if (policy === null) return null;
+    const policy = this.local ? LOCAL_POLICY : (this.passkeyLook() ?? NO_PASSKEY);
     return {
       installation: this.ctx.id.toString(),
       runtime,
@@ -469,23 +447,18 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   private identityKeys?: ReturnType<typeof accessKeys>;
   protected override identityBindings(): IdentityBindings | null {
     const activation = this.identityActivation();
-    if (
-      !activation ||
-      adminHosts(this.env).length !== 1 ||
-      (activation.runtime && !activation.runtime.enabled())
-    )
-      return null;
+    if (!activation || (activation.runtime && !activation.runtime.enabled())) return null;
     if (this.local) return { ...activation, ...this.local.bindings() };
     const { ACCESS_TEAM_DOMAIN: team, KITSHN_HOST: host } = this.env;
-    const admin = audTags(this.env.ACCESS_ADMIN_AUD),
-      proof = audTags(this.env.ACCESS_PASSKEY_AUD);
-    if (!team || !host || admin.length !== 1 || proof.length !== 1 || admin[0] === proof[0]) return null;
+    // During a move to another address the new one stands first, and the old one takes ordinary calls only.
+    const [admin] = audTags(this.env.ACCESS_ADMIN_AUD);
+    if (!team || !host || !admin) return null;
     return {
       ...activation,
       origin: "https://" + host,
       issuer: "https://" + team,
-      adminAudience: admin[0]!,
-      passkeyAudience: proof[0]!,
+      adminAudience: admin,
+      passkeyAudience: this.passkeyAudience(),
       keys: (this.identityKeys ??= accessKeys(team)),
     };
   }
@@ -890,13 +863,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     }
     if (this.env.DEV_DEMO === "1" && isLocalhost(request)) {
       seedDemoV3(this.ctx.storage, Date.now());
-      this.firstOwner = this.demo = this.local !== null;
     } else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);
-      if (emails.length > 0) {
-        seedOwners(this.ctx.storage, emails, Date.now());
-        this.firstOwner = true;
-      }
+      if (emails.length > 0) seedOwners(this.ctx.storage, emails, Date.now());
     }
   }
 }
@@ -1613,6 +1582,7 @@ export async function serveAssets(
       : asset.status === 200 && isHtml(asset)) &&
     // Without an answer the page still loads and works as before. The kernel refuses what needs the marker.
     (await identityUi().catch((error: unknown) => {
+      if (notChangedOver(error)) throw error;
       console.error("v3 identity marker not readable", error);
       return false;
     }));
@@ -1998,12 +1968,16 @@ async function findsFiles(assets: Fetcher | undefined): Promise<boolean> {
  * kernel cannot, and the reason goes to the logs of the Worker only.
  */
 async function updateCheck(env: V3Env, stub: DurableObjectStub<ProductionKitshnV3>): Promise<Response> {
+  let refused: string | null = null;
   const failed = (part: string) => (error: unknown) => {
     console.error(`v3 update check: ${part}`, error);
     return null;
   };
   const [kernel, files, stop] = await Promise.all([
-    stub.updateCheck().catch(failed("kernel")),
+    stub.updateCheck().catch((error: unknown) => {
+      if (notChangedOver(error)) refused = NOT_CHANGED_OVER;
+      return failed("kernel")(error);
+    }),
     findsFiles(env.ASSETS).catch(failed("files")),
     control(env.BUCKET).catch(failed("stop")),
   ]);
@@ -2013,6 +1987,8 @@ async function updateCheck(env: V3Env, stub: DurableObjectStub<ProductionKitshnV
       reads: READS_DATA,
       files: files ?? false,
       map: kernel !== null,
+      // Why this version never starts here. It changed nothing, so the one before goes on with the same data.
+      refused,
       kernel: kernel?.version ?? null,
       alarm: kernel?.alarm ?? false,
       connected: kernel?.connected ?? 0,
@@ -2151,6 +2127,31 @@ const updating = (request: Request) =>
     pages.updating(),
   );
 
+const notChangedOver = (error: unknown) => error instanceof Error && error.message === NOT_CHANGED_OVER;
+const UPDATE_FIRST =
+  "This version of kitshn does not start here, because this kitshn has not changed over to the approvals of 3.0. It changed none of your data. Run the kitshn installer: it brings the version before back, and says what to do first.";
+/** The answer of a version that does not start. The installer puts the one before back within a minute or two. */
+function neverStarts(request: Request, env: V3Env): Response {
+  const { hostname, pathname } = new URL(request.url);
+  const headers = { "retry-after": "60", "cache-control": "no-store" };
+  // Whoever visits a page or an app cannot do anything about it.
+  if (!adminHosts(env).includes(hostname))
+    return forVisitor(
+      request,
+      new Response("This address does not work right now. Try again in a few minutes.", {
+        status: 503,
+        headers,
+      }),
+      pages.broken(),
+    );
+  return /^\/(?:op|api|deploy|agent|mcp)(?:\/|$)/.test(pathname)
+    ? Response.json(
+        { ok: false, error: { code: "refused", message: UPDATE_FIRST } },
+        { status: 503, headers },
+      )
+    : forVisitor(request, new Response(UPDATE_FIRST, { status: 503, headers }), pages.updateFirst());
+}
+
 // The runtime takes only handlers, functions and classes from this file. One exported text stops the local server.
 export default {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
@@ -2162,6 +2163,7 @@ export default {
         if (ctx) ctx.waitUntil(noted);
         return limitResponse(request);
       }
+      if (notChangedOver(error)) return neverStarts(request, env);
       if (error instanceof LoginUnchecked) {
         console.error("v3 login not checked", error.cause);
         return uncheckedResponse(request);
@@ -2350,6 +2352,8 @@ const routes = {
       return authorizeApp(request, stub, verify);
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());
+    // During a move the page of the old address asks in ordinary calls, because each login of kitshn is for the new one.
+    const old = url.hostname !== env.KITSHN_HOST && !isLocalhost(request);
+    return serveAssets(request, env.ASSETS, old ? undefined : () => stub.identityUiEnabled());
   },
 } satisfies ExportedHandler<V3Env>;

@@ -19,6 +19,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
+import { turnOn } from "./turned-on.ts";
 import {
   getCard,
   getLayout,
@@ -86,6 +87,7 @@ describe("the first start", () => {
         );
         putMeta(sql, "v3_schema_version", "19");
         sql.exec("INSERT INTO ui_layout (scope, body) VALUES ('map', ?)", JSON.stringify(tiles));
+        turnOn(storage);
       }
       migrateV3(storage);
       const [screen, ...others] = screens(sql);

@@ -108,7 +108,6 @@ it("shows no limit for events, because several people can let them run something
 it("calls no read a change", () => {
   for (const op of [
     "plugins.list",
-    "identity.status",
     "github.resolve_repo",
     "ssh-agent.identities",
     "site.releases",

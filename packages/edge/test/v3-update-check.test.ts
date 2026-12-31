@@ -1,14 +1,16 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, expect, it, vi } from "vitest";
-import { NEEDS_READER, READS_DATA, V3_BASE_SCHEMA_VERSION, V3_VERSION_KEY } from "../src/v3/db/schema.ts";
-import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NEEDS_READER, READS_DATA, V3_VERSION_KEY } from "../src/v3/db/schema.ts";
+import { getMeta, putCard, putMeta, totalChanges } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
-import { moveDue } from "../src/v3/kernel/identity-move.ts";
+import { identitySwitchedOn } from "../src/v3/kernel/identity-on.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { control, replaceControl } from "../src/v3/page-control.ts";
-import worker, { type V3Env } from "../src/v3/worker.ts";
+import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+import { databaseOf, fill } from "./older-databases.ts";
 
 const settings = env as unknown as V3Env;
 const KEY = "k".repeat(43);
@@ -65,7 +67,18 @@ function kitshn() {
           Date.now() + 86_400_000,
         );
     });
-  return { stub, ask, check, seed };
+  const visit = async (url: string, init: RequestInit) =>
+    worker.fetch(
+      new Request(url, {
+        ...init,
+        headers: {
+          ...(init.headers as Record<string, string>),
+          "cf-access-jwt-assertion": await accessToken("admin-aud", { email: "owner@example.com" }),
+        },
+      }),
+      workerEnv,
+    );
+  return { stub, ask, check, seed, visit };
 }
 
 /** The next calls come from another version of the kernel. */
@@ -83,6 +96,7 @@ it("reports the map, the files, the alarm and the live public pages of the versi
     kernel: version,
     reads: READS_DATA,
     map: true,
+    refused: null,
     files: true,
     alarm: true,
     connected: 0,
@@ -148,11 +162,8 @@ it("sees a script of the map that is lost", async () => {
 it("runs no alarm at once while nobody is in it", async () => {
   const { stub } = kitshn();
   await runInDurableObject(stub, async (_, { storage }) => {
-    expect(moveDue(storage.sql)).toBeNull();
     // The one that every start plans for other work comes a minute later.
     expect(await storage.getAlarm()).toBeGreaterThan(Date.now() + 30_000);
-    seedOwners(storage, ["owner@example.com"], Date.now());
-    expect(moveDue(storage.sql)).toBeLessThan(Date.now());
   });
 });
 
@@ -223,14 +234,11 @@ it("counts a machine that this version heard and that left for its own update, a
 it("raises NEEDS_READER with a start that writes a newer schema", async () => {
   // An older Worker refuses a schema that it does not know. The installer reads NEEDS_READER to say so in advance.
   const { stub, check } = kitshn();
-  const stored = () =>
-    runInDurableObject(stub, (_, { storage }) => Number(getMeta(storage.sql, V3_VERSION_KEY)));
-  await runInDurableObject(stub, (_, { storage }) => {
-    putMeta(storage.sql, V3_VERSION_KEY, String(V3_BASE_SCHEMA_VERSION));
-  });
-  await evictDurableObject(stub);
   expect(await check()).toMatchObject({ map: true });
-  expect(await stored()).toBeLessThanOrEqual(NEEDS_READER);
+  const stored = await runInDurableObject(stub, (_, { storage }) =>
+    Number(getMeta(storage.sql, V3_VERSION_KEY)),
+  );
+  expect(stored).toBeLessThanOrEqual(NEEDS_READER);
 });
 
 it("names no page while an owner has stopped all pages", async () => {
@@ -241,4 +249,81 @@ it("names no page while an owner has stopped all pages", async () => {
   const stop = { owners: [], ownersId: "o", signedOutAt: 0, stopped: true };
   expect(await replaceControl(bucket, await control(bucket), stop)).not.toBeNull();
   expect((await check()).pages).toEqual([]);
+});
+
+describe("over a kitshn that 3.0 has not changed over", () => {
+  const databases = import.meta.glob<string>("./databases/used/*.sql", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  });
+  const [before, changedOver] = ["2026-12-23", "3.0"].map(
+    (name) => databases[`./databases/used/${name}.sql`]!,
+  );
+  beforeEach(() => stubAccessCerts());
+  const IMPORT = { file: "deploys/kitshn-import-x.json", seal: "0".repeat(64), key: "given", replace: true };
+  const says = (state: string | null) => (sql: SqlStorage) => {
+    sql.exec("DELETE FROM meta WHERE key='identity-switch'");
+    if (state !== null) putMeta(sql, "identity-switch", state);
+  };
+  /** Puts what an older version left in the place of a new kitshn. The next start is the one of the update. */
+  const found = (stub: DurableObjectStub, text: string, change: (sql: SqlStorage) => void = () => {}) =>
+    runInDurableObject(stub, async (_, { storage }) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await storage.deleteAlarm();
+      await storage.deleteAll();
+      fill(storage.sql, text);
+      change(storage.sql);
+    });
+
+  it.each([
+    ["never began", before!, () => {}],
+    [
+      "began and waits for the machines",
+      changedOver!,
+      says('{"state":"starting","by":"kitshn","readyAt":1}'),
+    ],
+    ["began and could not end", changedOver!, says('{"state":"off"}')],
+    ["says nothing", changedOver!, says(null)],
+    ["says something that nobody can read", changedOver!, says("{")],
+  ])("changes no byte and says why: one that %s", async (_, text, change) => {
+    const { stub, check } = kitshn();
+    await found(stub, text, change);
+    await runInDurableObject(stub, async (_, state) => {
+      const { storage } = state;
+      const left = [databaseOf(storage.sql, "This"), totalChanges(storage.sql)];
+      for (const more of [{}, { KITSHN_IMPORT: JSON.stringify(IMPORT) }])
+        expect(() => new ProductionKitshnV3(state, { ...settings, ...more })).toThrow("not-changed-over");
+      expect([databaseOf(storage.sql, "This"), totalChanges(storage.sql)]).toEqual(left);
+      expect(await storage.getAlarm()).toBeNull();
+    });
+    await evictDurableObject(stub);
+    // Each call starts the kernel anew.
+    for (let i = 0; i < 2; i++)
+      expect(await check()).toMatchObject({ map: false, kernel: null, refused: "not-changed-over" });
+  });
+  it("starts over the one that 3.0 changed over, and it stays so", async () => {
+    const { stub, check } = kitshn();
+    await found(stub, changedOver!);
+    await evictDurableObject(stub);
+    expect(await check()).toMatchObject({ map: true, kernel: version, refused: null });
+    expect(await runInDurableObject(stub, (_, { storage }) => identitySwitchedOn(storage.sql))).toBe(true);
+  });
+  it("tells an owner, a program and a visitor what to do", async () => {
+    const { stub, visit } = kitshn();
+    await found(stub, before!);
+    await evictDurableObject(stub);
+    const page = { accept: "text/html", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
+    const map = await visit("https://kit.example.com/", { headers: page });
+    expect([map.status, await map.text()]).toEqual([503, expect.stringContaining("Update to 3.0 first")]);
+    const call = await visit("https://kit.example.com/op/room.create", { method: "POST", body: "{}" });
+    expect([call.status, await call.json()]).toEqual([
+      503,
+      { ok: false, error: { code: "refused", message: expect.stringContaining("Run the kitshn installer") } },
+    ]);
+    const visitor = await visit("https://shop.example.com/", { headers: page });
+    const text = await visitor.text();
+    expect([visitor.status, text]).toEqual([503, expect.stringContaining("Not available right now")]);
+    expect(text).not.toContain("installer");
+  });
 });

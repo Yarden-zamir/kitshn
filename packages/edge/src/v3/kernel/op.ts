@@ -39,9 +39,7 @@ import {
   OWN_RULES,
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
-import { changesOver } from "./identity-move.ts";
-import { identitySwitchState, switchedOnAt } from "./identity-switch.ts";
+import { identitySwitchedOn, switchedOnAt } from "./identity-on.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import {
@@ -4289,7 +4287,6 @@ async function runPlugin(
   }
   const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
   if (keepsPasskey) {
-    if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
     if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
     caller = withoutPasskey(caller);
   }
@@ -5777,8 +5774,6 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
   ];
 }
 
-/** Only for tests: a request as a kitshn from before the update left it. What somebody approved there still counts. */
-export const olderKitshn = { asks: false };
 export function createAsk(
   storage: Storage,
   graph: Graph,
@@ -5796,9 +5791,6 @@ export function createAsk(
   // A deploy and a connected app come here without `gate`.
   const noOne = asksNoOne(storage.sql, graph, caller, ask, now);
   if (noOne) throw noOne;
-  // Nothing asks in the way from before any more.
-  if (identitySwitchState(storage.sql) !== "on" && !olderKitshn.asks)
-    throw refused({ reason: "not-changed-over", starting: changesOver(storage.sql, now) });
   const op = ask.op;
   const argsHash = ask.hash;
   const openRequest = () =>

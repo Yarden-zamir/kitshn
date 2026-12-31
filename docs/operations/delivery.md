@@ -190,6 +190,20 @@ If a new Worker meets an older database anyway, it changes nothing in it and the
 
 The installer refuses a copy from before 18 December in the same way. The version of 24 December makes such a copy right before it updates an old database, and it can bring it back. After its first step, run the current installer without `KITSHN_IMPORT`.
 
+## A kitshn that 3.0 has not changed over
+
+Only 3.0 and 3.1 change a kitshn over to the approvals of 3.0. A later version does not start on one that is still in the way from before, and changes no byte of its data. These are the ways to it:
+
+| Way | What happens |
+| --- | --- |
+| The installer over 3.1 or later | It asks `/deploy/check` before its first change. With `changedOver: false` it stops with status 1. |
+| The installer over 3.0 or an older version | That version does not say it. The new one answers the check with `refused: "not-changed-over"`. The installer goes back at once, also where another failure could not, and ends with status 3. |
+| Our own release from `main` | It runs the same installer, so the same holds. |
+| A copy from such a kitshn (`KITSHN_IMPORT`) | The installer stops before its first change. |
+| Another version chosen on the Deployments page of the Worker | Nobody asks and nothing goes back by itself. The map and every call say what to do. Choose the version from before again. |
+
+Settings only names the newest version and links to the installer. The output of the installer has the three steps, with the command for 3.0.
+
 ## A copy that comes back
 
 `KITSHN_IMPORT` brings kitshn back from a copy. The [guide](../user/infrastructure.md#bring-kitshn-back-from-a-copy) has the steps for a person. The [decisions](../internals/logs-and-backups.md#copies-of-kitshn) have the reasons. A run stops with exit status 1 when the copy did not come back. Then this is the state, and another run goes on from there:

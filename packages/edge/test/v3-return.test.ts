@@ -7,7 +7,6 @@ import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { COPY_FORM, openCopy } from "../src/v3/kernel/copy.ts";
-import { moveDue } from "../src/v3/kernel/identity-move.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, wholeGraph } from "../src/v3/kernel/graph.ts";
@@ -19,7 +18,6 @@ import { fillInstallation, OLD, rights, SECRET, tablesOf } from "./installation.
 import { stub, testEnv, wire } from "./kernel.ts";
 import worker, {
   ownPages,
-  testApprovals,
   TEST_IDENTITY_HEADER,
   TEST_OBJECT_HEADER,
   testBucket,
@@ -28,9 +26,6 @@ import worker, {
 } from "./v3-kernel-worker.ts";
 
 /** kitshn comes back from a copy (kernel/return.ts), through its Durable Object from the first start on. */
-
-// It changes over to combined approvals only after Resume.
-testApprovals.combined = false;
 
 const HOST = "https://kit.example.com";
 const COPIED_AT = Date.UTC(2026, 11, 22, 3);
@@ -180,12 +175,11 @@ describe.each([
         ?.access("shop" as never, Date.now(), "off")
         .allow.map(({ externalId }) => externalId),
     );
-    expect(projected).toEqual(identity ? ["ana@example.com"] : undefined);
+    expect(projected).toEqual(["ana@example.com"]);
     expect((await resume(object)).ok).toBe(true);
     expect(await inside(object, (sql) => rights(sql))).toEqual(copy.rights);
     // A copy holds no request, so its Resume brings none back.
-    const requests = identity ? ["asks", "request_parents"] : ["asks"];
-    for (const table of requests)
+    for (const table of ["asks", "request_parents"])
       expect(await inside(object, (sql) => sql.exec(`SELECT 1 FROM ${table}`).toArray())).toEqual([]);
     expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("off");
     // An owner turned connected apps off before the copy, so no address opens by itself.
@@ -402,7 +396,6 @@ it("says before Resume who comes back and what needs a hand", async () => {
     checked: true,
     before: null,
     owners: [{ memberId: "ana", email: "ana@example.com", added: false }],
-    combinedApprovals: "off",
     secrets: [],
     webhooks: [{ cardId: "shop", name: "Shop", action: "hook", title: "Hook" }],
     addresses: { state: "unmanaged", unknown: [] },
@@ -883,7 +876,8 @@ describe("a kitshn with data", () => {
     await quiet(object);
     expect(await rooms(object)).toContain("later");
     // An unread body would hold up the next restart.
-    expect(await (await request(object, "ana", "/api/state")).json()).toMatchObject({ viewer: "ana" });
+    const map = await request(object, "ana", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+    expect(await map.json()).toMatchObject({ viewer: "ana" });
     // A refused request never runs later, whatever its setting says then.
     testInstaller.asked = testInstaller.asked!.replace('"replace":false', '"replace":true');
     await evictDurableObject(stub(object));
@@ -930,26 +924,6 @@ describe("a kitshn with data", () => {
     expect(await inside(object, (sql) => awaitsResume(sql))).toBeNull();
   });
 
-  // What a version left that let people turn combined approvals off.
-  for (const [what, left] of [
-    ["said no", { "identity-stays-off": "1", "identity-move": '{"never":true}' }],
-    ["turned them off", { "identity-switch": '{"state":"off"}', "identity-stays-off": "1" }],
-    ["said nothing", {}],
-  ] as [string, Record<string, string>][])
-    it(`changes over to combined approvals after Resume, also where somebody ${what} in the copy`, async () => {
-      const { object } = await running();
-      const older = await fullCopy(true, undefined, (sql) => {
-        sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'");
-        for (const [key, value] of Object.entries(left))
-          sql.exec("INSERT INTO meta(key,value) VALUES(?,?)", key, value);
-      });
-      await install(older.bytes, { replace: true });
-      await evictDurableObject(stub(object));
-      expect(await status(object)).toEqual(DONE);
-      expect(await inside(object, moveDue)).toBeNull();
-      await resume(object);
-      expect(await inside(object, moveDue)).toEqual(expect.any(Number));
-    });
   it("goes back to its own copy as a whole, and keeps the state of before", async () => {
     const { object } = await running();
     const older = await fullCopy(false, undefined, (sql) => {
@@ -1486,7 +1460,7 @@ describe("a kitshn in which nobody did anything yet", () => {
     );
   });
 
-  /** What a new kitshn does by itself within minutes (`identity-move.ts`). */
+  /** What a new kitshn does by itself within minutes as 3.0 did it. */
   const movedOver = (object: string) =>
     runInDurableObject(stub(object), (_, { storage }) => {
       const { sql } = storage;
@@ -1512,9 +1486,7 @@ describe("a kitshn in which nobody did anything yet", () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       const object = await visited();
       await movedOver(object);
-      const copy = await fullCopy(false, account, (sql) => {
-        sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'");
-      });
+      const copy = await fullCopy(false, account);
       await install(copy.bytes, { key });
       await evictDurableObject(stub(object));
       expect(await status(object)).toEqual(DONE);
@@ -1789,19 +1761,6 @@ describe("the list after Resume", () => {
     const list = await review(object);
     expect(list.checked).toBe(true);
     expect(list.secrets).toEqual([{ cardId: "vault", name: "vault", keys: ["TOKEN", "TOKEN (preview)"] }]);
-  });
-
-  it("names combined approvals until Resume, and never as work", async () => {
-    const on = await fullCopy(true, undefined, (sql) =>
-      store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" })),
-    );
-    await install(on.bytes);
-    const object = crypto.randomUUID();
-    await status(object);
-    await quiet(object);
-    expect((await review(object)).combinedApprovals).toBe("on");
-    await resume(object);
-    expect((await review(object)).combinedApprovals).toBe("off");
   });
 });
 

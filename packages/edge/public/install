@@ -72,6 +72,17 @@ too_old() {
 2. Open the map once, then run this setup again$2."
 }
 
+# change_over_first WHERE HOW ARGUMENTS...: the way through 3.0, for a kitshn that still approves in the way from before it.
+# WHERE: what one does on the map before Health. HOW: how the run after it differs. ARGUMENTS: those of this script.
+change_over_first() {
+  step=$(with_build edge-9ce3165ad759 "${3:-}")
+  printf '%s\n' "Take three steps:
+1. Install kitshn 3.0, with the same settings:
+  $step
+2. ${1}Open Health on the map. If it says that approvals wait for something, do that first. Then wait five minutes.
+3. Run this setup again$2."
+}
+
 # install_hint PACKAGE...: the command that installs the packages with the package manager of this machine.
 install_hint() {
   sudo=sudo
@@ -238,12 +249,14 @@ if [ "${KITSHN_IMPORT:-none}" != none ]; then
   [ -f "$KITSHN_IMPORT" ] && [ -r "$KITSHN_IMPORT" ] || die "KITSHN_IMPORT names no readable file: $KITSHN_IMPORT"
   [ "$(jq -Rs utf8bytelength <"$KITSHN_IMPORT")" -le 40000000 ] || die "$KITSHN_IMPORT is no copy of a kitshn: it is larger than 40 MB."
   copy=$(jq -ce 'select(type == "object" and (.form | type == "number") and (.schema | type == "number") and
-    (.account | type == "string") and (.at | type == "string")) | {form, schema, account, at, address, seal}' "$KITSHN_IMPORT" 2>/dev/null) ||
+    (.account | type == "string") and (.at | type == "string")) | {form, schema, combinedApprovals, account, at, address, seal}' "$KITSHN_IMPORT" 2>/dev/null) ||
     die "$KITSHN_IMPORT is no whole copy of a kitshn. Use the file as kitshn wrote it."
   printf '%s' "$copy" | jq -e '.form <= 2' >/dev/null ||
     die "$KITSHN_IMPORT comes from a newer kitshn. Get the newest installer and run it again. If the build that made it is no supported version yet, take kitshn-install.sh and kitshn-edge.tar.gz of a newer release and name the second one in KITSHN_BUNDLE: https://github.com/Yarden-zamir/kitshn/releases"
   printf '%s' "$copy" | jq -e '.schema >= 19' >/dev/null ||
     too_old "$KITSHN_IMPORT is a copy from before 18 December 2026" " without KITSHN_IMPORT" "$@"
+  printf '%s' "$copy" | jq -e '.combinedApprovals == true' >/dev/null ||
+    die "$KITSHN_IMPORT is a copy of a kitshn that still approved in the way from before 3.0, and this version cannot bring it back. Nothing changed. $(change_over_first "Press Resume. " " without KITSHN_IMPORT" "$@")"
   printf '%s' "$copy" | jq -e '.seal | strings | test("^[0-9a-f]{64}$")' >/dev/null ||
     die "$KITSHN_IMPORT has no seal at its end. Use the file as kitshn wrote it."
   [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}" = 0 ] || [ -z "${KITSHN_IMPORT_KEY:-}" ] ||
@@ -555,6 +568,13 @@ ask() {
     ([.map, .files, .alarm] | all(type == "boolean")) and ([.connected, .reached, .reads] | all(type == "number")) and
     (.pages | type == "array" and all(type == "string"))' "$WORK/now" >/dev/null 2>&1
 }
+# Later, `set` gives other arguments to the script.
+argument=${1:-}
+# Since 3.1 the version that runs says whether it still approves in the way from before 3.0. The new one would refuse then.
+if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ] && ask && jq -e '.changedOver == false' "$WORK/now" >/dev/null; then
+  die "this kitshn has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.
+Open Health on the map. If it says that approvals wait for something, do that first. Five minutes later, run this setup again."
+fi
 # visit HOSTS END: asks each address once, as a visitor, 20 at a time. It prints "status address", 000 for no answer.
 # What it does not reach before END, in seconds, gave no answer.
 visit() {
@@ -616,6 +636,9 @@ look() {
   STILL=${verdict%%|*}
   todo=${verdict#*|}
 }
+# refused: whether NEW does not start here, because this kitshn still approves in the way from before 3.0. It says so before
+# it changes any data, so the previous version can always go on.
+refused() { [ "$SEEN" = "$NEW" ] && jq -e '.refused == "not-changed-over"' "$WORK/now" >/dev/null 2>&1; }
 # settle VERSION: looks for up to a minute, until VERSION does what worked before. It ends at most half a minute later,
 # also when nothing answers.
 settle() {
@@ -626,6 +649,7 @@ settle() {
   while :; do
     look "$1"
     [ -n "$WHY" ] || return 0
+    ! refused || return 1
     [ "$(date +%s)" -lt "$end" ] || return 1
     [ -n "$told" ] || say "  waiting: up to a minute, because $WHY"
     told=1
@@ -713,6 +737,18 @@ go_back() {
   fi
   printf 'kitshn: went back to %s: its code, variables and secrets.%s %s\n' "$OLD_NAME" \
     "${backup_key:+ Keep the backup key above, because the next update brings it again.}" "$back" >&2
+}
+# stop_refused: the end of a run whose version does not start here.
+stop_refused() {
+  trap '' HUP INT TERM
+  trap 'rm -rf "$WORK"' EXIT
+  say ""
+  printf 'kitshn: %s does not start here, because this kitshn still approves in the way from before 3.0. It changed none of your data.\n' "$(cat "$WORK/bundle/version")" >&2
+  code=4
+  if [ -z "$BACK" ]; then end_unknown
+  elif go_back; then code=3; fi
+  change_over_first "" "" "$argument" >&2
+  exit "$code"
 }
 # unchanged: whether an upload without a clear answer changed nothing. For a whole minute nothing but BACK shows, and at
 # its end BACK answers and the list names it.
@@ -1836,6 +1872,7 @@ if [ -n "$COPY" ]; then
     status=""
     SEEN=""
     if ask; then SEEN=$(jq -r .worker "$WORK/now"); fi
+    [ "$settings" = "{}" ] || ! refused || stop_refused
     if [ -n "$SEEN" ] && { [ "$NEW" = unnamed ] || [ "$SEEN" = "$NEW" ]; }; then
       status=$(import_status "$KITSHN_HOST") || status=""
     # Another run has a check key of its own, so only Cloudflare says that its version took over. Its list can lag.
@@ -1888,7 +1925,7 @@ fi
 
 if [ "$settings" != "{}" ] && [ -n "$needs" ]; then
   WHY="the answer to its upload names no version"
-  [ "$NEW" = unnamed ] || settle "$NEW" || :
+  [ "$NEW" = unnamed ] || settle "$NEW" || ! refused || stop_refused
   trap '' HUP INT TERM
   trap 'rm -rf "$WORK"' EXIT
   if [ -n "$WHY" ]; then

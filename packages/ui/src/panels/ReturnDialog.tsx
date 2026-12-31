@@ -599,8 +599,7 @@ function GoodToKnow({ copy, returned, now, onOpenCopies }: PartProps) {
   const waits = returned === "waits";
   const { unknown, state } = copy.addresses;
   const before = waits && copy.before !== null;
-  const approvals = waits && copy.combinedApprovals !== "off";
-  if (!before && !approvals && unknown.length === 0) return null;
+  if (!before && unknown.length === 0) return null;
   return (
     <section aria-labelledby="return-know">
       <h3 id="return-know">Good to know</h3>
@@ -617,15 +616,6 @@ function GoodToKnow({ copy, returned, now, onOpenCopies }: PartProps) {
                 Open copies
               </Button>
             }
-          />
-        )}
-        {approvals && (
-          <Row
-            icon="lock"
-            tone="stone"
-            name="Combined approvals"
-            text="kitshn turns them on by itself after Resume. Until then, shares that need them give nothing."
-            now={now}
           />
         )}
         {unknown.length > 0 && (

@@ -157,6 +157,14 @@ export const pages = {
     says,
     steps: [again("Knock again")],
   }),
+  updateFirst: (): VisitorPage => ({
+    kind: "update-first",
+    light: "warning",
+    tag: "Update",
+    title: "Update to 3.0 first",
+    says: "This version does not start here, because this kitshn still approves in the way from before 3.0. It changed none of your data. Run the installer: it brings the version before back, and says what to do first.",
+    steps: [{ label: "Open the installer", href: "https://kitshn.com/install/" }, again()],
+  }),
   /** The address for apps, when a person opens it. */
   forApps: (): VisitorPage => ({
     kind: "for-apps",

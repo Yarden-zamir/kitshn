@@ -62,7 +62,6 @@ for (const origin of ["http://localhost:8787", "http://127.0.0.1:9000"])
     kitshn({}, async ({ sql, send, as }) => {
       const op = async (name: string, input: object) =>
         (await send(origin, "/op/" + name, input)).json<Answer>();
-      expect((await op("identity.status", {})).data).toMatchObject({ state: "on", blockers: [] });
       const wire = {
         targetKind: "room",
         targetId: "family",

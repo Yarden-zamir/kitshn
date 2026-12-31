@@ -338,16 +338,6 @@ describe("a passkey sign-in from before", () => {
     expect(await send("pause.set", { paused: true })).toBe(200);
   });
 
-  scenario("counts again while combined approvals are off, which have no logins", async (f) => {
-    const owner = await f.login("owner", true, 9, Date.now() - 60_000);
-    await revoke(owner, (await box(owner)).sessions[0]!.id);
-    const name = async (name: string) =>
-      (await owner.post("/op/passkey/room.rename", { roomId: "garden", name }, {}, false)).status;
-    expect(await name("On")).toBe(403);
-    f.flags.enabled = false;
-    expect(await name("Off")).toBe(200);
-  });
-
   scenario("counts for everybody else, and again once it is a new one", async (f) => {
     const { sam } = await two(f, []);
     await revoke(sam, (await box(sam)).sessions[0]!.id);

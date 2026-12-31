@@ -312,19 +312,16 @@ describe("before the first Resume", () => {
     }
   });
 
-  it("says that combined approvals come on by themselves, and names no empty address", async () => {
+  it("names no empty address", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
     const read = source.panels.returned.read;
     vi.spyOn(source.panels.returned, "read").mockImplementation(async () => ({
       ...(await read())!,
-      combinedApprovals: "unknown",
       from: { address: "", sameAccount: false },
     }));
     render(<App demo source={source} />);
     const view = await dialog(CLOSED);
-    const know = within(await view.findByRole("region", { name: "Good to know" }));
-    expect(know.getByText(/^kitshn turns them on by itself after Resume/)).toBeTruthy();
-    expect(view.getByText(/It is from another Cloudflare account\./)).toBeTruthy();
+    expect(await view.findByText(/It is from another Cloudflare account\./)).toBeTruthy();
   });
 
   it("resumes also when the list does not load", async () => {
@@ -506,7 +503,6 @@ describe("after Resume", () => {
           secrets: [],
           sites: [],
           keySeen: true,
-          combinedApprovals: "off",
           webhooks: copy.webhooks.filter((each) => each.action === "reindex"),
         }
       );

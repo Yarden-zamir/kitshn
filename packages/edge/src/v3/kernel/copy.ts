@@ -56,6 +56,7 @@ export type CopyRefusal =
   | "too-large"
   | "not-a-copy"
   | "newer"
+  | "not-changed-over"
   | "seal"
   | "not-empty"
   | "other-account"
@@ -336,7 +337,7 @@ export interface Copy extends CopyOrigin {
   readonly form: number;
   readonly schema: number;
   readonly at: string;
-  /** They come back off. An older copy does not say it. */
+  /** Whether kitshn had changed over to the approvals of 3.0. A copy from before 24 December 2026 does not say it. */
   readonly combinedApprovals?: boolean;
   readonly tables: Readonly<
     Record<string, { readonly columns: readonly string[]; readonly rows: readonly (readonly Value[])[] }>
@@ -377,9 +378,17 @@ function parseCopy(bytes: Uint8Array): Copy {
       Number.isFinite(Date.parse(String(copy.at))) &&
       typeof copy.tables === "object" &&
       copy.tables !== null
-    )
+    ) {
+      if (copy.schema! > IDENTITY_SCHEMA_VERSION) throw newer();
+      if (!copy.combinedApprovals)
+        throw new CopyError(
+          "This copy comes from a kitshn that had not changed over to the approvals of 3.0. Bring it back with kitshn 3.0 first, then update.",
+          "not-changed-over",
+        );
       return copy as Copy;
-  } catch {
+    }
+  } catch (error) {
+    if (error instanceof CopyError) throw error;
     // The same answer as for a document without these fields.
   }
   throw new CopyError("This file is no copy of a kitshn, or a part of it is missing.", "not-a-copy");
@@ -458,7 +467,6 @@ export function bringBack(
   const { sql } = storage;
   if (store.hasTable(sql, "meta") && store.getMeta(sql, V3_VERSION_KEY) !== null)
     throw new CopyError("A copy comes back only into an empty kitshn, and this one holds data.", "not-empty");
-  if (copy.schema > IDENTITY_SCHEMA_VERSION) throw newer();
   const sameAccount = copy.account === account;
   storage.transactionSync(() => {
     // Since the base version, `ADDITIONS` brings each compatible change, and all of them are safe to repeat after the rows.

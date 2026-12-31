@@ -30,6 +30,10 @@ interface Answer {
   reads: number;
   pages: string[];
   kernel: string | null;
+  /** Since 3.1. */
+  changedOver?: boolean | null | undefined;
+  /** Why this version never starts here. */
+  refused?: string | null;
 }
 const works: Omit<Answer, "kernel"> = {
   map: true,
@@ -718,6 +722,68 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       expect(cloud.deployed).toEqual([OLD]);
     },
   );
+});
+
+describe.concurrent("a kitshn that has not changed over to the approvals of 3.0", { timeout: 60_000 }, () => {
+  const refuses = { map: false, kernel: null, alarm: false, connected: 0, reached: 0, pages: [] };
+  const three = "https://github.com/Yarden-zamir/kitshn/releases/download/edge-9ce3165ad759";
+  const steps = (
+    command = `curl -fsSL ${three}/kitshn-install.sh | KITSHN_BUNDLE=${three}/kitshn-edge.tar.gz sh`,
+  ) =>
+    `Take three steps:
+1. Install kitshn 3.0, with the same settings:
+  ${command}
+2. Open Health on the map. If it says that approvals wait for something, do that first. Then wait five minutes.
+3. Run this setup again.`;
+  const over = (changes: Partial<Cloudflare> = {}) =>
+    cloudflare({ fresh: () => ({ ...refuses, refused: "not-changed-over" }), ...changes });
+
+  it("goes on with the version before, at once, and names the way through 3.0", async () => {
+    const cloud = over();
+    const { status, err, waited } = await update(cloud);
+    expect(status, err).toBe(3);
+    expect(cloud.live()).toBe(OLD);
+    expect(err).toContain("release-new does not start here");
+    expect(err).toContain("It changed none of your data.");
+    expect(err).toContain(`${BACK} It passes the same check.`);
+    expect(err.trimEnd().endsWith(steps())).toBe(true);
+    // Everybody waits for this, so no minute passes for nothing.
+    expect(waited).toBeLessThan(15);
+  });
+  it("names the command for Windows there", async () => {
+    const { err } = await update(over(), { windows: true });
+    expect(err).toContain(`$env:KITSHN_BUNDLE='${three}/kitshn-edge.tar.gz'; & (`);
+  });
+  it("goes back also where another failure could not", async () => {
+    const cloud = over({ old: (after) => (after < 0 ? null : {}) });
+    const { status, out, err } = await update(cloud);
+    expect(out).toContain("this update cannot go back by itself");
+    expect([status, cloud.live()], err).toEqual([3, OLD]);
+  });
+  it("says that nobody knows what runs where Cloudflare names no version to go back to", async () => {
+    const cloud = over({ deployed: [OLD, OTHER] });
+    const { status, err } = await update(cloud);
+    expect(status, err).toBe(4);
+    expect(cloud.backs()).toEqual([]);
+    expect(err).toContain(UNKNOWN);
+    expect(err).toContain("Take three steps:");
+  });
+  it("stops before the first change where the version that runs says so", async () => {
+    const cloud = over({ old: () => ({ changedOver: false }) });
+    const { status, err } = await update(cloud);
+    expect(status, err).toBe(1);
+    expect(err).toContain(
+      "has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.",
+    );
+    expect(err).toContain("Open Health on the map.");
+    expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
+      [],
+    );
+  });
+  it.each([true, null, undefined])("goes on where that version says %s", async (changedOver) => {
+    const { status, err } = await update(cloudflare({ old: () => ({ changedOver }) }));
+    expect(status, err).toBe(0);
+  });
 });
 
 describe.concurrent("the supported version over a build that runs", { timeout: 60_000 }, () => {

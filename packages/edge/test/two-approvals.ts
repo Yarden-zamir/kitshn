@@ -34,7 +34,7 @@ import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { beginProjectionDrain, externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, readingGraph } from "../src/v3/kernel/graph.ts";
 import { linkedFor } from "../src/v3/kernel/state.ts";
-import { olderKitshn, PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { type Holds, type RunsOn, allOf } from "../src/v3/kernel/passes.ts";
 import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { readsAddresses } from "../src/v3/kernel/shown-members.ts";
@@ -120,7 +120,6 @@ export async function fixture(
   const background = new Background(state);
   beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
-  olderKitshn.asks = false;
   for (const id of ["owner", "jo", "kim"])
     putMember(sql, {
       kind: "leaf",
@@ -165,8 +164,6 @@ export async function fixture(
       const state = next ? "on" : "off";
       const stored = JSON.parse(getMeta(sql, IDENTITY_SWITCH_KEY) ?? "{}") as { state?: string };
       if (stored.state !== state) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
-      // As a kitshn from before the update asked.
-      olderKitshn.asks = !next;
       on = next;
     },
   };
@@ -222,6 +219,9 @@ export async function fixture(
     gone: false,
   };
   class Integrated extends ProductionKitshnV3 {
+    protected override passkeyProblem() {
+      return Promise.resolve(null);
+    }
     protected override accountApi() {
       return { accountId: "acct", call: sites.cloudflare ?? workers.call };
     }

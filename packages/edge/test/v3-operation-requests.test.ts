@@ -11,7 +11,7 @@ import { allOf, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
-import { expect, it, vi, onTestFinished } from "vitest";
+import { expect, it, vi } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -22,7 +22,6 @@ import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
-  olderKitshn,
   NO_ASK_HINT,
   renderCardText,
   runOp,
@@ -2056,8 +2055,6 @@ test("a new Session key with the same request ID is currently rejected by the re
 });
 
 test("a request from before the update should not depend on undisplayed key names", async (f) => {
-  olderKitshn.asks = true;
-  onTestFinished(() => void (olderKitshn.asks = false));
   const { exec } = machine(f);
   f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
   store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));

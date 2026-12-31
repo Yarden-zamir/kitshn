@@ -142,10 +142,8 @@ export interface InstallationRead {
     readonly program: "cli" | "desktop";
     readonly at: number;
   }[];
-  /** What kitshn waits for before it changes over to combined approvals, or null (kernel/identity-move.ts). */
-  readonly approvalsWait: { readonly text: string; readonly command?: string } | null;
   /** Why no passkey counts now, and what an owner does about it. */
-  readonly passkeyLogin: { readonly text: string; readonly at: "account" | "token" | "app" } | null;
+  readonly passkeyLogin: { readonly text: string; readonly at: "account" | "token" | "app" | "setup" } | null;
   /** The shares that gave nothing until kitshn changed over to combined approvals, for four weeks. */
   readonly sharesSinceMove: readonly string[];
   /** Every full control of kitshn asks for a passkey, so a broken passkey login leaves nobody who can change it. */
@@ -221,7 +219,6 @@ export const ReturnedCopyView = Schema.Struct({
   ),
   webhooks: Schema.Array(Schema.Struct({ ...CardName, action: Schema.String, title: Schema.String })),
   keySeen: Schema.Boolean,
-  combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
   secrets: Schema.Array(Schema.Struct({ ...CardName, keys: Schema.Array(Schema.String) })),
   sites: Schema.Array(Schema.Struct(CardName)),
   addresses: Schema.Struct({

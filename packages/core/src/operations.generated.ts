@@ -395,7 +395,6 @@ export type AdapterOperations = {
           readonly title: string;
         }>;
         readonly keySeen: boolean;
-        readonly combinedApprovals: "on" | "off" | "unknown";
         readonly secrets: globalThis.ReadonlyArray<{
           readonly cardId: string;
           readonly name: string;
@@ -1386,30 +1385,6 @@ export type AdapterOperations = {
       readonly detailsUrl?: string;
     };
     readonly output: { readonly checkRunId: number; readonly url: string };
-  };
-  readonly "identity.status": {
-    readonly input: {};
-    readonly output: {
-      readonly state: "off" | "starting" | "on";
-      readonly readyAt: number | null;
-      readonly blockers: globalThis.ReadonlyArray<{
-        readonly code:
-          | "setup"
-          | "admin-host"
-          | "cloudflare"
-          | "passkey-policy"
-          | "passkey-policy-unknown"
-          | "passkey-account"
-          | "passkey-token"
-          | "paused"
-          | "owner"
-          | "approvers"
-          | "old-machines";
-        readonly message: string;
-      }>;
-      readonly startNotes: globalThis.ReadonlyArray<string>;
-      readonly movesAt: number | null;
-    };
   };
   readonly "localhost.share": {
     readonly input: { readonly cardId: string; readonly hostname: string; readonly port: number };
