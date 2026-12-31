@@ -162,6 +162,35 @@
 .diff-mark {
   font-weight: 800;
 }
+/* Whoever keeps the level as it is, folded into one line. */
+.tier-same {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-tag);
+  cursor: pointer;
+}
+.tier-same:hover {
+  color: var(--ink);
+  background: var(--raised);
+}
+.tier-same:focus-visible {
+  color: var(--ink);
+  outline: 3px solid var(--focus);
+}
+@media (pointer: coarse) {
+  .matrix-diff .tier-same {
+    min-height: 44px;
+  }
+}
 .chip-take {
   padding: 0 5px;
   font-size: 0.68rem;
@@ -195,6 +224,11 @@
 }
 .matrix-diff.mini .tier-chips {
   min-height: 22px;
+}
+.matrix-diff.mini .tier-same {
+  min-height: 22px;
+  padding: 1px 6px;
+  font-size: 0.72rem;
 }
 .matrix-diff.mini .chip {
   padding: 1px 6px;

@@ -137,7 +137,8 @@ describe("Rooms map", () => {
     const chip = (text: string) => within(bar).getByText(text).closest(".chip") ?? fail(`no chip ${text}`);
     expect(chip("family").classList.contains("diff-lose")).toBe(true);
     expect(chip("t3 on studio").classList.contains("diff-gain")).toBe(true);
-    expect(chip("sam").className).toBe("chip");
+    expect(within(bar).queryByText("sam")).toBeNull();
+    expect(within(bar).getByRole("button", { name: "1 keeps it" })).toBeTruthy();
     // VIEW is empty before and after, so the bar leaves the tier out.
     expect(bar.querySelector(".tier-view")).toBeNull();
     // Control on minecraft comes only through an Ask, and Machines needs a passkey: the passkey owner Wire covers both.

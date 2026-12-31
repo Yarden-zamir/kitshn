@@ -16,7 +16,7 @@ import {
   type WireRequirement,
 } from "@kitshn/core/client";
 import { memberName } from "./face.ts";
-import type { ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { roomPath } from "../primitives/room-path.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
@@ -192,6 +192,38 @@ export function MatrixDiff(props: MatrixDiffProps) {
   );
 }
 
+/**
+ * The chips of one level: whoever the change touches. The rest stands behind one button, however few they are and whatever
+ * kind of Member, so a preview always reads the same: what is in sight changes.
+ */
+function TierChips({
+  chips,
+  show,
+}: {
+  readonly chips: readonly DiffChip[];
+  readonly show: (chip: DiffChip) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const list = (all: readonly DiffChip[]) =>
+    all.map((chip) => <Fragment key={chip.key}>{show(chip)}</Fragment>);
+  const same = chips.filter(({ tone }) => tone === "same");
+  // Somebody can hold a level through a share of their own and through the Room kitshn.
+  const members = new Set(same.map(({ member }) => member.id)).size;
+  return (
+    <>
+      {chips.length === 0 && <span className="muted tier-none">None</span>}
+      {list(chips.filter(({ tone }) => tone !== "same"))}
+      {same.length > 0 && (
+        <button type="button" className="tier-same" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+          {members === 1 ? "1 keeps it" : `${members} keep it`}
+        </button>
+      )}
+      {open && list(same)}
+    </>
+  );
+}
+
 function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffProps) {
   const rows = TIERS.map((level) => ({
     level,
@@ -211,6 +243,43 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
         opensToAnyone(graph, chip.member.id, chip.level, chip.wire),
     ),
   );
+  const chipOf = (chip: DiffChip) => (
+    <span
+      className={cx(
+        "chip",
+        chip.tone !== "same" && `diff-${chip.tone}`,
+        chip.tone === "same" && chip.via !== null && "inherited",
+        holdsEveryone(graph, chip.member.id) && "everyone",
+      )}
+    >
+      <span className="sr-only">{TONE[chip.tone].spoken}</span>
+      {TONE[chip.tone].mark !== "" && (
+        <span className="diff-mark" aria-hidden="true">
+          {TONE[chip.tone].mark}
+        </span>
+      )}
+      <Icon name={memberIcon(chip.member)} />
+      <span className="clip">{chip.member.name}</span>
+      {/* The small form names a lost Member only: the struck name says it all. */}
+      {mini && chip.tone === "lose" ? null : (
+        <WireTags graph={graph} wire={chip.wire} via={chip.via} now={now} />
+      )}
+      {chip.was !== null && (
+        <span className="chip-tag chip-change">{grantChanges(graph, chip.was, chip.wire).join(" · ")}</span>
+      )}
+      {chip.count < diff.total && (
+        <span className="chip-tag">
+          {chip.count} of {diff.total}
+        </span>
+      )}
+      {onTake && chip.tone === "lose" && (
+        <button type="button" className="chip-take" onClick={() => onTake(chip)}>
+          <Icon name="plus" /> take
+          <span className="sr-only"> {chip.member.name} to the new Room</span>
+        </button>
+      )}
+    </span>
+  );
   return (
     <div className={cx("matrix-diff", mini && "mini")} role="group" aria-label="Access after the change">
       {risky.length > 0 && (
@@ -225,47 +294,7 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
             <span>{LEVEL_MARK[level]}</span>
           </span>
           <div className="tier-chips">
-            {chips.length === 0 && <span className="muted tier-none">None</span>}
-            {chips.map((chip) => (
-              <span
-                key={chip.key}
-                className={cx(
-                  "chip",
-                  chip.tone !== "same" && `diff-${chip.tone}`,
-                  chip.tone === "same" && chip.via !== null && "inherited",
-                  holdsEveryone(graph, chip.member.id) && "everyone",
-                )}
-              >
-                <span className="sr-only">{TONE[chip.tone].spoken}</span>
-                {TONE[chip.tone].mark !== "" && (
-                  <span className="diff-mark" aria-hidden="true">
-                    {TONE[chip.tone].mark}
-                  </span>
-                )}
-                <Icon name={memberIcon(chip.member)} />
-                <span className="clip">{chip.member.name}</span>
-                {/* The small form names a lost Member only: the struck name says it all. */}
-                {mini && chip.tone === "lose" ? null : (
-                  <WireTags graph={graph} wire={chip.wire} via={chip.via} now={now} />
-                )}
-                {chip.was !== null && (
-                  <span className="chip-tag chip-change">
-                    {grantChanges(graph, chip.was, chip.wire).join(" · ")}
-                  </span>
-                )}
-                {chip.count < diff.total && (
-                  <span className="chip-tag">
-                    {chip.count} of {diff.total}
-                  </span>
-                )}
-                {onTake && chip.tone === "lose" && (
-                  <button type="button" className="chip-take" onClick={() => onTake(chip)}>
-                    <Icon name="plus" /> take
-                    <span className="sr-only"> {chip.member.name} to the new Room</span>
-                  </button>
-                )}
-              </span>
-            ))}
+            <TierChips chips={chips} show={chipOf} />
           </div>
           {tierEnd?.(level)}
         </div>
