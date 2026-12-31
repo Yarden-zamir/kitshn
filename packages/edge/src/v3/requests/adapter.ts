@@ -508,6 +508,15 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   /** For many requests in one look: what the page says of each login that sent some of them. */
   const logins = new Map<string, NonNullable<RequestView["login"]>>();
   const originOf = (call: Call) => authority.source().origin(identity, s.auth.installation, call);
+  /** Whom a new request of this call would ask. It writes nothing. */
+  function would(call: Call) {
+    const { source } = context();
+    const locator = { id: "", op: call.op, origin: originOf(call) };
+    const operation = kernel.operation({ ...locator, scope: source.scope });
+    const plan = operation && source.plan(locator, { ...operation, cannotVerify: !login }, s.now());
+    steady(plan);
+    return plan;
+  }
   /** `repeats`: only for a request that is there already. */
   function start(call: Call, id?: string, repeats = false) {
     return s.store.transactionSync(() => {
@@ -738,6 +747,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   }
   return {
     start,
+    would,
     /** Whether a request of exactly this call is open. */
     waits: (call: Call) => requests.pending(call.op, originOf(call), s.now()) !== null,
     /** The open request of exactly this call. */

@@ -2019,6 +2019,8 @@ async function updateCheck(env: V3Env, stub: DurableObjectStub<ProductionKitshnV
       reached: kernel?.reached ?? 0,
       // Nobody expects an answer from a page while all pages are stopped.
       pages: stop?.value.stopped ? [] : (kernel?.pages ?? []),
+      // A later version takes over only from a kitshn that has changed over, so its installer asks before it uploads.
+      changedOver: kernel?.changedOver ?? null,
     },
     { headers: { "cache-control": "no-store" } },
   );

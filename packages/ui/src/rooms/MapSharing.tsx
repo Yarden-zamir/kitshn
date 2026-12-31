@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { canonicalJson, targetKey, type Target } from "@kitshn/core/client";
 import { Identity } from "../ask/identity.ts";
 import { LoginOver } from "../ask/LoginOver.tsx";
 import { loginOver, type IdentityState } from "../ask/use-identity.ts";
@@ -34,6 +35,23 @@ export function useMapSharing(
     : null;
 }
 
+/** The read of who has access to a Room or card. */
+export const listOf = (target: Target) => ({
+  _passive: true as const,
+  ...(target.targetKind === "room" ? { roomId: target.targetId } : { cardId: target.targetId }),
+});
+function readBeside(read: ReadAccess, input: Parameters<ReadAccess>[0]) {
+  let answer: ReturnType<ReadAccess> | null = read(input);
+  // Whoever takes it hears what went wrong.
+  answer.catch(() => {});
+  return (asked: Parameters<ReadAccess>[0]) => {
+    if (canonicalJson(asked) !== canonicalJson(input)) return null;
+    const taken = answer;
+    answer = null;
+    return taken;
+  };
+}
+
 /** A read went wrong, and the view that wanted it reads again by itself. */
 export class ReadsAgain extends Error {}
 
@@ -41,7 +59,7 @@ export class ReadsAgain extends Error {}
  * What kitshn says about the shares of this map. It asks for what it misses: the same read again, or the next map if this
  * one does not fit. It says that something failed only once no try is left (`TryAgain`).
  */
-export function useSharingSurface(read?: ReadAccess) {
+export function useSharingSurface(read?: ReadAccess, target?: Target) {
   const runtime = useContext(MapSharing);
   const client = runtime?.client;
   const login = runtime?.login;
@@ -54,6 +72,8 @@ export function useSharingSurface(read?: ReadAccess) {
         map: RoomsSnapshot;
         snapshot: Awaited<ReturnType<SharingClient["snapshot"]>>;
         signal: AbortSignal;
+        /** The list of who has access, which was read beside this snapshot. It answers one read. */
+        beside: ((input: Parameters<ReadAccess>[0]) => ReturnType<ReadAccess> | null) | null;
         /** Hears of a read of the view that went wrong. */
         missed: (error: unknown) => void;
         /** A later check went wrong. The view over it stays as it is, out of sight, so nothing in it is lost. */
@@ -66,6 +86,7 @@ export function useSharingSurface(read?: ReadAccess) {
     const controller = new AbortController();
     const { signal } = controller;
     let sequence = 0;
+    let beside: ReturnType<typeof readBeside> | null = null;
     const missed = (error: unknown) => {
       if (signal.aborted) return;
       const again = async () => {
@@ -85,13 +106,15 @@ export function useSharingSurface(read?: ReadAccess) {
     const load = async () => {
       sequence += 1;
       const token = sequence;
+      // Once for each map, however often something asks for the shares again.
+      beside ??= read && target ? readBeside(read, listOf(target)) : null;
       try {
         const snapshot = await client.snapshot(map, signal);
         if (signal.aborted || sequence !== token) return;
         // With a list of who has access, all of it worked only once that list is there.
         if (read) tries.stop();
         else tries.worked();
-        setLoaded({ client, map, snapshot, signal, missed });
+        setLoaded({ client, map, snapshot, signal, beside, missed });
       } catch (error) {
         if (sequence === token) missed(error);
       }
@@ -107,15 +130,23 @@ export function useSharingSurface(read?: ReadAccess) {
       stop();
       window.removeEventListener("focus", load);
     };
-  }, [client, login, map?.graph, attempt]);
+  }, [client, login, map?.graph, attempt, target && targetKey(target)]);
   const source =
     loaded && loaded !== "failed" && loaded.client === client && loaded.snapshot.viewer === map?.viewer
       ? loaded
       : null;
   const access = useMemo(() => {
     if (!source || !read) return read;
-    const { signal, missed } = source;
-    const checked = source.client.access(read, source.map, source.snapshot, signal);
+    const { missed } = source;
+    const checked = source.client.access(
+      async (input) => {
+        const early = await source.beside?.(input);
+        // It can be about another map than the shares, which were read since then.
+        return early && early.revision === source.snapshot.revision ? early : read(input);
+      },
+      source.map,
+      source.snapshot,
+    );
     return async (input) => {
       try {
         const answer = await checked(input);

@@ -56,7 +56,10 @@ export interface IdentitySharing {
   readonly trust: Trust;
   readonly methods: readonly VerificationMethod[];
   readonly extendedWrites: boolean;
+  /** An owner. */
   readonly manageTrust: boolean;
+  /** May change the settings for verification, or ask for it. */
+  readonly changesTrust: boolean;
   readonly partial: boolean;
   /** false: this kitshn has no provider that answers a signed check. */
   readonly signedChecks?: boolean;

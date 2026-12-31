@@ -27,6 +27,7 @@ type Snapshot = Pick<
   | "trust"
   | "extendedWrites"
   | "manageTrust"
+  | "changesTrust"
   | "partial"
   | "signedChecks"
   | "wires"
@@ -39,13 +40,14 @@ export class OtherMap extends Error {}
 export class AccessAnswer extends Error {}
 
 function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
-  const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust } = data;
+  const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust, changesTrust } = data;
   check(
     viewer === map.viewer &&
       nonempty(revision) &&
       Array.isArray(wires) &&
       typeof extendedWrites === "boolean" &&
       typeof manageTrust === "boolean" &&
+      typeof changesTrust === "boolean" &&
       isRecord(trust) &&
       Number.isSafeInteger(trust.defaultAgeMs) &&
       Number(trust.defaultAgeMs) >= 0 &&
@@ -89,6 +91,7 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
     trust: trust as unknown as Snapshot["trust"],
     extendedWrites,
     manageTrust,
+    changesTrust,
     partial: !map.admin,
     signedChecks: data.signedChecks !== false,
   };
@@ -112,10 +115,8 @@ export class SharingClient {
     this.client = client;
   }
   private async send(route: string, body: unknown, signal = new AbortController().signal) {
-    // Sharing replies omit person. Recheck the pinned installation and leaf before each call.
-    await this.client.refresh(signal);
-    const result = await this.client.send("sharing/" + route, body, signal);
-    check(result.installation === undefined || result.installation === this.client.account.installation);
+    const { person, expiresAt, ...result } = await this.client.send("sharing/" + route, body, signal);
+    this.client.signedIn({ person, expiresAt });
     return result;
   }
 
@@ -124,18 +125,19 @@ export class SharingClient {
     return decode(await this.send("snapshot", {}, signal), map);
   }
 
-  // state.access has no revision. Bracket its projection with the source revision and
-  // compare the visible records before handing a lookup to the editor.
-  access(read: ReadAccess, map: RoomsSnapshot, snapshot: Snapshot, signal: AbortSignal): ReadAccess {
+  // Both answers name the map that they read, so they can come in any order. The editor gets a list only if it belongs
+  // to this snapshot and to this person.
+  access(read: ReadAccess, map: RoomsSnapshot, snapshot: Snapshot): ReadAccess {
     return async (input) => {
       const result = await read(input);
-      const current = await this.snapshot(map, signal);
+      // As right after a share of this person: the list has it before the map and the shares of this page do.
+      if (result.caller === map.viewer && result.revision !== snapshot.revision)
+        throw new OtherMap("The list is about another map");
       if (
-        current.revision !== snapshot.revision ||
         result.caller !== map.viewer ||
         ((result.kind === "card" || result.kind === "room") &&
           ![...result.wires, ...result.inheritedWires].every((w) => {
-            const source = current.wires.get(w.id as WireId);
+            const source = snapshot.wires.get(w.id as WireId);
             // The map does not know what only a passkey showed.
             return matchesSource(w as Wire, source) || (source === undefined && result.people !== undefined);
           }))
@@ -145,7 +147,7 @@ export class SharingClient {
     };
   }
 
-  editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "manageTrust">>(
+  editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "changesTrust">>(
     snapshot: S,
     signal: AbortSignal,
   ): S & Pick<IdentitySharing, "review" | "showAll"> {
@@ -155,7 +157,7 @@ export class SharingClient {
           p.viewer === snapshot.viewer &&
           p.viewer === this.client.account.member &&
           p.revision === snapshot.revision &&
-          (!("trust" in p) || snapshot.manageTrust),
+          (!("trust" in p) || snapshot.changesTrust),
       );
     return {
       ...snapshot,

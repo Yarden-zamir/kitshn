@@ -8,7 +8,7 @@ import { useIdentity } from "./use-identity.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
-import { Identity, MANY_READS } from "./identity.ts";
+import { Identity, JOIN_MS, MANY_READS } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { holdPage, reloadView, resetReload } from "../lib/reload.ts";
 import { resetSignIn, signInOver } from "../lib/sign-in-over.ts";
@@ -261,6 +261,49 @@ it("reads the Inbox only a few times, however often something asks for it", asyn
     const before = reads();
     await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
     await waitFor(() => expect(reads()).toBe(before + 1), { timeout: 100 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("looks once at changes of the map that come close together, and at once at a request", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const calls = routes();
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    // The look at the start is over.
+    await act(() => vi.advanceTimersByTimeAsync(MANY_READS.within + JOIN_MS));
+    calls.mockClear();
+    const reads = () => calls.mock.calls.filter(([path]) => path === "/api/identity/inbox").length;
+    const hears = (data: string) =>
+      act(async () => {
+        Socket.last.onmessage?.(new MessageEvent("message", { data }));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    const map = '{"type":"changed","map":true}';
+    await hears(map);
+    expect(reads()).toBe(1);
+    // Alone, it needs no second look.
+    await act(() => vi.advanceTimersByTimeAsync(JOIN_MS));
+    expect(reads()).toBe(1);
+    // A hundred changes in five seconds.
+    for (let turn = 0; turn < 100; turn += 1) {
+      await hears(map);
+      await act(() => vi.advanceTimersByTimeAsync(40));
+    }
+    expect(reads()).toBeLessThanOrEqual(1 + 1 + Math.ceil(5_000 / JOIN_MS));
+    // The last one counts too.
+    const before = reads();
+    await act(() => vi.advanceTimersByTimeAsync(JOIN_MS));
+    expect(reads()).toBe(before + 1);
+    await hears(map);
+    expect(reads()).toBe(before + 1);
+    await hears('{"type":"changed"}');
+    expect(reads()).toBe(before + 2);
+    // That look was newer than the change that waited.
+    await act(() => vi.advanceTimersByTimeAsync(JOIN_MS * 2));
+    expect(reads()).toBe(before + 2);
   } finally {
     vi.useRealTimers();
   }

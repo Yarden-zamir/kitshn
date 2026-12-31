@@ -338,7 +338,7 @@ scenario(
   },
 );
 
-scenario("a limited owner may still change the default verification time", async (f) => {
+scenario("a limited owner may still change the default verification time, or ask for it", async (f) => {
   const browser = await f.login("jo", true);
   // Any enrolled browser passkey lets an owner plan this change. Nothing signs with it here.
   f.sql.exec(
@@ -373,7 +373,7 @@ scenario("a limited owner may still change the default verification time", async
   };
   const recent = { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 60_000 };
   expect(await change([recent])).toBe(200);
-  expect(await change([approval, recent])).toBe(409);
+  expect(await change([approval, recent])).toBe(200);
 });
 
 scenario("a review of the default says when it limits the shares that follow it", async (f) => {
@@ -1893,10 +1893,12 @@ scenario("the approver and the ended login hear at once that a request was close
   const sam = await login("sam", true);
   const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
   const [approver, ended] = [await admin.listen(), await thief.listen()];
-  const heard = new Promise((resolve) => approver.addEventListener("message", (e) => resolve(e.data)));
+  const heard: unknown[] = [];
+  approver.addEventListener("message", (e) => heard.push(e.data));
   const closed = new Promise((resolve) => ended.addEventListener("close", (e) => resolve(e.code)));
   expect((await disown(sam, askId))[0]).toBe(200);
-  expect(await heard).toBe('{"type":"changed"}');
+  // The map changed too, and a page may wait with that.
+  await expect.poll(() => heard).toContain('{"type":"changed"}');
   expect(await closed).toBe(4001);
   expect(await admin.inbox()).toEqual([]);
 });

@@ -32,7 +32,7 @@ import { policyMap } from "../sharing/map.ts";
 import { readsSame, sharingRoute } from "../sharing/adapter.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
 import { checkConditions, checkTrust, type SharingHooks } from "../sharing/policy.ts";
-import { type Session, Sessions, allow, steady } from "./session.ts";
+import { type IdentityStore, type Session, Sessions, allow, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
 import { shownRequest } from "../kernel/shown-members.ts";
 import { askingApp } from "../oauth/asking.ts";
@@ -188,6 +188,18 @@ export function runtimeRequests(
   const kernel = kernelOf(s);
   const maintenance = requestMaintenance(s, kernel);
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
+  /** For one look at many requests, with no await in it: it reads the map, the settings and each person once. */
+  const oneLook = (store: IdentityStore) => {
+    const auth = {
+      ...s.auth,
+      person: once((email: string, issued: number) => s.auth.person(email, issued)),
+      trustVersion: once(() => s.auth.trustVersion()),
+    };
+    const sessions = new Sessions(store, auth, s.now);
+    const reads = kernelOf(sessions);
+    let source: ReturnType<Kernel["source"]> | undefined;
+    return { sessions, kernel: { ...reads, source: () => (source ??= reads.source()) } };
+  };
   return {
     async prepare(ahead = false) {
       askKey = await key();
@@ -223,7 +235,9 @@ export function runtimeRequests(
             id,
           )
           .one().login;
-      const api = actions(actor);
+      // A request that ends in this look changes nothing of the map, so the next ones may use the same one.
+      const look = oneLook(s.store);
+      const api = requestAdapter(look.sessions, look.kernel, authenticated(s, actor));
       const names = whoAsks(s.sql, actor.member as MemberId, s.now());
       const shown = shownRequest(loadGraph(s.sql), actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
@@ -280,19 +294,15 @@ export function runtimeRequests(
     shown(memberId, session) {
       if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
       // One look at many requests: the same rows of the map and the logins are read once.
-      const auth = {
-        ...s.auth,
-        person: once((email: string, issued: number) => s.auth.person(email, issued)),
-        trustVersion: once(() => s.auth.trustVersion()),
-      };
-      const still = new Sessions({ sql: onceSql(s.sql), transactionSync: (look) => look() }, auth, s.now);
-      const reads = kernelOf(still);
-      let source: ReturnType<Kernel["source"]> | undefined;
+      const { sessions: still, kernel: reads } = oneLook({
+        sql: onceSql(s.sql),
+        transactionSync: (look) => look(),
+      });
       let names: ReturnType<typeof whoAsks> | undefined;
       let told: ReturnType<typeof shownRequest> | undefined;
       const look = requestAdapter(
         still,
-        { ...reads, source: () => (source ??= reads.source()) },
+        reads,
         {
           identity: { memberId, plugin: null, preview: false },
           login: session === null ? null : { sessionRef: session, device: "" },
@@ -336,7 +346,8 @@ export function runtimeRequests(
       askKey ??= key;
       return readsSame(s, sharing, member, review, session, call);
     },
-    sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
+    sharing: (actor, path, body, looks) =>
+      sharingRoute(s, sharing, authenticated(s, actor), path, body, looks),
     nextDue() {
       if (!kernel.enabled()) return null;
       const next = maintenance.nextDue();

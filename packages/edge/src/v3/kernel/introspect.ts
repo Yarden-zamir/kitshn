@@ -589,7 +589,12 @@ const Audience = Schema.Struct({
     }),
   ),
 });
-const accessScope = { caller: Schema.String, partial: Schema.Boolean };
+const accessScope = {
+  caller: Schema.String,
+  partial: Schema.Boolean,
+  /** Which map this answer read, for a person's login. `sharing/snapshot` names it too, so a page can compare the two. */
+  revision: Schema.optionalKey(Schema.String),
+};
 const impact = {
   impactId: Schema.String,
   approvalId: Schema.optionalKey(Schema.String),

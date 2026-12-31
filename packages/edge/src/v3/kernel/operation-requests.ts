@@ -77,6 +77,7 @@ import {
   type Described,
   isDeploy,
   isMapOperation,
+  isShareCall,
   lastYesMakes,
   projectIdentity,
   type Projection,
@@ -549,6 +550,14 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 }
 
 /** A call that several people can be asked for. */
+/** Whom a call asks at this moment. */
+export interface Whom {
+  readonly rows: readonly { readonly kind: string; readonly label: string }[];
+  /** The caller does not hold it themselves under the conditions of their share, so these people give it. */
+  readonly proposes: boolean;
+}
+export const ASKS_NOBODY: Whom = { rows: [], proposes: false };
+
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
@@ -588,6 +597,8 @@ export type SeveralCall = Describing & {
         readonly tell: (spec: ReturnType<typeof describeAsk>, open: string | null) => void;
       }
     | undefined;
+  /** Nobody is asked and nothing is written: `looks` hears whom this call would ask. */
+  readonly looks?: ((whom: Whom) => void) | undefined;
   /** In place of an owner: whom the share of a view asks (`Projection.forView`). */
   readonly forView?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
@@ -616,6 +627,7 @@ type Asking = Asker &
   Partial<
     Pick<
       Caller,
+      | "over"
       | "ask"
       | "device"
       | "lately"
@@ -946,6 +958,12 @@ export function gateSeveral(
             maintenance.asksLess(caller.memberId, call.requirements, s.now(), call.gaining, gives),
           )
         : []),
+      // Whoever decides in the place of its approvers has to see that too.
+      ...(gives &&
+      instead &&
+      maintenance.asksLess(caller.memberId, call.requirements, s.now(), call.gaining, gives, true)
+        ? [line.decides("What this share allows later needs less than the share of whoever asks for it.")]
+        : []),
     ],
     ...(call.share ? { subjects: peopleOf(call.share) } : {}),
     ...(call.wireChange ? { subjects: [call.wireChange.who, ...approversIn(call.wireChange)] } : {}),
@@ -1011,7 +1029,13 @@ export function gateSeveral(
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
   const reference = app ? null : command?.requestReference();
   const { tryOut, onAsk } = call;
-  const finish = tryOut && (() => project(tryOut()));
+  const finish =
+    tryOut &&
+    (() => {
+      const finished = tryOut();
+      // A share says all of it from its call, and only what somebody may not give alone needs the finished map.
+      return isShareCall(op) && !caller.over ? projection : project(finished);
+    });
   const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
@@ -1020,6 +1044,15 @@ export function gateSeveral(
     login: hooks.login,
     sentBy: caller.login,
   });
+  if (call.looks) {
+    const plan = adapter.would({ op, argsHash: call.hash });
+    if (!plan.decision) throw refused({ reason: decisionReasons[plan.refused] });
+    call.looks({
+      rows: plan.requirements,
+      proposes: !!instead || (!!gives && !maintenance.staysWithin(caller.memberId, gives, s.now())),
+    });
+    return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+  }
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);
@@ -1082,6 +1115,15 @@ export function gateSeveral(
     } catch (error) {
       // A call that asks nobody leaves nothing behind. Only this look stays, in a transaction of its own.
       if (ended !== undefined) adapter.promptView(ended);
+      const linked = hooks.parentId ?? command?.askId;
+      // Their own request is there, and this call does something else by now, such as leave a Folder that is not empty.
+      if (
+        error instanceof Error &&
+        error.message === UNAVAILABLE &&
+        linked !== undefined &&
+        operationReference(sql, linked)?.identity.memberId === caller.memberId
+      )
+        throw refused({ reason: "request-closed", state: "stale" });
       throw error;
     }
   });
@@ -1179,6 +1221,7 @@ export const startsLater = (message: string) =>
     ? "kitshn can't reach Cloudflare to check an approval. It starts when kitshn can, for up to an hour."
     : "Its machine is offline. It starts when the machine is back, for up to an hour.";
 /** The engine says in its own words why it cannot go on. */
+const UNAVAILABLE = "Request unavailable";
 function explained<T>(run: () => T): T {
   try {
     return run();
@@ -1188,8 +1231,7 @@ function explained<T>(run: () => T): T {
       throw WAITS.includes(error.refusal.reason)
         ? new OpFailure("offline", refusalSentence(error.refusal))
         : refused(error.refusal);
-    if (error instanceof Error && error.message === "Request unavailable")
-      throw refused({ reason: "request-gone" });
+    if (error instanceof Error && error.message === UNAVAILABLE) throw refused({ reason: "request-gone" });
     throw error;
   }
 }
@@ -1915,9 +1957,11 @@ export async function requestStatus(
             "approved",
             op === "wire.delete"
               ? "Approved. The access ended with the last approval, so do not send the call again."
-              : op === "verification.set"
-                ? "Approved. The settings changed with the last approval, so do not send the call again."
-                : "Approved. The access started with the last approval, so do not send the call again.",
+              : op === "organize.createRoomAndMove"
+                ? "Approved. The Room was made with the last approval, so do not send the call again."
+                : op === "verification.set"
+                  ? "Approved. The settings changed with the last approval, so do not send the call again."
+                  : "Approved. The access started with the last approval, so do not send the call again.",
             { kind: "done" },
           ]
         : ran?.cardId
