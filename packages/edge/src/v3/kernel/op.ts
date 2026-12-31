@@ -209,7 +209,6 @@ import {
   type ApprovedRoom,
   type ApprovedWire,
   validateGraph,
-  type AskDuration,
   type AskId,
   type CardId,
   type ChangeId,
@@ -867,10 +866,9 @@ export function machineZoneRefusal(
   return zoneClaimRefusal(graph, claimed, claimers, claim, op, now);
 }
 
-/** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
+/** Why the caller asks. Only an Ask reads it; a call that runs ignores it. */
 export interface AskHint {
   readonly intent: string | null;
-  readonly requestedDuration: AskDuration;
   /** The labels of an attested plugin subject; null for any other caller. */
   readonly labels: Readonly<Record<string, string>> | null;
   /**
@@ -888,7 +886,7 @@ export const NO_ASK_MESSAGE = "This needs an approval, and nobody was asked.";
 export const GONE_MESSAGE =
   "Another window used this approval, or something changed since. Nobody was asked again.";
 
-export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
+export const NO_ASK_HINT: AskHint = { intent: null, labels: null, noAsk: false };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -5420,7 +5418,7 @@ export function describeAsk(
     usedAt: null,
     intent: caller.ask.intent,
     ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
-    requestedDuration: caller.ask.requestedDuration,
+    requestedDuration: ask.lasting ? "forever" : "once",
     ...(ask.placeCriteria === undefined ? {} : { placeCriteria: ask.placeCriteria }),
     ...(ask.repoRun === undefined ? {} : { repoRun: ask.repoRun }),
     ...(ask.app === undefined ? {} : { app: ask.app }),
@@ -6036,7 +6034,6 @@ export async function gateDeployEnsure(
     ask: {
       ...NO_ASK_HINT,
       noAsk: options.noAsk === true,
-      ...(options.lasting ? { requestedDuration: "forever" } : {}),
     },
     plugin: null,
   };

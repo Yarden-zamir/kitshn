@@ -108,7 +108,6 @@ import {
   targetKey,
   patchTiles,
   type ViewTilesPatch,
-  ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
   NO_ASK_HEADER,
@@ -761,8 +760,6 @@ const LISTS_KEPT_MS = 30_000;
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `release.upload`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
-/** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
-export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
 
 /** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
 function askHint(request: Request): AskHint | string {
@@ -778,14 +775,10 @@ function askHint(request: Request): AskHint | string {
     if (intent !== null && intent.length > INTENT_MAX_CHARS)
       return `${INTENT_HEADER} holds at most ${INTENT_MAX_CHARS} characters.`;
   }
-  const rawDuration = request.headers.get(ASK_DURATION_HEADER);
-  const requestedDuration =
-    rawDuration === null ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
-  if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
   const noAsk = request.headers.get(NO_ASK_HEADER);
   if (noAsk !== null && noAsk !== "1") return `${NO_ASK_HEADER} is 1 when it is set.`;
   const repeats = request.headers.get(REPEAT_HEADER) === "1";
-  return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
+  return { intent, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
 
 /**
@@ -4855,7 +4848,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId: caller.leafId,
       passkey: caller.passkey,
       preview: false,
-      ask: { intent: null, requestedDuration: "once", labels: null, noAsk: false },
+      ask: NO_ASK_HINT,
       plugin: null,
       pressed: { site: siteId as CardId, button },
       siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },
@@ -6419,7 +6412,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         "Kitshn-Login",
         "x-kitshn-request-parent",
         INTENT_HEADER,
-        ASK_DURATION_HEADER,
         VIEW_HEADER,
       ].some((h) => request.headers.has(h))
         ? await readText(request)

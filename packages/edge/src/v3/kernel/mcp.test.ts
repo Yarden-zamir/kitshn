@@ -111,7 +111,7 @@ describe("compose tools", () => {
       return Object.keys(schema?.properties ?? {});
     };
     expect(properties("compose.rollback")).toEqual(
-      expect.arrayContaining(["cardId", "releaseTag", "env", "_intent", "_duration"]),
+      expect.arrayContaining(["cardId", "releaseTag", "env", "_intent"]),
     );
     expect(properties("compose.restart")).toEqual(expect.arrayContaining(["cardId", "service"]));
     for (const tool of composeTools) expect(tool.annotations.readOnlyHint).toBe(false);
@@ -134,24 +134,43 @@ describe("tools/call", () => {
     });
   });
 
-  it("strips _intent and _duration from the op input and passes them as the Ask hint", async () => {
+  it("strips _intent from the op input and passes it as the Ask hint", async () => {
     const { calls, run } = fakeRun({ ok: true, data: {} });
-    await callTool(run, "card.move", { cardId: "c", toRoomId: "r", _intent: "  ship it  ", _duration: "1h" });
+    await callTool(run, "card.move", { cardId: "c", toRoomId: "r", _intent: "  ship it  " });
     expect(calls).toEqual([
       {
         name: "card.move",
         input: { cardId: "c", toRoomId: "r" },
-        hint: { intent: "ship it", requestedDuration: "1h" },
+        hint: { intent: "ship it" },
       },
     ]);
     await callTool(run, "card.move", { cardId: "c", toRoomId: "r" });
-    expect(calls[1]?.hint).toEqual({ intent: null, requestedDuration: "once" });
+    expect(calls[1]?.hint).toEqual({ intent: null });
+  });
+
+  it("speaks of no window, and takes the one of an older agent without a word of refusal", async () => {
+    expect(JSON.stringify(mcpTools(null))).not.toMatch(/_duration|"15m"/);
+    for (const _duration of ["1h", "2d", 5]) {
+      const { calls, run } = fakeRun({ ok: false, askId: "a1" as AskId });
+      const say = async (args: object) =>
+        (
+          (await callTool(run, "card.move", { cardId: "c", toRoomId: "r", ...args })) as {
+            result: { isError: boolean; structuredContent: { message: string } };
+          }
+        ).result;
+      const { isError, structuredContent } = await say({ _duration });
+      expect([isError, calls[0]]).toEqual([
+        false,
+        { name: "card.move", input: { cardId: "c", toRoomId: "r" }, hint: { intent: null } },
+      ]);
+      expect(structuredContent.message).toContain("an approval is for this one call or for good");
+      expect((await say({})).structuredContent.message).not.toContain("for good");
+    }
   });
 
   it.each([
     ["an intent that is no text", { _intent: 5 }],
     ["an intent that is too long", { _intent: "x".repeat(INTENT_MAX_CHARS + 1) }],
-    ["an unknown window", { _duration: "2d" }],
   ])("refuses %s as a tool error and runs no op", async (_, args) => {
     const { calls, run } = fakeRun({ ok: true, data: {} });
     const reply = (await callTool(run, "card.move", { cardId: "c", toRoomId: "r", ...args })) as {
