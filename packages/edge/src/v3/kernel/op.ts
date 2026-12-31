@@ -1084,8 +1084,8 @@ export async function whomAsked(
     if (error instanceof OpFailure && error.code === "passkey" && !caller.passkey) {
       const label = `${methodLabel(methods.access)} · ${ageLabel(ACCESS_WINDOW_MS)}`;
       const then = await whomAsked(storage, { ...caller, passkey: true }, call, now, plugins);
-      // The request that comes then can want the same one, and it is given once.
-      const others = then.rows.filter((row) => row.label !== label);
+      // The request that comes then can want one too, also an older one. This one is enough for it.
+      const others = then.rows.filter((row) => !row.passkey);
       return { ...then, rows: [{ kind: "verification", label }, ...others] };
     }
     const said = toOpError(error);

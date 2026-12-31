@@ -120,6 +120,9 @@ describe("a review leaves nothing behind", () => {
       "SELECT 1; DELETE FROM meta",
       "SELECT ';' ; /* it goes on */ DELETE FROM meta",
       "/* SELECT */ DELETE FROM meta",
+      "WITH one AS (SELECT 'a' AS key, 'b' AS value) REPLACE/**/INTO meta SELECT * FROM one",
+      "WITH one AS (SELECT 'a' AS key, 'b' AS value) REPLACE--\nINTO meta SELECT * FROM one",
+      "WITH one AS (SELECT 'a' AS key, 'b' AS value) REPLACE /* a */ -- b\n INTO meta SELECT * FROM one",
       "PRAGMA user_version=5",
     ])
       for (const sql of looks) expect(() => sql.exec(write), write).toThrow("A look writes nothing");
