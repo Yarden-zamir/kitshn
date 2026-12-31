@@ -120,12 +120,13 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
       body: { name: id },
     });
   putWire(sql, { ...wire, id: "w", targetId: KITSHN_ROOM_ID, who: "owner", level: "control" });
-  const bindings = { ...settings, ...more, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  const KITSHN = { getByName: () => map } as unknown as V3Env["KITSHN"];
+  let bindings = { ...settings, ...more, KITSHN };
   const op = async (name: string, input: unknown = {}, who = "owner") => {
     const issuedAt = Math.floor(Date.now() / 1000);
     const times = { issuedAt, expiresAt: issuedAt + 300 };
     const answer = await worker.fetch(
-      new Request(`https://${host}/op/passkey/${name}`, {
+      new Request(`https://${bindings.KITSHN_HOST}/op/passkey/${name}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -167,8 +168,10 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
     waits,
     alarm: () => map.alarm(),
     /** The same data in a kitshn with other settings, as after an update. */
-    restart: (changes: Partial<V3Env> = {}) =>
-      void (map = new ProductionKitshnV3(state, { ...settings, ...more, ...changes })),
+    restart: (changes: Partial<V3Env> = {}) => {
+      bindings = { ...settings, ...more, ...changes, KITSHN };
+      map = new ProductionKitshnV3(state, { ...settings, ...more, ...changes });
+    },
     advance: clock.passes,
   };
 }
