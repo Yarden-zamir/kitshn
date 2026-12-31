@@ -375,7 +375,7 @@ scenario("somebody who approves a move to a machine holds what its people get", 
   };
   const less = await moves([approval("ann")]);
   expect(less.error?.message, JSON.stringify(less)).toContain(
-    "do not have all of the access that you want to give",
+    "You can't give more access than you have. An owner can make this change.",
   );
   expect(f.requests()).toHaveLength(before);
   expect(await moves([approval("ann"), approval("owner")])).toMatchObject({ askId: expect.any(String) });

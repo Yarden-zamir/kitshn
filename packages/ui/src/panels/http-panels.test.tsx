@@ -278,7 +278,7 @@ describe("over the Worker", () => {
     expect(undo).toHaveBeenCalledWith("2");
   });
 
-  it("Activity hides Map and Can be undone from a viewer who reads no changes", async () => {
+  it("Activity offers Map and Can be undone to somebody who reads only some changes", async () => {
     worker({
       "GET /api/history?limit=50": {
         items: [],
@@ -290,11 +290,11 @@ describe("over the Worker", () => {
     });
     render(<ActivityView {...activityProps} />);
     expect(await screen.findByText("Nothing happened here yet.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Map" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Map" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Access" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Any state" }));
     expect(screen.getByRole("menuitem", { name: "Failed" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "Can be undone" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Can be undone" })).toBeTruthy();
   });
 
   it("Activity shows a request of several people in the same row, with its own page", async () => {

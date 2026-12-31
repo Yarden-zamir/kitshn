@@ -5,6 +5,7 @@ import { operationSet } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
+  isGuest,
   type AskingApp,
   type AskNames,
   said,
@@ -1757,7 +1758,13 @@ export function giftLines(
   // Whoever approves somebody who comes back, or is new, may read the name.
   const name = (id: MemberId) => (before.members.has(id) ? names.member(id) : said`${nameOf(after, id)}`);
   const rows = gifts.flatMap(({ wire, on, to }) => {
-    const place = on.targetKind === "card" ? names.card(on.targetId) : names.room(on.targetId);
+    // A card that an Undo brings back has its name only after it.
+    const back = on.targetKind === "card" && !before.cards.has(on.targetId) && after.cards.get(on.targetId);
+    const place = back
+      ? said`${cardTitle(back)}`
+      : on.targetKind === "card"
+        ? names.card(on.targetId)
+        : names.room(on.targetId);
     const group = after.members.get(wire.who);
     const who = group?.kind === "leaf" || group === undefined ? to : [wire.who];
     return who.map((id) => said`${name(id)} gets ${Said.of([permission(after, wire)], [])} on ${place}`.text);
@@ -1765,7 +1772,9 @@ export function giftLines(
   const all = [...new Set(rows)];
   return [
     line.power(
-      said`An owner decides, because this gives access that ${names.member(caller)} does not have.`.text,
+      gifts.every(({ wire }) => isGuest(after.members.get(wire.who)) && !before.members.has(wire.who))
+        ? "An owner decides, because a guest comes back with this."
+        : said`An owner decides, because this gives access that ${names.member(caller)} does not have.`.text,
     ),
     ...all.slice(0, GIFTS_SHOWN).map(line.power),
     ...(all.length > GIFTS_SHOWN
