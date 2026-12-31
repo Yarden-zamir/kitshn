@@ -1479,7 +1479,7 @@ export function migrateV3(
       for (const statement of identityMigration) sql.exec(statement);
       installed = IDENTITY_SCHEMA_VERSION;
     }
-    if (starts && from === 0) sql.exec(STARTS_CHANGED_OVER);
+    if (installed === IDENTITY_SCHEMA_VERSION && from === 0) sql.exec(STARTS_CHANGED_OVER);
     if (from !== installed)
       sql.exec(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
