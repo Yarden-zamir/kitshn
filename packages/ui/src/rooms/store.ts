@@ -63,6 +63,8 @@ import { REQUEST_CLOSED, waitingChanges } from "../lib/waiting.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
 export const RELOAD_FAILED = "Could not reload the map";
+/** The reload prompt says why no read works, and the page comes anew. */
+const willReload = () => reloadView().reason === "rules";
 
 export type Load =
   | { readonly status: "loading" }
@@ -472,8 +474,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       if (error instanceof PlanLimitError || lostAccess(error)) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
-      // The reload prompt already says why, and another try cannot work.
-      const told = reloadView().reason === "rules";
+      const told = willReload();
       if (!initial) {
         if (error instanceof KernelReadError && error.status === 401) return "login" as const;
         if (!told) setNotice("Could not refresh the agent status. Try again when the map reconnects.");
@@ -626,7 +627,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             }
           }
           const reloaded =
-            loaded.status === "error" && lostAccess(loaded.error)
+            loaded.status === "error" && (lostAccess(loaded.error) || willReload())
               ? { next: null, seq: null, startedLiveSeq: 0, failure: null }
               : loaded.status === "ok"
                 ? {

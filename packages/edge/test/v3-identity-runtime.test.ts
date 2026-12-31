@@ -171,7 +171,7 @@ scenario(
     expect(old.headers.get("Kitshn-Identity")).toBe("on");
     expect(await old.json()).toMatchObject({
       error: {
-        message: "Your login is from before combined approvals. Run kitshn login, or reload the page.",
+        message: "The rules of kitshn changed. Reload the page.",
       },
     });
     flags.enabled = false;
@@ -1466,8 +1466,8 @@ describe("a request of several people that somebody takes back", () => {
     });
     expect(await cancel(f.admin, askId)).toMatchObject({ ok: true });
     expect((await read(jo))?.next).toMatch(/^An owner took this request back/);
-    // Neither Jo nor Sam sees that person on their map. The owner does.
-    expect((await sam.inbox(askId))[0]?.takenBackBy).toBe("An owner");
+    // Jo does not see that person on their map. Sam does, because Sam's share asks them.
+    expect((await sam.inbox(askId))[0]?.takenBackBy).toBe("owner");
     expect((await f.admin.inbox(askId))[0]?.takenBackBy).toBe("owner");
     expect(f.sql.exec("SELECT member, summary FROM changes ORDER BY id DESC LIMIT 1").one()).toEqual({
       member: "owner",

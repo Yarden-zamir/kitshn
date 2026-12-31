@@ -78,7 +78,9 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
   );
   const authority = buildGraph({ ...entities, wires: wires.filter(({ id }) => opens.has(id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
-  const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
+  const approversOf = (id: Wire["id"]) =>
+    (details.get(id)?.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
+  const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority, approversOf);
   const visible = { ...seen, members: shownMembers(authority, seen.members, member, now, display) };
   const ids = new Set(visible.wires.map((w) => w.id));
   // Offer review only. The request evaluates every condition and delegation.

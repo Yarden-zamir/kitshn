@@ -3,7 +3,9 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import MobileInbox, { WebInbox } from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
-import { useIdentity } from "./use-identity.ts";
+import { TRY_AGAIN_MS, useIdentity } from "./use-identity.ts";
+import { mapRequestWatcher } from "../lib/map-requests.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Identity } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { reloadView, resetReload } from "../lib/reload.ts";
@@ -123,6 +125,28 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   await act(async () => result.current?.reconnect());
   await waitFor(() => expect(result.current?.state).toBe("offline"));
   expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
+});
+
+it("tries the login of a tab again after it failed, and then follows its requests", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let works = false;
+    routes({
+      "/api/identity/refresh": () => (works ? login : refusal("signed-out")),
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.state).toBe("offline"));
+    // It does not hear of an answer, so it promises nothing.
+    expect(mapRequestWatcher()).toBeUndefined();
+    const asked = { ok: false, askId: "one" as AskId, identityRequest: true } as const;
+    expect(resultNotice(asked)).toContain("do the same again here");
+    works = true;
+    await act(() => vi.advanceTimersByTimeAsync(TRY_AGAIN_MS[0]!));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    expect(resultNotice(asked)).toContain("this happens by itself");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reads nothing in a hidden tab, and catches up when it returns", async () => {
