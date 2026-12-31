@@ -2484,7 +2484,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await layout("owner")).status).toBe(200);
   });
 
-  it("serves an Ask with the names, intent and window that /ask/<askId> shows", async () => {
+  it("serves an Ask with the names and the intent that /ask/<askId> shows", async () => {
     await state("dev");
     const ask = await (await send("owner", "/api/asks/ask-groceries-public")).json();
     expect(ask).toMatchObject({
@@ -2493,7 +2493,6 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
       cardId: "groceries",
       roomName: "Family",
       intent: "Share the shopping list with the family for the weekend.",
-      requestedDuration: "1h",
       approverName: "Owner",
       chosenDuration: null,
     });

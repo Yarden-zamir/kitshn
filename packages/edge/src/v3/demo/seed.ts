@@ -154,14 +154,12 @@ const ASKS = [
     op: "card.set_data",
     input: { cardId: "groceries", notes: "Shared with the family for the weekend." },
     intent: "Share the shopping list with the family for the weekend.",
-    requestedDuration: "1h",
   },
   {
     id: "ask-recipes-folder",
     op: "room.create",
     input: { name: "Recipes", parentRoomId: "family" },
     intent: null,
-    requestedDuration: "once",
   },
 ] as const;
 
@@ -174,7 +172,7 @@ export async function seedDemoV3(
   now: number,
   askKey: Uint8Array<ArrayBuffer>,
 ): Promise<void> {
-  const calls = ASKS.map(({ id, op, input, intent, requestedDuration }) => {
+  const calls = ASKS.map(({ id, op, input, intent }) => {
     // Decoding brands the ids, as `/op` does, so the hash matches the agent's real re-send (K-1714).
     const call = { op, input: decodeOpInput(op, input) } as KernelCall;
     const text = renderText(
@@ -182,7 +180,7 @@ export async function seedDemoV3(
       call.input,
       kernelAskContext(call.op, call.input),
     );
-    return { id, call, text, intent, requestedDuration };
+    return { id, call, text, intent };
   });
   const hashes = await Promise.all(calls.map(({ call, text }) => askBinding(askKey, text, call.input)));
   const sql = storage.sql;
@@ -199,7 +197,7 @@ export async function seedDemoV3(
     const k105 = checkK105(graph, now);
     if (!k105.ok) throw new Error(`The demo seed fails K-105: ${k105.reason}`);
     const caller = "groceries-agent" as MemberId;
-    calls.forEach(({ id, call, text, intent, requestedDuration }, index) => {
+    calls.forEach(({ id, call, text, intent }, index) => {
       const requirements = kernelRequirements(graph, call);
       const verdict = evaluateRule(graph, { caller, passkey: false, requirements }, now);
       if (verdict.verdict !== "ask")
@@ -215,7 +213,7 @@ export async function seedDemoV3(
         pending: verdict.pending.map(({ requirement }) => ({ requirement, needsPasskey: false })),
         usedAt: null,
         intent,
-        requestedDuration,
+        requestedDuration: "once",
         answer: null,
       };
       const { undo } = afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never);
