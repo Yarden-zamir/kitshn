@@ -41,6 +41,7 @@ import {
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
   passOn,
+  supportsVerification,
 } from "@kitshn/core";
 import {
   identitySnapshot,
@@ -287,8 +288,7 @@ export function operationSource(hooks: OperationHooks): Source {
       defaultAgeMs: trust.defaultAgeMs,
       methods(leaf) {
         const available: VerificationMethod[] = [];
-        if (s.canPlanPasskey())
-          available.push({ id: methods.access, assurance: "access-session", boundsConfirmed: true });
+        if (s.canPlanPasskey()) available.push(CLOUDFLARE_PASSKEY);
         const authority = hooks.keyAuthority?.(leaf);
         if (authority) {
           const keys = s.sql.exec<{ method: string }>(
@@ -549,15 +549,25 @@ export function operationKernel(hooks: OperationHooks): Kernel {
   return operationKernelFor(hooks);
 }
 
-/** A call that several people can be asked for. */
+const CLOUDFLARE_PASSKEY = {
+  id: methods.access,
+  assurance: "access-session",
+  boundsConfirmed: true,
+} as const satisfies VerificationMethod;
 /** Whom a call asks at this moment. */
 export interface Whom {
-  readonly rows: readonly { readonly kind: string; readonly label: string }[];
+  readonly rows: readonly {
+    readonly kind: string;
+    readonly label: string;
+    /** The caller verifies, and a passkey login of this moment is enough for it. */
+    readonly passkey?: boolean;
+  }[];
   /** The caller does not hold it themselves under the conditions of their share, so these people give it. */
   readonly proposes: boolean;
 }
 export const ASKS_NOBODY: Whom = { rows: [], proposes: false };
 
+/** A call that several people can be asked for. */
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
@@ -1048,7 +1058,15 @@ export function gateSeveral(
     const plan = adapter.would({ op, argsHash: call.hash });
     if (!plan.decision) throw refused({ reason: decisionReasons[plan.refused] });
     call.looks({
-      rows: plan.requirements,
+      rows: plan.requirements.map((asked) => {
+        const row = plan.rows.get(asked.id);
+        return {
+          ...asked,
+          passkey:
+            row?.kind === "verification" &&
+            supportsVerification(row, CLOUDFLARE_PASSKEY, plan.settings.defaultAgeMs),
+        };
+      }),
       proposes: !!instead || (!!gives && !maintenance.staysWithin(caller.memberId, gives, s.now())),
     });
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };

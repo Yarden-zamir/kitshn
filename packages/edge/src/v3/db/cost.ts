@@ -105,9 +105,9 @@ const SAID = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\
 /** A `WITH` can lead to a write, and a second statement can follow. `replace()` is a function, `REPLACE INTO` a write. */
 const WRITES = /\b(?:INSERT|UPDATE|DELETE)\b|\bREPLACE\s+INTO\b|;\s*\S/i;
 function onlyReads(statement: string) {
-  const bare = statement.replace(SAID, " ' ");
-  if (!/^\s*(?:'\s*)*(?:SELECT|WITH)\b/i.test(bare) || WRITES.test(bare))
-    throw new Error("A look writes nothing");
+  // For SQLite a comment is a space. A text or a name stays there as a quote mark.
+  const bare = statement.replace(SAID, (part) => (/^(?:--|\/\*)/.test(part) ? " " : "'"));
+  if (!/^\s*(?:SELECT|WITH)\b/i.test(bare) || WRITES.test(bare)) throw new Error("A look writes nothing");
 }
 
 /**

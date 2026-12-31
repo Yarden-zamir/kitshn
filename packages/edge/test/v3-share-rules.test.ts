@@ -818,6 +818,19 @@ describe("a change of a share under an approval and a passkey", () => {
       needs_passkey: 0,
     });
   });
+  scenario("names one passkey where the share takes an older one too", async (f) => {
+    const older = { ...VERIFY, maxAgeMs: 24 * 3_600_000 };
+    const both = parseWireRequirements([approval("jo"), older]);
+    const old = { ...filled({ id: ID, requirements: both }), level: "use" };
+    f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: both }, old]);
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+    f.changed();
+    const { effects } = await reviewOf(f, {});
+    expect(effects!.filter((each) => each.startsWith("Required ")).sort()).toEqual([
+      "Required approval · jo",
+      "Required verification · Passkey login at Cloudflare · 10 minutes",
+    ]);
+  });
   scenario("is refused before the passkey where they hold too little with it too", async (f) => {
     ready(f);
     // Kim passes on no more than view, whatever they prove.
