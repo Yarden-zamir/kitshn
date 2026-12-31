@@ -84,6 +84,7 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
     const controller = new AbortController();
     const { signal } = controller;
     let sequence = 0;
+    let beside: ReturnType<typeof readBeside> | null = null;
     const missed = (error: unknown) => {
       if (signal.aborted) return;
       const again = async () => {
@@ -103,7 +104,8 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
     const load = async () => {
       sequence += 1;
       const token = sequence;
-      const beside = read && target ? readBeside(read, listOf(target)) : null;
+      // Once for each map, however often something asks for the shares again.
+      beside ??= read && target ? readBeside(read, listOf(target)) : null;
       try {
         const snapshot = await client.snapshot(map, signal);
         if (signal.aborted || sequence !== token) return;
@@ -135,7 +137,11 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
     if (!source || !read) return read;
     const { missed } = source;
     const checked = source.client.access(
-      (input) => source.beside?.(input) ?? read(input),
+      async (input) => {
+        const early = await source.beside?.(input);
+        // It can be about another map than the shares, which were read since then.
+        return early && early.revision === source.snapshot.revision ? early : read(input);
+      },
       source.map,
       source.snapshot,
     );

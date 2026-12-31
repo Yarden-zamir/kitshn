@@ -175,6 +175,7 @@ function panel() {
     ...patch,
   });
   return {
+    identity,
     send,
     read,
     result,
@@ -185,7 +186,7 @@ function panel() {
 }
 
 it.each(["the list", "the shares"])("reads both at once, when %s come first", async (first) => {
-  const { send, read, result, list, shares, asks } = panel();
+  const { identity, send, read, result, list, shares, asks } = panel();
   expect([send.mock.calls.map(([path]) => path), read.mock.calls.length]).toEqual([["sharing/snapshot"], 1]);
   if (first === "the list") await list();
   expect(result.current!.identity).toBeNull();
@@ -194,6 +195,9 @@ it.each(["the list", "the shares"])("reads both at once, when %s come first", as
   await list();
   expect(await answer).toMatchObject({ caller: "alice" });
   expect([send.mock.calls.length, read.mock.calls.length]).toEqual([1, 1]);
+  // Something asks for the shares again. They are read, and the list only for whoever wants it.
+  await act(async () => identity.invalidate());
+  expect([send.mock.calls.length, read.mock.calls.length]).toEqual([2, 1]);
   // It answers one read. The next one is about the time after it.
   read.mockResolvedValue({ caller: "alice", kind: "unavailable", partial: false, revision: "r1" } as never);
   expect(await asks()).toMatchObject({ kind: "unavailable" });
@@ -211,6 +215,14 @@ it.each([
   const refused = expect(answer).rejects.toThrow("Access changed. Reopen sharing.");
   await list(second);
   await refused;
+});
+
+it("reads the list again when it is about an older map than the shares", async () => {
+  const { read, list, shares, asks } = panel();
+  await list({ revision: "r0" });
+  await shares();
+  read.mockResolvedValue({ caller: "alice", kind: "unavailable", partial: false, revision: "r1" } as never);
+  expect(await asks()).toMatchObject({ kind: "unavailable", revision: "r1" });
 });
 
 it("ends the login of the page when somebody else signed in before the shares", async () => {
