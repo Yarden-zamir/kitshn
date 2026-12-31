@@ -51,6 +51,7 @@ import { previewKeyLines } from "../plugins/stores.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
+import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
 import { impactTargets, policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
@@ -522,6 +523,7 @@ export function prepare(
       add(old);
       if (!wire) {
         say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
+        if (connectsApp(s.sql, map.display, old.id)) lines.push(connectionEnds(name(old.who)));
       }
     }
     if (wire) {

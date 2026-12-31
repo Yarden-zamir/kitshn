@@ -2,6 +2,7 @@ import { currentProjection, type Projection } from "./external-projection.ts";
 // A proposal carries display metadata only. The app keeps OAuth, its browser binding and its credentials.
 import {
   CONNECTION_MARK,
+  isMachineConnection,
   canonicalJson,
   cardTarget,
   daemonGrants,
@@ -437,6 +438,18 @@ function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now
   return created.map((wire) => grantOrigin(wire));
 }
 
+/** Whether this Wire is what somebody agreed to for an app that is still connected. Nobody brings it back but the app. */
+export function connectsApp(sql: SqlStorage, graph: Graph, wireId: string): boolean {
+  const who = graph.wires.get(wireId)?.who;
+  const member = who && graph.members.get(who);
+  if (!member || !isMachineConnection(member)) return false;
+  const c = read(sql, member.externalId.split(CONNECTION_MARK)[1]!);
+  return c?.state === "approved" && c.selection?.targets.some((target) => target.wireId === wireId) === true;
+}
+/** What a page says before such a Wire goes. */
+export const connectionEnds = (name: string) =>
+  line.final(`This ends the connection of ${name} here. Only the app can make it again.`);
+
 /** Why an Undo brings no connection back. */
 export const RECONNECT = "Reconnect the app to grant access again.";
 
@@ -454,7 +467,8 @@ export function endConnections(sql: SqlStorage, holders: Iterable<string>, now: 
 
 // A map edit can remove a consent Wire or its Member independently of client.revoke.
 // Only inspect the connections touched by this patch. Restoring a row must never restore consent.
-// Whoever deletes such a Member cannot take it back, whatever it held: the page says so before.
+// Whoever deletes such a Member cannot take it back, whatever it held: the page says so before. One that only followed a
+// share that somebody gave it comes back with that share, or nobody could undo that a card was deleted.
 export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Writer) {
   const affected = new Set<string>();
   let retired = false;
@@ -469,7 +483,7 @@ export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Write
     const id = member.externalId.split(CONNECTION_MARK)[1];
     if (!id) continue;
     affected.add(id);
-    retired ||= !graph.members.has(member.id);
+    retired ||= !graph.members.has(member.id) && !writer.followed.has(member.id);
   }
   for (const id of affected) {
     const c = read(sql, id);

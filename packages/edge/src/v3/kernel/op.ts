@@ -109,6 +109,8 @@ import {
   clientOperation,
   approveClient,
   closeClientAsk,
+  connectionEnds,
+  connectsApp,
   RECONNECT,
   retireChangedGrants,
 } from "./client-grants.ts";
@@ -5573,6 +5575,7 @@ export function describeAsk(
     undoes && next
       ? changeWords(shown, shownGraph(next, readers, now), shownText(graph, undoes.summary, readers, now))
       : null;
+  const disconnects = op === "wire.delete" && base.wire !== undefined && connectsApp(sql, graph, base.wire);
   const lines = [
     ...(ask.lead ?? []),
     ...(caller.over ? giftLines(graph, finished ?? graph, caller.over, caller.memberId, names) : []),
@@ -5581,6 +5584,7 @@ export function describeAsk(
       ? [line.change(said`${nameOf(shown, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
       : []),
     ...proposal.lines,
+    ...(disconnects ? [connectionEnds(showValue(nameOf(known, graph.wires.get(base.wire!)!.who)))] : []),
     ...(next && op === "change.undo"
       ? [
           ...undoLines(graph, next, caller.memberId, reads(), now),
@@ -5611,7 +5615,11 @@ export function describeAsk(
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(known, caller, creator, now));
   const { access } = ask.after;
-  const undo = approver === null && ask.found?.lost ? { lost: ask.found.lost } : ask.after.undo;
+  const undo = disconnects
+    ? { lost: RECONNECT }
+    : approver === null && ask.found?.lost
+      ? { lost: ask.found.lost }
+      : ask.after.undo;
   // Without the finished map nobody computed what the change gives.
   const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
   const headline =
