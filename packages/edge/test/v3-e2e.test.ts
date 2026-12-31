@@ -6721,6 +6721,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const others = await inObject((sql) => {
         const rows = sql.exec("SELECT * FROM cf_objects").toArray();
         sql.exec("DELETE FROM cf_objects");
+        // The rules of the machine come from the whole map, so what earlier tests opened there goes.
+        sql.exec(
+          "DELETE FROM plugin_kv WHERE plugin_kind=? AND scope_key LIKE 'vps-1/%'",
+          DAEMON_EXPOSURES_KIND,
+        );
         return rows;
       });
       /** What kitshn wants at Cloudflare for the app alone, with the claims of the whole map. */
@@ -6750,10 +6755,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             claims: [...claimedHostnames(sql, graph)]
               .flatMap(([host, id]) => (id === "app" ? [host] : []))
               .sort(),
-            // The rules of the machine come from the whole map, so other tests left some there.
-            routes: (ingress as unknown as { body: { ingress: { hostname: string }[] } }).body.ingress
-              .map((rule) => rule.hostname)
-              .filter((host) => /^(app|next)\./.test(host)),
+            routes: (ingress as unknown as { body: { ingress: { hostname: string }[] } }).body.ingress.map(
+              (rule) => rule.hostname,
+            ),
             objects: sql
               .exec<{ id: string }>(
                 "SELECT kind || ' ' || key AS id FROM cf_objects WHERE desired IS NOT NULL AND key LIKE '%app.example.com' ORDER BY id",

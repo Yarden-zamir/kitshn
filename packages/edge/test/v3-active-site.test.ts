@@ -1651,7 +1651,7 @@ describe("an Active Site hook", () => {
     });
     expect([stepUp.error?.code, stepUp.error?.message]).toEqual([
       "refused",
-      expect.stringContaining("Nothing was changed: this would run by itself"),
+      expect.stringContaining("This browser has no login of kitshn yet"),
     ]);
     await wire("app-config", leaves.bob, "use");
     expect((await asBob("site.configure", input)).ok).toBe(true);

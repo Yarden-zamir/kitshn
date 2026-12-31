@@ -69,18 +69,20 @@ it("renews 40 unchanged pages once in a day, skips unrelated edits and leaves Ac
     sql.exec("UPDATE wires SET needs_passkey=1 WHERE id='locked'");
     const writer = new PageWriter();
     const put = vi.spyOn(bucket, "put");
+    // kitshn keeps its daily copy there too.
+    const written = () => put.mock.calls.filter(([key]) => key.startsWith(PUBLIC_ROOT)).length;
     const sync = () => writer.sync(storage, bucket, () => {});
     await sync();
-    expect(put).toHaveBeenCalledTimes(40);
+    expect(written()).toBe(40);
     expect(nextPage(sql)).toBe(now + DAY);
     put.mockClear();
     store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
     await sync();
-    expect(put).not.toHaveBeenCalled();
+    expect(written()).toBe(0);
     now += DAY;
     await Promise.all([sync(), sync()]);
     await sync();
-    expect(put).toHaveBeenCalledTimes(40);
+    expect(written()).toBe(40);
     expect(await bucket.head(pageKey("active.example.com"))).toBeNull();
     expect(await bucket.head(pageKey("locked.example.com"))).toBeNull();
   });
