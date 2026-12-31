@@ -305,7 +305,10 @@ async function update(
     request.setEncoding("latin1");
     request.on("data", (part: string) => (body += part));
     request.on("end", () => {
-      const [, host, rest] = /^\/([^/]+)(\/.*)$/.exec(request.url!)!;
+      const asked = /^\/([^/]+)(\/.*)$/.exec(request.url!);
+      // Another program on this computer that tries every port.
+      if (!asked) return void response.writeHead(404).end();
+      const [, host, rest] = asked;
       if (rest === "/Yarden-zamir/kitshn/releases/latest/download/kitshn-edge.tar.gz")
         return void response.end(readFileSync(join(dir, "bundle.tar.gz")));
       const answer = cloud.answer(host!, request.method!, rest!, request.headers, body);
