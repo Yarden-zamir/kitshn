@@ -556,12 +556,10 @@ export function ListView(props: ViewProps) {
     }
   } else if (grouped !== null) setGrouped(null);
   const anchor = useRef<CardId | null>(null);
-  /** The cards in the order of the screen, for a range with Shift. */
-  const order = () =>
+  /** The Rooms and Folders that stand open, in the order of the screen. */
+  const openOnes = () =>
     shown.flatMap((room) =>
-      isFolded(room)
-        ? []
-        : [...foldersIn(room).flatMap((each) => (isFolded(each) ? [] : shownIn(each))), ...shownIn(room)],
+      isFolded(room) ? [] : [...foldersIn(room).filter((each) => !isFolded(each)), room],
     );
   /** What is picked from now on. Nothing ends it. */
   const pick = (next: ReadonlySet<CardId>) => {
@@ -572,13 +570,21 @@ export function ListView(props: ViewProps) {
     void ask({ ask: "select", cardIds: next.size < 2 ? [] : [...next] });
   };
   const toggle = (id: CardId) => pick(toggled(picking ?? new Set<CardId>(), id));
-  /** The cards that "All" adds: those that show, so a search or a folded Room leaves some out. */
-  const others = () => order().filter(({ id }) => exists(id) && !picking?.has(id));
-  const pickAll = () => pick(new Set([...(picking ?? []), ...others().map(({ id }) => id)]));
+  /** The cards that "All" adds. A search or a folded Room leaves some out. */
+  const others = () =>
+    openOnes()
+      .flatMap(cardsIn)
+      .filter(({ id }) => exists(id) && !picking?.has(id));
+  const pickAll = () => {
+    // A long Room shows the rest of its cards too, so nobody picks one that they do not see.
+    const full = openOnes().map(({ id }) => id);
+    if (found === null) setKept((current) => ({ ...current, full: new Set([...current.full, ...full]) }));
+    pick(new Set([...(picking ?? []), ...others().map(({ id }) => id)]));
+  };
   const choose = (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => {
     if (!exists(card.id)) return;
     if (event.shiftKey && anchor.current !== null) {
-      const list = order();
+      const list = openOnes().flatMap(shownIn);
       const [a, b] = [anchor.current, card.id].map((id) => list.findIndex((each) => each.id === id));
       if (a !== undefined && b !== undefined && a !== -1 && b !== -1) {
         pick(new Set(list.slice(Math.min(a, b), Math.max(a, b) + 1).map((each) => each.id)));
@@ -1181,7 +1187,7 @@ export function ListView(props: ViewProps) {
               <button
                 type="button"
                 className="list-pick-all"
-                aria-label="Select all that show"
+                aria-label="Select all"
                 onClick={(event) => {
                   pickAll();
                   // The button goes with its own press.

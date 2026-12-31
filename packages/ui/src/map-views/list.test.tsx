@@ -437,12 +437,37 @@ describe("the selection", () => {
     await userEvent.click(heading("games"));
     await hold("{Control>}", row("pi"));
     const shown = [...document.querySelectorAll<HTMLElement>(".list-view [data-card]")];
-    await userEvent.click(within(bar()!).getByRole("button", { name: "Select all that show" }));
+    await userEvent.click(within(bar()!).getByRole("button", { name: "Select all" }));
     expect(picked()).toHaveLength(shown.length);
-    expect(within(bar()!).queryByRole("button", { name: "Select all that show" })).toBeNull();
+    expect(within(bar()!).queryByRole("button", { name: "Select all" })).toBeNull();
     await userEvent.click(heading("games"));
     expect(picked()).not.toContain("minecraft");
-    expect(within(bar()!).getByRole("button", { name: "Select all that show" })).toBeTruthy();
+    expect(within(bar()!).getByRole("button", { name: "Select all" })).toBeTruthy();
+  });
+
+  it("takes every card of a long Room with All and shows them, and leaves out a folded Room", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const { load } = source;
+    const long = Array.from({ length: 14 }, (_, n) => `long-${n}`);
+    vi.spyOn(source, "load").mockImplementation(async () => {
+      const all = await load();
+      const like = all.graph.cards.find(({ id }) => id === "notes-page")!;
+      const cards = long.map((id) => ({ ...like, id, name: id, roomId: "games" }) as typeof like);
+      return { ...all, graph: { ...all.graph, cards: [...all.graph.cards, ...cards] } };
+    });
+    render(<App demo source={source} />);
+    await room("Games");
+    await userEvent.click(heading("machines"));
+    expect(row("long-0")).toBeTruthy();
+    expect(within(await room("Games")).getByRole("button", { name: /^Show \d+ more$/ })).toBeTruthy();
+    await hold("{Meta>}", row("long-0"));
+    await userEvent.click(within(bar()!).getByRole("button", { name: "Select all" }));
+    expect(picked()).toEqual(expect.arrayContaining(long));
+    expect(heading("machines").getAttribute("aria-expanded")).toBe("false");
+    // The bar counts what shows as picked, so nothing is picked out of sight.
+    expect(bar()!.textContent).toContain(`${picked().length} selected`);
+    await userEvent.click(heading("machines"));
+    expect(picked()).not.toContain("pi");
   });
 
   it("takes them with the key too, and leaves the key to a text field", async () => {

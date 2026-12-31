@@ -706,7 +706,7 @@ const CHECKS: readonly Check[] = [
         .locator("[data-card]")
         .first()
         .click({ modifiers: ["ControlOrMeta"] });
-      await page.getByRole("button", { name: "Select all that show" }).click();
+      await page.getByRole("button", { name: "Select all" }).click();
     },
     "large",
   ),
