@@ -1,2 +1,5 @@
 allowBuilds:
   esbuild: true
+# @remotion/renderer wants exactly an older ws, which has known weaknesses. Remove this when its own is 8.23.4 or newer.
+overrides:
+  ws@8: ^8.23.4

@@ -5,3 +5,6 @@ minimumReleaseAge: 1440
 allowBuilds:
   esbuild: true
   workerd: true
+# miniflare wants exactly ws 8.23.1, which has known weaknesses. Remove this when its own version is 8.23.4 or newer.
+overrides:
+  ws@8: ^8.23.4
