@@ -78,7 +78,7 @@ const editor = async (f: Fixture, who: string) => {
   const { revision } = await post("snapshot", {});
   const review = (id: string) =>
     post("review", { viewer: who, requestId: crypto.randomUUID(), revision, wires: [{ id, delete: true }] });
-  const edit = ({ asks: _, needsPasskey: _passkey, ...wire }: Wire) =>
+  const edit = ({ asks: _asks, needsPasskey: _passkey, ...wire }: Wire) =>
     post("review", {
       viewer: who,
       requestId: crypto.randomUUID(),
