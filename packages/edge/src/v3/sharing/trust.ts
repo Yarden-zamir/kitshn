@@ -25,6 +25,29 @@ export function trustAfter(
 export const sameTrust = (one: TrustSettings, other: TrustSettings) =>
   one.defaultAgeMs === other.defaultAgeMs && canonicalJson(one.providers) === canonicalJson(other.providers);
 
+type Issuer = TrustSettings["providers"][number];
+/** The issuers whose checks count after this and did not before: a new one, or one with anything but a shorter time. */
+function wider(before: TrustSettings, after: TrustSettings): ReadonlySet<Issuer> {
+  const had = new Map(before.providers.map((each) => [each.id, each]));
+  return new Set(
+    after.providers.filter((each) => {
+      const was = had.get(each.id);
+      const { maxLifetimeMs } = each;
+      return (
+        !was ||
+        maxLifetimeMs > was.maxLifetimeMs ||
+        canonicalJson({ ...was, maxLifetimeMs }) !== canonicalJson(each)
+      );
+    }),
+  );
+}
+/**
+ * Whether a share with conditions can be easier to use after this than before. It compares the settings themselves, so no
+ * wording of a page changes who has to be asked.
+ */
+export const easesTrust = (before: TrustSettings, after: TrustSettings): boolean =>
+  after.defaultAgeMs > before.defaultAgeMs || wider(before, after).size > 0;
+
 /** What changes. Whatever makes a verification easier decides. */
 export function trustLines(before: TrustSettings, after: TrustSettings): AskLine[] {
   const lines: AskLine[] = [];
@@ -40,11 +63,12 @@ export function trustLines(before: TrustSettings, after: TrustSettings): AskLine
       ),
     );
   const had = new Map(before.providers.map((each) => [each.id, canonicalJson(each)]));
+  const more = wider(before, after);
   for (const each of after.providers) {
     if (had.get(each.id) === canonicalJson(each)) continue;
     const { id, issuer, predicate, subject, maxLifetimeMs, algorithm, publicKey } = each;
     lines.push(
-      line.decides(
+      line[more.has(each) ? "decides" : "change"](
         `Signed checks of ${showValue(id)} count${had.has(id) ? ", now like this" : ""}: ${[
           `from ${showValue(issuer)}`,
           `that ${showValue(subject)} has ${showValue(predicate)}`,
@@ -64,6 +88,3 @@ export function trustLines(before: TrustSettings, after: TrustSettings): AskLine
   );
   return lines;
 }
-/** Whether a share with conditions can be easier to use after this than before. */
-export const easesTrust = (before: TrustSettings, after: TrustSettings) =>
-  trustLines(before, after).some(({ kind }) => kind === "decides");

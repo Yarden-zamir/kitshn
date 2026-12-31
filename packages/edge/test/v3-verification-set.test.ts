@@ -1,7 +1,8 @@
 // How people verify is a setting that `verification.set` changes, by the same rules as every other change.
 import { CHANGED_SINCE_READ, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
-import { expect } from "vitest";
-import { trustSettings } from "../src/v3/db/identity-store.ts";
+import { expect, it } from "vitest";
+import { trustSettings, type TrustSettings } from "../src/v3/db/identity-store.ts";
+import { easesTrust, trustLines } from "../src/v3/sharing/trust.ts";
 import { accessToken } from "./access.ts";
 import { scenario as withLogins, verification } from "./identity-login.ts";
 import { type Fixture, approval, both, plainScenario, scenario, TWO } from "./two-approvals.ts";
@@ -205,6 +206,41 @@ for (const [name, share] of [
     f.newLogin("kim");
     expect(await set(f, "kim", SHORTER)).toMatchObject({ ok: true });
   });
+it("names each change that lets more count by the settings themselves, and the lines follow it", () => {
+  const issuer = CI as unknown as TrustSettings["providers"][number];
+  const before: TrustSettings = { defaultAgeMs: HOUR, providers: [issuer] };
+  const like = (more: object) => ({ ...before, providers: [{ ...issuer, ...more }] }) as TrustSettings;
+  const eases: Record<string, TrustSettings> = {
+    "a longer default": { ...before, defaultAgeMs: HOUR + 1 },
+    "a new issuer": { ...before, providers: [issuer, { ...issuer, id: "lab" }] },
+    "the same issuer with another ID": like({ id: "lab" }),
+    "a longer time": like({ maxLifetimeMs: CI.maxLifetimeMs + 1 }),
+    "another address": like({ issuer: "https://other.example.com" }),
+    "another claim": like({ predicate: "ran" }),
+    "another subject": like({ subject: "all" }),
+    "another algorithm": like({ algorithm: "ES256" }),
+    "another key": like({ publicKey: { ...CI.publicKey, x: "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw" } }),
+    "another key and a shorter time": like({ publicKey: { ...CI.publicKey, x: "other" }, maxLifetimeMs: 1 }),
+    "a shorter default and a new issuer": { defaultAgeMs: 0, providers: [issuer, { ...issuer, id: "lab" }] },
+  };
+  const not: Record<string, TrustSettings> = {
+    nothing: before,
+    "a shorter default": { ...before, defaultAgeMs: 0 },
+    "no issuer any more": { ...before, providers: [] },
+    "a shorter time": like({ maxLifetimeMs: 1 }),
+  };
+  for (const [cases, expected] of [
+    [eases, true],
+    [not, false],
+  ] as const)
+    for (const [name, after] of Object.entries(cases)) {
+      expect(easesTrust(before, after), name).toBe(expected);
+      expect(
+        trustLines(before, after).some(({ kind }) => kind === "decides"),
+        name,
+      ).toBe(expected);
+    }
+});
 scenario("nobody replaces the key of an issuer whose checks they need themselves", async (f) => {
   f.trust([CI]);
   f.grant(KITSHN_ROOM_ID, "bot", { id: "bots", ops: ["verification.set"] });
