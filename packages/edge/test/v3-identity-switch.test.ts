@@ -2,6 +2,7 @@ import { endReturn, putReturned } from "../src/v3/kernel/closed.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
+import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import { identitySwitchState } from "../src/v3/kernel/identity-switch.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { testClock } from "./clock.ts";
@@ -34,6 +35,7 @@ import {
   putCard,
   putMember,
   putMeta,
+  deleteMeta,
   putPluginKv,
   putRoom,
   getRoom,
@@ -324,7 +326,7 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     readyAt: null,
     blockers: [],
     startNotes: [],
-    movesAt: 0,
+    movesAt: 1,
   });
   await f.map.alarm();
   const started = await f.status();
@@ -1872,6 +1874,52 @@ describe("kitshn moves over by itself", () => {
     expect(await named()).toEqual(["two"]);
     f.advance(DAY);
     expect(await named()).toEqual([]);
+  });
+  scenario("a start that fails names no share that counts again", async (f) => {
+    copies();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    await f.turnOn();
+    f.share(combined(["owner", "sam"], { id: "two", level: "control" }));
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"off"}');
+    putMeta(f.sql, MOVE_KEY, "null");
+    deleteMeta(f.sql, PROJECTION_DRAIN_KEY);
+    const named = () => f.history().filter((line) => line.includes("count again")).length;
+    await alarm(f);
+    f.live.down = true;
+    await alarm(f, DRAIN_MS + COMPLETION_GRACE_MS);
+    expect([await state(f), f.history()[0], named()]).toEqual([
+      "off",
+      expect.stringMatching(/^Did not turn on/),
+      0,
+    ]);
+    f.live.down = false;
+    await alarm(f, HOUR);
+    await alarm(f, DRAIN_MS);
+    expect([await state(f), named()]).toEqual(["on", 1]);
+  });
+  scenario("only somebody who sees the whole map reads the names of shares behind Health", async (f) => {
+    copies();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const look = { ...admin, id: "looks", who: "sam" as MemberId };
+    putWire(f.sql, { ...look, ops: ["diagnostics.read"] });
+    putWire(f.sql, { ...admin, asks: "bot" as MemberId });
+    const read = async (who: string) => {
+      const response = await f.fetchAs(who, "/api/installation");
+      expect(response.status).toBe(200);
+      const { approvalsWait, sharesSinceMove } = await response.json<InstallationRead>();
+      return [approvalsWait === null, sharesSinceMove];
+    };
+    expect([await read("sam"), waits(f) === null]).toEqual([[true, []], false]);
+    putWire(f.sql, admin);
+    await f.turnOn();
+    f.share(combined(["owner", "sam"], { id: "two", level: "control" }));
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"off"}');
+    putMeta(f.sql, MOVE_KEY, "null");
+    await alarm(f);
+    expect([await read("owner"), await read("sam")]).toEqual([
+      [true, ["two"]],
+      [true, []],
+    ]);
   });
   scenario("Health names the step where kitshn is stuck, whatever holds it, after an hour", async (f) => {
     const kept = copies();

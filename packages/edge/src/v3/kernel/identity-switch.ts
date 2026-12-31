@@ -191,7 +191,21 @@ function sharesThatCount(sql: SqlStorage): Wire[] {
     (wire) => !graph.wires.has(wire.id) && isActive(wire, Date.now()),
   );
 }
-const idsOf = (wires: readonly Wire[]) => wires.map(({ id }) => id);
+/** They are on from here. Only this says which shares count again, because a start can fail. */
+function finish(sql: SqlStorage, member: MemberId, now: number): void {
+  const again = sharesThatCount(sql);
+  const names = again.length > 0 ? nameShares(sql, again) : null;
+  turnOn(sql, now);
+  record(sql, member, TURNED_ON, now);
+  if (names !== null)
+    record(sql, member, `These shares gave nothing until now, and count again: ${names}`, now);
+  if (member === "kitshn")
+    noteMoved(
+      sql,
+      now,
+      again.map(({ id }) => id),
+    );
+}
 /** Starts it, in the transaction of the caller. */
 export function startNow(
   source: IdentitySwitchSource,
@@ -205,22 +219,12 @@ export function startNow(
   const now = Date.now();
   const blockers = moveBlockers(source, now, policy);
   if (blockers.length > 0) throw new Error(blockers.map(({ code }) => code).join());
-  const again = sharesThatCount(sql);
-  if (again.length > 0)
-    record(
-      sql,
-      member,
-      `These shares gave nothing until now, and count again: ${nameShares(sql, again)}`,
-      now,
-    );
   // Before 28 Dec 2026, turning them off left what people had approved, and it would come back now.
   if (identityEnabled(sql)) endRequests(sql, now, "off");
   // `unleasedRetired`: every connected machine takes leased rules, and those of an offline one end while kitshn waits.
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
-    turnOn(sql, now);
-    record(sql, member, TURNED_ON, now);
-    if (member === "kitshn") noteMoved(sql, now, idsOf(again));
+    finish(sql, member, now);
   } else {
     store(sql, { state: "starting", by: member, readyAt });
     record(sql, member, STARTED, now);
@@ -280,12 +284,7 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
     });
   } else {
     migrateV3(storage, "activate-identity");
-    storage.transactionSync(() => {
-      const again = sharesThatCount(sql);
-      turnOn(sql, now);
-      record(sql, by, TURNED_ON, now);
-      if (by === "kitshn") noteMoved(sql, now, idsOf(again));
-    });
+    storage.transactionSync(() => finish(sql, by, now));
   }
   await source.changed();
 }

@@ -7144,6 +7144,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
       const newest = path === INSTALLATION_PATH ? await this.newestVersion(now) : null;
+      // These name shares, so only somebody who sees the whole map reads them.
+      const all = holdsTopRoom(reads, memberId, READ_MAP, now);
       const read =
         path === USAGE_PATH
           ? this.usageRead(now, await planView(sql, this.planBucket()))
@@ -7155,10 +7157,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               github: await this.githubHook.missing(),
               newest: newest?.version ?? null,
               ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
-              approvalsWait: moveWaits(sql, now),
+              approvalsWait: all ? moveWaits(sql, now) : null,
               passkeyLogin: await this.passkeyLogin(),
               passkeyOnly: passkeyOnly(loadGraph(sql), now),
-              sharesSinceMove: sharesSinceMove(sql, now),
+              sharesSinceMove: all ? sharesSinceMove(sql, now) : [],
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
