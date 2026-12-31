@@ -1214,19 +1214,6 @@ export class ConnectBridge {
     return this.speaking(placeId) !== null;
   }
 
-  /** Whether the connected daemon takes the rules of combined requirements; null without one that has a key. `report` hides this, since it shows a withheld daemon as legacy. */
-  speaksIdentity(placeId: CardId): boolean | null {
-    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
-      const a = attachmentOf(socket);
-      if (socket.readyState === WebSocket.OPEN && a && (a.phase === "v3" || a.phase === "legacy"))
-        return a.phase === "v3" && speaksIdentityProjection(a.protocol ?? "");
-    }
-    return null;
-  }
-
-  /** An offline machine of which no daemon that takes rules with an end ever reported. An older one can hold rules without. */
-  maybeOld = (placeId: CardId) => this.speaksIdentity(placeId) === null && this.lastReport(placeId) === null;
-
   /** When kitshn accepted the connection of a machine that is open now, or null. It reads no row. */
   connectedSince(placeId: CardId): number | null {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {

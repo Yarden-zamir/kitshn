@@ -271,6 +271,13 @@ export class LocalCloudflare {
     return await this.running!.ready;
   }
 
+  /** The map as its page reads it, which knows the approvals of 3.0. */
+  async map(email: string) {
+    const token = await this.login({ email }, this.variable("ACCESS_ADMIN_AUD")!);
+    const headers = { "cf-access-jwt-assertion": token, "kitshn-identity": "1" };
+    return await this.visit("/api/state", { headers });
+  }
+
   /** A call of a person with the login that Access gives after their code, or after their passkey. */
   async as(email: string, path: string, input?: object, passkey = false, method = "POST") {
     const token = await this.login(

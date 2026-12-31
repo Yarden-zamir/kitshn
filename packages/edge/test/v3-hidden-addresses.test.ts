@@ -300,15 +300,7 @@ scenario(
   [
     wire("reads", {
       who: "reader",
-      ops: [
-        "state.*",
-        "change.read",
-        "ask.read",
-        "diagnostics.read",
-        "plugins.list",
-        "identity.status",
-        "jobs.*",
-      ],
+      ops: ["state.*", "change.read", "ask.read", "diagnostics.read", "plugins.list", "jobs.*"],
     }),
   ],
   nothing,

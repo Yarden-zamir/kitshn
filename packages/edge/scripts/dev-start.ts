@@ -64,18 +64,13 @@ try {
   const code = await fetch(new URL(script, origin));
   assert.match(code.headers.get("content-type") ?? "", /javascript/, `${script} is no script.`);
 
-  const state = await fetch(`${origin}/api/state`);
+  // As the page of the map asks, which is the first call to a new kitshn.
+  const state = await fetch(`${origin}/api/state`, { headers: { "Kitshn-Identity": "1" } });
   assert.equal(state.status, 200, "DEV_IDENTITY does not sign in.");
   const { cards } = (await state.json()) as { cards: unknown[] };
   assert(cards.length > 0, "DEV_DEMO does not fill the map.");
   // Without Cloudflare, the local sign-in is enough for approvals too (src/v3/local-login.ts).
-  const status = await fetch(`${origin}/op/identity.status`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-  const said = (await status.json()) as { data?: { state: string } };
-  assert.equal(said.data?.state, "on", `Approvals do not work here: ${JSON.stringify(said)}`);
+  assert.equal(state.headers.get("Kitshn-Identity"), "on", "Approvals do not work here.");
   console.log(`The local server shows the map at ${origin} with ${cards.length} Cards of the demo.`);
 } finally {
   // The whole group: pnpm, Wrangler and the runtime.

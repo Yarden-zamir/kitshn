@@ -6,7 +6,7 @@ import { CONTENT_MFA_MS, LEASE_MS, type CardId } from "@kitshn/core/client";
 import type { V3Env } from "../src/v3/worker.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";
-import { IDENTITY_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
+import { IDENTITY_SCHEMA_VERSION, migrateV3, olderKitshn } from "../src/v3/db/schema.ts";
 import { getMeta, identityEnabled, putCard, putMember } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import {
@@ -18,6 +18,8 @@ import {
 } from "../src/v3/kernel/external-projection.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 
+// As a kitshn before 3.0 started, which these tests still describe.
+olderKitshn.starts = true;
 const db = () => (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID());
 const now = 1800000000000;
 it("fences every send through interrupted drain, retry and activation", async () => {

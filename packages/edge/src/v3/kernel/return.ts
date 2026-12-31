@@ -33,7 +33,6 @@ import {
   openCopy,
   openUnchecked,
   resealed,
-  type Copy,
   type CopyRefusal,
 } from "./copy.ts";
 import { cardTitle, wholeGraph } from "./graph.ts";
@@ -288,7 +287,7 @@ export class Returns {
         checked,
         before,
         ownKeys: data,
-        combinedApprovals: approvalsOf(copy),
+        combinedApprovals: "on",
         owners: named,
         named: owners,
         leftovers: { closed: [], done: false },
@@ -439,12 +438,6 @@ export class Returns {
     }
   }
 }
-
-const approvalsOf = (copy: Copy): Returned["combinedApprovals"] => {
-  if (typeof copy.combinedApprovals === "boolean") return copy.combinedApprovals ? "on" : "off";
-  // An older copy says only whether somebody ever turned them on.
-  return copy.tables["wire_requirements"] === undefined ? "off" : "unknown";
-};
 
 /** Whoever runs the installer controls the account of kitshn, so each email that it names is an owner. */
 function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Returned["owners"] {
@@ -684,10 +677,7 @@ const namer = (graph: Graph) => (cardId: string) => {
   return { cardId: cardId as CardId, name: card === undefined ? cardId : cardTitle(card) };
 };
 
-type Work = Pick<
-  ReturnedCopy,
-  "machines" | "webhooks" | "secrets" | "sites" | "keySeen" | "combinedApprovals"
->;
+type Work = Pick<ReturnedCopy, "machines" | "webhooks" | "secrets" | "sites" | "keySeen">;
 
 /**
  * What needs a hand, worked out from the present state, so an entry goes away when somebody did it or deleted its card,
@@ -716,7 +706,6 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
       `SELECT card_id, key FROM "values" WHERE encrypted = 1 AND value = '' ORDER BY card_id, key`,
     )
     .toArray();
-  const combined = returned.combinedApprovals;
   return {
     machines: resumed
       ? machines.filter(({ state, sshAgain }) => state !== "connected" || sshAgain)
@@ -737,8 +726,6 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
       .filter(([id, revision]) => revision === "" && graph.cards.has(id))
       .map(([id]) => card(id)),
     keySeen: store.getMeta(sql, RECOVERY_KEY_SEEN) !== null,
-    // After Resume kitshn changes over by itself, and Health says what stops it.
-    combinedApprovals: resumed ? "off" : combined,
   };
 }
 

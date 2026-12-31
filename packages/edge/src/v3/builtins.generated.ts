@@ -90,7 +90,6 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "github.rerun_on_allow",
   "github.resolve_repo",
   "github.set_check_run",
-  "identity.status",
   "jobs.attach",
   "jobs.get",
   "jobs.list",

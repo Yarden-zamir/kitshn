@@ -6658,7 +6658,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "plugins",
       "state",
       "diagnostics",
-      "identity",
       "oauth",
       "deploy",
       "release",
@@ -6676,7 +6675,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       { name: "screen.select", level: "use", mode: "call" },
       { name: "screen.search", level: "use", mode: "call" },
     ]);
-    expect(byName.get("identity")?.ops).toEqual([{ name: "identity.status", level: "view", mode: "call" }]);
     expect(byName.get("oauth")?.ops).toEqual([
       { name: "oauth.review", level: "view", mode: "call" },
       { name: "oauth.grant", level: "control", mode: "call" },

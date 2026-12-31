@@ -335,7 +335,6 @@ describe.each([
         ["wire.delete", { wireId: "kim-top" }],
         ["member.delete", { memberId: "jo" }],
         ["pause.set", { paused: true }],
-        ["identity.status", {}],
       ] as const)
         expect((await f.op("owner", name, input)).ok, name).toBe(false);
       expect(getRoom(f.sql, "garden")!.name).toBe("Garden");

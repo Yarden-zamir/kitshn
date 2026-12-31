@@ -217,7 +217,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "storage.test": ["test the Site storage of", "tested the Site storage of"],
   "diagnostics.set_plan": ["set the Cloudflare plan of", "set the Cloudflare plan of"],
   "diagnostics.set_history": ["change how long History stays in", "changed how long History stays in"],
-  "identity.status": ["read how people approve in", "read how people approve in"],
   "oauth.review": ["read what an app asks for in", "read what an app asked for in"],
   "oauth.grant": ["connect an app to", "connected an app to"],
   "oauth.deny": ["say no to an app for", "said no to an app for"],

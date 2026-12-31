@@ -282,10 +282,6 @@ describe("a change gives each machine its whole policy, also when nobody could t
       sql.exec(
         "INSERT INTO client_connections(id,entry,initiator,expires_at,state,body) VALUES('c','m0','p1',1,'denied','{}')",
       ),
-    "combined approvals are turned off": (sql) =>
-      store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" })),
-    "they are turned on again": (sql) =>
-      store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" })),
     "a terminal opens": (sql) => session(sql, {}),
     "a terminal closes": (sql) => session(sql, null),
     "a look opens": (sql) => (

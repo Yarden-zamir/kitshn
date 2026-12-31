@@ -5,11 +5,11 @@ import { KITSHN_ROOM_ID, type AskId, type MemberId } from "@kitshn/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { migrateV3 } from "../../../edge/src/v3/db/schema.ts";
+import { migrateV3, olderKitshn } from "../../../edge/src/v3/db/schema.ts";
 import { getAsk, putMember, putRoom, putWire, type Wire } from "../../../edge/src/v3/db/store.ts";
 import { askView } from "../../../edge/src/v3/kernel/asks.ts";
 import { loadGraph } from "../../../edge/src/v3/kernel/graph.ts";
-import { olderKitshn, runOp, type Caller } from "../../../edge/src/v3/kernel/op.ts";
+import { runOp, type Caller } from "../../../edge/src/v3/kernel/op.ts";
 import { syncZoneCards } from "../../../edge/src/v3/kernel/zones.ts";
 import { createRegistry } from "../../../edge/src/v3/plugins/registry.ts";
 import { decodeAsk } from "../lib/kernel.ts";
@@ -17,8 +17,8 @@ import { ApprovalCard } from "./ApprovalCard.tsx";
 import { toAskView } from "./source.ts";
 
 // The page of a request from before the update. It goes with the old code.
-beforeAll(() => void (olderKitshn.asks = true));
-afterAll(() => void (olderKitshn.asks = false));
+beforeAll(() => void (olderKitshn.starts = true));
+afterAll(() => void (olderKitshn.starts = false));
 
 /** The storage of a Durable Object on `bun:sqlite`. */
 function memoryStorage() {

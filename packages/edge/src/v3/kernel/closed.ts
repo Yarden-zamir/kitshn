@@ -32,6 +32,7 @@ const Returned = Schema.Struct({
   before: Schema.NullOr(Schema.String),
   /** kitshn has the keys that it made for itself, because it replaced its own data. */
   ownKeys: Schema.Boolean,
+  /** Always `on`. The version before this one cannot read the record without it, and would open kitshn. */
   combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
   /** `wire`: the full control that the installer gave them, or null when they had it. `was`: who they were to the copy. */
   owners: Schema.Array(

@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
+import { olderKitshn } from "../src/v3/db/schema.ts";
 import { getCard, putCard, putCfObject, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent, SIGNED_OUT_KEY, type ContentRequest } from "../src/v3/kernel/content.ts";
@@ -11,6 +12,8 @@ import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
 import { createSiteCache, serveHost, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
+// As a kitshn before 3.0 started, which these tests still describe.
+olderKitshn.starts = true;
 const bindings = env as unknown as V3Env;
 const id = "cached-site";
 const share = (sql: SqlStorage, who = "everyone") =>

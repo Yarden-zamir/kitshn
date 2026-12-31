@@ -149,7 +149,6 @@ export const readOperations: ReadonlySet<string> = new Set([
   "state.access",
   "state.read",
   "diagnostics.read",
-  "identity.status",
   "oauth.review",
   "oauth.list",
   "copies.machines",

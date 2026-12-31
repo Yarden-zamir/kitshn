@@ -6,7 +6,6 @@ import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { putMeta, putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { HISTORY_LOOKS } from "../src/v3/kernel/history.ts";
-import { olderKitshn } from "../src/v3/kernel/op.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
 import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -94,7 +93,6 @@ async function fill<T>(before?: (box: Awaited<ReturnType<typeof machine>>) => Pr
   const older = (asks: boolean) =>
     inKernel((_, sql) => {
       Object.assign(approvals, { on: !asks });
-      olderKitshn.asks = asks;
       putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: asks ? "off" : "on" }));
     });
   await older(true);

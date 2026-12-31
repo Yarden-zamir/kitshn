@@ -7,6 +7,10 @@ export const PROXIES =
 
 /** The first word of operations that all left. No plugin takes one of these names (`RECIPE_RESERVED_NAMES`). */
 export const RETIRED_KINDS: ReadonlyMap<string, string> = new Map([
+  [
+    "identity",
+    "Every kitshn has the approvals of 3.0 from its first start, so there is nothing to turn on or to wait for.",
+  ],
   ["accounts", "kitshn keeps no accounts any more. Sign in and out on the machine itself."],
   ["proxy", PROXIES],
   [
@@ -25,7 +29,6 @@ export const RETIRED: ReadonlyMap<string, string> = new Map([
   ["cf-app.storage", WORKER],
   ["cf-app.assets_session", WORKER],
   ["state.file_destination", PUBLISH],
-  ["identity.set", "kitshn turns combined approvals on by itself. Health on the map says what it waits for."],
   [
     "place.set_ingress",
     'A new app on this machine gets an address like anywhere else. For the local network only, publish a port in the Compose file and name it with hostAccess: ["ports"].',

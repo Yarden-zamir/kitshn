@@ -587,6 +587,9 @@ it("says at once why no passkey counts, with the way to Cloudflare", () => {
   const [token] = found({ text: "Give it that right.", at: "token" });
   expect(token).toMatchObject({ fix: { href: expect.stringContaining("api-tokens") } });
   expect(token!.detail).not.toContain("Cloudflare decides");
+  const [setup] = found({ text: "This kitshn has no passkey login.", at: "setup" });
+  expect(setup).toMatchObject({ fix: { href: "https://kitshn.com/install/" } });
+  expect(setup!.advice.steps[0]).toContain("installer");
   expect(found(null)).toEqual([]);
 });
 
@@ -612,20 +615,6 @@ it("names each share that counts again since kitshn changed over, with a way to 
     },
   ]);
   expect(only("share_counts", healthIssues(input()))).toEqual([]);
-});
-
-it("says what kitshn waits for before it changes over, and nothing else", () => {
-  const found = (approvalsWait: HealthInput["approvalsWait"]) =>
-    only("approvals_wait", healthIssues(input({ approvalsWait: approvalsWait ?? null })));
-  expect(found({ text: "Update these machines first: studio." })).toMatchObject([
-    {
-      when: "now",
-      text: "kitshn cannot ask anybody for an approval until this is done. Update these machines first: studio.",
-    },
-  ]);
-  const [installer] = found({ text: "Run the kitshn installer again.", command: "curl x | sh" });
-  expect(installer!.advice.command).toMatchObject({ text: "curl x | sh" });
-  expect(found(null)).toEqual([]);
 });
 
 it("names each person who still calls with an old program, for an owner", () => {

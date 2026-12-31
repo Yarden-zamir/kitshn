@@ -54,7 +54,6 @@ async function show(
                 history: { kept: HISTORY_KEPT, changes: 1240, bytes: 12_400_000 },
                 github: [],
                 oldPrograms: [],
-                approvalsWait: null,
                 passkeyLogin: null,
                 passkeyOnly: false,
                 sharesSinceMove: [],

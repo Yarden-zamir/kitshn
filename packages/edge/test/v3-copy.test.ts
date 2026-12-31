@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { FIRST_TILES, screenTiles, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
-import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
+import { IDENTITY_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { identityEnabled } from "../src/v3/db/store.ts";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../src/v3/kernel/copy.ts";
 import { signedOutAt } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { identitySwitchedOn } from "../src/v3/kernel/identity-on.ts";
 import { block, blockedVisitors, isBlocked } from "../src/v3/kernel/visitors.ts";
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
@@ -83,7 +84,7 @@ describe.each([
         trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
       });
       expect(own(rows)).toEqual(own(before.rows));
-      expect(store.identityEnabled(sql)).toBe(identity);
+      expect(identitySwitchedOn(sql)).toBe(true);
     });
   });
 
@@ -319,7 +320,7 @@ it("refuses a copy with one changed byte, also in a field that nobody knows", as
     ...doc,
     future: "x".repeat(40),
   }));
-  expect((await openCopy(copy, RECOVERY_KEY)).schema).toBe(V3_BASE_SCHEMA_VERSION);
+  expect((await openCopy(copy, RECOVERY_KEY)).schema).toBe(IDENTITY_SCHEMA_VERSION);
   const future = textOf(copy).indexOf('"future"');
   expect(future).toBeGreaterThan(0);
   const places = new Set([
@@ -467,10 +468,20 @@ describe("a stored copy", () => {
     expect(installer).toContain(`.form <= ${COPY_FORM}'`);
   });
 
-  it.each(Object.keys(stored))("still comes back: %s", (file) =>
+  it.each(Object.keys(stored))("comes back once its kitshn had changed over, and else not: %s", (file) =>
     inEmpty(async (storage) => {
       const bytes = new TextEncoder().encode(stored[file]);
-      await returnInto(storage, bytes);
+      const refused = { code: "not-changed-over" };
+      if (!file.includes("-on-")) await expect(returnInto(storage, bytes)).rejects.toMatchObject(refused);
+      const says = (more: object) => changed(bytes, (copy) => ({ ...copy, ...more }));
+      await expect(
+        returnInto(storage, await says({ schema: 21, combinedApprovals: false })),
+      ).rejects.toMatchObject(refused);
+      expect(tablesOf(storage.sql)).toEqual([]);
+      await returnInto(
+        storage,
+        file.includes("-on-") ? bytes : await says({ schema: 21, combinedApprovals: true }),
+      );
       const { sql } = storage;
       expect(loadGraph(sql).cards.get("shop")?.placeId).toBe("box");
       expect(store.membersOf(sql, "friends")).toEqual(["bob", "eve"]);
@@ -507,16 +518,16 @@ describe("a stored copy", () => {
     }),
   );
 
-  it.each([false, true])("exists for the form of today (combined approvals: %s)", (identity) =>
-    filled(identity, async ({ sql }) => {
+  it("exists for the form of today", () =>
+    filled(true, async ({ sql }) => {
       const text = textOf(await copyOf(sql));
-      const { form, schema, tables } = JSON.parse(text) as Copy;
+      const { form, schema, combinedApprovals, tables } = JSON.parse(text) as Copy;
+      expect(combinedApprovals).toBe(true);
       const shape = JSON.stringify(Object.entries(tables).map(([name, { columns }]) => [name, columns]));
-      const file = `./copies/form-${form}-schema-${schema}-${createHash("sha256").update(shape).digest("hex").slice(0, 8)}.txt`;
+      const file = `./copies/form-${form}-schema-${schema}-on-${createHash("sha256").update(shape).digest("hex").slice(0, 8)}.txt`;
       if (Object.hasOwn(stored, file)) return;
       // Outside of CI this writes the file.
       await expect(text).toMatchFileSnapshot(file);
       throw new Error(`The form of a copy changed. Commit the new file ${file}, and keep the older ones.`);
-    }),
-  );
+    }));
 });

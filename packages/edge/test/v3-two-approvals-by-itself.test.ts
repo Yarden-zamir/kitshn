@@ -7334,17 +7334,16 @@ scenario("two people approve how long kitshn keeps its History, and read what go
 });
 
 describe("reading what no look covers", () => {
-  for (const op of ["plugins.list", "identity.status"] as const)
-    scenario(`${op} asks for the one read`, async (f) => {
-      f.grant(KITSHN_ROOM_ID, "jo");
-      f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
-      f.changed();
-      const asked = await f.op("bot", op, {});
-      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
-      await both(f, asked.askId);
-      expect(await f.op("bot", op, {})).toMatchObject({ ok: true });
-      expect(await f.op("bot", op, {})).toMatchObject(asks);
-    });
+  scenario("plugins.list asks for the one read", async (f) => {
+    f.grant(KITSHN_ROOM_ID, "jo");
+    f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
+    f.changed();
+    const asked = await f.op("bot", "plugins.list", {});
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await f.op("bot", "plugins.list", {})).toMatchObject({ ok: true });
+    expect(await f.op("bot", "plugins.list", {})).toMatchObject(asks);
+  });
 
   scenario("a stored recipe shows no app that only approvals open", async (f) => {
     putCard(f.sql, card("hidden", { roomId: "shed" }));

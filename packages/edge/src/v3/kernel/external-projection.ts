@@ -3,7 +3,6 @@ import {
   buildGraph,
   buildWirePolicy,
   externalProjection,
-  LEASE_MS,
   normalizeWireRequirements,
   type CardId,
   type Graph,
@@ -11,7 +10,7 @@ import {
   type Requirement,
 } from "@kitshn/core/client";
 import { speaksIdentityProjection } from "../../../../daemon/src/v3/protocol.ts";
-import { PROJECTION_DRAIN_KEY as DRAIN } from "../db/identity-migration.ts";
+import { DRAIN_MS, PROJECTION_DRAIN_KEY as DRAIN } from "../db/identity-migration.ts";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import {
   expiredWires,
@@ -130,10 +129,6 @@ export type TimedWire = Wire | StoredPolicyWire;
 export function expiredForReconcile(sql: SqlStorage, now: number): readonly TimedWire[] {
   return currentProjection(sql)?.expired(now) ?? expiredWires(sql, now);
 }
-
-// MachinePolicy accepts an issuer clock up to five seconds ahead. A delayed frame
-// cannot extend its absolute deadline. Pre-4.4 policies had no lease at all.
-const DRAIN_MS = LEASE_MS + 5000;
 
 function activationTime(value: string) {
   const at = Number(value);

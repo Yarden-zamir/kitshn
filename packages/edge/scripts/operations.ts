@@ -6,7 +6,6 @@ import { releasePlugin } from "../src/v3/kernel/release.ts";
 import { deployPlugin } from "../src/v3/kernel/deploy.ts";
 import { devicePlugin } from "../src/v3/kernel/devices.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
-import { identityPlugin } from "../src/v3/kernel/identity-switch.ts";
 import { oauthPlugin } from "../src/v3/oauth/plugin.ts";
 import { InfrastructureManager } from "../src/v3/kernel/infrastructure.ts";
 import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
@@ -43,7 +42,6 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
     releasePlugin(inert),
     devicePlugin(inert),
     ...introspectionPlugins(inert),
-    identityPlugin(inert),
     oauthPlugin(inert),
     new Copies({ sql: () => storage.sql } as never).plugin(() => null),
     infrastructure.domains(),

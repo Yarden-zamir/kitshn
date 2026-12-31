@@ -165,7 +165,6 @@ export function demoReturn(
         ]
       : [],
     keySeen: state === "nothing",
-    combinedApprovals: full ? "on" : "off",
     secrets: full ? [{ cardId: id("secrets"), name: "secrets", keys: ["MAIL_PASSWORD", "BACKUP_KEY"] }] : [],
     sites:
       state === "nothing"

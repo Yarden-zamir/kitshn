@@ -295,17 +295,6 @@ const REASONS = {
     "Nobody can be asked for the live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.",
     "Ask for a look at it instead. That opens its older lines for an hour.",
   ),
-  "runs-without-passkey": says(
-    "Nothing was changed: this would run by itself, and your share needs a passkey, which nobody gives then.",
-    "kitshn keeps the passkey that you give once it has changed over to its new approvals. Health says what it waits for. Or let somebody set it up whose share needs none.",
-  ),
-  "not-changed-over": own<{ readonly starting: boolean }>(({ starting }) => ({
-    message:
-      "This needs an approval, and kitshn has not changed over to its new approvals yet. Nobody was asked.",
-    next: starting
-      ? "It changes over now. Try again in two minutes."
-      : "An owner reads under Health what it waits for.",
-  })),
   "no-login-to-verify": own<{ readonly from: "browser" | "button" | "program" }>(({ from }) => ({
     message: {
       browser:

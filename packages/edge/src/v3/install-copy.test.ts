@@ -6,7 +6,7 @@ import { COPIES_PATH, type ReturnedCopy } from "@kitshn/core/client";
 
 /** A copy comes back through the installer, from the file to Resume, with the real script, Worker and bucket. */
 
-const COPY = join(import.meta.dirname, "../../test/copies/form-1-schema-21-f8881d64.txt");
+const COPY = join(import.meta.dirname, "../../test/copies/form-2-schema-21-on-9eaa2ed0.txt");
 /** The key and the secret of the stored copy (`test/copy.ts`, `test/installation.ts`). */
 const KEY = "recovery-key-with-at-least-32-characters";
 const SECRET = "s3cret-of-the-shop";
@@ -64,7 +64,7 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     await expect.poll(files).toEqual([]);
 
     expect((await cloudflare.as("bob@example.com", "/api/state")).status).toBe(403);
-    expect(await (await cloudflare.as(ANA, "/api/state")).json()).toMatchObject({
+    expect(await (await cloudflare.map(ANA)).json()).toMatchObject({
       returned: "waits",
       pauseMode: "lockdown",
     });
@@ -73,7 +73,7 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     expect(list.machines.map(({ state }) => state)).toEqual(["connect-again", "connect-again"]);
     expect((await op(ANA, "pause.set", { paused: false })).error?.code).toBe("passkey");
     expect(await resume()).toMatchObject({ ok: true });
-    expect((await cloudflare.as("bob@example.com", "/api/state")).status).toBe(200);
+    expect((await cloudflare.map("bob@example.com")).status).toBe(200);
     expect((await op(ANA, "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toEqual({
       value: SECRET,
     });
@@ -83,7 +83,7 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     expect(again.status, again.text).toBe(0);
     expect(again.text).toContain("this copy came back already");
     await expect.poll(files).toEqual([]);
-    expect((await cloudflare.as("bob@example.com", "/api/state")).status).toBe(200);
+    expect((await cloudflare.map("bob@example.com")).status).toBe(200);
   });
 
   it("comes back without its key only when somebody says so, and never as a new kitshn", async () => {
@@ -134,7 +134,7 @@ describe("a kitshn with data", { timeout: 240_000 }, () => {
     expect(readFileSync(file)).toEqual(Buffer.from(await (await download()).arrayBuffer()));
     expect((await op(ANA, "room.create", { name: "Later", parentRoomId: null })).ok).toBe(true);
     const rooms = async () =>
-      ((await (await cloudflare.as(ANA, "/api/state")).json()) as { rooms: { name: string }[] }).rooms.map(
+      ((await (await cloudflare.map(ANA)).json()) as { rooms: { name: string }[] }).rooms.map(
         (room) => room.name,
       );
     expect(await rooms()).toContain("Later");
@@ -387,11 +387,16 @@ describe("the file", { timeout: 60_000 }, () => {
     ["nothing", "KITSHN_IMPORT names no readable file", null],
     ["a part", "is no whole copy of a kitshn", text.slice(0, -200)],
     ["another JSON file", "is no whole copy of a kitshn", "{}"],
-    ["a newer form", "comes from a newer kitshn", text.replace('{"form":1', '{"form":3')],
+    ["a newer form", "comes from a newer kitshn", text.replace('{"form":2', '{"form":3')],
     [
       "an old schema",
       /from before 18 December 2026, and .*\n1\. .*:\n {2}curl .*edge-7cd5d3534c44\/kitshn-install\.sh .*\n2\. Open the map once, then run this setup again without KITSHN_IMPORT\./,
       text.replace('"schema":21', '"schema":18'),
+    ],
+    [
+      "a kitshn that had not changed over",
+      /still approved in the way from before 3\.0, .*Nothing changed\. Take three steps:\n1\. .*:\n {2}curl .*edge-[0-9a-f]{12}\/kitshn-install\.sh .*\n2\. Press Resume\. Open the map as an owner, .*\n.*"New approvals" says there\.\n3\. Run this setup again without KITSHN_IMPORT\./,
+      text.replace('"combinedApprovals":true', '"combinedApprovals":false'),
     ],
     ["no schema", "is no whole copy of a kitshn", text.replace('"schema":21,', "")],
     ["no seal", "has no seal", text.replace(/,"seal":"[^"]*"/, "")],

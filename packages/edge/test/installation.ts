@@ -8,6 +8,7 @@ import {
   type MemberId,
   type WireRequirement,
 } from "@kitshn/core/client";
+import { IDENTITY_TABLES, PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";
 import { KV_FATES, META_FATES, type KvKind, type MetaKey } from "../src/v3/db/moves.ts";
@@ -290,6 +291,7 @@ function theRest(sql: SqlStorage) {
   );
 }
 
+const ALL_IDENTITY = [...IDENTITY_TABLES, ...PRIVATE_IDENTITY_TABLES];
 /** Combined requirements, and the private tables of identity. */
 function identity(storage: DurableObjectStorage) {
   const { sql } = storage;
@@ -389,6 +391,8 @@ export async function fillInstallation(storage: DurableObjectStorage, withIdenti
     "graph_revision",
     "policy_epoch",
     "history_retention_due",
+    "identity-switch",
+    "identity-projection-drain",
   ];
   for (const [name, fate] of Object.entries(META_FATES)) {
     if (own.includes(name)) continue;
@@ -401,9 +405,11 @@ export async function fillInstallation(storage: DurableObjectStorage, withIdenti
     const [scope, value] = KV[kind as KvKind] ?? ["shop", mark];
     store.putPluginKv(sql, kind as KvKind, scope, text(value));
   }
-  const empty = tablesOf(sql).filter(
-    (name) => sql.exec(`SELECT 1 FROM "${name}" LIMIT 1`).toArray().length === 0,
+  // Without one of its shares and requests, those tables hold nothing.
+  const checked = tablesOf(sql).filter(
+    (name) => withIdentity || !(ALL_IDENTITY as readonly string[]).includes(name),
   );
+  const empty = checked.filter((name) => sql.exec(`SELECT 1 FROM "${name}" LIMIT 1`).toArray().length === 0);
   if (empty.length > 0) throw new Error(`The installation of the tests holds no row of ${empty.join(", ")}.`);
 }
 

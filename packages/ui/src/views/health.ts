@@ -134,7 +134,6 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   edge_plugin_off: "Built-in plugin off",
   daemon_legacy: "Old version on a machine",
   client_old: "Old command line",
-  approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
   passkey_only: "One way in",
   share_counts: "Share counts again",
@@ -262,7 +261,6 @@ export interface HealthInput extends Pick<
   readonly oldPrograms?: InstallationRead["oldPrograms"] | null;
   /** The version that runs. null for anyone but an owner in person. */
   readonly version?: string | null;
-  readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
   readonly passkeyOnly?: boolean;
   /** The shares that count only since kitshn changed over, for an owner. */
@@ -1605,6 +1603,7 @@ const PASSKEY_AT = {
   account: ["Open Cloudflare", "https://one.dash.cloudflare.com"],
   token: ["Open the API tokens", "https://dash.cloudflare.com/?to=/:account/api-tokens"],
   app: ["Open Cloudflare", "https://one.dash.cloudflare.com"],
+  setup: ["Open the installer", "https://kitshn.com/install/"],
 } as const;
 /** Whatever needs a passkey waits for this, also the approvals. */
 const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
@@ -1625,7 +1624,9 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
           : ""),
       facts: [],
       advice: look(
-        "Do what the text above says, in Cloudflare.",
+        passkeyLogin.at === "setup"
+          ? "Run the kitshn installer again. It completes the settings."
+          : "Do what the text above says, in Cloudflare.",
         "Wait a minute and open Health again: this entry is gone then. A passkey login from before still does not count, so each person waits until ten minutes after their last one and then confirms again.",
       ),
       cardId: null,
@@ -1655,30 +1656,6 @@ const passkeyOnlyIssues = ({ passkeyOnly }: HealthInput): Issue[] =>
         }),
       ]
     : [];
-/** What keeps kitshn from changing over to combined approvals. */
-const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
-  approvalsWait
-    ? [
-        issue({
-          id: "approvals:wait",
-          kind: "approvals_wait",
-          when: "now",
-          icon: "key",
-          name: "New approvals",
-          text: `kitshn cannot ask anybody for an approval until this is done. ${approvalsWait.text}`,
-          detail:
-            "Whatever needs no approval works as before. kitshn tries again every few minutes, and changes over by itself then.",
-          facts: [],
-          advice: {
-            steps: ["Do what the text above says.", "A few minutes later this entry goes away by itself."],
-            command: approvalsWait.command ? { text: approvalsWait.command, needs: null } : null,
-          },
-          cardId: null,
-          fix: { kind: "settings" },
-        }),
-      ]
-    : [];
-
 const SET_UP = {
   storage: "Connect the storage under Settings, Infrastructure.",
   "recovery-key": "Run the kitshn installer again. It makes that key.",
@@ -1812,7 +1789,6 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...missedFiles(input),
     ...copyIssues(input),
     ...programIssues(input),
-    ...moveIssues(input),
     ...passkeyIssues(input),
     ...passkeyOnlyIssues(input),
     ...containmentIssues(input),

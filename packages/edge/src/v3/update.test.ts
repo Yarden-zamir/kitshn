@@ -30,6 +30,10 @@ interface Answer {
   reads: number;
   pages: string[];
   kernel: string | null;
+  /** Since 3.1. */
+  changedOver?: boolean | null | undefined;
+  /** Why this version never starts here. */
+  refused?: string | null;
 }
 const works: Omit<Answer, "kernel"> = {
   map: true,
@@ -301,7 +305,10 @@ async function update(
     request.setEncoding("latin1");
     request.on("data", (part: string) => (body += part));
     request.on("end", () => {
-      const [, host, rest] = /^\/([^/]+)(\/.*)$/.exec(request.url!)!;
+      const asked = /^\/([^/]+)(\/.*)$/.exec(request.url!);
+      // Another program on this computer that tries every port.
+      if (!asked) return void response.writeHead(404).end();
+      const [, host, rest] = asked;
       if (rest === "/Yarden-zamir/kitshn/releases/latest/download/kitshn-edge.tar.gz")
         return void response.end(readFileSync(join(dir, "bundle.tar.gz")));
       const answer = cloud.answer(host!, request.method!, rest!, request.headers, body);
@@ -718,6 +725,94 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       expect(cloud.deployed).toEqual([OLD]);
     },
   );
+});
+
+describe.concurrent("a kitshn that has not changed over to the approvals of 3.0", { timeout: 60_000 }, () => {
+  const refuses = { map: false, kernel: null, alarm: false, connected: 0, reached: 0, pages: [] };
+  const [, name, build] = /OVER_NAME=(\S+) OVER_BUILD=(\S+)/.exec(readFileSync(installer, "utf8"))!;
+  const way = `https://github.com/Yarden-zamir/kitshn/releases/download/${build}`;
+  const steps = (
+    command = `curl -fsSL ${way}/kitshn-install.sh | KITSHN_BUNDLE=${way}/kitshn-edge.tar.gz sh`,
+  ) =>
+    `Take three steps:
+1. Install kitshn ${name}, with the same settings:
+  ${command}
+2. Open the map as an owner, and wait until it says "kitshn has changed over to the new approvals". That takes about five minutes.
+   If it takes longer, resume kitshn if it is paused, then open Health and do what "New approvals" says there.
+3. Run this setup again.`;
+  const over = (changes: Partial<Cloudflare> = {}) =>
+    cloudflare({ fresh: () => ({ ...refuses, refused: "not-changed-over" }), ...changes });
+
+  it("goes on with the version before, at once, and names the way through 3.1", async () => {
+    const cloud = over();
+    const { status, err, waited } = await update(cloud);
+    expect(status, err).toBe(3);
+    expect(cloud.live()).toBe(OLD);
+    expect(err).toContain("release-new does not start here");
+    expect(err).toContain("It changed none of your data.");
+    expect(err).toContain(`${BACK} It passes the same check.`);
+    expect(err.trimEnd().endsWith(steps())).toBe(true);
+    // Everybody waits for this, so no minute passes for nothing.
+    expect(waited).toBeLessThan(15);
+  });
+  it("names the command for Windows there", async () => {
+    const { err } = await update(over(), { windows: true });
+    expect(err).toContain(`$env:KITSHN_BUNDLE='${way}/kitshn-edge.tar.gz'; & (`);
+  });
+  it("goes back also where another failure could not", async () => {
+    const cloud = over({ old: (after) => (after < 0 ? null : {}) });
+    const { status, out, err } = await update(cloud);
+    expect(out).toContain("this update cannot go back by itself");
+    expect([status, cloud.live()], err).toEqual([3, OLD]);
+  });
+  const fails = (method: string, path: string) =>
+    method === "POST" && path === SCRIPT + "/subdomain"
+      ? { httpStatus: 500, success: false, errors: [{ code: 1, message: "away" }] }
+      : undefined;
+  it.each([true, false])("goes back also where a later step fails: a check before it: %s", async (known) => {
+    const cloud = over({ intercept: fails, old: (after) => (after < 0 && !known ? null : {}) });
+    const { err } = await update(cloud);
+    expect(cloud.live(), err).toBe(OLD);
+  });
+  it("where a later step fails and nothing else can go back, a version that starts stays", async () => {
+    const cloud = cloudflare({ intercept: fails, old: (after) => (after < 0 ? null : {}) });
+    const { status, err } = await update(cloud);
+    expect([status, cloud.live(), cloud.backs()], err).toEqual([1, uuid(1), []]);
+  });
+  it("changes nothing where such a version runs already, and names the way", async () => {
+    const cloud = over({ lag: -1 });
+    cloud.versions.set(uuid(1), cloud.bindings(OLD));
+    cloud.deployed = [uuid(1)];
+    const { status, err } = await update(cloud);
+    expect(status, err).toBe(1);
+    expect(cloud.uploads()).toEqual([]);
+    expect(err).toContain("does not start here");
+    expect(err.trimEnd().endsWith(steps())).toBe(true);
+  });
+  it("says that nobody knows what runs where Cloudflare names no version to go back to", async () => {
+    const cloud = over({ deployed: [OLD, OTHER] });
+    const { status, err } = await update(cloud);
+    expect(status, err).toBe(4);
+    expect(cloud.backs()).toEqual([]);
+    expect(err).toContain(UNKNOWN);
+    expect(err).toContain("Take three steps:");
+  });
+  it("stops before the first change where the version that runs says so", async () => {
+    const cloud = over({ old: () => ({ changedOver: false }) });
+    const { status, err } = await update(cloud);
+    expect(status, err).toBe(1);
+    expect(err).toContain(
+      "has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.",
+    );
+    expect(err).toContain('wait until it says "kitshn has changed over to the new approvals"');
+    expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
+      [],
+    );
+  });
+  it.each([true, null, undefined])("goes on where that version says %s", async (changedOver) => {
+    const { status, err } = await update(cloudflare({ old: () => ({ changedOver }) }));
+    expect(status, err).toBe(0);
+  });
 });
 
 describe.concurrent("the supported version over a build that runs", { timeout: 60_000 }, () => {

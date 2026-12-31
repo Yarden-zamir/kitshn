@@ -1,10 +1,11 @@
+import { startsOlder } from "./older-start.ts";
 import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
 import { memberGeneration, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";
-import { PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
+import { IDENTITY_TABLES, PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
 
 import type { MemberId } from "@kitshn/core/client";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
@@ -311,10 +312,6 @@ it("rebuilds snapshots with a different format, schema, or additions stamp", () 
       expect(wokenGraph(sql, storage).rows).toBeGreaterThan(2);
       expect(getMeta(sql, "graph_snapshot")).toBe(snapshot);
     }
-    const before = loadGraph(sql);
-    migrateV3(storage, "activate-identity");
-    expect(loadGraph(sql)).not.toBe(before);
-    expect(getMeta(sql, "graph_snapshot")).not.toBe(snapshot);
   }));
 
 describe("the ordinary rules and combined approvals read one map", () => {
@@ -681,19 +678,13 @@ describe("private OAuth storage", () => {
 });
 
 describe("migrateV3", () => {
-  it("wakes schemas 20 and 21 without catalog scans and repairs missing compatible additions", () =>
+  it("wakes without catalog scans and repairs missing compatible additions", () =>
     withDb((sql, storage) => {
-      store.putMeta(sql, "v3_schema_version", String(V3_SCHEMA_VERSION));
-      for (const version of [V3_SCHEMA_VERSION, IDENTITY_SCHEMA_VERSION]) {
-        if (version === IDENTITY_SCHEMA_VERSION) migrateV3(storage, "activate-identity");
-        const result = wake(sql, storage);
-        expect(result.version).toBe(version);
-        expect(
-          result.statements.filter((statement) => /sqlite_master|sqlite_schema/i.test(statement)),
-        ).toEqual([]);
-        expect(result.cost.rowsWritten).toBe(0);
-        expect(result.cost.rowsRead).toBeLessThanOrEqual(3);
-      }
+      const { version, statements, cost } = wake(sql, storage);
+      expect(version).toBe(IDENTITY_SCHEMA_VERSION);
+      expect(statements.filter((statement) => /sqlite_master|sqlite_schema/i.test(statement))).toEqual([]);
+      expect(cost.rowsWritten).toBe(0);
+      expect(cost.rowsRead).toBeLessThanOrEqual(4);
       sql.exec("DROP INDEX jobs_active");
       sql.exec("DELETE FROM meta WHERE key='v3_additions'");
       expect(wake(sql, storage).version).toBe(IDENTITY_SCHEMA_VERSION);
@@ -703,32 +694,11 @@ describe("migrateV3", () => {
       expect(() => wake(sql, storage)).toThrow("incomplete");
     }));
 
-  it("asks for the tables of combined approvals once after a start, and never remembers an activation that is taken back", () =>
+  it("asks for the tables of the approvals at the start and never again", () =>
     withDb((sql, storage) => {
-      const again = (of: SqlStorage) => {
-        const meter = trackSql(of);
-        return { enabled: store.identityEnabled(meter.sql), rows: meter.cost().rowsRead };
-      };
-      expect(again(wake(sql, storage).handle)).toEqual({ enabled: false, rows: 1 });
-      const running = wake(sql, storage).handle;
-      const activate = (after: () => void) =>
-        storage.transactionSync(() => {
-          migrateV3(
-            { sql: running, transactionSync: storage.transactionSync.bind(storage) },
-            "activate-identity",
-          );
-          expect(again(running).enabled).toBe(true);
-          after();
-        });
-      expect(() =>
-        activate(() => {
-          throw new Error("back");
-        }),
-      ).toThrow("back");
-      expect(again(running)).toEqual({ enabled: false, rows: 1 });
-      activate(() => {});
-      expect(again(running)).toEqual({ enabled: true, rows: 1 });
-      expect(again(wake(sql, storage).handle)).toEqual({ enabled: true, rows: 0 });
+      const meter = trackSql(wake(sql, storage).handle);
+      expect(store.identityEnabled(meter.sql)).toBe(true);
+      expect(meter.cost().rowsRead).toBe(0);
     }));
 
   it("moves the KV namespaces that kitshn 2 kept for the cards that exist, once", () =>
@@ -781,7 +751,7 @@ describe("migrateV3", () => {
         KITSHN_ROOM_ID,
       );
       store.putMeta(sql, "v3_schema_version", String(V3_BASE_SCHEMA_VERSION));
-      migrateV3(storage);
+      migrateV3(storage, "activate-identity");
       expect(objectsOf(sql)).toEqual(fresh);
     });
   });
@@ -955,7 +925,7 @@ describe("migrateV3", () => {
     }));
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(IDENTITY_SCHEMA_VERSION);
       expect(putMetaIfAbsent(sql, "ask_binding_seed", "first")).toBe("first");
       expect(putMetaIfAbsent(sql, "ask_binding_seed", "second")).toBe("first");
       expect(getMeta(sql, "ask_binding_seed")).toBe("first");
@@ -966,8 +936,14 @@ describe("migrateV3", () => {
         .toArray()
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
-      expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_BASE_SCHEMA_VERSION));
+      const own = [
+        ...Object.keys(TABLES),
+        ...IDENTITY_TABLES,
+        ...PRIVATE_IDENTITY_TABLES,
+        "member_generations",
+      ];
+      expect(tables.toSorted()).toEqual([...new Set(own)].toSorted());
+      expect(getMeta(sql, "v3_schema_version")).toBe(String(IDENTITY_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
         { id: KITSHN_ROOM_ID },
@@ -1090,7 +1066,10 @@ describe("migrateV3", () => {
 
   it("refuses a schema version newer than the code", () =>
     withDb((sql, storage) => {
-      sql.exec("UPDATE meta SET value = ? WHERE key = 'v3_schema_version'", String(V3_SCHEMA_VERSION + 1));
+      sql.exec(
+        "UPDATE meta SET value = ? WHERE key = 'v3_schema_version'",
+        String(IDENTITY_SCHEMA_VERSION + 1),
+      );
       expect(() => migrateV3(storage)).toThrow("not one this code knows");
     }));
 });
@@ -1788,8 +1767,9 @@ it.each([
   }),
 );
 
-it("requires a sole passkey policy and grant set for audience-wide machine proof", () =>
-  withDb(async (sql) => {
+it("requires a sole passkey policy and grant set for audience-wide machine proof", () => {
+  startsOlder();
+  return withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
     putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
@@ -1901,10 +1881,12 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
     proofs.graphChanged();
     await pending;
     expect(read()).toEqual(signedOut);
-  }));
+  });
+});
 
-it("scopes machine passkey proof to the verified people on a shared host", () =>
-  withDb(async (sql) => {
+it("scopes machine passkey proof to the verified people on a shared host", () => {
+  startsOlder();
+  return withDb(async (sql) => {
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
     putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
     const target = { targetKind: "card", targetId: "local" } as const;
@@ -2010,7 +1992,8 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       await proofs.pending;
       expect(read()).toEqual([plain]);
     }
-  }));
+  });
+});
 
 describe("Identity reader and activation", () => {
   const policy = { extendedWrites: true, supported: () => true, authorize: () => true };
@@ -2044,26 +2027,6 @@ describe("Identity reader and activation", () => {
       putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id, body: {} });
     putWire(sql, wire("ordinary", { targetId: KITSHN_ROOM_ID, asks: "bob", needsPasskey: true }));
   }
-  it("keeps the old format until explicit activation and rolls back interrupted DDL", () =>
-    withDb((sql, storage) => {
-      seed(sql);
-      const before = copiedRows(sql);
-      const revision = identitySnapshot(sql).revision;
-      expect(() => changeIdentity(storage, { revision, wires: [owner] }, policy)).toThrow("disabled");
-      expect(() => migrateV3(storage, IDENTITY_SCHEMA_VERSION)).toThrow();
-      sql.exec("CREATE TABLE trust_settings (id INTEGER)");
-      expect(() => migrateV3(storage, "activate-identity")).toThrow();
-      expect(sql.exec("SELECT name FROM sqlite_master WHERE name='auth_sessions'").toArray()).toEqual([]);
-      sql.exec("DROP TABLE trust_settings");
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(copiedRows(sql)).toEqual(before);
-      expect(migrateV3(storage, "activate-identity")).toBe(IDENTITY_SCHEMA_VERSION);
-      expect(getWire(sql, "ordinary")).toEqual(
-        wire("ordinary", { targetId: KITSHN_ROOM_ID, asks: "bob", needsPasskey: true }),
-      );
-      expect(identitySnapshot(sql).trust.defaultAgeMs).toBe(600000);
-    }));
-
   it("rejects stale batches, mixed fields, private pins and interrupted reviews atomically", () =>
     withDb((sql, storage) => {
       seed(sql);
@@ -2241,10 +2204,8 @@ describe("Identity reader and activation", () => {
     }));
 
   it("invalidates old login authority when a person is remapped or recreated", () =>
-    withDb((sql, storage) => {
+    withDb((sql) => {
       seed(sql);
-      expect(memberGeneration(sql, "ana")).toBeNull();
-      migrateV3(storage, "activate-identity");
       const before = memberGeneration(sql, "ana");
       expect(before).toHaveLength(32);
       const person = {

@@ -76,6 +76,9 @@ export async function fixture(state: DurableObjectState) {
   };
   const pushes: { endpoint: string; message: object }[] = [];
   class Integrated extends ProductionKitshnV3 {
+    protected override passkeyProblem() {
+      return Promise.resolve(null);
+    }
     protected override sendPush(target: PushTarget, message: object) {
       pushes.push({ endpoint: target.endpoint, message });
       return Promise.resolve("delivered" as const);

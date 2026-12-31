@@ -1,3 +1,4 @@
+import { startsOlder } from "./older-start.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
@@ -74,6 +75,7 @@ function seed(storage: DurableObjectStorage) {
   return loadGraph(sql);
 }
 it("rechecks resumed and refresh sockets after the fence", async () => {
+  startsOlder();
   await runInDurableObject(db(), async (_, { storage }) => {
     const graph = seed(storage);
     const { sql } = storage;
