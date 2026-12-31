@@ -889,7 +889,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       return;
     }
     if (this.env.DEV_DEMO === "1" && isLocalhost(request)) {
-      await seedDemoV3(this.ctx.storage, Date.now(), await this.askKey());
+      seedDemoV3(this.ctx.storage, Date.now());
       this.firstOwner = this.demo = this.local !== null;
     } else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);

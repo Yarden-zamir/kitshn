@@ -122,10 +122,8 @@ import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
-import { askBindingKey } from "../src/v3/kernel/secrets.ts";
 import worker, {
   TEST_IDENTITY_HEADER,
-  TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
   testRelease,
   type FakeAccount,
@@ -4174,13 +4172,11 @@ describe("demo seed and /api/state", () => {
 
   async function demo() {
     const name = crypto.randomUUID();
-    await runInDurableObject(stub(name), async (_, state) =>
-      seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
-    );
+    await runInDurableObject(stub(name), (_, state) => seedDemoV3(state.storage, Date.now()));
     return name;
   }
 
-  it("seeds a valid map that passes K-105, with a timed Wire, an asks Wire and two pending Asks", async () => {
+  it("seeds a valid map that passes K-105, with a timed Wire and an asks Wire", async () => {
     const object = await demo();
     const response = await request(object, owner, "/api/state");
     expect(response.status).toBe(200);
@@ -4244,7 +4240,6 @@ describe("demo seed and /api/state", () => {
       ),
     );
     expect(state.memberEdges.filter((edge) => !automated.has(edge.setId))).toHaveLength(2);
-    expect(state.pendingAsksCount).toBe(2);
     expect(state.pauseMode).toBe("off");
     expect(state.admin).toBe(true);
   });
@@ -4254,27 +4249,8 @@ describe("demo seed and /api/state", () => {
     const agent = { verifier: "token", externalId: "groceries-agent.access" };
     expect((await request(object, agent, "/api/state")).status).toBe(403);
     await expect(
-      runInDurableObject(stub(object), async (_, state) =>
-        seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
-      ),
+      runInDurableObject(stub(object), (_, state) => seedDemoV3(state.storage, Date.now())),
     ).rejects.toThrow("empty store");
-  });
-
-  it("seeds Asks whose approved re-send runs (K-1714)", async () => {
-    const object = await demo();
-    const agent = { verifier: "token", externalId: "groceries-agent.access" };
-    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    const { review } = (await (
-      await request(object, owner, "/api/asks/ask-groceries-public")
-    ).json()) as AskView;
-    expect(
-      (await op(object, owner, "ask.answer", { askId: "ask-groceries-public", ...once, review })).body.ok,
-    ).toBe(true);
-    const resent = await op(object, agent, "card.set_data", {
-      cardId: "groceries",
-      notes: "Shared with the family for the weekend.",
-    });
-    expect(resent.body.ok).toBe(true);
   });
 });
 
