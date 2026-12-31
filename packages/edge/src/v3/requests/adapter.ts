@@ -30,7 +30,7 @@ import type {
 } from "./authority.ts";
 import { answerProofs, callerProof, consume, live, methods, verification } from "./evidence.ts";
 import { Requests } from "./lifecycle.ts";
-import { disownPast, keepPast, pastPage, withoutLines, type PastPage } from "./past.ts";
+import { disownPast, keepPast, pastPage, shownNow, withoutLines, type PastPage } from "./past.ts";
 import {
   index,
   reservations,
@@ -399,7 +399,8 @@ class Authority implements RequestAuthority {
     if (this.swept?.now !== now) this.swept = { now, source: this.source() };
     const { source } = this.swept;
     this.sources.set(review.origin, source);
-    const { op, target, text, effects, decision, startedBy, disowned, endedByPause, origin } = review;
+    const { op, target, text, startedBy, disowned, endedByPause, origin } = review;
+    const { effects, decision } = shownNow(review);
     const { caller } = origin;
     const plan = this.origin(review) && this.current(review) ? this.plan(review) : null;
     const could = plan ? review.rows.flatMap((row): readonly string[] => recipients(plan, review, row)) : [];

@@ -117,6 +117,8 @@ export interface SharedFacts {
 export interface AskLine {
   readonly text: string;
   readonly kind: LineKind;
+  /** Only a yes for good gives it. Once somebody said once, the page leaves it out. */
+  readonly forGood?: true;
   /** The thing that it is about. Its row opens it. A line without one always shows, and so does each that `mayFold` refuses. */
   readonly thing?: ThingFacts;
   /** The text inside of that row, where nobody has to read the name again. Empty: the row says it without a tap. */
@@ -151,6 +153,12 @@ export const line = {
   power: (text: string): AskLine => ({ text, kind: "power" }),
   choice: (text: string): AskLine => ({ text, kind: "choice" }),
 };
+
+/** `lines` of a yes that can last, where `once` are those of a yes for once. What only the first ones say is `forGood`. */
+export function orOnce(lines: readonly AskLine[], once: readonly AskLine[]): readonly AskLine[] {
+  const stays = new Set(once.map(({ text }) => text));
+  return lines.map((each) => (stays.has(each.text) ? each : { ...each, forGood: true }));
+}
 
 /** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */
 export interface DecisionLine extends Pick<AskLine, "text" | "kind"> {

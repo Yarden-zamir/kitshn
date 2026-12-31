@@ -248,3 +248,28 @@ scenario("the app that a computer deploys has it by who deploys and what they sa
   // Another app of the same person has no such answer.
   expect(await from({ key: "other" })).toMatchObject({ ok: true, data: { created: true, skipped: [] } });
 });
+
+scenario("the page then says what that yes gives, and nothing of a yes for good", async (f) => {
+  f.share(TWO);
+  const { askId } = await deploy(f);
+  const lines = async () => (await f.view("owner", askId!))!.decision!.lines.map(({ text }) => text);
+  const before = await lines();
+  const forGood = [
+    /gets control of this one app, for good/,
+    /^After this, /,
+    /^Approve: /,
+    /^Anyone, also without a login, may open it/,
+    /^Approve once: /,
+  ];
+  for (const each of forGood) expect(before.join("\n")).toMatch(new RegExp(each.source, "m"));
+  await f.approveOnce("jo", askId!);
+  const after = await lines();
+  for (const each of forGood) expect(after.join("\n")).not.toMatch(new RegExp(each.source, "m"));
+  // Everything else stays, such as where it runs and its Room.
+  expect(before.filter((text) => !forGood.some((each) => each.test(text)))).toEqual(after);
+  expect(after.length).toBeGreaterThan(2);
+  await f.approve("owner", askId);
+  await deploy(f);
+  expect(await lines()).toEqual(after);
+  expect((await f.view("owner", askId!))!.effects.join("\n")).not.toContain("for good");
+});
