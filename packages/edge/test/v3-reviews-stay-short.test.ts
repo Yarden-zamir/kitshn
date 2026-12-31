@@ -2,7 +2,8 @@
 // lines, and nobody for whom nothing changes. A share of a whole Room once named every card below it for each person.
 import { KERNEL_SETS, type Level } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { addMemberEdge, putMember, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { approval, owner, scenario, second, verification, type Fixture } from "./identity-login.ts";
 import { cardId, fillLargeMap, personId, roomId } from "./large-map.ts";
 
@@ -133,6 +134,28 @@ const ROWS: Readonly<Record<string, Row>> = {
         addMemberEdge(f.sql, "mixed", "bot-" + n);
       }
     },
+  },
+  "a repository gets everything, with the keys of many cards": {
+    before: (f) => {
+      putMember(f.sql, {
+        id: "repo",
+        kind: "leaf",
+        verifier: "repo",
+        externalId: "acme/shop",
+        body: { name: "Shop builds" },
+      });
+      for (let n = 0; n < 40; n += 2)
+        putCard(f.sql, {
+          ...card(cardId(n), { roomId: roomId(n % 21), capabilities: { values_meta: {} } }),
+          name: `Thing ${n}`,
+        });
+    },
+    change: share({ who: "repo", level: "control" }),
+    says: [
+      '"Shop builds" gets control on everything in kitshn, without an end.',
+      "This also covers what somebody puts there later.",
+      'The code of pull requests of "Shop builds" can also read keys of: 20 cards. A card can keep its keys out of previews.',
+    ],
   },
   "everyone gets a card": {
     change: share({ who: "everyone", on: cardId(1) }),
