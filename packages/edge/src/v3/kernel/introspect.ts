@@ -106,7 +106,7 @@ import { READ_MAP, holdsTopRoom, seenMap, shownCard } from "./state.ts";
 import { MCP_ROWS } from "../reconcile/mcp-oauth.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { visibleDescendants } from "./descendants.ts";
-import { accessAudience, previewWire } from "./wire-preview.ts";
+import { accessAudience } from "./access-audience.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
@@ -481,9 +481,7 @@ export function readStateSummary(
 
 // ── state.access ────────────────────────────────────────────────────────────
 
-// The review of the map previews a share with conditions of its own.
 const [roomWire, cardWire] = kernelOps["wire.set"].input.members;
-const WireSet = Schema.Union([roomWire, cardWire]);
 const WireDelete = kernelOps["wire.delete"].input;
 // A Wire that is there can ask the person at the page, although `wire.set` writes none.
 const stored = {
@@ -515,14 +513,6 @@ const proved = { proved: Schema.optionalKey(Schema.Literal(true)) };
 const AccessInput = Schema.Union([
   Schema.Struct({ _passive: Schema.Literal(true), roomId: RoomIdSchema, ...proved }),
   Schema.Struct({ _passive: Schema.Literal(true), cardId: CardIdSchema, ...proved }),
-  Schema.Struct({
-    _passive: Schema.Literal(true),
-    call: Schema.Union([
-      Schema.Struct({ op: Schema.Literal("wire.set"), input: WireSet }),
-      Schema.Struct({ op: Schema.Literal("wire.delete"), input: WireDelete }),
-    ]),
-    expectedWire: Schema.optionalKey(WireRecord),
-  }),
 ]);
 
 const TargetView = Schema.Struct({ targetKind: WireView.fields.targetKind, targetId: Schema.String });
@@ -569,23 +559,6 @@ const accessScope = {
   /** Which map this answer read, for a person's login. `sharing/snapshot` names it too, so a page can compare the two. */
   revision: Schema.optionalKey(Schema.String),
 };
-const impact = {
-  impactId: Schema.String,
-  approvalId: Schema.optionalKey(Schema.String),
-  ...accessScope,
-  previous: Schema.NullOr(WireRecord),
-  proposed: Schema.NullOr(WireSet),
-  effects: Schema.Array(Schema.String),
-  pendingProposals: Schema.NullOr(Schema.Array(Schema.String)),
-  targets: Schema.Array(Schema.Struct({ target: TargetView, current: Audience, resulting: Audience })),
-};
-const approvalFields = {
-  kind: Schema.Literal("approval"),
-  approverId: Schema.String,
-  oneUse: Schema.Boolean,
-  approverNeedsPasskey: Schema.Boolean,
-};
-const directFields = { kind: Schema.Literal("direct") };
 const ListedWire = Schema.Union([
   Schema.Struct({ ...WireRecord.members[0].fields, self: OwnRequests, ...PolicyFields }),
   Schema.Struct({ ...WireRecord.members[1].fields, self: OwnRequests, ...PolicyFields }),
@@ -616,29 +589,6 @@ const AccessResult = Schema.Union([
     descendants: Schema.Array(Schema.Struct({ target: TargetView, ...Audience.fields })),
   }),
   Schema.Struct({ kind: Schema.Literal("unavailable"), ...accessScope }),
-  Schema.Struct({
-    kind: Schema.Literal("blocked"),
-    ...accessScope,
-    reason: Schema.Literals([
-      "paused",
-      "missing-access",
-      "above-caller",
-      "no-approver",
-      "invalid-wire",
-      "invalid-approver",
-      "invalid-expiry",
-      "stale",
-      "owner-lockout",
-      "caller-proof",
-    ]),
-  }),
-  Schema.Struct({ ...directFields, ...impact }),
-  Schema.Struct({ ...approvalFields, ...impact }),
-  Schema.Struct({
-    kind: Schema.Literal("caller-proof"),
-    afterProof: Schema.Union([Schema.Struct(directFields), Schema.Struct(approvalFields)]),
-    ...impact,
-  }),
 ]);
 
 /** Each Member who approves by this share, as an answer lists it. */
@@ -706,16 +656,6 @@ function readAccess(
   if (preview || memberId === EVERYONE_MEMBER_ID || viewer?.kind !== "leaf") return unavailable;
   // Passive dispatch excludes plugin and Site-button callers before invoking this handler.
   const context = { memberId, preview, passkey, plugin: null, now, pauseMode: pauseModeOf(sql) };
-  if ("call" in input) {
-    // A legacy preview cannot express the conditions or review binding of a sharing edit.
-    if (map) return unavailable;
-    const result = previewWire(graph, input.call, {
-      ...context,
-      pending: [],
-      ...(input.expectedWire && { expectedWire: input.expectedWire }),
-    });
-    return { ...identity, ...result };
-  }
   const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now, map);
   const room = "roomId" in input ? visible.rooms.find((r) => r.id === input.roomId) : undefined;
   const card = "cardId" in input ? visible.cards.find((c) => c.id === input.cardId) : undefined;
@@ -732,8 +672,7 @@ function readAccess(
       now,
     ).verdict;
   const ids = new Set(visible.wires.map((wire) => wire.id));
-  const audience = (on: Target) =>
-    accessAudience(map?.display ?? graph, on, context, scope.admin, ids, undefined, map);
+  const audience = (on: Target) => accessAudience(map?.display ?? graph, on, context, scope.admin, ids, map);
   const listed = (w: Wire) => ({ ...w, ...map?.conditions(w.id) });
   const wires = scope.wires.get(targetKey(target)) ?? [];
   const inheritedWires = inheritanceChain(graph, target)

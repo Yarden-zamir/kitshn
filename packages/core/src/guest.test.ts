@@ -62,9 +62,9 @@ it("takes no address with a character that nobody sees", () => {
 });
 
 it("reads an end that kitshn wrote in UTC in the zone of the reader, and leaves all other text", () => {
-  const text = `Kim can use Blog, ${endText(Date.parse("2026-12-25T22:59:00Z"))}. Sam, with no end.`;
+  const text = `Kim can use Blog, ${endText(Date.parse("2026-12-25T22:59:00Z"))}. Sam, without an end.`;
   expect(endsIn(text, "Asia/Tokyo")).toBe(
-    "Kim can use Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo). Sam, with no end.",
+    "Kim can use Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo). Sam, without an end.",
   );
   expect(endsIn(text, undefined)).toBe(text);
   const odd = "until Someday 99 Never 2026, 10:00 (UTC)";
@@ -80,7 +80,7 @@ it("writes the end in the zone of the caller, across a change of the clocks too"
   expect(endText(Date.parse("2026-07-03T22:00:00Z"), "Europe/Amsterdam")).toContain(
     "Saturday 4 July 2026, 00:00",
   );
-  expect(endText(null)).toBe("with no end");
+  expect(endText(null)).toBe("without an end");
   expect([isTimeZone("Europe/Amsterdam"), isTimeZone("Mars/Base")]).toEqual([true, false]);
 });
 

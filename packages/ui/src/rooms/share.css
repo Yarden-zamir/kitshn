@@ -82,9 +82,6 @@
   border-color: var(--warning);
   font-weight: 700;
 }
-.share-inline .matrix-diff {
-  min-width: 0;
-}
 @media (max-width: 540px) {
   .matrix button.tier-plus {
     width: 34px;
@@ -167,9 +164,6 @@
   max-width: 42%;
 }
 
-.share-invitation .share-line {
-  margin-top: 8px;
-}
 .share-guest {
   display: flex;
   flex-wrap: wrap;

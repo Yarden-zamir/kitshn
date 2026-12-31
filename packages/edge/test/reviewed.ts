@@ -1,4 +1,4 @@
-// Sends what somebody read in a review of the map: the ordinary call for it, as the page and the command line do.
+// What somebody changes on the map, as a page holds it, and the ordinary call for it, which they review and then send.
 import type { MemberId } from "@kitshn/core";
 
 export interface Confirmed {
@@ -8,40 +8,47 @@ export interface Confirmed {
   readonly wireId?: string;
   readonly error?: { readonly code: string; readonly message: string };
 }
-interface Read {
-  readonly proposal: {
-    readonly viewer: MemberId;
-    readonly wires?: readonly { readonly id: string; readonly delete?: true }[];
-    readonly trust?: {
-      readonly defaultAgeMs: number;
-      readonly providers: readonly { readonly id: string }[];
-    };
-  };
-  readonly reviewKey: string;
+/** A share that comes, changes or goes, or the settings for verification. */
+export interface Edit {
+  readonly viewer: MemberId;
+  readonly revision: string;
+  readonly wires?: readonly { readonly id: string; readonly delete?: true }[];
+  readonly trust?: { readonly defaultAgeMs: number; readonly providers: readonly { readonly id: string }[] };
 }
+/** The call for it. Issuers of signed checks are named only where the edit has some. */
+export function callFor(sql: SqlStorage, { wires, trust }: Pick<Edit, "wires" | "trust">) {
+  if (trust) {
+    const { defaultAgeMs, providers } = trust;
+    return {
+      op: "verification.set",
+      input: { defaultAgeMs, ...(providers.length > 0 && { trust: providers }) },
+    };
+  }
+  const { id, ...share } = wires![0]!;
+  if (share.delete) return { op: "wire.delete", input: { wireId: id } };
+  const there = sql.exec("SELECT 1 FROM wires WHERE id=?", id).toArray().length > 0;
+  return { op: "wire.set", input: { ...share, wireId: there ? id : null } };
+}
+const isEdit = (body: unknown): body is Edit =>
+  typeof body === "object" && body !== null && ("wires" in body || "trust" in body);
+/** What goes to `sharing/review` for an edit. Any other body stays as it is. */
+export const reviewOf = (sql: SqlStorage, body: unknown) =>
+  isEdit(body) ? { viewer: body.viewer, call: callFor(sql, body) } : body;
+/** The answer with the edit that it is about, for `confirmed`. */
+export const withEdit = (answer: object, body: unknown) =>
+  isEdit(body) && "reviewKey" in answer ? { ...answer, proposal: body } : answer;
+
 export async function confirmed(
   sql: SqlStorage,
   review: unknown,
   send: (name: string, body: object) => Promise<Response>,
 ): Promise<Confirmed> {
-  const { proposal, reviewKey } = review as Read;
+  const { proposal, reviewKey } = review as { readonly proposal?: Edit; readonly reviewKey: string };
   if (!proposal) return review as Confirmed;
-  const [wire] = proposal.wires ?? [];
-  const there = !!wire && sql.exec("SELECT 1 FROM wires WHERE id=?", wire.id).toArray().length > 0;
-  const { id, ...share } = wire ?? { id: "" };
-  const { defaultAgeMs, providers } = proposal.trust ?? { defaultAgeMs: 0, providers: [] };
-  const had = JSON.parse(
-    sql.exec<{ providers: string }>("SELECT providers FROM trust_settings").toArray()[0]?.providers ?? "[]",
-  ) as { id: string }[];
-  const remove = had.flatMap(({ id }) => (providers.some((each) => each.id === id) ? [] : [id]));
-  const [name, input] = !wire
-    ? ["verification.set", { defaultAgeMs, trust: providers, remove }]
-    : wire.delete
-      ? ["wire.delete", { wireId: id }]
-      : ["wire.set", { ...share, wireId: there ? id : null }];
-  const reviewedWire = { viewerId: proposal.viewer, review: { proposal, reviewKey } };
+  const { op: name, input } = callFor(sql, proposal);
+  const reviewedWire = { viewerId: proposal.viewer, review: { reviewKey } };
   const answer = await (
-    await send(name as string, { input, reviewedWire })
+    await send(name, { input, reviewedWire })
   ).json<{ ok: boolean; askId?: string; error?: Confirmed["error"]; data?: { wireId?: string } }>();
   const parent = answer.askId ?? "";
   if (answer.ok)

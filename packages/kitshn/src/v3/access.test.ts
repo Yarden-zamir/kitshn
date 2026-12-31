@@ -1,12 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { decodeOpInput, type CardId, type RoomId, type Wire } from "@kitshn/core";
-import {
-  executeAccess,
-  parseAccess,
-  type AccessFlags,
-  type AccessMutation,
-  type AccessReview,
-} from "./access.ts";
+import { executeAccess, parseAccess, type AccessFlags, type AccessMutation } from "./access.ts";
 import { CliError } from "../cli-error.ts";
 import { opClient } from "./client.ts";
 
@@ -31,7 +25,7 @@ const parseWire = (args: string[], options: AccessFlags) => {
   return command;
 };
 const card = (id: string) => ({ id, name: "Journal", roomId: "work", placeId: null, capabilities: {} });
-function fixture(status: AccessReview<string>["status"] = "direct") {
+function fixture() {
   const state = {
     viewerId: "caller",
     cards: [card("first"), card("second")],
@@ -42,20 +36,20 @@ function fixture(status: AccessReview<string>["status"] = "direct") {
       { id: "alex", name: "Alex" },
     ],
     wires: [wire],
+    wireViews: [{ ...wire, whoName: "Sam Lee" }],
   };
   const fetch = vi.fn(async (_url: URL, _init: RequestInit) =>
     Response.json({ ok: true, data: { wireId: "new", changeId: "change" } }),
   );
   const client = opClient("https://example.invalid", async () => ({}), fetch);
   const lookup = vi.fn(async (cardId: string) => ({ cardId, inherited: true }));
-  const review = vi.fn(async (mutation: AccessMutation) => {
+  const show = vi.fn((mutation: AccessMutation) => {
     decodeOpInput(mutation.op, mutation.input);
-    return { status, impact: "scoped" };
   });
-  const adapter = { client, state, lookup, review };
+  const adapter = { client, state, lookup, show };
   const run = (args: string[], options: AccessFlags = {}, id = "request") =>
     executeAccess(parseWire(args, options), adapter, id);
-  return { state, fetch, lookup, review, run, adapter };
+  return { state, fetch, lookup, show, run, adapter };
 }
 
 describe("access syntax", () => {
@@ -99,14 +93,14 @@ describe("access syntax", () => {
 });
 
 describe("one card per invocation", () => {
-  it("looks up scoped evidence without reviewing or writing", async () => {
-    const { run, review, fetch } = fixture();
+  it("looks up scoped evidence without writing", async () => {
+    const { run, show, fetch } = fixture();
     expect(await run(["first"])).toMatchObject({
       kind: "lookup",
       viewerId: "caller",
       view: { cardId: "first", inherited: true },
     });
-    expect(review).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
   it("sends the full ID of a repository, also when a visible Member took it as a name", async () => {
@@ -117,17 +111,17 @@ describe("one card per invocation", () => {
       mutation: { input: { who: "repo:example/site", asks: "repo:example/site" } },
     });
   });
-  it("explains a part of a repository ID and a Room without a review", async () => {
-    const { run, review, fetch } = fixture();
+  it("explains a part of a repository ID and a Room before it sends anything", async () => {
+    const { run, show, fetch } = fixture();
     for (const part of ["repo:", "repo:example", "repo:example/", "repo:example/site/x", "example/site"])
       await expect(run(["grant", "first", part], flags)).rejects.toThrow("repo:owner/name");
     await expect(run(["grant", "work", "sam"], flags)).rejects.toThrow("Room");
-    expect(review).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects partial, duplicate, hidden, wrong-kind and non-ID selections before review", async () => {
-    const { run, review, fetch, state } = fixture();
+  it("rejects partial, duplicate, hidden, wrong-kind and non-ID selections before it sends anything", async () => {
+    const { run, show, fetch, state } = fixture();
     for (const args of [
       ["grant", "Journal", "sam"],
       ["grant", "fir", "sam"],
@@ -143,18 +137,18 @@ describe("one card per invocation", () => {
     await expect(run(["edit", wire.id], flags)).rejects.toThrow();
     state.wires = [];
     await expect(run(["revoke", wire.id])).rejects.toThrow();
-    expect(review).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
   it("stops on a partial Wire or a Room Wire before replacing or removing anything", async () => {
-    const { state, run, review, fetch } = fixture();
+    const { state, run, show, fetch } = fixture();
     const partial = { ...wire };
     Reflect.deleteProperty(partial, "ops");
     state.wires = [partial];
     await expect(run(["edit", wire.id], { level: "use" })).rejects.toThrow(/incomplete/);
     state.wires = [{ ...wire, targetKind: "room", targetId: "work" as RoomId }];
     await expect(run(["revoke", wire.id])).rejects.toThrow(/card Wire/);
-    expect(review).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
   it("creates independently despite a related Wire and keeps every requested condition", async () => {
@@ -209,35 +203,21 @@ describe("one card per invocation", () => {
       ["/op/wire.delete", { wireId: id }],
     ]);
   });
-  it("never dispatches a preview, pending duplicate, blocked or uncertain review", async () => {
-    for (const status of ["direct", "pending", "proof", "blocked", "unavailable", "unchanged"] as const) {
-      const { run, fetch } = fixture(status);
-      expect(await run(grant, { level: "use", permanent: true, preview: status === "direct" })).toMatchObject(
-        {
-          kind: "review",
-          review: { status },
-          mutation: { input: { wireId: null, ops: null, endsAt: null } },
-        },
-      );
-      expect(fetch).not.toHaveBeenCalled();
-    }
-  });
-  it("rechecks expiry after review", async () => {
-    const { run, review, fetch } = fixture();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
-    try {
-      review.mockImplementationOnce(async () => {
-        clock.mockReturnValue(Date.parse(until));
-        return { status: "direct", impact: "stale" };
-      });
-      await expect(run(grant, flags)).rejects.toThrow(/expired/);
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      clock.mockRestore();
-    }
+  it("sends no preview, and no share that is there already", async () => {
+    const { run, fetch, show } = fixture();
+    const forever = { level: "use", permanent: true };
+    expect(await run(grant, { ...forever, preview: true })).toMatchObject({
+      kind: "preview",
+      mutation: { input: { wireId: null, ops: null, endsAt: null } },
+    });
+    expect(show).toHaveBeenCalledTimes(1);
+    const same = { level: "view", until, op: ["data.read"], approver: "alex", "require-passkey": true };
+    expect(await run(grant, same)).toMatchObject({ kind: "unchanged" });
+    expect(await run(["edit", wire.id], { level: "view" })).toMatchObject({ kind: "unchanged" });
+    expect(fetch).not.toHaveBeenCalled();
   });
   it("keeps each journal's pending or refused answer and request identity", async () => {
-    const { run, fetch } = fixture("approval");
+    const { run, fetch } = fixture();
     const pending = { ok: false, askId: "ask1" };
     const denied = { ok: false, error: { code: "denied", message: "No" } };
     fetch.mockResolvedValueOnce(Response.json(pending)).mockResolvedValueOnce(Response.json(denied));

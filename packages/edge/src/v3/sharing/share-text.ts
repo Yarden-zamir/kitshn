@@ -122,7 +122,7 @@ export function shareLines(
     [
       each.level + place,
       ...(each.ops === null ? [] : [describeOperations(each, ageMs)]),
-      ...(end ? [each.endsAt === null ? "without an end" : endText(each.endsAt)] : []),
+      ...(end ? [endText(each.endsAt)] : []),
     ].join(", ");
   if (wire === undefined)
     return old === undefined

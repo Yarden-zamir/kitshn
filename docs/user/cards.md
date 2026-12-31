@@ -37,12 +37,12 @@ Choose **Share** and type a name or an email address. An address that nobody has
 
 **Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email. After you share with a new address, **Copy message** has the text to send. For anybody else, **Copy link** or **Copy address** in Share has the link of the Card. A Card link shows that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
-For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. A private page opens to a Wire that needs a passkey after one passkey login, which lasts 24 hours. Choose **Review access** to check the effects. **Back** returns to your draft. Others can change the map meanwhile: your review and your draft stay, and a review that says something else now shows it with **New**.
+For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Under **Operations**, **Who has to approve each change** and **Other conditions** you limit the Wire. A private page opens to a Wire that needs a passkey after one passkey login, which lasts 24 hours. Choose **Review access** to check the effects. **Back** returns to your draft. Others can change the map meanwhile: your review and your draft stay, and a review that says something else now shows it with **New**.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
 - [Guests](#share-with-someone-who-has-never-signed-in) get only what is shared with them, and leave with their last share.
 - Sharing a Card does not share its machine. Somebody who may not see the machine reads that the app runs **on a machine that you can't see**.
-- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
+- If you need approval, Share says so and shows how the request ends. kitshn makes the change by itself after the last approval, also when you have left. Your Inbox shows the request, and you can take it back there.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without one has **Copy link**, which opens it on the map.
 - To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Press **Confirm changes**. Review the affected Cards and Site data. Try the address as its audience before you announce it.
 
@@ -121,7 +121,7 @@ A machine can use a Card itself, for example a Card that its scripts call. Name 
 kitshn access grant models machine:attic machine:cellar --level use --permanent
 ```
 
-**Whoever can run commands on the machine gets this access too.** The request says so for each machine. An agent on the machine is somebody else and gets nothing by it. To check the access first without asking, use `kitshn ready wire.set models machine:attic --level use --permanent`.
+**Whoever can run commands on the machine gets this access too.** The request says so for each machine. An agent on the machine is somebody else and gets nothing by it. To see first whom kitshn finds under that name, add `--preview`. That asks nobody.
 
 ## Put a new version on a Card
 

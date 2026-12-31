@@ -75,7 +75,6 @@ scenario(
     const review = await f.identity<object>("kim", "sharing/review", { viewer, revision, requestId, wires });
     // An older one goes on only with this.
     expect(review, JSON.stringify(review)).toMatchObject({
-      revisionProof: expect.any(String),
       reviewKey: expect.any(String),
     });
     const before = f.sql.exec("SELECT count(*) AS n FROM request_parents").one();

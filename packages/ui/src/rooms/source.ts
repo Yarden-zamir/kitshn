@@ -173,9 +173,7 @@ export interface ReviewedWire {
   /** The conditions of that share, where `asks` and `needsPasskey` say only a part of them. */
   readonly expectedRequirements?: readonly WireRequirement[] | undefined;
   /** What the person read. The Worker refuses the call when it would say something else now. */
-  readonly review?: Pick<IdentityReview, "proposal" | "reviewKey"> | undefined;
-  /** Missing: the page read what the change does from the Worker's own review (`IdentityReview.tsx`). */
-  readonly impactId?: string;
+  readonly review?: Pick<IdentityReview, "reviewKey"> | undefined;
 }
 
 export interface RoomsSource {

@@ -86,20 +86,17 @@ A check exits 0 for `ready` or `complete`, 1 for every other decision, and 2 for
 ~~~sh
 kitshn ready exec.run kitchen
 kitshn ready exec.forward kitchen 8080
-kitshn ready wire.set menu alex --level use --until 2099-01-01T12:00Z
-kitshn ready wire.delete wire-id
 kitshn ready card.delete old-forum
 kitshn ready release.activate menu revision-id --json
 ~~~
 
 - **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check again** on the machine Card or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
-- **Wire** checks the proposed grant or removal by Wire ID. Specify the level and either `--until` or `--permanent`. Use the same conditions and exact Member IDs as the intended `access grant`. For a recipient that you do not see, the answer says so, and only the request itself tells whether that Member exists. Use the Wire editor or `kitshn access` to review the exact terms and audience.
 - **Deletion of a card** says what keeps the card, such as stored values or a link from another card, in the words of the deletion itself. Somebody who may not delete the card reads only that.
 - **Activation** checks the original caller and the stored release plan. Continue the same revision in the original client. Never send a manifest or artifact to this check.
 
 **Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.
 
-For ordinary MCP clients, require the marker `_meta["kitshn.com/passive"] === 1` in `tools/list` on `state.read` and `state.readiness`, each for itself. Send only the listed fields. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. Wire checks accept the normal `wire.set` or `wire.delete` input. Include the reviewed `impactId` beside `input` to detect a changed audience. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
+For ordinary MCP clients, require the marker `_meta["kitshn.com/passive"] === 1` in `tools/list` on `state.read` and `state.readiness`, each for itself. Send only the listed fields. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. A share has no check: send the call, or ask `kitshn access` for a preview. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
 
 Times are Unix milliseconds. `checkedAt` records the evaluation. A null `observedAt` means there is no target observation. Older servers can still offer passive target discovery. A missing readiness operation gives no evidence of permission.
 
@@ -107,7 +104,7 @@ Times are Unix milliseconds. `checkedAt` records the evaluation. A null `observe
 
 Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.
 
-For an Active Site, a full access report lists each named query’s required level and whether anonymous readers can run it. Review these separately from collection rules. The same information appears for current and proposed access in a Wire preview. Older servers may omit query details.
+For an Active Site, a full access report lists each named query’s required level and whether anonymous readers can run it. Review these separately from collection rules. Older servers may omit query details.
 
 ```sh
 kitshn access grant journal alex --level use --op action.search --until 2099-01-01T12:00Z --preview
@@ -122,7 +119,7 @@ With personal sharing enabled, a grant to a Member ID, an edit and a removal nee
 
 After an interruption or an approval, run the same command with the same `--confirm` again. It reads what happened and shares nothing twice: once the last approval made the change, it says so. If somebody changed access since the preview and the change would do something else now, kitshn refuses it, and you preview again. A command from before kitshn 3.1 cannot grant, edit or revoke here any more. It says that it is older. A joined machine updates its command by itself. Elsewhere, put the `kitshn.mjs` of the [supported version](https://github.com/Yarden-zamir/kitshn/releases/latest) in its place.
 
-On older installations, remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If the command fails after the commit because your view hides the Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
+An agent or a script has no personal login. It leaves out `--preview`, and the command sends the change at once. kitshn then makes it, says why not, or asks whoever has to approve it. The page of that request says what the change does. Before that, `--preview` shows only what the command would send. A new grant creates a separate Wire, unless the same one is there already. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If the command fails after the commit because your view hides the Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Other Wires can still grant access.
 
 ## Verify and answer requests
 

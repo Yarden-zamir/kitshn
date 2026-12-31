@@ -247,7 +247,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
 
   ...because(
     READS,
-    `ls, show, ready, ready wire.set, ready wire.delete, whoami, check, logs, connection, stats,
+    `ls, show, ready, whoami, check, logs, connection, stats,
     access, draft, jobs logs, vault list, ssh-agent list, export, tool list, requests, requests inbox, requests read, asks,
     asks show, asks wait, skill show, completion, help, __complete, daemon state, daemon inspect,
     daemon plugins, daemon ops, daemon status, daemon mesh, daemon service logs, daemon skill check,

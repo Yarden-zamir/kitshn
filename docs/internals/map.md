@@ -4,7 +4,7 @@ Map explains relationships and access. The [other views](../v3/architecture.md#6
 
 ## Sharing
 
-- **sharing/visible-impact** A visible parent can contain hidden Cards. Restrict both sides of a Wire preview to the original viewer’s visible targets and grant sources. A reviewed share binds that projection, the viewer and the previous Wire so a new descendant or changed audience forces another review. The server rechecks authority independently. See the [visibility tests](../../packages/edge/src/v3/kernel/state-access.test.ts), [concurrency and approval tests](../../packages/edge/test/v3-kernel.test.ts) and [signed visitor checks](../../packages/edge/test/v3-active-site.test.ts).
+- **sharing/visible-impact** A visible parent can contain hidden Cards. So the review of a share and the list of who has access name only the targets and the sources of access that their viewer sees. A reviewed share binds what the viewer read and the share as it was, so a new descendant or another audience forces another review. The server rechecks authority independently. See the [visibility tests](../../packages/edge/src/v3/kernel/state-access.test.ts), the [review tests](../../packages/edge/test/v3-sharing.test.ts) and the [concurrency and approval tests](../../packages/edge/test/v3-kernel.test.ts).
 
 ## Room organization
 

@@ -196,7 +196,7 @@ function Keeps({ keeps }: { readonly keeps: AppKeeps }) {
   const hidden = more === 0 ? "" : `${more} more that you do not see`;
   const list = [...names, ...(hidden ? [hidden] : [])];
   const what = folds || names.length === 0 ? plural(all, "card") : null;
-  const rest = `${until === null ? ", with no end" : ` until ${dayText(until)}`}${asks ? `, and may ask to share ${all === 1 ? "it" : "them"}` : ""}. This comes on top.`;
+  const rest = `${until === null ? ", without an end" : ` until ${dayText(until)}`}${asks ? `, and may ask to share ${all === 1 ? "it" : "them"}` : ""}. This comes on top.`;
   const line = (
     <>
       {ended === null ? "Connected already. It keeps " : "Connected before. With a yes, it gets back "}

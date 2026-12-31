@@ -60,8 +60,7 @@ function page(what: "share" | "settings" = "share") {
     await Promise.resolve();
     signal.throwIfAborted();
     const says = { person: { kind: "person", ...account }, expiresAt: Date.now() + 600_000 };
-    if (route === "sharing/review")
-      return { ...says, proposal: body, reviewKey: now.effects.join(), effects: now.effects };
+    if (route === "sharing/review") return { ...says, reviewKey: now.effects.join(), effects: now.effects };
     return {
       ...says,
       viewer,
@@ -273,7 +272,9 @@ it("says what somebody else did to the share that is edited, and goes on with wh
   calm();
   await on.click("Review access");
   expect(await screen.findByText(GAINS)).toBeTruthy();
-  expect(on.send.mock.lastCall![1]).toMatchObject({ wires: [{ id: "bobs", level: "use", endsAt }] });
+  expect(on.send.mock.lastCall![1]).toMatchObject({
+    call: { op: "wire.set", input: { wireId: "bobs", level: "use", endsAt } },
+  });
 });
 
 it("makes a new share of what was chosen when somebody took the edited one away", async () => {
@@ -285,9 +286,9 @@ it("makes a new share of what was chosen when somebody took the edited one away"
   expect(screen.queryByRole("button", { name: "Review removal" })).toBeNull();
   await on.click("Review access");
   await screen.findByText(GAINS);
-  const [change] = (on.send.mock.lastCall![1] as { wires: { id: string; who: string }[] }).wires;
-  expect(change).toMatchObject({ who: "bob", level: "use" });
-  expect(change!.id).not.toBe("bobs");
+  expect(on.send.mock.lastCall![1]).toMatchObject({
+    call: { op: "wire.set", input: { wireId: null, who: "bob", level: "use" } },
+  });
 });
 
 it("says that the connection failed only when it did", async () => {
@@ -333,26 +334,6 @@ it("keeps a review of the settings for verification in the same way", async () =
   await on.change();
   expect(await screen.findByText("3 shares ask more often.")).toBeTruthy();
   await on.click("Back");
-  // Somebody else changed these very settings, and what was typed can still go on.
-  await on.change({ trust: { defaultAgeMs: 60_000, providers: [] } });
-  await screen.findByText(/^Somebody changed these settings meanwhile\./);
-  await on.click("Go on with mine");
-  await on.click("Review settings");
-  await screen.findByText("3 shares ask more often.");
-  expect(on.send.mock.lastCall![1]).toMatchObject({ trust: { defaultAgeMs: 32_400_000 } });
-});
-
-it("goes on with only what this person changed in the settings, and leaves what somebody else set", async () => {
-  const ci = { id: "ci", issuer: "https://ci.example.com", predicate: "passed", subject: "app" };
-  const key = { kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" };
-  const provider = { ...ci, maxLifetimeMs: 600_000, algorithm: "EdDSA", publicKey: key };
-  const on = page("settings");
-  await on.change({ trust: { defaultAgeMs: 600_000, providers: [provider] as never } });
-  await on.click("9 hours");
-  await on.change({ trust: { defaultAgeMs: 600_000, providers: [] } });
-  await screen.findByText(/The trusted providers changed too\./);
-  await on.click("Go on with mine");
-  await on.click("Review settings");
-  await screen.findByText(GAINS);
-  expect(on.send.mock.lastCall![1]).toMatchObject({ trust: { defaultAgeMs: 32_400_000, providers: [] } });
+  // Nothing of what was typed is lost.
+  expect(screen.getByRole("button", { name: "9 hours" }).getAttribute("aria-pressed")).toBe("true");
 });

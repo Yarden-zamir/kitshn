@@ -53,18 +53,10 @@ const state = {
 const tools = ["state.read", "state.access"].map((name) => ({ name, _meta: { "kitshn.com/passive": 1 } }));
 const catalog = (entries = tools) => ({ jsonrpc: "2.0", id: 1, result: { tools: entries } });
 const ok = (data: unknown) => ({ ok: true, data });
-const impact = {
-  ...scope,
-  kind: "direct",
-  previous: null,
-  proposed: grant,
-  pendingProposals: [],
-  effects: [],
-  targets: [{ target: { targetKind: "card", targetId: "book" }, current: audience, resulting: audience }],
-};
-const approval = { kind: "approval", oneUse: true, approverId: "alice", approverNeedsPasskey: false };
 const create = "grant book sam --level use --permanent";
-const reads = ["/mcp", "/op/state.read", "/op/state.access"];
+/** Only a repository can be named without seeing it. */
+const hiddenGrant = "grant book repo:acme/shop --level use --permanent";
+const reads = ["/mcp", "/op/state.read"];
 async function cli(args: string, replies: unknown[]) {
   const out: string[] = [],
     err: string[] = [];
@@ -101,14 +93,14 @@ describe("access dispatch", () => {
   it("shows inherited access and Site rules in the caller's scope", async () => {
     const r = await cli("book", [catalog(), ok(state), ok(card)]);
     expect(r.code).toBe(0);
-    expect(r.paths).toEqual(reads);
+    expect(r.paths).toEqual([...reads, "/op/state.access"]);
     expect(r.calls.map((c) => c.body).slice(1)).toEqual([
       { _passive: true },
       { _passive: true, cardId: "book" },
     ]);
     for (const text of [
       "inherited room home",
-      "passkey login sam",
+      "passkey login Sam (sam)",
       "read own",
       "permanent",
       "data.read",
@@ -147,7 +139,7 @@ describe("access dispatch", () => {
     expect(r.code).toBe(0);
     for (const text of [
       "approval by jo",
-      "approval by sam",
+      "approval by Sam (sam)",
       "every time",
       "within 600000 ms",
       "signed check release for build by ci",
@@ -182,36 +174,29 @@ describe("access dispatch", () => {
     const r = await cli("edit wire1 --level use --intent cleanup --passkey --json", [
       catalog(),
       ok(state),
-      ok({ ...impact, previous: wire, proposed: edit }),
       ok({ wireId: id, changeId: "change" }),
       ok({ ...card, wires: [{ ...wire, level: "use" }] }),
     ]);
     expect(r.code, r.error).toBe(0);
     expect(r.paths).toEqual([
       "/mcp",
-      ...["state.read", "state.access", "wire.set", "state.access"].map((name) => "/op/passkey/" + name),
+      ...["state.read", "wire.set", "state.access"].map((name) => "/op/passkey/" + name),
     ]);
     for (const { headers } of r.calls.slice(1)) {
       expect(headers.get(INTENT_HEADER)).toBe("cleanup");
       expect(headers.get("x-test")).toBe("proof");
     }
-    expect(r.calls[2]?.body).toEqual({
-      _passive: true,
-      call: { op: "wire.set", input: edit },
-      expectedWire: wire,
-    });
-    expect(r.calls[3]?.body).toEqual({ reviewedWire: { viewerId: "alex", expectedWire: wire }, input: edit });
-    expect(r.calls[4]?.body).toEqual({ _passive: true, cardId: "book" });
+    expect(r.calls[2]?.body).toEqual({ reviewedWire: { viewerId: "alex", expectedWire: wire }, input: edit });
+    expect(r.calls[3]?.body).toEqual({ _passive: true, cardId: "book" });
     expect(JSON.parse(r.text)).toMatchObject({
       verification: "verified",
-      requestId: r.calls[3]?.headers.get(REQUEST_HEADER),
+      requestId: r.calls[2]?.headers.get(REQUEST_HEADER),
     });
   });
   it("preserves inherited access after a revoke", async () => {
     const r = await cli("revoke wire1", [
       catalog(),
       ok(state),
-      ok({ ...impact, previous: wire, proposed: null, pendingProposals: null }),
       ok({ changeId: "change" }),
       ok({ ...card, wires: [] }),
     ]);
@@ -225,7 +210,6 @@ describe("access dispatch", () => {
       const r = await cli("revoke wire1 --json", [
         catalog(),
         ok(state),
-        ok({ ...impact, partial: true, previous: wire, proposed: null, pendingProposals: null }),
         ok({ changeId: "saved" }),
         ok({ ...card, partial: true, directWiresComplete, wires: [] }),
       ]);
@@ -245,21 +229,22 @@ describe("access dispatch", () => {
   ])("%s", async (_, hidden, directWiresComplete, code) => {
     const replies = () => [
       catalog(),
-      ok(state),
-      ok({ ...impact, ...approval, partial: true, effects: hidden ? [UNSEEN_RECIPIENT] : [] }),
+      ok(hidden ? { ...state, members: [] } : state),
       ok({ wireId: "added", changeId: "saved" }),
       ok({ ...card, partial: true, directWiresComplete }),
     ];
-    const r = await cli(create, replies());
+    const r = await cli(hidden ? hiddenGrant : create, replies());
     expect(r.code, r.error).toBe(code);
     expect(r.text.includes("Shared. You do not see this recipient")).toBe(code === 0);
     expect(r.error === "").toBe(code === 0);
-    expect(JSON.parse((await cli(create + " --json", replies())).text)).toMatchObject({
+    expect(
+      JSON.parse((await cli((hidden ? hiddenGrant : create) + " --json", replies())).text),
+    ).toMatchObject({
       verification: directWiresComplete ? "unconfirmed" : "partial",
       answer: ok({ wireId: "added", changeId: "saved" }),
     });
   });
-  it("ignores unrelated incomplete Wires when reviewing a grant", async () => {
+  it("ignores unrelated incomplete Wires on another card", async () => {
     const mixed = {
       ...state,
       cards: [
@@ -267,38 +252,26 @@ describe("access dispatch", () => {
         { id: "other", wires: [{ targetKind: "card", targetId: "other", id: "incomplete" }] },
       ],
     };
-    const r = await cli(create + " --preview", [catalog(), ok(mixed), ok(impact)]);
+    const r = await cli(create + " --preview", [catalog(), ok(mixed)]);
     expect(r.code, r.error).toBe(0);
     expect(r.paths).toEqual(reads);
   });
-  it("matches the new Wire ID to the projected grants and reports missing effective access", async () => {
+  it("looks for the new share by the ID that the call got, with exactly what was sent", async () => {
     const { wireId: _, ...record } = grant;
-    const added = { ...record, id: "new" };
-    const effective = {
-      ...record,
-      on: { targetKind: "card", targetId: "book" },
-      wireId: null,
-      leafId: "sam",
-      inherited: false,
-    };
-    const resulting = { ...audience, grants: [...audience.grants, effective] };
-    const preview = { ...impact, targets: [{ ...impact.targets[0], resulting }] };
-    for (const visible of [true, false]) {
-      const grants = visible ? [...audience.grants, { ...effective, wireId: "new" }] : audience.grants;
+    for (const level of ["use", "view"]) {
       const r = await cli(create + " --json", [
         catalog(),
         ok(state),
-        ok(preview),
         ok({ wireId: "new", changeId: "change" }),
-        ok({ ...card, wires: [wire, added], grants }),
+        ok({ ...card, wires: [wire, { ...record, id: "new", level }] }),
       ]);
       expect(r.paths).toEqual([...reads, "/op/wire.set", "/op/state.access"]);
-      expect(r.calls[3]?.body).toEqual({
+      expect(r.calls[2]?.body).toEqual({
         reviewedWire: { viewerId: "alex", expectedWire: null },
         input: grant,
       });
-      expect(r.code).toBe(visible ? 0 : 1);
-      expect(JSON.parse(r.text).verification).toBe(visible ? "verified" : "unconfirmed");
+      expect(r.code).toBe(level === "use" ? 0 : 1);
+      expect(JSON.parse(r.text).verification).toBe(level === "use" ? "verified" : "unconfirmed");
     }
   });
   it("does not create another identical direct Wire", async () => {
@@ -307,48 +280,57 @@ describe("access dispatch", () => {
       ...state,
       cards: [{ id: "book", wires: [{ ...record, id: "existing", whoName: "Sam" }] }],
     };
-    const r = await cli(create, [catalog(), ok(existing), ok(impact)]);
+    const r = await cli(create, [catalog(), ok(existing)]);
     expect(r.paths).toEqual(reads);
     expect(r.code).toBe(0);
     expect(r.text).toContain("identical Wire");
   });
-  it("rejects incomplete predecessors before review", async () => {
+  it("grants beside a share that this command cannot write, such as one that asks at the page", async () => {
+    const page = { ...wire, id: "view", who: "view:map", asks: "page", requirements: [{ kind: "page" }] };
+    const broken = { targetKind: "card", targetId: "book", id: "broken" };
+    const others = { ...state, cards: [{ id: "book", name: "Book", wires: [page, broken] }] };
+    const seen = await cli(create + " --preview", [catalog(), ok(others)]);
+    expect([seen.code, seen.error]).toEqual([0, ""]);
+    const made = await cli(create, [
+      catalog(),
+      ok(others),
+      ok({ wireId: "new", changeId: "saved" }),
+      ok({ ...card, wires: [{ ...grant, wireId: undefined, id: "new" }] }),
+    ]);
+    expect([made.code, made.error]).toEqual([0, ""]);
+  });
+  it("names people with their IDs, and somebody whom the caller does not see by the ID", async () => {
+    const shown = await cli("book", [catalog(), ok(state), ok(card)]);
+    expect(shown.text).toContain("Sam (sam) via inherited room home");
+    expect(shown.text).toContain("approval by alice");
+    expect(shown.text).toContain("passkey login Sam (sam)");
+  });
+  it("rejects incomplete predecessors before it sends anything", async () => {
     const incomplete = { ...state, cards: [{ id: "book", wires: [{ ...wire, ops: undefined }] }] };
     const r = await cli("edit wire1 --level use", [catalog(), ok(incomplete)]);
-    expect(r.paths).toEqual(reads.slice(0, 2));
+    expect(r.paths).toEqual(reads);
     expect(r.code).toBe(1);
   });
-  it("never writes a preview, failed review, duplicate or pending proposal", async () => {
-    for (const [args, view, code] of [
-      [create + " --preview", impact, 0],
-      [create, { ...impact, caller: "other" }, 1],
-      [create, { ...impact, proposed: edit }, 1],
-      [create, { ...scope, kind: "blocked", reason: "paused" }, 1],
-      [create, { ...scope, kind: "unavailable" }, 1],
-      [create, { ...impact, pendingProposals: ["pending"] }, 3],
-      ["edit wire1 --level view", { ...impact, previous: wire, proposed: { ...fields, wireId: id } }, 0],
-    ] as const) {
-      const r = await cli(args, [catalog(), ok(state), ok(view)]);
-      expect(r.paths).toEqual(reads);
-      expect(r.code, r.error).toBe(code);
-      if (code === 3) expect(r.error).toContain("/ask/pending");
-    }
-  });
-  it("shows the approval needed after caller proof without dispatch", async () => {
-    const r = await cli(create, [
-      catalog(),
-      ok(state),
-      ok({ ...impact, kind: "caller-proof", afterProof: approval }),
-    ]);
+  it("says what a preview would send, and sends nothing", async () => {
+    const r = await cli(create + " --preview", [catalog(), ok(state)]);
     expect(r.paths).toEqual(reads);
-    expect(r.text).toContain("--passkey");
-    expect(r.text).toContain("Approval required from alice");
+    expect(r.code, r.error).toBe(0);
+    expect(r.text).toContain("Proposed · Sam (sam) · use · unrestricted");
+    expect(r.text).toContain("Nothing submitted");
+    expect(r.text).not.toContain(UNSEEN_RECIPIENT);
+    const hidden = await cli(hiddenGrant + " --preview", [catalog(), ok(state)]);
+    expect(hidden.text).toContain(UNSEEN_RECIPIENT);
+  });
+  it("says why kitshn refuses the call, as every other command does", async () => {
+    const error = { code: "refused", message: "You can't give more access than you have." };
+    const r = await cli(create, [catalog(), ok(state), { ok: false, error }]);
+    expect(r.paths).toEqual([...reads, "/op/wire.set"]);
+    expect([r.code, r.error]).toEqual([1, expect.stringContaining(error.message)]);
   });
   it("preserves approval links and exit 3 without the rest of the answer", async () => {
     const r = await cli(create + " --json", [
       catalog(),
       ok(state),
-      ok({ ...impact, ...approval }),
       { ok: false, askId: "new", more: "private" },
     ]);
     expect(r.paths).toEqual([...reads, "/op/wire.set"]);
@@ -366,7 +348,6 @@ describe("access dispatch", () => {
     const r = await cli(create + " --wait-for-approval 60", [
       catalog(),
       ok(state),
-      ok({ ...impact, ...approval, pendingProposals: ["pending"] }),
       { ok: false, askId: "pending" },
       ok({ ...denied, nextAction: { kind: "stop", reason: "denied" } }),
     ]);
@@ -374,40 +355,14 @@ describe("access dispatch", () => {
     expect(r.code).toBe(1);
     expect(r.error).toContain("/ask/pending");
   });
-  it("counts for whom access changes, and names strangers without --names", async () => {
-    const [first] = audience.grants;
-    const other = { ...first, level: "control" };
-    const everyone = { ...first, leafId: "everyone" };
-    const changed = {
-      ...impact,
-      targets: [
-        {
-          target: impact.targets[0]!.target,
-          current: { grants: [first] },
-          resulting: { grants: [other, everyone], site: { ...audience.site, public: true, anyLogin: false } },
-        },
-      ],
-    };
-    const r = await cli(create + " --preview", [catalog(), ok(state), ok(changed)]);
-    const text = r.text + r.error;
-    expect(text).toContain("Who has access on book: 1 now, 2 after. It changes for 2.");
-    expect(text).toContain("Anyone on the internet gets access on book.");
-    expect(text).toContain(
-      "The Site on book opens to anyone on the internet. Before: nobody without a name.",
-    );
-    expect(text).toContain("Add --names to read who.");
-  });
   it("names the exact end after a grant, because the same command again means another one", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-28T10:00:00Z"), toFake: ["Date"] });
     try {
-      const endsAt = Date.parse("2026-12-31T10:00:00Z");
-      const proposed = { ...impact.proposed, endsAt };
       const data = ok({ wireId: "new", changeId: "saved" });
       const grant = (end: string) =>
         cli(`grant book sam --level use --until ${end}`, [
           catalog(),
           ok(state),
-          ok({ ...impact, proposed }),
           data,
           ok({ ...scope, kind: "unavailable" }),
         ]);
@@ -422,7 +377,7 @@ describe("access dispatch", () => {
   it("keeps the committed answer when verification fails or disagrees", async () => {
     for (const read of [ok({ ...scope, kind: "unavailable" }), ok({ ...card, caller: "other" }), ok(card)]) {
       const data = { wireId: "new", changeId: "saved" };
-      const r = await cli(create + " --json", [catalog(), ok(state), ok(impact), ok(data), read]);
+      const r = await cli(create + " --json", [catalog(), ok(state), ok(data), read]);
       expect(r.paths).toEqual([...reads, "/op/wire.set", "/op/state.access"]);
       expect(r.code).toBe(1);
       expect(JSON.parse(r.text)).toMatchObject({ kind: "submitted", answer: ok(data) });

@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   findTargets,
   LEVELS,
   OP_PATTERN,
@@ -78,9 +79,7 @@ export function parseAccess(
   if (
     flags.confirm !== undefined &&
     (preview ||
-      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\.[0-9a-f]{16}$/.test(
-        flags.confirm,
-      ))
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[0-9a-f]{64}\.[0-9a-f]{16}$/.test(flags.confirm))
   )
     return usage("Replace --preview with --confirm and the exact review value.");
   if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card or an access command.");
@@ -150,7 +149,10 @@ export function parseAccess(
   const machines = who.map(machineOf);
   if (who.length > 1 || member.includes("@") || machines[0] !== null) {
     if (flags.confirm !== undefined) return usage("A share by address needs no --confirm. Omit it.");
-    if (who.length > SHARE_MAX) return usage(`Share with at most ${SHARE_MAX} people at a time.`);
+    if (who.length > SHARE_MAX)
+      return usage(
+        `Share with at most ${SHARE_MAX} people at a time. You named ${who.length}, so split the list.`,
+      );
     const people = who.map((each) => (each.includes("@") ? normalAddress(each) : each));
     const wrong = people.find((each) => each.includes("@") && !isAddress(each));
     if (wrong !== undefined) return usage(`${JSON.stringify(wrong)} is no email address.`);
@@ -171,21 +173,19 @@ export type AccessMutation =
   | { op: "wire.set"; input: OpInput<"wire.set">; before: Wire | null }
   | { op: "wire.delete"; input: OpInput<"wire.delete">; before: Wire };
 
-export type AccessReview<Impact> = {
-  status: "direct" | "approval" | "proof" | "blocked" | "unavailable" | "pending" | "unchanged";
-  impact: Impact;
-};
-
-/** Bind all reads and the client to the same caller and server. Supply only complete,
- * visible Wires. Review must validate the exact input and predecessor, check pending
- * and effective grants and return scoped evidence. It must never submit an operation. */
-export interface AccessAdapter<View, Impact> {
+/** Bind all reads and the client to the same caller and server. Supply only complete, visible Wires. */
+export interface AccessAdapter<View> {
   client: OpClient;
-  state: VisibleState & { viewerId: string; wires: readonly Wire[] };
+  state: VisibleState & {
+    viewerId: string;
+    /** The shares that the command names. */
+    wires: readonly Wire[];
+    /** All shares that the caller sees, as the server lists them. */
+    wireViews: readonly Record<string, unknown>[];
+  };
   lookup(cardId: CardId): Promise<View>;
-  review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
-  /** The command waits for approvals, so the same change goes on with the request that is open for it already. */
-  readonly waits?: boolean;
+  /** Says what the command is about to send, or would send. */
+  show(mutation: AccessMutation): void;
 }
 
 /** The machine that `machine:<name or card ID>` names, or null when `text` is no such word. */
@@ -303,13 +303,27 @@ export function resolveAccess(
   };
 }
 
+/** Whether a share like this is there already. The same command again must not make a second one. */
+function sameAsNow({ op, input, before }: AccessMutation, there: readonly Record<string, unknown>[]) {
+  if (op !== "wire.set") return false;
+  const { wireId: _, ...next } = input;
+  return (before ? [before] : there).some(
+    (wire) =>
+      // One with conditions of its own is never the same as a plain one.
+      !("requirements" in wire) &&
+      Object.entries(next).every(
+        ([key, value]) => canonicalJson(wire[key as keyof typeof wire] ?? null) === canonicalJson(value),
+      ),
+  );
+}
+
 type Answer = OpAnswer<OpOutput<"wire.set" | "wire.delete">>;
 
 /** One invocation owns one intention. The caller retains each result independently.
  * A successful op confirms the map change only. Lookup verifies the resulting access. */
-export async function executeAccess<View, Impact>(
+export async function executeAccess<View>(
   command: Exclude<AccessCommand, { kind: "share" }>,
-  adapter: AccessAdapter<View, Impact>,
+  adapter: AccessAdapter<View>,
   suppliedId?: string,
 ) {
   const { client, state } = adapter;
@@ -322,13 +336,10 @@ export async function executeAccess<View, Impact>(
   const mutation = resolveAccess(command, state);
   const requestId = requestIdOf(mutation.op, mutation.input, suppliedId);
   if (!REQUEST_ID.test(requestId)) return usage("Invalid request ID.");
-  const review = await adapter.review(mutation);
-  const draft = { ...identity, mutation, review };
-  const { status } = review;
-  const sends = status === "direct" || status === "approval" || (status === "pending" && adapter.waits);
-  if (command.preview || !sends) return { ...draft, kind: "review" as const };
-  if (mutation.op === "wire.set" && mutation.input.endsAt !== null && mutation.input.endsAt <= Date.now())
-    return fail("The Wire has expired. Review its lifetime before submitting.");
+  adapter.show(mutation);
+  const draft = { ...identity, mutation };
+  if (sameAsNow(mutation, state.wireViews)) return { ...draft, kind: "unchanged" as const };
+  if (command.preview) return { ...draft, kind: "preview" as const };
   let answer: Answer;
   try {
     answer = await client.call(

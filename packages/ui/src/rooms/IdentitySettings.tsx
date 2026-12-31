@@ -12,7 +12,6 @@ import {
   type CheckProvider,
   type IdentitySharing,
   type Trust,
-  trustCall,
 } from "../ask/identity-sharing.ts";
 import { sendReviewed } from "../ask/sharing-client.ts";
 import { ASKED, NO_REPLY } from "../lib/op.ts";
@@ -141,13 +140,11 @@ export function IdentitySettings({
     },
     (edit, read) => {
       if (!("trust" in edit) || !read) throw Error("Settings sends only what its person read.");
-      return sendReviewed("verification.set", trustCall(edit.trust, identity.trust), read).catch(
-        (error: unknown) => {
-          // Any other error came before anything went out, such as a cancelled passkey.
-          if (error instanceof Error && error.message === NO_REPLY) onUnconfirmed?.();
-          throw error;
-        },
-      );
+      return sendReviewed<"verification.set">(read).catch((error: unknown) => {
+        // Any other error came before anything went out, such as a cancelled passkey.
+        if (error instanceof Error && error.message === NO_REPLY) onUnconfirmed?.();
+        throw error;
+      });
     },
   );
   const trust = draft?.trust ?? identity.trust;
@@ -161,14 +158,6 @@ export function IdentitySettings({
   const stale = draft !== null && canonicalJson(draft.was) !== canonicalJson(identity.trust);
   const others =
     draft !== null && canonicalJson(draft.was.providers) !== canonicalJson(identity.trust.providers);
-  /** Only what this person changed goes on top of the settings of now. The rest is what somebody else set. */
-  const goOn = () => {
-    if (!draft) return;
-    const mine = <K extends "defaultAgeMs" | "providers">(key: K): Trust[K] =>
-      (canonicalJson(draft.trust[key]) === canonicalJson(draft.was[key]) ? identity.trust : draft.trust)[key];
-    const next = { ...draft.trust, defaultAgeMs: mine("defaultAgeMs"), providers: mine("providers") };
-    setDraft({ trust: next, was: identity.trust });
-  };
   const valid = validPins(providers) && Number.isSafeInteger(defaultAgeMs) && defaultAgeMs >= 0;
   const inherited = [...identity.wires.values()].filter((w) =>
     normalizeWireRequirements(w).some((r) => r.kind === "verification" && r.maxAgeMs === null),
@@ -204,7 +193,6 @@ export function IdentitySettings({
                 Somebody changed these settings meanwhile. What you typed is not saved. The default is now:{" "}
                 {ageLabel(identity.trust.defaultAgeMs)}.{others && " The trusted providers changed too."}
               </p>
-              <Button onClick={goOn}>Go on with mine</Button>
               <Button onClick={() => setDraft(null)}>Start again from theirs</Button>
             </>
           ) : (

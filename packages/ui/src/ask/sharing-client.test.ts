@@ -37,9 +37,9 @@ const source = {
 const proposal = {
   viewer: map.viewer,
   revision: "r1",
-  requestId: crypto.randomUUID(),
   trust: { defaultAgeMs: 0, providers: [] },
-};
+  call: { name: "verification.set", input: { defaultAgeMs: 0 } },
+} as const;
 const review = { proposal, reviewKey: "key", effects: ["Change verification"] };
 const signal = new AbortController().signal;
 const signedInAs = (installation: string, member: string) => ({
@@ -119,12 +119,16 @@ it("checks the pinned login and requires the authority's complete review", async
   const ui = await editor();
   send
     .mockResolvedValueOnce(says({ ...review, reviewKey: null }))
-    .mockResolvedValueOnce(says({ ...review, proposal: { ...proposal, revision: "other" } }))
+    .mockResolvedValueOnce(says({ ...review, effects: [] }))
     .mockResolvedValueOnce({ ...review, ...signedInAs("home", "bob") });
-  await expect(ui.review(proposal)).rejects.toThrow();
-  await expect(ui.review(proposal)).rejects.toThrow();
-  await expect(ui.review(proposal)).rejects.toThrow();
+  for (let i = 0; i < 3; i += 1) await expect(ui.review(proposal)).rejects.toThrow();
   expect(send).toHaveBeenCalledTimes(4);
+  // The review gets the call that goes out later, and nothing else of the form.
+  const { viewer, call } = proposal;
+  expect(send.mock.calls.at(-1)!.slice(0, 2)).toEqual([
+    "sharing/review",
+    { viewer, call: { op: call.name, input: call.input } },
+  ]);
 });
 it("sends a change as its person read it, and once more with a passkey when kitshn asks for one", async () => {
   const input = { defaultAgeMs: 0 };
@@ -133,8 +137,8 @@ it("sends a change as its person read it, and once more with a passkey when kits
     .spyOn(op, "callOp")
     .mockResolvedValueOnce(passkey as never)
     .mockResolvedValueOnce({ ok: true, data: { changeId: "1" } } as never);
-  expect(await sendReviewed("verification.set", input, review as never)).toMatchObject({ ok: true });
-  const body = { input, reviewedWire: { viewerId: "alice", review: { proposal, reviewKey: "key" } } };
+  expect(await sendReviewed(review as never)).toMatchObject({ ok: true });
+  const body = { input, reviewedWire: { viewerId: "alice", review: { reviewKey: "key" } } };
   const [first, second] = call.mock.calls;
   expect(first!.slice(0, 2)).toEqual(["verification.set", body]);
   // The same request, so nothing changes twice.

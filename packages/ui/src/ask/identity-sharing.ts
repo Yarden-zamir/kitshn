@@ -38,7 +38,8 @@ export interface ShareEdit {
   ];
 }
 export type IdentityEdit = ShareEdit | { trust: Trust };
-export type Proposal = IdentityEdit & { revision: string; viewer: MemberId; requestId: string };
+/** A change with the call for it, which goes to the review and then out as it is. */
+export type Proposal = IdentityEdit & { revision: string; viewer: MemberId; call: Call };
 export interface IdentityReview {
   readonly proposal: Proposal;
   readonly reviewKey: string;
@@ -106,6 +107,15 @@ export function ordinaryCall({ wires: [wire] }: ShareEdit, before: PolicyWire | 
   const input = { ...scope, ...(plain ? conditions : { requirements }), wireId: before ? id : null };
   return { name: "wire.set", input } as Call;
 }
+
+/** The call for what somebody edits, on the access that they see. */
+export const callOf = (
+  edit: IdentityEdit,
+  { trust, wires }: Pick<IdentitySharing, "trust" | "wires">,
+): Call =>
+  "trust" in edit
+    ? ({ name: "verification.set", input: trustCall(edit.trust, trust) } as Call)
+    : ordinaryCall(edit, wires.get(edit.wires[0].id));
 
 export function requirementError(rows: readonly WireRequirement[], identity: IdentitySharing) {
   try {

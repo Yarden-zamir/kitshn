@@ -133,7 +133,7 @@ export const localTimeZone = (): string | undefined => {
  * caller. The parts are put together here, because runtimes punctuate a whole date differently.
  */
 export function endText(endsAt: number | null, timeZone = "UTC"): string {
-  if (endsAt === null) return "with no end";
+  if (endsAt === null) return "without an end";
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-GB", {
       timeZone,

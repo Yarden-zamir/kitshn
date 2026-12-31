@@ -1,5 +1,4 @@
 import {
-  canonicalJson,
   normalizeWireRequirements,
   type PolicyWire,
   type Wire,
@@ -99,11 +98,11 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
   };
 }
 
-function validateReview(value: unknown, proposal: Proposal): asserts value is IdentityReview {
+function validateReview(
+  value: Record<string, unknown>,
+): asserts value is Omit<IdentityReview, "proposal"> & typeof value {
   check(
-    isRecord(value) &&
-      nonempty(value.reviewKey) &&
-      canonicalJson(value.proposal) === canonicalJson(proposal) &&
+    nonempty(value.reviewKey) &&
       !("blocked" in value) &&
       Array.isArray(value.effects) &&
       value.effects.length &&
@@ -168,9 +167,11 @@ export class SharingClient {
       },
       review: async (p) => {
         allowed(p);
-        const data = await this.send("review", p, signal);
-        validateReview(data, p);
-        return data;
+        const { viewer, call } = p;
+        const body = { viewer, call: { op: call.name, input: call.input } };
+        const data = await this.send("review", body, signal);
+        validateReview(data);
+        return { ...data, proposal: p };
       },
     };
   }
@@ -180,13 +181,15 @@ export class SharingClient {
  * Sends a change exactly as its person read it. The Worker refuses it when it would do something else by now. It asks for
  * a passkey or an approval by itself, like every other call.
  */
-export async function sendReviewed<K extends "wire.set" | "verification.set">(
-  name: K,
-  input: OpInput<K>,
-  { proposal, reviewKey }: IdentityReview,
-): Promise<OpResult<K>> {
-  const reviewedWire = { viewerId: proposal.viewer, review: { proposal, reviewKey } };
-  const body = { input, reviewedWire } as unknown as OpInput<K>;
+export async function sendReviewed<K extends "wire.set" | "verification.set">({
+  proposal: { viewer, call },
+  reviewKey,
+}: IdentityReview): Promise<OpResult<K>> {
+  const name = call.name as K;
+  const body = {
+    input: call.input,
+    reviewedWire: { viewerId: viewer, review: { reviewKey } },
+  } as unknown as OpInput<K>;
   const options = { interactive: true, requestId: crypto.randomUUID() };
   const answer = await callOp(name, body, options);
   return isPasskeyRefusal(answer) ? callOp(name, body, { ...options, passkey: true }) : answer;
