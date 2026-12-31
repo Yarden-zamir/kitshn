@@ -9,6 +9,7 @@ import {
   watchPage,
   watchReload,
 } from "../lib/reload.ts";
+import { ALSO_ENDS, signInOver, STUCK } from "../lib/sign-in-over.ts";
 import { Button } from "./Button.tsx";
 
 const LABEL: Readonly<Record<ReloadReason, string>> = {
@@ -22,6 +23,7 @@ export function ReloadPrompt({ reload }: { readonly reload?: () => void }) {
   const { reason, held, asked } = useSyncExternalStore(watchReload, reloadView);
   if (reason === null) return null;
   const waits = held && asked;
+  const over = reason === "login" ? signInOver() : null;
   return (
     <div className="reload-prompt" role="status">
       {waits ? (
@@ -32,6 +34,13 @@ export function ReloadPrompt({ reload }: { readonly reload?: () => void }) {
           </Button>
           <Button size="sm" variant="danger" onClick={reloadAnyway}>
             Lose it and reload
+          </Button>
+        </>
+      ) : over ? (
+        <>
+          <span>{over === "stuck" ? STUCK : `Your login ended. ${ALSO_ENDS}`}</span>
+          <Button size="sm" variant="primary" onClick={askReload}>
+            {over === "stuck" ? "Reload" : "Sign in"}
           </Button>
         </>
       ) : (

@@ -10,7 +10,8 @@ import { resultNotice } from "../lib/plugin-op.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
 import { Identity, JOIN_MS, MANY_READS } from "./identity.ts";
 import * as op from "../lib/op.ts";
-import { reloadView, resetReload } from "../lib/reload.ts";
+import { holdPage, reloadView, resetReload } from "../lib/reload.ts";
+import { resetSignIn, signInOver } from "../lib/sign-in-over.ts";
 import { jsonBody } from "../lib/kernel-fixture.ts";
 
 const origin = "https://home.example";
@@ -924,6 +925,107 @@ describe("a browser that other tabs and other people use too", () => {
     expect(reload).not.toHaveBeenCalled();
     await press();
     expect(reload).toHaveBeenCalledOnce();
+  });
+});
+
+describe("after this sign-in at Cloudflare was signed out here", () => {
+  const logout = "/cdn-cgi/access/logout?returnTo=" + encodeURIComponent("https://home.example/ask/one");
+  const ended = (status: number, body: object) =>
+    Response.json(body, { status, headers: { "Kitshn-Sign-In": "ended" } });
+  const no = () => ended(403, { error: { code: "refused", reason: "signed-out", message: "No." } });
+  const page = () => {
+    const assign = vi.fn();
+    const at = new URL(origin + "/ask/one?request=1#secret");
+    vi.stubGlobal("location", Object.assign(at, { assign, reload: vi.fn() }));
+    return assign;
+  };
+  beforeEach(resetReload);
+  afterEach(() => {
+    resetReload();
+    resetSignIn();
+    sessionStorage.clear();
+  });
+
+  it("signs out at Cloudflare with the first press, and tries the old sign-in no more", async () => {
+    const assign = page();
+    let over = false;
+    routes({
+      "/api/identity/refresh": () => (over ? no() : login),
+      "/api/identity/logout": () => {
+        over = true;
+        return ended(200, { accepted: true });
+      },
+      "/op/passkey/identity/logout": () => ({ accepted: true }),
+      "/api/identity/capabilities": no,
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    await act(async () => result.current?.signOut());
+    expect(result.current?.state).toBe("signed-out");
+    render(<WebInbox connection={result.current!} />);
+    expect(
+      screen.getByText("Signing in again also signs you out of other apps behind Cloudflare Access."),
+    ).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    // It names the page, and nothing that stands behind its path.
+    expect(assign.mock.calls).toEqual([[logout]]);
+    expect(op.identityLogin).not.toHaveBeenCalled();
+  });
+
+  it("learns nothing about this sign-in from an answer to the passkey", async () => {
+    const accepted = { accepted: true };
+    routes({
+      "/api/identity/logout": () => ended(200, accepted),
+      "/op/passkey/identity/logout": () => accepted,
+    });
+    const client = new Identity(person, Date.now() + 60_000, vi.fn());
+    const { signal } = new AbortController();
+    await client.send("logout", {}, signal);
+    expect(signInOver()).toBe("leave");
+    await client.send("logout", {}, signal, true);
+    expect(signInOver()).toBe("leave");
+    client.close();
+  });
+
+  it("waits with it for unfinished work", async () => {
+    const assign = page();
+    routes({ "/api/identity/refresh": no, "/api/identity/capabilities": no });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.state).toBe("ended"));
+    const release = holdPage();
+    await act(async () => result.current?.signIn());
+    expect(assign).not.toHaveBeenCalled();
+    release();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(logout);
+  });
+
+  it("says so and stops when kitshn still refuses after that", async () => {
+    page();
+    let works = false;
+    routes({
+      "/api/identity/refresh": () => (works ? login : no()),
+      "/api/identity/capabilities": no,
+    });
+    const first = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(first.result.current?.state).toBe("ended"));
+    await act(async () => first.result.current?.signIn());
+    first.unmount();
+    resetReload();
+    // The person comes back to a new page.
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.state).toBe("ended"));
+    const { unmount } = render(<WebInbox connection={result.current!} />);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "kitshn still refuses this sign-in. Wait a minute, then reload this page.",
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    unmount();
+    // A sign-in that works ends that, so the next sign-out has its way again.
+    works = true;
+    await act(async () => result.current?.signInAgain());
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    expect([signInOver(), sessionStorage.getItem("kitshn:sign-in-again")]).toEqual([null, null]);
   });
 });
 

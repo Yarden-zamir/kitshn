@@ -3,6 +3,8 @@ import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
 import { Identity, identityEnabled, needsWindow, noLogin, type NoLogin } from "./identity.ts";
+import { askSignIn } from "../lib/reload.ts";
+import { signInOver } from "../lib/sign-in-over.ts";
 import { TryAgain } from "../lib/try-again.ts";
 import { whenVisible } from "../lib/visible.ts";
 import { askedBy } from "./RequestPrompt.tsx";
@@ -73,7 +75,7 @@ export function useIdentity(
         const press = pressed.current;
         pressed.current = false;
         let blocked = false;
-        if (press && why === "ended")
+        if (press && why === "ended" && !signInOver())
           try {
             await identityLogin("session", pending.signal);
             return retry((value) => value + 1);
@@ -199,6 +201,7 @@ export function useIdentity(
     },
     /** Only from a press, because the end of a login is often what somebody wanted. */
     signIn: async () => {
+      if (signInOver()) return askSignIn();
       setState("loading");
       try {
         if (state === "other-account") {

@@ -7,6 +7,7 @@ import { connectLive, liveUrl } from "../lib/ws.ts";
 
 import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
 import { holdWhile } from "../lib/reload.ts";
+import { noteSignIn } from "../lib/sign-in-over.ts";
 import { whenVisible } from "../lib/visible.ts";
 export { identityEnabled };
 
@@ -194,6 +195,8 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   });
   if (isRedirectResponse(result)) throw new LoginNeeded();
   checkPlan(result);
+  // The passkey has a sign-in of its own, which says nothing about this one.
+  if (!path.startsWith(protectedApi)) noteSignIn(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"), result.ok);
   if ([401, 403, 409].includes(result.status)) {
     const refused = refusedIn(await result.json().catch(() => null));

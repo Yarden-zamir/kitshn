@@ -1,7 +1,9 @@
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { reloadView, watchReload } from "../lib/reload.ts";
+import { ALSO_ENDS, signInOver } from "../lib/sign-in-over.ts";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
 import { loginOver, type IdentityState } from "../ask/use-identity.ts";
@@ -259,14 +261,16 @@ export function RequestArrived({ identity }: { readonly identity: IdentityState 
 /** The map stands as before, so it says that no request comes to this page any more. */
 export function LoginOverToast({ identity }: { readonly identity: IdentityState }) {
   const [closed, close] = useState(false);
-  if (closed) return null;
+  // The prompt of the page says it too, with the same button.
+  const { reason } = useSyncExternalStore(watchReload, reloadView);
+  if (closed || reason === "login") return null;
   return (
     <ToastRegion>
       <Toast
         action={{ label: "Sign in", onClick: () => void identity.signIn() }}
         onDismiss={() => close(true)}
       >
-        {loginOverText(identity.state)}
+        {loginOverText(identity.state)} {signInOver() === "leave" && ALSO_ENDS}
       </Toast>
     </ToastRegion>
   );
