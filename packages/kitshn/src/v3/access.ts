@@ -36,6 +36,7 @@ export interface AccessFlags {
   "no-require-passkey"?: boolean;
   preview?: boolean;
   confirm?: string;
+  names?: boolean;
 }
 
 type Conditions = {

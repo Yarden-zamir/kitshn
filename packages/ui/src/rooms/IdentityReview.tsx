@@ -230,12 +230,27 @@ export function useIdentityReview(
         <>
           <h3>Review changes</h3>
           {news !== null && <p role="status">Somebody changed access meanwhile. This is what happens now.</p>}
-          {review.effects.map((effect, i) => (
-            <p className="share-note" key={i}>
-              {stage.kind === "review" && stage.added.includes(effect) && <Tag tone="accent">New</Tag>}{" "}
-              {effect}
-            </p>
-          ))}
+          {review.effects.map((effect, i) => {
+            const detail = review.details?.[i];
+            const says = (
+              <>
+                {stage.kind === "review" && stage.added.includes(effect) && <Tag tone="accent">New</Tag>}{" "}
+                {effect}
+              </>
+            );
+            return detail === undefined ? (
+              <p className="share-note" key={i}>
+                {says}
+              </p>
+            ) : (
+              <details className="share-note review-line" key={i}>
+                <summary>{says}</summary>
+                {detail.split("\n").map((text) => (
+                  <p key={text}>{text}</p>
+                ))}
+              </details>
+            );
+          })}
           {review.blocked !== undefined ? (
             <p role="alert">{review.blocked}</p>
           ) : (

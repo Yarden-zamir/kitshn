@@ -188,7 +188,11 @@ const blockedReasons: Record<Extract<Impact, { kind: "blocked" }>["reason"], str
   "owner-lockout": "This change would remove required owner access.",
   "caller-proof": "The caller needs a passkey. Run kitshn login --passkey and repeat with --passkey.",
 };
-function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) => void) {
+function showReview(
+  { status, impact }: AccessReview<Impact>,
+  line: (s: string) => void,
+  names: boolean | undefined,
+) {
   scope(impact, line);
   if (impact.kind === "unavailable") return line("Access review unavailable.");
   if (impact.kind === "blocked") return line("Blocked. " + (blockedReasons[impact.reason] ?? impact.reason));
@@ -210,6 +214,12 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
   if (impact.previous) line("Previous " + impact.previous.id + " · " + conditions(impact.previous));
   line(impact.proposed ? "Proposed · " + conditions(impact.proposed) : "Remove this Wire.");
   for (const effect of impact.effects) line(effect);
+  if (!names) {
+    const people = (view: Audience) => new Set(view.grants.map((grant) => grant.leafId)).size;
+    for (const { target, current, resulting } of impact.targets)
+      line(`Who has access on ${target.targetId}: ${people(current)} now, ${people(resulting)} after.`);
+    return line("Add --names to read who.");
+  }
   for (const t of impact.targets) {
     line("Current access on " + t.target.targetId);
     audience(t.current, line);
@@ -297,6 +307,7 @@ async function personalAccess(
   const proposal = { viewer: source.viewer, revision, requestId, wires: [wire] };
   const review = await identity.sharing("review", proposal);
   const { effects, reviewKey, revisionProof } = review;
+  const details = isRecord(review.details) ? review.details : {};
   if (
     !same(review.proposal, proposal) ||
     "blocked" in review ||
@@ -319,13 +330,19 @@ async function personalAccess(
     requestId,
   };
   line(person.member + " on " + person.origin + " · " + person.installation);
-  effects.forEach(line);
+  for (const [at, effect] of effects.entries()) {
+    line(effect);
+    const detail = details[at];
+    if (flags.names && typeof detail === "string") for (const text of detail.split("\n")) line("  " + text);
+  }
+  if (!flags.names && Object.keys(details).length > 0)
+    line("Add --names to read who and what stands behind it.");
   if (!flags.confirm) {
     line(
       "Nothing submitted. To accept these effects, repeat the command without --preview and add --confirm " +
         confirm,
     );
-    if (flags.json) io.out(JSON.stringify({ ...context, kind: "review", effects, confirm }));
+    if (flags.json) io.out(JSON.stringify({ ...context, kind: "review", effects, details, confirm }));
     return command.preview ? EXIT.ok : EXIT.failed;
   }
   if (flags.confirm !== confirm) return fail("Sharing review changed. Preview again before confirming.");
@@ -429,7 +446,7 @@ export async function access(
           : wires;
       const review = reviewOf(mutation, impact, relevant);
       line(state.viewerId + " on " + new URL(client.server).origin);
-      showReview(review, line);
+      showReview(review, line, flags.names);
       return review;
     },
   });

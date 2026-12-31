@@ -995,6 +995,24 @@ it("offers as approvers only people and their groups, and each of them once", as
   expect(names).not.toContain("everyone");
   expect(new Set(names).size).toBe(names.length);
 });
+it("names everybody behind a number of a review with one press", async () => {
+  const identity = identityFixture();
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: "k",
+    effects: ["12 people lose view on the Room Garden and all in it.", "Nothing else."],
+    details: { 0: "Ada, Ben, Cleo" },
+  }));
+  const { click } = fixture();
+  render(<IdentitySettings identity={{ ...identity, trust: { defaultAgeMs: 600000, providers: [] } }} />);
+  await click("1 hour");
+  await click("Review settings");
+  const line = await screen.findByText("12 people lose view on the Room Garden and all in it.");
+  const details = line.closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("Ada, Ben, Cleo");
+  expect(screen.getByText("Nothing else.").closest("details")).toBeNull();
+});
 it("reviews only public pin fields and checks independent proof refusal before saving", async () => {
   const identity = identityFixture();
   vi.mocked(identity.review).mockImplementation(async (proposal) => ({

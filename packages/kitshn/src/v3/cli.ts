@@ -1782,6 +1782,7 @@ export const OPTIONS = {
   "require-passkey": { type: "boolean" },
   "no-require-passkey": { type: "boolean" },
   preview: { type: "boolean" },
+  names: { type: "boolean" },
   confirm: { type: "string" },
   dir: { type: "string" },
   server: { type: "string" },
