@@ -666,7 +666,8 @@ describe("a share with conditions of its own, by a call", () => {
     for (const who of ["jo", "owner"]) {
       const { decision, rows } = (await f.view(who, askId!))!;
       expect(rows.filter(({ kind }) => kind === "approval")).toHaveLength(2);
-      expect(decision!.headline).toMatch(/^kim can use app, .*approval from jo/);
+      expect(decision!.headline).toBe("kim gets use on app, without an end.");
+      expect(decision!.lines[1]!.text).toMatch(/^kim needs a yes of jo.* and a passkey .* for it\.$/);
       const says = decision!.lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
       expect(says).toContain(
         "Not everybody who approves this now approves what this share allows later. It is easier than the one that asks you.",

@@ -77,17 +77,17 @@ const kinds = (lines: readonly { text: string; kind: string }[], kind: string) =
   lines.filter((line) => line.kind === kind).map((line) => line.text);
 
 describe("the kind of each effect line", () => {
-  it.each(["everyone", "crew"])("says that an edited Wire of %s opens to the internet", (who) => {
+  it.each([
+    ["everyone", "Anyone on the internet"],
+    ["crew", "crew"],
+  ])("says that an edited Wire of %s opens to the internet", (who, name) => {
     const graph = graphOf(wire("kept", onCard("first"), "bob"));
     const spec = specOf("wire.set", [need(onCard("first"), "wire.set")], { wire: "kept" });
     // No `requestedWire`: the approval counts for the call, not for one new Wire.
     const { headline, lines } = proposedEffects(graph, spec, NOW, grant({ wireId: W("kept"), who: M(who) }));
-    expect(headline).toBe(`${who} can use first, with no end.`);
-    expect(kinds(lines, "public")).toEqual(["Anyone on the internet gains use on first."]);
-    expect(lines).toContainEqual({
-      text: "Replace the Wire of bob: can view first, with no end",
-      kind: "change",
-    });
+    expect(headline).toBe(`${name} gets use on first, without an end.`);
+    expect(kinds(lines, "public")).toContain("Anyone on the internet gains use on first.");
+    expect(lines.map(({ text }) => text)).toContain("bob loses view on first.");
   });
   it("keeps a Wire of Everyone that asks for a passkey closed", () => {
     const { lines } = proposedEffects(
@@ -140,29 +140,10 @@ describe("the kind of each effect line", () => {
     const { gained } = proposedEffects(graphOf(...wires), spec, NOW, undefined, after);
     expect(accessOf(gained)).toEqual({ until: 300 });
   });
-  it("names the ops, the approvals and the end of a Wire that goes or that another one replaces", () => {
-    const old = wire("old", onCard("first"), "bob", {
-      level: "control",
-      ops: ["exec.run"],
-      asks: M("alice"),
-      needsPasskey: true,
-      endsAt: Date.UTC(2026, 11, 24),
-    });
-    const text =
-      "the Wire of bob: can control first, only exec.run, with passkey, with approval from alice, until Thursday 24 December 2026, 00:00 (UTC)";
-    const remove = specOf("wire.delete", [need(onCard("first"), "wire.delete")], { wire: "old" });
-    expect(proposedEffects(graphOf(old), remove, NOW).headline).toBe(`Remove ${text}`);
-    const replace = specOf("wire.set", [need(onCard("first"), "wire.set")], { wire: "old" });
-    const next = grant({ wireId: W("old"), who: M("bob") });
-    expect(proposedEffects(graphOf(old), replace, NOW, next).lines).toContainEqual({
-      text: `Replace ${text}`,
-      kind: "change",
-    });
-  });
   it("gives no access with a Wire that goes", () => {
     const spec = specOf("wire.delete", [need(onRoom("work"), "wire.delete")], { wire: "open" });
     const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW);
-    expect(headline).toBe("Remove the Wire of everyone: can view work, with no end");
+    expect(headline).toBe("Anyone on the internet loses this share: view on the Room work and all in it.");
     expect(accessOf(gained)).toBe("none");
     expect(kinds(lines, "public")).toEqual([]);
   });

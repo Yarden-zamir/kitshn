@@ -73,8 +73,8 @@ export function demoKindAsks(now: number): AskView[] {
   const guest = "dana.whitfield-okonkwo@studio-examp1e.example.com";
   const guestNotes = addressNotes(guest, ["dana.whitfield-okonkwo@studio-example.example.com"]);
   const shareEnd = now + 4 * 24 * 60 * MINUTE;
-  const guestGains = `${guest} can view Journal.`;
-  const strangersGain = '"Anyone who signs in" can use "Trek site", with no end.';
+  const guestGains = `${guest} gets view on Journal, ${endText(shareEnd)}.`;
+  const strangersGain = '"Anyone who signs in" gets use on "Trek site", without an end.';
   const share: AskView = {
     ...base,
     id: "ask-share" as AskId,
@@ -145,11 +145,8 @@ export function demoKindAsks(now: number): AskView[] {
         'give everyone use on the card journal: ops (none), asks (none), passkey false, until (none) (Wire "wire-7c1e")',
       intent: "The readers of the newsletter need to leave comments without an account.",
       decision: {
-        headline: "Everyone can use Journal, with no end.",
-        lines: [
-          line.change("Everyone can use Journal, with no end."),
-          line.open("This Wire includes Everyone. Anyone on the internet receives this access."),
-        ],
+        headline: "Anyone on the internet gets use on Journal, without an end.",
+        lines: [line.open("Anyone on the internet gets use on Journal, without an end.")],
         undo: "history",
         access: "forever",
       },

@@ -294,8 +294,8 @@ describe("a request that brings a share back", () => {
   /** What ann has beside the share that comes back, and the line that says so. */
   const BESIDE = {
     nothing: [{}, null, `ann gains use on ${GARDEN}.`],
-    "the same": [{}, {}, "ann can use Garden, with no end."],
-    more: [{}, { level: "control" }, "ann can use Garden, with no end."],
+    "the same": [{}, {}, `ann gets use on ${GARDEN}, without an end.`],
+    more: [{}, { level: "control" }, `ann gets use on ${GARDEN}, without an end.`],
     "the same after a yes": [
       {},
       { asks: "owner" },
@@ -304,12 +304,12 @@ describe("a request that brings a share back", () => {
     "the same with another condition": [
       { asks: "owner" },
       { needsPasskey: true },
-      "ann can use Garden, with approval from owner, with no end.",
+      `ann gets use on ${GARDEN}, without an end.`,
     ],
     "the same operations": [
       { ops: ["secrets.read"] },
       { ops: ["secrets.read"] },
-      "ann can use Garden, only secrets.read, with no end.",
+      `ann gets use on ${GARDEN}, secrets.read, without an end.`,
     ],
   } as const;
   for (const [name, [share, beside, text]] of Object.entries(BESIDE))
@@ -320,7 +320,7 @@ describe("a request that brings a share back", () => {
       const gone = await f.admin.op("wire.delete", { wireId: "back" }, undefined, crypto.randomUUID());
       const { data } = await gone.json<{ data: { changeId: string } }>();
       const page = await says(f, "change.undo", { changeId: data.changeId });
-      expect(page.filter((line) => /^ann (can use|gains|has) /.test(line))).toEqual([text]);
+      expect(page.filter((line) => /^ann (gets|gains|has) /.test(line))).toEqual([text]);
     });
 });
 

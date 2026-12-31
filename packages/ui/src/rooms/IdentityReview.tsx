@@ -1,4 +1,4 @@
-import { canonicalJson, CHANGED_SINCE_READ } from "@kitshn/core/client";
+import { canonicalJson, CHANGED_SINCE_READ, endsIn, localTimeZone } from "@kitshn/core/client";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -163,7 +163,7 @@ export function useIdentityReview(
                 {stage.kind === "review" && stage.added.includes(linesOf(review)[i]!) && (
                   <Tag tone="accent">New</Tag>
                 )}{" "}
-                {effect}
+                {endsIn(effect, localTimeZone())}
               </>
             );
             return detail === undefined ? (

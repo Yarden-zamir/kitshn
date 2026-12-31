@@ -219,15 +219,15 @@ describe("wire.set and wire.delete", () => {
     ] as const) {
       const { askId } = await f.op("bot", op, call);
       expect((await f.view("owner", askId!))!.effects.join(" ")).toMatch(
-        /can control app, with approval from jo, until/,
+        /^kim (on app: |loses this share: )control.* until .*(jo)/s,
       );
     }
     // Nobody gets rid of several approvals and keeps the share.
     refused(await f.op("bot", "wire.set", { ...input, wireId: "strict" }), "strict");
     // Its end takes all of it away. That asks as for any other share, and the page names what goes.
     const { askId } = await f.op("bot", "wire.delete", { wireId: "strict" });
-    expect((await f.view("owner", askId!))!.effects.join(" ")).toContain(
-      "shop: can control app, with approval from jo and owner",
+    expect((await f.view("owner", askId!))!.effects.join(" ")).toMatch(
+      /shop: Approval by jo.*Approval by owner/s,
     );
     const there = () => identitySnapshot(f.sql).wires.some(({ id }) => id === "strict");
     await f.approve("jo", askId);

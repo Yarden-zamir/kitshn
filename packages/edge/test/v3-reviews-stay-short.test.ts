@@ -308,7 +308,8 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
   "a share of a Room for a group": {
     call: ["wire.set", { ...plain, targetKind: "room", targetId: roomId(3), who: "all", level: "use" }],
     says: [
-      '"Everybody here" can use "Place 3", with no end.',
+      '"Everybody here" gets use on the Room "Place 3" and all in it, without an end.',
+      "This also covers what somebody puts there later.",
       'Later members of "Everybody here" get this access too.',
       '200 people gain use on the Room "Place 3" and all in it.',
       "Nobody approves what this share allows later. It is easier than the one that asks you.",
@@ -384,7 +385,8 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
     undo: true,
     says: [
       '200 people gain view on the Room "Place 0" and all in it.',
-      '"Everybody here" can view "Place 0", with no end.',
+      '"Everybody here" gets view on the Room "Place 0" and all in it, without an end.',
+      "This also covers what somebody puts there later.",
       'Later members of "Everybody here" get this access too.',
     ],
     people: all,
@@ -394,7 +396,8 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
     undo: true,
     says: [
       '30 people gain use on the Room "Place 1" and all in it.',
-      'Friends can use "Place 1", with no end.',
+      'Friends gets use on the Room "Place 1" and all in it, without an end.',
+      "This also covers what somebody puts there later.",
       "Later members of Friends get this access too.",
       "Bring back Friends",
       "Add to Friends: 30 people",

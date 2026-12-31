@@ -79,7 +79,7 @@ describe("a Wire", () => {
     const forever = wireAsk();
     expect(initialChoice(forever).duration).toBe("once");
     expect(accessText(forever.decision.access)).toBe("Access forever");
-    expect(sentenceOf(forever).text).toMatch(/can use .*, with no end\.$/);
+    expect(sentenceOf(forever).text).toMatch(/gets use on .*, without an end\.$/);
     expect(accessText(wireAsk({ endsAt: Date.UTC(2026, 11, 24, 12) }).decision.access)).toMatch(
       /^Until .*24/,
     );
@@ -91,14 +91,15 @@ describe("a Wire", () => {
     expect(titles(wireAsk())).toEqual([]);
   });
 
-  it("shows each effect once: in the sentence, among what must be read or in the list", () => {
+  it("shows each effect: in the sentence, among what must be read or in the list", () => {
     for (const ask of [wireAsk(), wireAsk({ who: "everyone" })]) {
       const shown = [
         sentenceOf(ask).text,
         ...blocks(ask).flatMap((must) => must.lines),
         ...changesOf(ask.decision),
       ];
-      expect(shown.toSorted()).toEqual(ask.decision.lines.map(({ text }) => text).toSorted());
+      // What opens to the internet must be read, also where the sentence says it.
+      expect([...new Set(shown)].toSorted()).toEqual(ask.decision.lines.map(({ text }) => text).toSorted());
     }
   });
 });

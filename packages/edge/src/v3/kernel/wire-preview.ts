@@ -6,6 +6,7 @@ import {
   UNSEEN_APPROVER,
   UNSEEN_RECIPIENT,
   GraphError,
+  INITIAL_VERIFICATION_AGE_MS,
   asTarget,
   atLeast,
   buildGraph,
@@ -35,7 +36,8 @@ import {
 import { evaluateRule } from "./acting.ts";
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
-import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
+import { fingerprint, decodeSpec, namesOn, plainWire, storedWire } from "./asks.ts";
+import { shareLines } from "../sharing/share-text.ts";
 import type { PolicyMap } from "../sharing/map.ts";
 import { impactTargets } from "../sharing/review-graphs.ts";
 import { pickApprover, type Caller } from "./op.ts";
@@ -253,20 +255,20 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     current: audience(graph, target),
     resulting: audience(after, target),
   }));
-  const recipient = next && graph.members.get(next.who);
   const shown = shownGraph(graph, memberId, now);
-  const effects =
-    next &&
+  const recipient = next && graph.members.get(next.who);
+  // What is in a group, somebody who sees only a part does not read. A program never proves a passkey.
+  const says =
     !unseen.length &&
-    recipient &&
-    (recipient.kind === "leaf" ? receivesWire(next, recipient.verifier) : full)
-      ? requestedWireEffects(
-          shown,
-          next,
-          ({ targetId }) => full || visible!.cards.some(({ id }) => id === targetId),
-        ).lines.flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]))
-      : [];
-  if (old) effects.unshift(previousWireEffect(shown, old, next ? "Replace" : "Remove"));
+    (!recipient || (recipient.kind === "leaf" ? receivesWire(next, recipient.verifier) : full));
+  const effects = !says
+    ? []
+    : shareLines(old && storedWire(graph, old), next && plainWire(next), {
+        graph: shown,
+        names: namesOn(shown, shown),
+        ageMs: INITIAL_VERIFICATION_AGE_MS,
+        sees: ({ targetId }) => full || visible!.cards.some(({ id }) => id === targetId),
+      }).flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
   if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);
   if (next && unseen.includes(approves)) effects.push(UNSEEN_APPROVER);
   const pendingProposals = next
