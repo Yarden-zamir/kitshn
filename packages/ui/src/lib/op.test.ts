@@ -632,6 +632,22 @@ it("sends another ready change of the map again as it was", async () => {
   expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
 });
 
+it.each(["wire.set", "verification.set"])("does not need its tab for %s after the approvals", async (op) => {
+  const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  mapRequestWatcher()!("one", { op, retry: vi.fn() });
+  const rows = [{ id: "a", kind: "approval", label: "an owner", answered: false }];
+  const view = { id: "one", op, caller: "sam", state: "pending", expiresAt: Date.now() + 60_000, rows };
+  watcher.update([view as unknown as import("@kitshn/core/client").RequestView]);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(
+    "Waiting for an owner to approve. It happens by itself after that.",
+  );
+  // Nothing waits any more, so the next person who opens a page hears nothing of it.
+  watcher.update([]);
+});
+
 it("says that somebody said no or took it back, apart from a request that only closed", async () => {
   const { watchMapRequests } = await import("./map-requests.ts");
   mockFetch({ ok: false, identityRequest: true, askId: "no" });
