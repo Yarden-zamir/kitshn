@@ -13,7 +13,7 @@ import {
   type MemberId,
   type WireId,
 } from "@kitshn/core";
-import { getMeta, putMeta } from "../db/store.ts";
+import { getMeta, holdsMembers, putMeta } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { awaitsResume } from "./closed.ts";
 import { pauseModeOf } from "./op.ts";
@@ -106,7 +106,9 @@ const AT_ONCE = 1;
  */
 export function moveDue(sql: SqlStorage): number | null {
   if (!moves(sql) || pauseModeOf(sql) !== "off") return null;
-  const due = read(sql)?.due ?? AT_ONCE;
+  const due = read(sql)?.due;
+  // Nobody is here yet. The first owner starts it (`moveAtOnce`).
+  if (due === undefined) return holdsMembers(sql) ? AT_ONCE : null;
   return due > Date.now() + HOUR ? AT_ONCE : due;
 }
 
