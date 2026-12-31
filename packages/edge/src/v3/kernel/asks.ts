@@ -1283,11 +1283,15 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
+/** `run commands on laptop`: a right in the words of a person. */
+export const rightWords = (graph: Graph, need: Requirement) =>
+  need.op === null
+    ? `control ${label(graph, need)}`
+    : `${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}`;
 const needWords = (graph: Graph, need: Requirement) =>
   (need.op === null
     ? `Needs ${need.level} on ${label(graph, need)}.`
-    : `Needs the right to ${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}.`) +
-  (need.why === undefined ? "" : ` ${need.why}`);
+    : `Needs the right to ${rightWords(graph, need)}.`) + (need.why === undefined ? "" : ` ${need.why}`);
 type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];

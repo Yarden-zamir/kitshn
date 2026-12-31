@@ -24,7 +24,7 @@ const NAMES = /KITSHN_[A-Z0-9_]*[A-Z0-9](?![_A-Z0-9])|(?<![\w./@-])[a-z][a-z-]*\
 const other = /^action\.|\.(?:md|sh|json|ya?ml)$/;
 
 const wrong: string[] = [];
-for (const file of git("ls-files", "docs/user/*.md", "site/*.html", "site/enterprise/ent.js"))
+for (const file of git("ls-files", "docs/user/*.md", "site/*.html"))
   for (const [at, line] of readFileSync(file, "utf8").split("\n").entries()) {
     for (const [name] of line.matchAll(NAMES)) {
       const looks = name.startsWith("KITSHN_") || (kinds.has(name.split(".")[0]!) && !other.test(name));

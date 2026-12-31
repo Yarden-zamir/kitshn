@@ -1,8 +1,7 @@
 name: kitshn checks
 
-# The checks that need no Linux, no Docker and no daemon. edge.yml calls it for every run. For a pull request of this
-# repository a Mac of the owner runs them too when it is free (kitshn.recipe.ts). Start it by hand for a commit that
-# edge.yml does not check.
+# The checks that need no Linux, no Docker and no daemon. edge.yml calls it for every run. Start it
+# by hand for a commit that edge.yml does not check.
 on:
   workflow_dispatch:
     inputs:
@@ -10,9 +9,6 @@ on:
         description: Commit to check
         type: string
         required: true
-      pr:
-        description: Its pull request
-        type: string
   workflow_call:
     inputs:
       sha:

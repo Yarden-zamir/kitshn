@@ -109,9 +109,9 @@ Give a view as little as it needs. Everybody who says yes reads each line.
 - **Names come from other people.** Put them in with `textContent`, never as HTML, and give the element `dir="auto"`.
 - **Keep the order** of `rooms` and `cards`, so people find the same one in every view.
 - **Colors:** `document.documentElement.dataset.theme` is `light` or `dark`.
-- **Ignore a field that you do not know.** kitshn adds some later.
+- **Ignore what you do not know.** kitshn adds fields, values and requests later. Show nothing for a `health` or a `pending` that you do not know.
 
-Two whole examples: [the machine table](../../examples/views/machines/index.html) reads the load of each machine and restarts an app. [The second map](../../examples/views/map/index.html) moves cards, places tiles and shares, in about 270 lines. It works on everything:
+Two whole examples: [the machine table](../../examples/views/machines/index.html) reads the load of each machine and restarts an app. [The second map](../../examples/views/map/index.html) moves cards, places tiles and shares, in about 300 lines. It works on everything:
 
 ```sh
 kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read kitshn" \
@@ -124,9 +124,9 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 | --- | --- |
 | `rooms` | `id`, `name`, `parentId` of a Folder, `isPrivate`, `isPublic`, `color`, `pending` |
 | `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `wrong`, `advice`, `line`, `on` (its machine), `running`, `main` (its address or first Action), `preview`, `isPublic`, `lan`, `isAlone`, `pending` |
-| `facts` | The rest: `graph` with all fields of the Rooms, cards, Members and Wires (each a `Map` by ID), `viewer`, `machines`, `activity`, `env` and more |
+| `facts` | What is behind them: `graph` with the Rooms, cards, Members and Wires (each a `Map` by ID), `viewer`, `machines`, `activity`, `pages` and more |
 | `tiles` | Where everything stands on the Map |
-| `selected`, `openCard`, `found`, `searchText`, `show`, `lens` | What the person does now. The first three need `screen.read`, and the text `screen.search`. |
+| `selected`, `openCard`, `found`, `searchText`, `show`, `lens` | What the person does now. `selected` and `openCard` need `screen.read`, and `searchText` needs `screen.search`. |
 | `may` | The requests that the shares of the view allow somewhere, such as `move-cards` |
 | `paused`, `look`, `settings` | Whether kitshn takes changes now, and how the page looks |
 
@@ -134,9 +134,18 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 
 **Start nothing that cannot end.** Where `may` has no `move-cards`, let nobody drag a card. Where `facts.moreWires` is true, the view may not read every Wire, so show no number of them.
 
+### What stays the same
+
+A view that works today works with the next versions of kitshn. No field, value or request on this page goes away or gets another meaning without a new version of the contract, and `contract` in the state says which one it is. Two parts stand outside of that promise, because they show how kitshn works inside:
+
+- **`settings`**, which belong to the Map, and `show` of the request `lens`, which changes two of them.
+- **In `facts`**, the `capabilities` of a card, the conditions of a share, and whatever this page does not name. Of a share in `graph.wires` you can count on `who`, `targetKind` and `targetId`, `level`, `ops` and `endsAt`. Do not show `asks` or `needsPasskey`: `asks` names only the first of several people. Use `kind`, `health`, `wrong`, `running`, `main` and `pending` of the card in their place.
+
+**A kitshn that is older than your page** answers `unknown` to a request that it does not have, while a missing share answers `refused`. A field that it does not have is `undefined`.
+
 ### What it can ask for
 
-`ask` answers `done`, `waits` (somebody has to approve it), `refused` or `unknown`. kitshn tells the person why, so the page needs no words for it. If something has to happen first, such as a domain that is missing, that message has the button for it.
+`ask` answers `done`, `waits` (somebody has to approve it), `refused` or `unknown`, and `menu` answers `{ picked }` for an entry of your own. kitshn tells the person why, so the page needs no words for it. If something has to happen first, such as a domain that is missing, that message has the button for it.
 
 | Ask for | It needs |
 | --- | --- |
@@ -146,7 +155,8 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 | `{ ask: "move-cards", cardIds, roomId }` | `card.move` |
 | `{ ask: "place-tiles", tiles }` | `screen.arrange` |
 | `{ ask: "give-access", of: { cardId }, memberId, level }` | `wire.set`, and all that it gives |
-| `{ ask: "rename-card", cardId, name }`, `delete-card`, `new-folder` and more | The operation of the same name |
+| `{ ask: "rename-card", cardId, name }`, `{ ask: "rename-room", roomId, name }` | `card.set_data`, `room.rename` |
+| `{ ask: "delete-card", cardId }`, `{ ask: "delete-room", roomId }`, `{ ask: "new-folder", roomId }` | `card.delete`, `room.delete`, `room.create` |
 | `{ ask: "call", op, input }` | The operation `op`, on what the call is about |
 
 **`call` runs any operation.** It answers `{ result }`, or `{ why }` in words for a person:
@@ -211,7 +221,7 @@ A page of another website stands behind a border of the browser, so a few things
 - **The picture of a website** (`ogImage`) loads only if its website is in `loads`. [`data-preview`](#the-website-of-a-card) shows it without that. Icons of cards work, because kitshn sends the image itself.
 - **After it opened something,** a press on that rests for a moment. The page chose when it opens, and no press meant for the page should land there.
 - **Its name** in the bar opens what it may do, with a button to change it. For the Map and the List, that stands in the switch, below the open one.
-- **Pause** in the bar stops everything that it asks for, until you let it go on.
+- **Pause** in the bar stops everything that it wants to change or open, until you let it go on. It still shows the map, icons and previews.
 
 ## If it does not work
 

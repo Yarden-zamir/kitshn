@@ -219,7 +219,9 @@ const unmanaged = (
   what: string,
 ) =>
   sub !== null && !caller.passkey && manages(graph, { ...caller, passkey: true }, sub, op, now)
-    ? new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${op}.`)
+    ? new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${op}.`, [
+        { ...subjectTarget(sub.spec), level: "control", op },
+      ])
     : new OpFailure("not-found", `No ${what} that you manage.`);
 
 const view = (sub: Subscription): SubscriptionView => ({
@@ -574,6 +576,8 @@ async function asSubscriber(
   throw new OpFailure(
     result.error.code,
     `The subscriber cannot run ${op} on ${input.cardId}: ${result.error.message}`,
+    // The passkey of somebody else.
+    "in person",
   );
 }
 

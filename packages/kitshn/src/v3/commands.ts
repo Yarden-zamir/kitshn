@@ -194,6 +194,7 @@ const SKILL_GUIDES = [
   "machines",
   "places",
   "remote",
+  "screens",
   "site-examples",
 ];
 

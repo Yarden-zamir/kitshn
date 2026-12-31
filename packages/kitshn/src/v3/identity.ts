@@ -149,6 +149,28 @@ const headOf = (view: Omit<typeof ReadRequest.Type, "rows" | "decision" | "comma
 
 const NOT_ALL = "This version of kitshn does not know every part of this request.";
 
+/** Somebody else signed in on this computer. */
+export class AnotherPerson extends RefusedError {}
+
+/**
+ * The login of each moment, for a program that runs for days. It takes a renewed login only of the person who made its
+ * first call.
+ */
+export function lastingLogin(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo): Credentials {
+  let first: string | undefined;
+  return async (options) => {
+    const headers = await identityClient(origin, store, fetcher, io, true).credentials(options);
+    const token = headers[ACCESS_TOKEN_HEADER] ?? invalid();
+    const person = jwtClaims(token).email?.toLowerCase() ?? token;
+    first ??= person;
+    if (first !== person)
+      throw new AnotherPerson(
+        "Another person signed in on this computer, so kitshn mcp stopped and sent nothing for them. Start it again to go on as that person.",
+      );
+    return headers;
+  };
+}
+
 // One command owns a snapshot. Even an exact retry must stop if another login replaced it.
 export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo, quiet = false) {
   let pinned: LoginTokens | undefined;

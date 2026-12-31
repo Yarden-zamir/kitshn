@@ -389,7 +389,11 @@ export function previewProblem(
       : refuse(`Only its pull request removes the preview ${id} like this. deploy.preview_remove asks.`);
   const rule = ruleOf(graph, caller, app, now);
   if (rule?.verdict === "refuse" && rule.reason === "missing" && rule.passkeyHelps)
-    return new PluginError("passkey", "Confirm with your passkey.");
+    return new PluginError(
+      "passkey",
+      "Confirm with your passkey.",
+      rule.missing.map(({ requirement }) => requirement),
+    );
   const config = previewLink(card)?.config ?? {};
   const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
   const approved =

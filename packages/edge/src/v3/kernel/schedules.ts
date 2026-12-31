@@ -73,6 +73,7 @@ import {
   approvalStands,
   runsAlone,
   approvalView,
+  NEVER_APPROVED,
   type ApprovalView,
   type StandingNeeds,
 } from "./standing.ts";
@@ -651,9 +652,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => Fail
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
     if (request !== undefined) return approvalView(sql, request, name);
     // It needs one: whoever set it up does not hold alone what its runs need.
-    return !Object.hasOwn(actions, name) || holds!(name, actions[name]!)
-      ? null
-      : { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share" } as const };
+    return !Object.hasOwn(actions, name) || holds!(name, actions[name]!) ? null : NEVER_APPROVED;
   };
   const rows = sql
     .exec<{

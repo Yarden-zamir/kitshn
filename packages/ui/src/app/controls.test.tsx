@@ -643,11 +643,13 @@ describe("card menu", () => {
     expect(await navigator.clipboard.readText()).toBe("trip-video");
   });
 
-  it("disables Copy address for a card with no address", async () => {
+  it("copies where a card opens on the map when it has no address", async () => {
     renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^secrets/), { clientX: 40, clientY: 40 });
-    expect((screen.getByRole("menuitem", { name: "Copy address" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("menuitem", { name: "Copy address" })).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
+    expect(await navigator.clipboard.readText()).toBe(`${location.origin}/#card/secrets`);
   });
 });
 

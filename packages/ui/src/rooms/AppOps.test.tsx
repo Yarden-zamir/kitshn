@@ -679,8 +679,12 @@ describe("scheduled Actions", () => {
 
   it("offers one button for an Action that stopped without a request", async () => {
     const approval = { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share", by: null } };
-    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const lastError =
+      "It does not run by itself: whoever set it up lost a right for it, or has it only with a passkey.";
+    const failing = row({ approval, lastStatus: "failing", consecutiveFailures: 2, lastError });
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [failing] });
     const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    // One line says why, not two.
     expect(await within(nightly).findByText(/^It does not run by itself.*only with a passkey/)).toBeTruthy();
     expect(within(nightly).queryByText(/1970|^Next run/)).toBeNull();
     expect(within(nightly).getByRole("button", { name: "Ask again" })).toBeTruthy();

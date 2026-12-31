@@ -6,7 +6,7 @@
 // - A view draws and asks. The frame around it decides: it checks the right, shows what a change does, takes the passkey,
 //   sends the call, and shows Undo. So a view holds no right of its own here, and no secret. It checks again when the
 //   change happens, not only when a menu or a dialog opened.
-// - No view has an ability of its own. Each request has a name (`VIEW_REQUESTS`), and every view asks for it in the same
+// - No view has an ability of its own. Each request has a name (`VIEW_ASKS`), and every view asks for it in the same
 //   way.
 // - The frame cuts the state for each view with one function. `rooms` and `cards` say nothing about any other card or
 //   person, only `label` of something pending names others. `facts` holds the rest: the Members, the Wires and who asks.
@@ -16,11 +16,13 @@
 //   it as text, never as HTML, and keep its direction to itself (`dir="auto"` or `<bdi>`).
 // - A request is never the consent of a person. A view can send one with nobody there. Where a change needs a yes, the
 //   frame asks the person itself, in the page of kitshn.
-// - Unknown is normal. The frame adds fields and requests later. A view ignores a field that it does not know, and the
-//   frame answers "unknown" to a request that it does not know.
-import type { BuiltinName } from "./builtin-client.ts";
+// - Unknown is normal. The frame adds fields, values and requests later. A view ignores a field that it does not know, shows
+//   nothing for a value that it does not know, and hears "unknown" for a request that the frame does not know.
+// - This is a promise. Within one version of the contract, no field, value or request that is here goes away or means
+//   something else. `settings` and a part of `facts` stand outside of it, because they show how kitshn works inside.
 import type { AskId, CardId, Level, MemberId, RoomId } from "./model.ts";
-import type { ViewFacts, ViewLens, ViewRect, ViewTiles, ViewTilesPatch } from "./view-facts.ts";
+import type { ViewAsk, ViewName, ViewRequest } from "./view-asks.ts";
+import type { ViewFacts, ViewLens, ViewTiles } from "./view-facts.ts";
 
 /** The version of these types. It rises only when a view that follows the rules above would break. */
 export const VIEW_CONTRACT = 1;
@@ -151,7 +153,7 @@ export interface ViewState {
   readonly rooms: readonly ViewRoom[];
   /** The cards by name within their Room. A card whose Room is missing here does not exist for this viewer. */
   readonly cards: readonly ViewCard[];
-  /** The same Rooms and cards with all their fields, and the Members and Wires around them. */
+  /** What is behind the Rooms and cards. Only a part of it stays the same with the next version (`ViewFacts`). */
   readonly facts: ViewFacts;
   /** Where everything stands on this Screen. */
   readonly tiles: ViewTiles;
@@ -160,8 +162,6 @@ export interface ViewState {
   readonly selected: readonly CardId[];
   /** The card whose panel is open beside the view. */
   readonly openCard: CardId | null;
-  /** The one card that a panel points at, such as the target of an entry of the History. It wins over the search. */
-  readonly spotlight: CardId | null;
   /** A link opened the page on one card. The view shows that card with nothing over it, and starts no page of its own. */
   readonly linked: boolean;
   /** What stands in the search field. It is apart from `found`, because a person can type a name that a view may not know. */
@@ -172,7 +172,7 @@ export interface ViewState {
    */
   readonly found: { readonly cards: readonly CardId[]; readonly rooms: readonly RoomId[] } | null;
   readonly lens: ViewLens;
-  /** A place that the frame wants to show, such as the card of a link. `turn` rises each time, also for the same one. */
+  /** A place that the frame wants to show, such as the card of a link or one that a panel points at. `turn` rises each time, also for the same one. */
   readonly show: {
     readonly cardId: CardId | null;
     readonly roomId: RoomId | null;
@@ -218,6 +218,7 @@ export interface ViewState {
     /** How much of the view a panel covers now, in pixels from its right and its bottom edge. */
     readonly covered: { readonly right: number; readonly bottom: number };
   };
+  /** No part of the promise: these are the settings of the Map, and they come and go with it. */
   readonly settings: ViewSettings;
 }
 
@@ -271,141 +272,6 @@ export interface ViewMenuEntry {
   readonly more?: { readonly title: string; readonly entries: readonly ViewMenuEntry[] };
 }
 
-/** All that a view may ask, without its Screen. The frame does each one through the same code for every view. */
-export type ViewAsk =
-  // --- the page
-  /** Says what the view knows besides its cards: the commands of the page, and lenses. A view starts with nothing. */
-  | { readonly ask: "knows"; readonly things: readonly (ViewCommand | "lens")[] }
-  /** Selects exactly these cards. None clears the selection. */
-  | { readonly ask: "select"; readonly cardIds: readonly CardId[] }
-  /** Changes the lens, or what shows over every lens. */
-  | {
-      readonly ask: "lens";
-      readonly lens?: ViewLens;
-      readonly show?: Partial<Pick<ViewSettings, "pendingOnMap" | "envAlerts">>;
-    }
-  /** Shows where a Member reaches. null goes back to the lens before. */
-  | { readonly ask: "highlight"; readonly memberId: MemberId | null }
-  /** Opens the panel of a card. */
-  | { readonly ask: "open-card"; readonly cardId: CardId }
-  /** Opens the panel of a Member. null: the list of all. */
-  | { readonly ask: "open-member"; readonly memberId: MemberId | null }
-  | { readonly ask: "open-history"; readonly of: ViewSubject }
-  | { readonly ask: "open-icons"; readonly cardId: CardId }
-  /** Opens the note about what is wrong with a card and what to do about it (`advice`). */
-  | { readonly ask: "what-to-do"; readonly cardId: CardId }
-  /** Opens the address of a card (its `main`). */
-  | { readonly ask: "visit"; readonly cardId: CardId }
-  /** Opens the request behind something pending. */
-  | { readonly ask: "open-request"; readonly askId: AskId }
-  /**
-   * Opens a menu at a spot, and answers when it closed: with the entry that somebody chose, or `refused`. `of`: a card, a
-   * Room or a Folder, several cards at once (the pressed one first), or a title over nothing but `entries`.
-   */
-  | {
-      readonly ask: "menu";
-      readonly of: ViewSubject | { readonly cardIds: readonly CardId[] } | { readonly title: string };
-      readonly at: ViewSpot;
-      readonly entries?: readonly ViewMenuEntry[];
-      /** Entries of kitshn for a view that has no other place for them: the `main` of a card, and a new card in a Room. */
-      readonly also?: readonly ("main" | "new-card")[];
-      /** The view draws the field for a new name itself (`naming`). */
-      readonly nameHere?: boolean;
-    }
-  /**
-   * Opens the sharing panel. `at`: its top left corner, which the frame keeps on the page. The same `of` again moves it.
-   * Without `at` it stands at the edge. null closes it.
-   */
-  | { readonly ask: "share"; readonly of: ViewSubject | null; readonly at?: ViewSpot }
-  /** Starts a new name (`naming`). null ends it without a change. */
-  | { readonly ask: "edit-name"; readonly of: ViewSubject | null; readonly here?: boolean }
-  /**
-   * Opens the list of Rooms for these cards, with what each move changes. The answer is that of the move, after somebody
-   * chose a Room, or `refused` when they closed the list.
-   */
-  | { readonly ask: "choose-room"; readonly cardIds: readonly CardId[] }
-  /** Opens what makes a card or a Room. `roomId`: where a card goes. */
-  | { readonly ask: "new"; readonly what: "card" | "room"; readonly roomId: RoomId | null }
-  /** Changes the search field. An empty text clears it. */
-  | { readonly ask: "search"; readonly text: string }
-  /** Places tiles on this Screen. `all`: every Room got a new place, so the page offers to take that back. */
-  | { readonly ask: "place-tiles"; readonly tiles: ViewTilesPatch; readonly all?: boolean }
-
-  // --- what kitshn has to read first
-  /** Reads the page behind the address of these cards, once each (`facts.pages`). */
-  | { readonly ask: "read-pages"; readonly cardIds: readonly CardId[] }
-
-  /**
-   * Shows the website of each of these cards there (`preview`), and no other one any more. kitshn draws it over the view,
-   * because the website can need the login of the person. A press goes through it to the view, and the view cannot read it.
-   * `within`: the part of the view that it stays in, such as a list that scrolls.
-   */
-  | {
-      readonly ask: "show-previews";
-      readonly previews: readonly {
-        readonly cardId: CardId;
-        readonly at: ViewBox;
-        readonly within?: ViewBox;
-      }[];
-    }
-
-  // --- the Rooms, cards and Wires
-  /** Starts the Action that is the `main` of a card. One that needs a passkey, a yes or values opens its question first. */
-  | { readonly ask: "run-action"; readonly cardId: CardId }
-  /**
-   * Moves cards into a Room or Folder, as a drop does. A Folder that they leave empty goes. `reason`: for who has to
-   * approve it. `slots`: where they go in that Room. The first one waits in its slot when it is free. The tiles are placed
-   * once the cards are there, around what stands there then.
-   */
-  | {
-      readonly ask: "move-cards";
-      readonly cardIds: readonly CardId[];
-      readonly roomId: RoomId;
-      readonly reason?: string;
-      readonly slots?: readonly (ViewRect & { readonly cardId: CardId })[];
-    }
-  /** Moves a Folder into another Room, or puts a Room into another one as a Folder. */
-  | {
-      readonly ask: "move-room";
-      readonly roomId: RoomId;
-      readonly toRoomId: RoomId;
-      readonly slot?: ViewRect;
-    }
-  | { readonly ask: "turn-into-room"; readonly folderId: RoomId }
-  | { readonly ask: "rename-card"; readonly cardId: CardId; readonly name: string }
-  | { readonly ask: "rename-room"; readonly roomId: RoomId; readonly name: string }
-  /** Makes an empty Folder. */
-  | { readonly ask: "new-folder"; readonly roomId: RoomId }
-  /** Makes a Folder in a Room out of cards, in one step. */
-  | {
-      readonly ask: "make-folder";
-      readonly cardIds: readonly CardId[];
-      readonly roomId: RoomId;
-      readonly slot?: ViewRect;
-    }
-  /** Makes a Room out of a card, with the Wires of its Room and of another one. */
-  | { readonly ask: "make-room"; readonly cardId: CardId; readonly wiresOf: RoomId }
-  | { readonly ask: "delete-card"; readonly cardId: CardId }
-  | { readonly ask: "delete-room"; readonly roomId: RoomId }
-  /** Gives a Member a Wire. */
-  | {
-      readonly ask: "give-access";
-      readonly of: ViewSubject;
-      readonly memberId: MemberId;
-      readonly level: Level;
-    }
-
-  // --- everything else
-  /**
-   * Runs any operation of kitshn (`docs/reference/operations.md`), such as `place.stats` or `compose.restart`. It needs a
-   * share for exactly that operation, on what the call is about. The answer has its result, or says why there is none.
-   * A call that nobody pressed anything for asks nobody: one that needs an approval or a passkey then only says so.
-   */
-  | { readonly ask: "call"; readonly op: string; readonly input: unknown };
-
-/** One request. It names its Screen, also while there is only one. */
-export type ViewRequest = ViewAsk & { readonly screen: CardId };
-
 /** What a view may do with the page itself. Each is a right on the card of the Screen. */
 export type ScreenName =
   /** Reads what is selected and open, never the search text. */
@@ -424,58 +290,6 @@ export const SCREEN_LEVELS = {
   "screen.search": "use",
   "screen.arrange": "control",
 } as const satisfies Readonly<Record<ScreenName, Level>>;
-
-/** A right that somebody gives a view: a name of the page, an operation, or the Actions of a card. */
-export type ViewName = ScreenName | BuiltinName | "action.*";
-
-/**
- * The names of each request: what somebody shares with a view so that it may ask. All of them are needed. The page itself
- * has names of its own, and a change of a card, Room or Wire has the names that kitshn checks for it. A request without a
- * name does not compile.
- *
- * A request that opens something has the name `screen.open` alone. What somebody then chooses there is a request too, with
- * its own name: "Delete card" in a menu is `delete-card`.
- */
-export const VIEW_REQUESTS = {
-  knows: ["screen.read"],
-  select: ["screen.select"],
-  lens: ["screen.select"],
-  highlight: ["screen.select"],
-  "open-card": ["screen.open"],
-  "open-member": ["screen.open"],
-  "open-history": ["screen.open"],
-  "open-icons": ["screen.open"],
-  "what-to-do": ["screen.open"],
-  visit: ["screen.open"],
-  "open-request": ["screen.open"],
-  menu: ["screen.open"],
-  share: ["screen.open"],
-  "edit-name": ["screen.open"],
-  "choose-room": ["screen.open"],
-  new: ["screen.open"],
-  search: ["screen.search"],
-  "place-tiles": ["screen.arrange"],
-  "read-pages": ["state.read"],
-  "show-previews": ["state.read"],
-  "run-action": ["action.*"],
-  "move-cards": ["card.move"],
-  "move-room": ["room.move"],
-  "turn-into-room": ["room.turn_into_room"],
-  "rename-card": ["card.set_data"],
-  "rename-room": ["room.rename"],
-  "new-folder": ["room.create"],
-  "make-folder": ["room.create", "card.move"],
-  "make-room": ["room.create", "card.move", "wire.set"],
-  "delete-card": ["card.delete"],
-  "delete-room": ["room.delete"],
-  "give-access": ["wire.set"],
-} as const satisfies Readonly<Record<Exclude<ViewAsk["ask"], "call">, readonly [ViewName, ...ViewName[]]>>;
-
-export const isViewAsk = (ask: string): ask is ViewAsk["ask"] =>
-  ask === "call" || Object.hasOwn(VIEW_REQUESTS, ask);
-/** The names that a request needs. A `call` has the name of its operation. */
-export const viewNames = (request: Pick<ViewAsk, "ask"> & { readonly op?: string }): readonly string[] =>
-  request.ask === "call" ? [request.op ?? ""] : VIEW_REQUESTS[request.ask];
 
 /**
  * What the frame leaves out of a request when the view may not do that part. The cards still move, the Folder that they

@@ -852,7 +852,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       askableVerdict(graph, { caller: caller.memberId, passkey }, plan.requirements, plan.askable ?? [], now);
     const actual = policy(caller.passkey ?? false);
     const needsProof = actual.verdict === "refuse" && actual.reason === "missing" && actual.passkeyHelps;
-    if (needsProof && !inspectOnly) throw new PluginError("passkey", "Confirm with your passkey.");
+    if (needsProof && !inspectOnly)
+      throw new PluginError("passkey", "Confirm with your passkey.", plan.requirements);
     // Going live used up the "once" of this app. The same call still reads how that went, and finishes it.
     if (row.current && !plan.approvalId && approvedOnce(graph, caller.memberId, row.card_id as CardId, now))
       return false;
@@ -1072,7 +1073,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     // Where somebody else has to approve too, a login verifies in the request.
     const alone = !caller.session || controls(true).verdict !== "ask";
     if (control.verdict === "refuse" && control.reason === "missing" && control.passkeyHelps && alone)
-      throw new PluginError("passkey", "Confirm with your passkey.");
+      throw new PluginError("passkey", "Confirm with your passkey.", [need]);
     const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
     // The ordinary rule leaves out a share that needs several approvals.
     const several = (!caller.cause && !caller.preview && config.combined?.()) || null;
@@ -1240,7 +1241,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (approvers && !combined) {
       const one = rule.verdict === "ask" ? pickApprover(rule.pending) : null;
       if (one === null && !gives({ memberId: caller.memberId, passkey: true }))
-        throw new PluginError("passkey", "Confirm with your passkey.");
+        throw new PluginError("passkey", "Confirm with your passkey.", requirements);
       if (one === null || !approvers.enough([one], requirements))
         throw refusedFor({ reason: one === null ? "gives-more-than-held" : "approvers-hold-less" });
     }
@@ -1638,7 +1639,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           givers.map((giver) => ({ ...giver, passkey: true })),
         )
           ? refusedFor({ reason: "gives-more-than-held" })
-          : new PluginError("passkey", "Confirm with your passkey.");
+          : new PluginError("passkey", "Confirm with your passkey.", plan.requirements);
       if ((manifest.active || leaves) && config.changesTime(card.id))
         throw new PluginError("offline", CHANGES_TIME);
       return {
@@ -2020,7 +2021,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         Date.now(),
       );
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
-        throw new PluginError("passkey", "Confirm with your passkey.");
+        throw new PluginError(
+          "passkey",
+          "Confirm with your passkey.",
+          verdict.missing.map(({ requirement }) => requirement),
+        );
       const covered =
         verdict.verdict !== "refuse" ||
         !!config
