@@ -22,6 +22,7 @@ import {
   REQUEST_ID,
   SESSION_CLOSE,
   askResubmits,
+  passOn,
   sessionHostname,
   storageText,
   LOCAL_ROUTE_STATES,
@@ -2211,12 +2212,14 @@ function nextCommand(data: Record<string, unknown>): string {
     if ([cardId, jobId].every((id) => typeof id === "string" && REQUEST_ID.test(id)))
       return `It started a Job. Read it with: kitshn jobs logs ${String(cardId)} ${String(jobId)} --follow`;
   }
-  if (kind === "wait")
-    return isRecord(next) && next["onApproval"] === "startJob"
-      ? "Share the link with an approver. The last approval starts it, so do not send it again."
-      : isRecord(next) && next["onApproval"] === "takesEffect"
-        ? "Share the link with an approver. The access starts with the approval."
-        : "Share the link with an approver. Run the same command again after the approval.";
+  if (kind === "wait" && isRecord(next)) {
+    const only = next["onlyCaller"] === true;
+    const share = passOn("the link", only ? safeText(text(data["callerName"])) : null);
+    if (next["onApproval"] === "startJob")
+      return `${share} The last approval starts it, so do not send it again.`;
+    if (next["onApproval"] === "takesEffect") return `${share} The access starts with the approval.`;
+    return `${share} Run the same command again after ${only ? "that" : "the approval"}.`;
+  }
   if (kind === "done") return "It is done: the access started with the approval.";
   if (kind === "retryExact") return "Run the same command again now. It runs once.";
   if (kind === "verify" && isRecord(next) && next["reason"] === "grants")

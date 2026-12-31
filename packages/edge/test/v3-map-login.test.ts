@@ -270,14 +270,14 @@ scenario("History and the log say nothing of the login", async (f) => {
 const costOf = async (f: Fixture, run: () => Promise<Answer>) => {
   const { storage } = (f.site() as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
   const plain = Object.getOwnPropertyDescriptor(storage, "sql");
-  const { sql: value, cost } = trackSql(storage.sql);
+  const { sql: value, cost, writes } = trackSql(storage.sql);
   const alarm = vi.spyOn(storage, "setAlarm");
   Object.defineProperty(storage, "sql", { value, configurable: true, enumerable: true });
   try {
     expect(await run()).toMatchObject({ ok: true });
     await f.settle();
     const { rowsRead: read, rowsWritten: written } = cost();
-    return { read, written, alarms: alarm.mock.calls.length };
+    return { read, written, alarms: alarm.mock.calls.length, writes: writes().join("\n") };
   } finally {
     if (plain) Object.defineProperty(storage, "sql", plain);
     else Reflect.deleteProperty(storage, "sql");
@@ -289,12 +289,21 @@ scenario("an ordinary change costs a few reads more with the login, however big 
   let n = 0;
   const rename = (more: Record<string, string> = {}) =>
     send("room.rename", { roomId: "garden", name: "Yard " + n++ }, false, more);
+  const both = async () =>
+    [await costOf(f, () => rename({ cookie: "" })), await costOf(f, () => rename())] as const;
   const more = async () => {
     // The first call of an operation in a day writes, and the first one after a change of the map reads all of it.
-    for (const cookie of [{ cookie: "" }, {}]) await rename(cookie);
-    await f.settle();
-    const [without, with_] = [await costOf(f, () => rename({ cookie: "" })), await costOf(f, () => rename())];
-    expect([with_.written, with_.alarms]).toEqual([without.written, without.alarms]);
+    // Other work comes once and a little later, so it is over when both write the same.
+    let [without, with_] = await both();
+    for (let tries = 0; tries < 4; tries++) {
+      const before = [without.written, with_.written];
+      [without, with_] = await both();
+      if (new Set([...before, without.written, with_.written]).size === 1) break;
+    }
+    expect(
+      [with_.written, with_.alarms],
+      `Without the login:\n${without.writes}\nWith it:\n${with_.writes}`,
+    ).toEqual([without.written, without.alarms]);
     return with_.read - without.read;
   };
   const small = await more();

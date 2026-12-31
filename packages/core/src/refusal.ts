@@ -243,6 +243,10 @@ const REASONS = {
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
   "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
+  "signed-out-meanwhile": says(
+    "Your login ended while this ran, so it may have happened.",
+    "Sign in again and look at the map before you send it again.",
+  ),
   "another-account": says(
     "This change belongs to another account.",
     "Sign in with the account that started it.",

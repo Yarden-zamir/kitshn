@@ -457,6 +457,8 @@ const AskStatus = Schema.Struct({
         kind: Schema.Literal("wait"),
         /** `takesEffect`: the approval makes the change itself. */
         onApproval: Schema.Literals(["startJob", "takesEffect", "returnToClient"]),
+        /** Only a passkey of the caller is missing, so nobody else can answer. */
+        onlyCaller: Schema.optionalKey(Schema.Literal(true)),
       }),
       /** The approval made the change (`changeId`). The same call again answers what it made and changes nothing. */
       Schema.Struct({ kind: Schema.Literal("done") }),
