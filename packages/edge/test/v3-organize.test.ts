@@ -195,17 +195,17 @@ describe(command, () => {
     const folder = { ...input, parentRoomId: "source", wires: [], promoteWireIds: [] };
     const pending = await op(command, folder, "partner");
     if (pending.ok || !("askId" in pending)) throw new Error(JSON.stringify(pending));
-    expect(
-      await op("ask.answer", {
-        askId: pending.askId,
-        answer: "approve",
-        duration: "once",
-        opScope: "op",
-        targetScope: "card",
-      }),
-    ).toMatchObject({ ok: true });
     await db((sql) => store.deleteWire(sql, "delegate"));
     const before = await snapshot();
+    const answer = await op("ask.answer", {
+      askId: pending.askId,
+      answer: "approve",
+      duration: "once",
+      opScope: "op",
+      targetScope: "card",
+    });
+    expect(answer).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await snapshot()).toEqual(before);
     expect(await op(command, folder, "partner")).toMatchObject({ ok: false, error: { code: "refused" } });
     expect(await snapshot()).toEqual(before);
   });
@@ -255,27 +255,20 @@ describe(command, () => {
   it("binds one approval to the actual inherited Wires and repeats the gate before a write", async () => {
     await db((sql) => delegate(sql, { targetId: "source", asks: "owners" }));
     const folder = { ...input, parentRoomId: "source", wires: [], promoteWireIds: [] };
-    const approve = async () => {
+    const ask = async () => {
       const pending = await op(command, folder, "partner");
       if (pending.ok || !("askId" in pending)) throw new Error(JSON.stringify(pending));
       const { askId } = pending;
-      const ask = await op("ask.read", { askId });
-      if (!ask.ok) throw new Error(JSON.stringify(ask));
-      expect(ask.data.text).toContain("Move two from old.");
-      expect(ask.data.text).toContain("Delete empty Folders old.");
-      expect(ask.data.text).not.toMatch(/not for consent|hidden/);
-      expect(
-        await op("ask.answer", {
-          askId,
-          answer: "approve",
-          duration: "once",
-          opScope: "op",
-          targetScope: "card",
-        }),
-      ).toMatchObject({ ok: true });
+      const read = await op("ask.read", { askId });
+      if (!read.ok) throw new Error(JSON.stringify(read));
+      expect(read.data.text).toContain("Move two from old.");
+      expect(read.data.text).toContain("Delete empty Folders old.");
+      expect(read.data.text).not.toMatch(/not for consent|hidden/);
       return askId;
     };
-    const first = await approve();
+    const approve = (askId: string) =>
+      op("ask.answer", { askId, answer: "approve", duration: "once", opScope: "op", targetScope: "card" });
+    const first = await ask();
     await db((sql) =>
       store.putWire(sql, {
         ...grant,
@@ -285,15 +278,16 @@ describe(command, () => {
         who: "everyone",
       }),
     );
-    expect(await op(command, folder, "partner")).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(await op("command.status", { requestId: folder.requestId }, "partner")).toMatchObject({
-      data: { outcome: "ask", askId: first },
-    });
+    expect(await approve(first)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect((await snapshot()).changes).toHaveLength(0);
     folder.requestId = "fresh-review";
-    const second = await approve();
+    const second = await ask();
     expect(second).not.toBe(first);
     expect((await snapshot()).changes).toHaveLength(0);
-    expect(await op(command, folder, "partner")).toMatchObject({ ok: true });
+    expect(await approve(second)).toMatchObject({ ok: true });
+    expect((await snapshot()).changes).toHaveLength(1);
+    const made = await op(command, folder, "partner");
+    expect(made).toMatchObject({ ok: true, data: { roomId: expect.any(String) } });
     expect((await snapshot()).changes).toHaveLength(1);
   });
 });

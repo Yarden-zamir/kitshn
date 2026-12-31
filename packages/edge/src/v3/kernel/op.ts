@@ -1875,6 +1875,12 @@ async function run(
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
+    // Its cards are in the new Room by then, so nothing could be planned again.
+    const made = roomMadeBefore(storage.sql, caller, plugins.command?.askId);
+    if (made) {
+      plugins.command?.confirm(made, plugins.command.askId);
+      return { result: { ok: true, data: made }, events: [] } satisfies OpOutcome;
+    }
     binding = planOrganization(storage.sql, call.input, now);
   }
   const planned = binding?.plan ?? null;
@@ -6662,6 +6668,13 @@ export function reusable(
       return false;
   }
   return true;
+}
+
+/** The Room that the last approval of this request made, as long as it is there. */
+function roomMadeBefore(sql: SqlStorage, { memberId }: Caller, request: string | undefined) {
+  const asked = request === undefined ? null : operationReference(sql, request);
+  const made = asked?.identity.memberId === memberId ? asked.made : undefined;
+  return made && "roomId" in made && store.getRoom(sql, made.roomId as RoomId) ? made : null;
 }
 
 /** The plan that the text shows and the write follows, from every Wire. The rule still reads the ordinary graph. */

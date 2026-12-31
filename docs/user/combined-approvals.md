@@ -67,7 +67,8 @@ A person sees the shared Rooms and Cards on the map. An agent sees them only thr
 
 Do it as usual, on the map or in the terminal. If it can work, kitshn asks each person once and gives you a link. After the last approval:
 
-- **A change of the map, a deploy, a terminal or a look at logs:** send the same thing again, or [let the command wait](local-cli.md#wait-for-an-approval).
+- **A share, or a new Room or Folder for Cards:** there is nothing to do. The last approval makes it, also when your page is closed.
+- **Any other change of the map, a deploy, a terminal or a look at logs:** send the same thing again, or [let the command wait](local-cli.md#wait-for-an-approval).
 - **`kitshn run` and `kitshn do`** wait for a quarter of an hour and go on by themselves. With `--detach`, the command starts by itself, so do not send it again.
 - **A workflow run on GitHub, and a button on a page:** kitshn starts it again.
 

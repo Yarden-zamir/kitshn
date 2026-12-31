@@ -1904,9 +1904,11 @@ export async function requestStatus(
             "approved",
             op === "wire.delete"
               ? "Approved. The access ended with the last approval, so do not send the call again."
-              : op === "verification.set"
-                ? "Approved. The settings changed with the last approval, so do not send the call again."
-                : "Approved. The access started with the last approval, so do not send the call again.",
+              : op === "organize.createRoomAndMove"
+                ? "Approved. The Room was made with the last approval, so do not send the call again."
+                : op === "verification.set"
+                  ? "Approved. The settings changed with the last approval, so do not send the call again."
+                  : "Approved. The access started with the last approval, so do not send the call again.",
             { kind: "done" },
           ]
         : ran?.cardId
