@@ -179,16 +179,26 @@ function limitsOf(grants: readonly Grant[], has: Has) {
   return all.sort((a, b) => count(a) - count(b) || b.endsAt - a.endsAt)[0];
 }
 type Limits = ReturnType<typeof limitsOf>;
-const limitText = (limits: Limits, until: (at: number) => string) =>
+const limitText = (limits: Limits, ends: (at: number) => string) =>
   limits === undefined
     ? ""
     : [
         limits.asks && "after a yes",
         limits.passkey && "with a passkey",
-        limits.endsAt < Infinity && until(limits.endsAt),
+        limits.endsAt < Infinity && ends(limits.endsAt),
       ]
         .filter(Boolean)
         .join(" and ");
+
+const until = (end: number) => `until ${utcTime(end)}`;
+
+/** Also what somebody new has below that level without its limit, such as view after the hour of use is over. */
+function withLower(limit: string, was: Has, is: Has, grants: readonly Grant[]) {
+  const free = LEVELS.findLast(
+    (level) => is !== level && covers(is, level) && limitText(limitsOf(grants, level), until) === "",
+  );
+  return limit && was === null && free ? `${limit}, and ${free} without that limit` : limit;
+}
 
 type Shown = ReviewGraphs["display"];
 const isOn = (graph: Shown, on: Target) =>
@@ -296,8 +306,11 @@ export function impactOf(
   const opened: { readonly way: Way; readonly place: Target; readonly was: Open }[] = [];
   /** By what they can do now: each person with the places where it holds. */
   const passed = new Map<string, Map<MemberId, Set<string>>>();
-  /** Whoever keeps a level and gets rid of a limit of it, by place. */
-  const freed = new Map<MemberId, Map<string, { readonly has: Has; readonly limit: string }>>();
+  /** Whoever keeps a level and gets rid of a limit of it, by place. `fromNow`: what limits it then. */
+  const freed = new Map<
+    MemberId,
+    Map<string, { readonly has: Has; readonly limit: string; readonly fromNow: string }>
+  >();
   /** What still limits somebody afterwards, for the lines about those who still have something. */
   const limited = new Map<MemberId, Map<string, string>>();
   /** Whom the change touches at each place, and for whom each place below says it again. */
@@ -376,7 +389,7 @@ export function impactOf(
       const [held, holds] = [share(had), share(has)];
       // The change takes something of the share, and does not show, because another one gives it too.
       const less = held !== null && !covers(holds, held);
-      const ends = limitText(limitsOf(has, is), (end) => `until ${utcTime(end)}`);
+      const ends = limitText(limitsOf(has, is), until);
       // Each level that somebody has before and after, because a lower one can get easier while the highest stays.
       const levels = RANKS.slice(1)
         .filter((level) => covers(was, level) && covers(is, level))
@@ -396,7 +409,7 @@ export function impactOf(
           is,
           // Where the map changes, whoever keeps the same in another way reads nothing.
           stays: was === is && (unsaid ? harder : less),
-          ...(unsaid ? { how: ends } : {}),
+          ...(unsaid ? { how: withLower(ends, was, is, has) } : {}),
         });
       if (row.size > 0) at.set(id, row);
       limited.set(id, (limited.get(id) ?? new Map()).set(key, ends));
@@ -412,7 +425,10 @@ export function impactOf(
             () => "for a time",
           );
           if (limit === "") continue;
-          freed.set(id, (freed.get(id) ?? new Map()).set(key, { has: level, limit }));
+          freed.set(
+            id,
+            (freed.get(id) ?? new Map()).set(key, { has: level, limit, fromNow: limitText(after, until) }),
+          );
           break;
         }
     }
@@ -546,22 +562,25 @@ export function impactOf(
     }
   }
   // Somebody who has the same level already, and until now only with a limit.
-  const freer = new Map<string, { has: Has; limit: string; on: string; ids: Set<MemberId> }>();
+  const freer = new Map<
+    string,
+    { has: Has; limit: string; fromNow: string; on: string; ids: Set<MemberId> }
+  >();
   for (const [id, row] of freed)
-    for (const [on, { has, limit }] of row) {
+    for (const [on, { has, limit, fromNow }] of row) {
       const above = roots.map(targetKey).filter((root) => root !== on);
       if (above.some((root) => row.has(root) || gains(at.get(id)?.get(root) ?? NOTHING))) continue;
-      const key = canonicalJson([has, limit, on]);
-      const group = freer.get(key) ?? { has, limit, on, ids: new Set() };
+      const key = canonicalJson([has, limit, fromNow, on]);
+      const group = freer.get(key) ?? { has, limit, fromNow, on, ids: new Set() };
       group.ids.add(id);
       freer.set(key, group);
       tell(id, on, has);
     }
-  const ends = [...freer.values()].map(({ has, limit, on, ids }) => {
+  const ends = [...freer.values()].map(({ has, limit, fromNow, on, ids }) => {
     const them = who(ids);
     const place = where([on]).text;
     return told(
-      `${them.text} ${them.many ? "have" : "has"} ${has} on ${place} already, but only ${limit}. That limit goes.`,
+      `${them.text} ${them.many ? "have" : "has"} ${has} on ${place} already, but only ${limit}. ${fromNow ? `From now on ${fromNow}` : "That limit goes"}.`,
       [them],
     );
   });
@@ -571,7 +590,7 @@ export function impactOf(
     const them = who(all.flatMap(({ ids }) => [...ids]));
     lines.push(
       line.change(
-        `${them.text} ${them.many ? "have" : "has"} this already with a limit, on ${where(all.map(({ on }) => on)).text}. That limit goes.`,
+        `${them.text} ${them.many ? "have" : "has"} this already with a limit, on ${where(all.map(({ on }) => on)).text}. ${all.some(({ fromNow }) => fromNow) ? "It gets easier" : "That limit goes"}.`,
       ),
       ...ends.flatMap(([first, ...names]) => [line.detail(first!.text), ...names]),
     );
