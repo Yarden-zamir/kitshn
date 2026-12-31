@@ -24,7 +24,10 @@ async function dismissResolved(live: Set<string>) {
 export type MovingRequest = RequestView & { readonly movesTo?: string };
 const NONE: MovingRequest[] = [];
 
-/** How long a tab waits before it tries its login again. After the last one, somebody has to press Retry. */
+/**
+ * How long a tab waits before it tries its login or its Inbox again. After the last one, somebody has to press Retry, or
+ * the next event or look at the tab reads the Inbox.
+ */
 export const TRY_AGAIN_MS = [2_000, 10_000, 60_000];
 
 export function useIdentity(
@@ -88,6 +91,7 @@ export function useIdentity(
   useEffect(() => {
     if (!(current instanceof Identity) || !viewer) return;
     let version = 0;
+    let misses = 0;
     let timer: ReturnType<typeof setTimeout>;
     const clear = () => {
       version++;
@@ -99,6 +103,7 @@ export function useIdentity(
       try {
         const { requests: all, moves } = await current.load(...operations.waits());
         if (token !== version) return;
+        misses = 0;
         operations.update(all);
         const requests = all.map((item): MovingRequest => {
           const movesTo = moves[item.id];
@@ -116,7 +121,15 @@ export function useIdentity(
         const ends = [...live, ...mine].map((item) => item.expiresAt - now);
         if (ends.length) timer = setTimeout(unseen.run, Math.min(...ends));
       } catch {
-        if (token === version) clear();
+        if (token !== version) return;
+        clear();
+        // The event that asked for this read never comes again, and it can be the last answer that a change waits for.
+        const wait = TRY_AGAIN_MS[misses];
+        if (wait === undefined) return;
+        timer = setTimeout(() => {
+          misses += 1;
+          unseen.run();
+        }, wait);
       }
     };
     const unseen = whenVisible(() => void update(), mapRequestsWait);
