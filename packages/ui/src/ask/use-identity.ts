@@ -171,6 +171,11 @@ export function useIdentity(
     /** Whether `requests` is the last answer of kitshn. A read that failed says nothing about them. */
     known: badge?.client === current,
     dismiss: () => dismiss(pending),
+    /** After a change of this person here that ends every login: this page begins a new one, and no other does. */
+    signInAgain: () => {
+      setState("loading");
+      retry((value) => value + 1);
+    },
     reconnect: async () => {
       setState("loading");
       try {

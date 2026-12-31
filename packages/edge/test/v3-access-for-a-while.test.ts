@@ -1,4 +1,5 @@
 // The third time that somebody asks for the same thing, the request offers a small share that ends by itself.
+import { CHANGED_SINCE_READ } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { getAsk, putCard, putRoom } from "../src/v3/db/store.ts";
@@ -22,7 +23,7 @@ const give = async (f: Fixture, who: string, { revision, offer }: Offer, ms: num
     wires,
   });
   expect(review.effects?.length, JSON.stringify(review)).toBeGreaterThan(0);
-  const commit = () => f.identity<{ state: string; parent?: string }>(who, "sharing/commit", review);
+  const commit = () => f.confirm(who, review);
   return { answer: await commit(), commit };
 };
 const rename = (f: Fixture, name: string, card = "app") =>
@@ -49,7 +50,7 @@ describe("the offer", () => {
     const { askId } = await rename(f, "three");
     const offered = await offerOf(f, "jo", askId);
     expect(offered.offer).toMatchObject({ count: 3, scope: { who: "bot", ops: ["card.set_data"] } });
-    expect((await give(f, "jo", offered, HOUR)).answer).toEqual({ state: "committed" });
+    expect((await give(f, "jo", offered, HOUR)).answer).toMatchObject({ state: "committed" });
     f.changed();
     const asksWhom = async (asked: { askId?: string }) => {
       expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
@@ -143,27 +144,25 @@ describe("the offer", () => {
         ...(await f.identity<{ effects: string[] }>("jo", "sharing/review", proposal)),
       };
     };
-    type Given = { state: string; error?: { reason: string } };
     const commit = (shown: Awaited<ReturnType<typeof read>>) => {
       const { scope: _, ...review } = shown;
-      return f.identity<Given>("jo", "sharing/commit", review);
+      return f.confirm("jo", review);
     };
     const first = await read();
-    // Another Room changes nothing about this share, but it is another map.
+    // Another Room changes nothing about this share.
     putRoom(f.sql, { id: "new", name: "New", parentRoomId: null });
     f.changed();
-    expect(await commit(first)).toMatchObject({ state: "stale", error: { reason: "changed" } });
     const second = await read();
     expect([second.scope, second.effects]).toEqual([first.scope, first.effects]);
     // The card has another address now, and the share says so.
     const other = { workload: { driver: "compose", hostname: "other.example.com" } };
     putCard(f.sql, card("app", { name: "two", roomId: "garden", placeId: "box", capabilities: other }));
     f.changed();
-    expect(await commit(second)).toMatchObject({ state: "stale", error: { reason: "changed" } });
+    expect(await commit(second)).toMatchObject({ state: "stale", error: { message: CHANGED_SINCE_READ } });
     const third = await read();
     expect(third.effects).not.toEqual(first.effects);
     // The refused ones left nothing behind, so the same ID still counts once.
-    expect(await commit(third)).toEqual({ state: "committed" });
+    expect(await commit(third)).toMatchObject({ state: "committed" });
   });
   scenario("covers commands on one machine, and the open request ends or goes on", async (f) => {
     setUp(f);
@@ -180,7 +179,7 @@ describe("the offer", () => {
     const { askId } = await send("three");
     const offered = await offerOf(f, "jo", askId);
     expect(offered.offer).toMatchObject({ count: 3 });
-    expect((await give(f, "jo", offered, HOUR / 4)).answer).toEqual({ state: "committed" });
+    expect((await give(f, "jo", offered, HOUR / 4)).answer).toMatchObject({ state: "committed" });
     f.changed();
     // Another command asks the owner only, for a quarter of an hour.
     const other = await send("four");

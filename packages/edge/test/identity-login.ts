@@ -1,5 +1,6 @@
 // A kitshn with combined approvals on, and people who sign in: what the tests of requests and logins share.
 // The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
+import { confirmed } from "./reviewed.ts";
 import "../src/v3/identity/browser-ceremony.ts";
 import { Refused } from "../src/v3/identity/session.ts";
 import { type PushTarget } from "../src/v3/kernel/push.ts";
@@ -71,11 +72,6 @@ export async function fixture(state: DurableObjectState) {
     },
     sharing: {
       extendedWrites: () => flags.writes,
-      changed(before, after, member) {
-        sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify([member, before.revision, after.revision]));
-        if (flags.fail) throw Error("audit unavailable");
-        return undefined;
-      },
     },
   };
   const pushes: { endpoint: string; message: object }[] = [];
@@ -154,6 +150,16 @@ export async function fixture(state: DurableObjectState) {
         "x-kitshn-request-id": request,
         ...(parent ? { "x-kitshn-request-parent": parent } : {}),
       });
+    /** Sends what this person read in the review of the map. */
+    const confirm = (review: unknown, extra: Record<string, string> = {}) =>
+      confirmed(sql, review, (name, body) =>
+        post("/op/" + name, body, {
+          "Kitshn-Identity": "1",
+          "x-kitshn-request-id":
+            (review as { proposal?: { requestId: string } }).proposal?.requestId ?? "none",
+          ...extra,
+        }),
+      );
     const inbox = async (opened?: string) => {
       const answer = await (await post("inbox", { opened })).json<{ requests?: RequestView[] }>();
       if (!answer.requests) throw new Error(`The Inbox of ${id} answers ${JSON.stringify(answer)}`);
@@ -213,7 +219,7 @@ export async function fixture(state: DurableObjectState) {
       return (await worker.fetch(request, bindings)).text();
     };
     const history = async (query?: string) => JSON.parse(await historyText(query)) as HistoryResponse;
-    return { post, reach, op, inbox, action, legacy, state, listen, history, historyText };
+    return { post, reach, op, confirm, inbox, action, legacy, state, listen, history, historyText };
   }
   const admin = await login("owner");
   const snapshot = async () =>
@@ -238,8 +244,10 @@ export async function fixture(state: DurableObjectState) {
     };
     const review = await admin.post("sharing/review", proposal);
     expect(review.status).toBe(200);
-    const body = await review.json();
-    expect(await (await admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
+    const body = await review.json<{ proposal: { wires: { id: string }[] } }>();
+    const { state, wireId } = await admin.confirm(body);
+    expect(state).toBe("committed");
+    body.proposal.wires[0]!.id = wireId!;
     return { body, requestId: proposal.requestId };
   }
   return {

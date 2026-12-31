@@ -59,7 +59,7 @@ A share with one of them asks for almost everything that its level allows. kitsh
 - Repeating what an event started for somebody else: a run has the rights of whoever set it up, so only they start it again.
 - How people approve here: only an owner decides that.
 
-These need an owner too: changing the default verification time, the first version of a page from `kitshn publish`, and, where several people have to approve, making a Room for Cards together with new shares and Undo when it gives somebody access back.
+These need an owner too: the first version of a page from `kitshn publish`, and, where several people have to approve, making a Room for Cards together with new shares and Undo when it gives somebody access back.
 
 A person sees the shared Rooms and Cards on the map. An agent sees them only through another share. Whoever also holds another share keeps what that one gives.
 
@@ -88,6 +88,8 @@ In a terminal, `kitshn requests read` prints all of it, and [an approval covers 
 If you cannot approve a request, you get no message about it. You can still open it and deny it, and the page says why.
 
 **The same request again and again.** When somebody asks for the same operation on the same card for the third time within a week, and you approved it before, the request offers **Give access for a while…**. It opens a small share for this caller, this card and this operation, for 15 minutes, an hour or a day. Read first how far it goes: one for commands covers any command there. You can end it in the access list of the card. Whoever else has to approve is still asked.
+
+**The settings for verification.** Under **Settings → Trusted methods** you choose how long a verification counts for each share that names no time of its own. With `verification.set` you do the same from a terminal or as an agent: `kitshn op verification.set '{"defaultAgeMs": 3600000}'`. You need `control` of the top Room, and whoever has it only with approvals asks for them. Whoever has it for a while, or only for some operations, asks an owner before anything gets easier. The request says first what gets easier: a longer time, or somebody new whose signed checks count. Each change ends every login of kitshn, so everybody signs in again. It also ends each open request that needs a verification. Other requests go on. A passkey at Cloudflare from before can still count until it is ten minutes old.
 
 If a share asks for a recent passkey, an approval waits no longer than the passkey login of whoever asked or approved counts: ten minutes. Send the request again to renew it.
 

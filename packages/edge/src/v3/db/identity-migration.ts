@@ -6,7 +6,6 @@ import { APP_REQUESTS_OF_SEVERAL } from "./oauth-schema.ts";
 import { REQUEST_SCHEMA } from "./request-schema.ts";
 import { there } from "./there.ts";
 
-export const SHARING_SYNC_KEY = "identity-sharing-sync";
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
 /** Whether an owner turned identity on (`kernel/identity-switch.ts`). Never in a backup: a restore starts off. */
 export const IDENTITY_SWITCH_KEY = "identity-switch";
@@ -34,8 +33,23 @@ export const IMMUTABLE_REQUIREMENTS = `CREATE TRIGGER immutable_requirements BEF
     BEGIN SELECT RAISE(ABORT, 'Extended Wire requires revision'); END`;
 export const IDENTITY_TABLES = ["wire_requirements", "trust_settings"] as const;
 
-// Private migration. Only the validated edit survives while waiting for answers.
-// A successful transaction replaces it with the exact binding and receipt.
+/** What somebody reads whose share, or whose change of the settings for verification, waited in the way that ended with 3.1. */
+const UPDATED = "kitshn was updated while this waited, so nothing changed.";
+/**
+ * Nothing carries out these requests any more, so each closes at the next look. The empty table stays for one more
+ * version, because an update can go back, and the kitshn before it looks for the table.
+ */
+export const END_OLD_SHARING = {
+  when: `SELECT 1 WHERE ${there("sharing_receipts")}`,
+  run: [
+    `UPDATE request_parents SET frozen=json_set(frozen,'$.why','${UPDATED} ' ||
+        iif(json_extract(frozen,'$.op')='identity.trust','Change the settings again.','Share it again.'))
+      WHERE closed IS NULL AND id IN (SELECT parent FROM sharing_receipts)`,
+    "DELETE FROM sharing_receipts",
+    "DELETE FROM meta WHERE key='identity-sharing-sync'",
+  ],
+} as const;
+// What waited for answers there. Nothing writes it since 3.1.
 const sharingSchema = [
   `CREATE TABLE sharing_receipts(
  owner TEXT NOT NULL, request_id TEXT NOT NULL, binding TEXT NOT NULL,

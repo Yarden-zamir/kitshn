@@ -7,10 +7,17 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { importJWK, base64url } from "jose";
-import type { IdentityChange, TrustSettings } from "../db/identity-store.ts";
+import type { TrustSettings } from "../db/identity-store.ts";
+import type { StoredPolicyWire } from "../db/store.ts";
 import { wellFormed } from "../identity/session.ts";
 
-export type Proposal = IdentityChange & { viewer: MemberId; requestId: string };
+export interface Proposal {
+  readonly viewer: MemberId;
+  readonly requestId: string;
+  readonly revision: string;
+  readonly wires?: readonly ({ readonly id: string; readonly delete: true } | StoredPolicyWire)[];
+  readonly trust?: TrustSettings;
+}
 export type Pin = TrustSettings["providers"][number];
 export const uuid = (id: unknown): id is string =>
   typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id);
@@ -65,8 +72,9 @@ function pin(p: unknown): asserts p is Pin {
 
 // Import once before signing the exact proposal. Every subsequent transition rechecks
 // the owner's permission to trust this particular public key and claim.
-export async function checkKeys(proposal: Proposal) {
-  for (const p of proposal.trust?.providers ?? []) {
+export async function checkKeys(providers: readonly Pin[] = []) {
+  for (const p of providers) {
+    pin(p);
     const key = await importJWK(p.publicKey, p.algorithm).catch(() => null);
     wellFormed(key && !(key instanceof Uint8Array) && key.type === "public" && key.usages.includes("verify"));
   }

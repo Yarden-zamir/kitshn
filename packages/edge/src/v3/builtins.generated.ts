@@ -188,6 +188,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "values.delete",
   "values.read",
   "values.set",
+  "verification.set",
   "wire.delete",
   "wire.set",
   "wire.share",

@@ -98,6 +98,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "subscriptions.update",
   "values.delete",
   "values.set",
+  "verification.set",
   "wire.delete",
   "wire.set",
   "wire.share",

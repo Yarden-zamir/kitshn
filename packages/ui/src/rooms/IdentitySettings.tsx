@@ -12,7 +12,10 @@ import {
   type CheckProvider,
   type IdentitySharing,
   type Trust,
+  trustCall,
 } from "../ask/identity-sharing.ts";
+import { sendReviewed } from "../ask/sharing-client.ts";
+import { ASKED, NO_REPLY } from "../lib/op.ts";
 import "./share.css";
 import { useHold } from "../lib/reload.ts";
 
@@ -114,23 +117,42 @@ function ProviderEditor({
 export function IdentitySettings({
   identity,
   onCommitted,
+  onUnconfirmed,
 }: {
   identity: IdentitySharing;
   onCommitted?: () => void;
+  /** No answer came. A change ends this login, so only a new one can read which settings count now. */
+  onUnconfirmed?: () => void;
 }) {
   const [viewer] = useState(identity.viewer);
   /** What this person typed, and the settings that it began from. null: nothing, so the form follows kitshn. */
   const [draft, setDraft] = useState<{ readonly trust: Trust; readonly was: Trust } | null>(null);
   /** The map that these settings were saved on. The next one brings the new settings. */
   const [saved, setSaved] = useState<string | null>(null);
-  const review = useIdentityReview(identity, () => {
-    setSaved(identity.revision);
-    setDraft(null);
-    onCommitted?.();
-  });
+  const [asked, setAsked] = useState(false);
+  const review = useIdentityReview(
+    identity,
+    (_edit, waits) => {
+      setAsked(waits !== undefined);
+      setDraft(null);
+      if (waits !== undefined) return;
+      setSaved(identity.revision);
+      onCommitted?.();
+    },
+    (edit, read) => {
+      if (!("trust" in edit) || !read) throw Error("Settings sends only what its person read.");
+      return sendReviewed("verification.set", trustCall(edit.trust, identity.trust), read).catch(
+        (error: unknown) => {
+          // Any other error came before anything went out, such as a cancelled passkey.
+          if (error instanceof Error && error.message === NO_REPLY) onUnconfirmed?.();
+          throw error;
+        },
+      );
+    },
+  );
   const trust = draft?.trust ?? identity.trust;
   const setTrust = (next: Trust) => setDraft({ trust: next, was: draft?.was ?? identity.trust });
-  useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust) && !review.uncertain);
+  useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust));
   if (!identity.manageTrust || viewer !== identity.viewer) return null;
   if (saved === identity.revision)
     return <p role="status">Settings saved. Check the updated methods before making another change.</p>;
@@ -145,6 +167,7 @@ export function IdentitySettings({
   return (
     <section className="identity-stack" aria-label="Verification settings">
       <h3>Trusted methods</h3>
+      {asked && <p role="status">{`${ASKED} Nothing changes before it. Your Inbox shows the request.`}</p>}
       {review.active ? (
         review.controls
       ) : (

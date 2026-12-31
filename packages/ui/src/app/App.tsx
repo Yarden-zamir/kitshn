@@ -838,7 +838,7 @@ export function App({
   };
 
   const snapshot = store.snapshot;
-  const sharing = useMapSharing(identity, snapshot, store.refresh, store.nextMap, openInbox);
+  const sharing = useMapSharing(identity, snapshot, store.nextMap, openInbox);
   // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
   // can remove one without changing map access. Discard both cached and pending reads immediately.
   const viewKey = useAccessLosses(snapshot, now);
@@ -1624,7 +1624,7 @@ export function App({
             home={homeTab}
             current={route.view}
             onSelect={selectView}
-            inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
+            inbox={asks.length + (identity?.count ?? 0)}
             health={health.now.length}
             disabled={ready === null}
           />

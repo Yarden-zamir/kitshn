@@ -1,7 +1,6 @@
 // What a share by a call may not do (v3-share-by-call.test.ts): give more than each approver has, run on other approvals
 // than its own, or tell of a share that the caller does not see.
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
-import type { MemberId } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
 import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
@@ -269,38 +268,6 @@ describe("wire.set and wire.delete", () => {
     f.changed();
     expect((await f.op("kim", "wire.delete", { wireId: "views" })).error?.message).toContain("needs control");
   });
-});
-
-scenario("a request of the map's editor stays with the editor, beside one of a call", async (f) => {
-  f.grant("garden", "jo", { id: "jo" });
-  // On the map, a person names only approvers whom they see.
-  const kims = { targetId: "garden", targetKind: "room", who: "kim" };
-  f.shareAll([
-    { ...kims, id: "kims", requirements: [approval("jo")] },
-    { ...kims, id: "more", ops: ["wire.set"], level: "control", requirements: TWO },
-  ]);
-  f.changed();
-  type Snap = { revision: string; wires: { id: string; requirements?: object[] }[] };
-  const { revision, wires: seen } = await f.identity<Snap>("kim", "sharing/snapshot", {});
-  const requestId = crypto.randomUUID();
-  const { requirements } = seen.find(({ id }) => id === "kims")!;
-  const more = { who: "jo" as MemberId, level: "view", ops: null, endsAt: null, requirements };
-  const wire = { id: requestId, targetKind: "card", targetId: "app", ...more };
-  const body = { viewer: "kim", revision, requestId, wires: [wire] };
-  const review = await f.identity<object>("kim", "sharing/review", body);
-  const { parent } = await f.identity<{ parent?: string }>("kim", "sharing/commit", review);
-  expect(parent, JSON.stringify(review)).toEqual(expect.any(String));
-  const state = async () => (await f.view("jo", parent!))?.state;
-  // Reading it by its ID and a call of an agent beside it leave it alone.
-  for (const who of ["jo", "kim"]) refused(await f.op(who, "ask.read", { askId: parent }), "No Ask");
-  expect(await f.op("bot", "wire.set", SET())).toMatchObject({ askId: expect.not.stringMatching(parent!) });
-  expect(await state()).toBe("pending");
-  expect(await f.approve("jo", parent)).toEqual({ accepted: true });
-  await f.settle();
-  // Only its own login goes on with it.
-  expect(await state()).toBe("ready");
-  expect(await f.identity("kim", "sharing/status", { requestId })).toEqual({ state: "pending", parent });
-  expect(wires(f, "jo")).toEqual([]);
 });
 
 for (const [who, name] of [

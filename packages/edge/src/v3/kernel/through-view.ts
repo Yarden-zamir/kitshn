@@ -19,7 +19,7 @@ import {
 } from "@kitshn/core";
 import { operationSet } from "@kitshn/core/client";
 import { actingPage, NO_YES, SAID_YES, saidYesNow, type Through } from "./acting.ts";
-import { giftsNeed, moreThanHeld } from "./gives.ts";
+import { ALL_OF_KITSHN, giftsNeed, holdsKitshn, moreThanHeld } from "./gives.ts";
 import { OpFailure, refused } from "./op.ts";
 import { viewName } from "./shown-members.ts";
 
@@ -181,6 +181,14 @@ const no = (
     passkey ?? undefined,
   );
 
+/** The same for easier conditions (`holdsKitshn`). */
+export function viewHoldsKitshn(graph: Graph, { memberId, passkey, view }: Through, now: number): void {
+  if (view === undefined) return;
+  const holds = (proved: boolean) =>
+    holdsKitshn(graph, [{ memberId: view, passkey: proved, said: saidYesNow() }], now);
+  if (!holds(passkey))
+    throw no(graph, { view, memberId }, "view", !passkey && holds(true) ? [ALL_OF_KITSHN] : null);
+}
 /** The view gives nobody more than it holds either, whoever approved the change (`gives.ts`). */
 export function viewGivesNoMore(
   before: Graph,

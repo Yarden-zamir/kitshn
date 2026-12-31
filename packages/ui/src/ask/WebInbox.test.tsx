@@ -179,6 +179,34 @@ it("tries the login of a tab again after it failed, and then follows its request
   }
 });
 
+it("begins no login by itself once kitshn ended it, and one after the change of its own person", async () => {
+  let ended = false;
+  const begins = vi.fn(() => {
+    ended = false;
+    return login;
+  });
+  const signedOut = () =>
+    Response.json({ error: { code: "refused", reason: "signed-out", message: "Ended." } }, { status: 403 });
+  const window = vi.spyOn(op, "identityLogin");
+  routes({
+    "/api/identity/refresh": () => (ended ? signedOut() : login),
+    "/api/identity/inbox": () => (ended ? signedOut() : inbox),
+    "/api/identity/capabilities": begins,
+  });
+  const { result } = renderHook(() => useIdentity(true, "sam"));
+  await waitFor(() => expect(result.current?.count).toBe(1));
+  ended = true;
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  // Somebody can have ended it on purpose, so a look at the page is no reason for a new one.
+  await act(async () => globalThis.dispatchEvent(new Event("focus")));
+  expect(begins).not.toHaveBeenCalled();
+  await act(async () => result.current?.signInAgain());
+  await waitFor(() => expect(result.current?.count).toBe(1));
+  expect(begins).toHaveBeenCalledOnce();
+  expect(window).not.toHaveBeenCalled();
+});
+
 it("reads the Inbox again a few times after a read failed, because no event comes a second time", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

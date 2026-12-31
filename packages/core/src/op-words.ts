@@ -225,6 +225,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "oauth.disconnect": ["disconnect an app from", "disconnected an app from"],
   "oauth.set": ["choose whether apps connect to", "chose whether apps connect to"],
   "pause.set": ["pause or resume", "paused or resumed"],
+  "verification.set": ["change how people verify in", "changed how people verify in"],
   "change.undo": ["undo a change of", "undid a change of", "undo a change of"],
   "plugins.list": ["read the plugins of", "read the plugins of"],
   "diagnostics.read": ["look for problems in", "looked for problems in"],

@@ -143,6 +143,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "oauth.disconnect": ITSELF,
   "oauth.set": ITSELF,
   "pause.set": ITSELF,
+  "verification.set": ITSELF,
   "diagnostics.set_plan": ITSELF,
   "diagnostics.set_history": ITSELF,
   "copies.make": ITSELF,

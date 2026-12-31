@@ -19,9 +19,7 @@ const give = async (f: Fixture, who: string, { revision, offer }: Offer) => {
   const wires = [{ ...offer!.scope, id, endsAt: Date.now() + HOUR }];
   const body = { viewer: who, revision, requestId: id, wires };
   const review = await f.identity<{ effects?: string[] }>(who, "sharing/review", body);
-  return review.effects
-    ? f.identity<{ state?: string; error?: object }>(who, "sharing/commit", review)
-    : (review as { state?: string; error?: object });
+  return review.effects ? f.confirm(who, review) : (review as { state?: string; error?: object });
 };
 const setUp = (f: Fixture) => {
   f.grant("kitshn", "jo");
@@ -85,7 +83,7 @@ describe("the offered share answers the request, or there is none", () => {
     }
     const deploys = await offerOf(f, "jo", (await f.deploy(files(3))).askId);
     expect(deploys.offer!.scope.ops).toEqual(["release.deploy"]);
-    expect(await give(f, "jo", deploys)).toEqual({ state: "committed" });
+    expect(await give(f, "jo", deploys)).toMatchObject({ state: "committed" });
     f.changed();
     expect(await asksWhom(f, await f.deploy(files(4)))).toEqual(["owner"]);
 
@@ -99,7 +97,7 @@ describe("the offered share answers the request, or there is none", () => {
     expect((await f.view("jo", askId!))!.op).toBe("action.restart");
     const acts = await offerOf(f, "jo", askId);
     expect(acts.offer!.scope.ops).toEqual(["action.restart"]);
-    expect(await give(f, "jo", acts)).toEqual({ state: "committed" });
+    expect(await give(f, "jo", acts)).toMatchObject({ state: "committed" });
     f.changed();
     expect(await asksWhom(f, await start("restart"))).toEqual(["owner"]);
     expect(await asksWhom(f, await start("wipe"))).toEqual(["jo", "owner"]);
@@ -194,7 +192,7 @@ describe("who may give it", () => {
   scenario("a second tab makes no second share", async (f) => {
     setUp(f);
     const offered = await offerOf(f, "jo", await third(f));
-    expect(await give(f, "jo", offered)).toEqual({ state: "committed" });
+    expect(await give(f, "jo", offered)).toMatchObject({ state: "committed" });
     expect((await give(f, "jo", offered)).error).toBeDefined();
     expect(shares(f)).toBe(1);
   });
@@ -207,6 +205,6 @@ describe("who may give it", () => {
     });
     const late = await give(f, "jo", offered);
     expect(late.error).toBeDefined();
-    expect(await give(f, "jo", await offerOf(f, "jo", id))).toEqual({ state: "committed" });
+    expect(await give(f, "jo", await offerOf(f, "jo", id))).toMatchObject({ state: "committed" });
   });
 });

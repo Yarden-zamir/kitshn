@@ -24,7 +24,8 @@ import { env } from "cloudflare:workers";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
 import { olderKitshn, pauseModeOf } from "../src/v3/kernel/op.ts";
-import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity, type IdentityChange } from "./change-identity.ts";
 import {
   addMemberEdge,
   getAsk,

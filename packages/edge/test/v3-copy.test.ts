@@ -209,6 +209,9 @@ it("never copies what lets somebody in or signs for kitshn, whatever else change
     expect(TABLE_FATES[table], table).toBe("never");
   for (const key of ["push_vapid_jwk", "ask_binding_seed", "site-hook-client:app"])
     expect(fateOfMeta(key), key).toBe("never");
+  // Of kitshn 2, in each kitshn that was updated from it. An unknown one would tell its owner to update.
+  for (const key of ["schema_version", "v3_imported_from_v2", "paused", "tunnel-restart:box"])
+    expect(fateOfMeta(key), key).toBe("never");
   for (const kind of ["join", "device-invites", "push", "address-takeover"])
     expect(fateOfKind(kind), kind).toBe("never");
 });

@@ -94,11 +94,12 @@ describe("History lists the requests that several people decide", () => {
         const { revision } = await f.snapshot();
         const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires: [wire] };
         const review = await (await browser.post("sharing/review", proposal)).json();
-        const done = await browser.post("sharing/commit", review);
-        expect(await done.json()).toEqual({ state: "committed" });
+        const done = await browser.confirm(review);
+        expect(done, JSON.stringify([review, done])).toMatchObject({ state: "committed" });
+        if (done.wireId) id = done.wireId;
         return (await browser.history()).items[0];
       };
-      const id = crypto.randomUUID();
+      let id: string = crypto.randomUUID();
       const on = { targetKind: "card", targetId: "app" } as const;
       const everyone = {
         ...on,
@@ -187,7 +188,7 @@ describe("History lists the requests that several people decide", () => {
       wires: [{ id, delete: true }],
     };
     const review = await (await sam.post("sharing/review", proposal)).json();
-    const { parent } = await (await sam.post("sharing/commit", review)).json<{ parent: string }>();
+    const { parent } = await sam.confirm(review);
     // Another object of the same kitshn has nothing loaded yet.
     f.restart();
     for (const who of [sam, f.admin]) {
