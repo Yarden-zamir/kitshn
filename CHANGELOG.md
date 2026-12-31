@@ -273,6 +273,7 @@ Nothing to do here.
 
 - **A phone opens with a List of your Rooms.** The first tab leads back to the Map, and the phone remembers it.
 - **There is a card "Screen" in the Room Private.** It holds the places on the Map. Who does not control it cannot arrange the Map. Give them control of it, or a Screen of their own.
+- **Everybody finds their own changes in Activity,** with Undo. An owner sees all, as before.
 - **Activity has the search and the filters of History,** and Releases is its filter **Deploys**. Save new links for `#releases`.
 - **A failing Action rings the people who control its card,** and nobody else. `notify: "never"` is silent now. The card says who hears it.
 - **Docker keeps at most 10 GB of build cache** on a machine where it runs without root as the user of kitshn. Change it under **Build cache** on the card of the machine.
@@ -286,7 +287,7 @@ Nothing to do here.
 - **Every push and every tag can build on your own computers.** GitHub shows the result on the commit, and takes over when none of your computers can. [Build commits on your machines](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/commit-builds.md)
 - **Share with an email address.** The person needs no account with you first, and sees only what you share. [Share with someone who has never signed in](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/cards.md#share-with-someone-who-has-never-signed-in)
 - **Something looks wrong? Stop it at once.** `/stop` at the address of your map closes all public pages, even when the map does not load. **Pause** now also ends open terminals, ports and requests, and **This wasn't me** signs out a login that you do not know. [Stop all public pages](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/cards.md#stop-all-public-pages) · [A request that is not yours](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/combined-approvals.md#if-you-did-not-start-a-request)
-- **Undo reaches further.** A deleted Site comes back as it was, and you can take the data of a Site back to an earlier time. [Go back](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md#go-back-to-an-earlier-time)
+- **Undo reaches further.** A deleted card comes back with its Actions and its guests, a deleted Site as it was, and you can take the data of a Site back to an earlier time. [Go back](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md#go-back-to-an-earlier-time)
 - **kitshn keeps a copy of itself every day,** and comes back from it, also in another Cloudflare account. [Copies](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/infrastructure.md#keep-a-copy-of-kitshn)
 - **A new or broken computer takes its old place** with one command: same name, same apps, same people. [Connect a machine again](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md#connect-a-machine-again)
 - **A Site can move to your own computer, with its data,** and goes on at the same address. [Move a live Site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-a-live-site-to-your-machine)
@@ -303,6 +304,7 @@ The repairs that you may notice. The [list of all changes](https://github.com/Ya
 - **Nothing that you typed or started gets lost** when the page reloads for a new version, the connection drops or a passkey is cancelled.
 - **An approval needs one press,** and the page says at once that your answer went out. Before, the Inbox asked for two or three.
 - **What you approved goes on by itself.** An approved file goes online, an approved share is made, and a deploy continues through an update of kitshn.
+- **A yes with a passkey counts.** Some changes did not happen after somebody whose own share needs a passkey had approved them.
 - **An owner who confirms with a passkey is an owner on every page.** Some pages showed less, or asked again.
 - **A "no" holds.** A repository asks again only after somebody lets it.
 - **A person who may not see something does not read its name** in a request, a refusal or a list of domains.
@@ -318,7 +320,8 @@ The repairs that you may notice. The [list of all changes](https://github.com/Ya
 - **Undo of a move** brings a card back to its Room, but to the first place there. Drag it to where it was.
 - **A new public share has no Undo.** Take **Everyone** off the card, or open `/stop` at the address of your map to close all public pages.
 - **A button in a view of your own that needs an approval** may ask and then still be refused after the yes. Use the same button on the card.
-- **"Show everybody" on a card** can leave out people who get access through a longer chain of groups. `kitshn access <card>` names them. [#1380](https://github.com/Yarden-zamir/kitshn/issues/1380)
+- **If your control of a Room needs a passkey,** the page does not show everybody who has access there, and says so. To share with somebody who is not in the list, type their whole address. A button that shows everybody after your passkey [comes later](https://github.com/Yarden-zamir/kitshn/issues/1380).
 - **Two people who change the same note at the same time:** the later one gets a message and has to save again.
 - **kitshn on Windows** runs Compose apps and commands. Sites of your own on the machine need Linux or a Mac.
+- **A deleted card of an app with approved access to its machine** (`hostAccess`) does not come back with Undo. The dialog says so before. Deploy the app again.
 - **A machine that you see only through a share that asks somebody** does not change live on your map. Reload the page to see its state.
