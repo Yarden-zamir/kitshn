@@ -39,6 +39,7 @@ import {
   type RoomId,
   type Target,
   isRecord,
+  type Wire,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import {
