@@ -137,6 +137,8 @@ function wrongForApp(
   );
   if (named.length === 1 && can.some((person) => !rows[0]?.includes(person)))
     return "whom the share names can say yes, and is not asked";
+  if (named.length === 2 && got === "asks" && rows.length !== 2)
+    return "one yes is enough where the share asks two";
   if (got === "runs") return room(who) && zone(who) ? null : "it runs, and the caller lacks a part";
   if (got !== "no") {
     if (mine.length === 0) return "somebody is asked by a caller without a share of the Room";
@@ -240,7 +242,9 @@ for (const [what, calls] of Object.entries(CALLS))
                   ? null
                   : pick([["card.*"], ["room.*"], ["wire.*"], ["wire.*"]]),
             });
-          for (let i = 0; i < 1 + Math.floor(r() * 3); i++)
+          // One share alone is the case that the rules for a new app can name.
+          const many = what === "a new app" && r() < 0.6 ? 1 : 1 + Math.floor(r() * 3);
+          for (let i = 0; i < many; i++)
             put({
               id: Math.floor(r() * 1e9).toString(36),
               who,
