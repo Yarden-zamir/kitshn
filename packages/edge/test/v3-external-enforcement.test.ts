@@ -6,7 +6,6 @@ import {
   CONTENT_MFA_MS,
   KERNEL_SETS,
   KITSHN_ROOM_ID,
-  LEASE_MS,
   type WireRequirement,
   type CardId,
   type MemberId,

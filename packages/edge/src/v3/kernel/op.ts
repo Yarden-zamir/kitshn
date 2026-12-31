@@ -1761,6 +1761,9 @@ async function run(
     Object.hasOwn(rawInput, "reviewedWire")
       ? rawInput
       : null;
+  // A page from before the update showed another review than the one that counts here, so nothing of it goes on.
+  if (isRecord(reviewed?.["reviewedWire"]) && Object.hasOwn(reviewed["reviewedWire"], "impactId"))
+    throw refused({ reason: "older-program" });
   const decoded = decode(name, reviewed ? reviewed["input"] : rawInput);
   // Before the text and the binding of an Ask, so an approval is for this machine and not for whatever has its card later.
   const machine = (cardId: CardId) =>

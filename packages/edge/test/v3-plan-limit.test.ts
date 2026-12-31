@@ -150,7 +150,13 @@ it("sends a reset on a machine socket that already upgraded", async () => {
     const closes: [number, string][] = [];
     const socket = {
       readyState: WebSocket.OPEN,
-      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: V3_PROTOCOL, generation: "g1" }),
+      deserializeAttachment: () => ({
+        phase: "v3",
+        placeId: "m1",
+        protocol: V3_PROTOCOL,
+        generation: "g1",
+        plugins: [],
+      }),
       close: (code: number, reason: string) => closes.push([code, reason]),
     } as unknown as WebSocket;
     Object.defineProperty(state, "getTags", { configurable: true, value: () => [DAEMON_TAG] });

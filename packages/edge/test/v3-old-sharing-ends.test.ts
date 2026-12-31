@@ -101,3 +101,56 @@ scenario(
     expect(f.sql.exec("SELECT count(*) AS n FROM request_parents").one()).toEqual(before);
   },
 );
+
+const OLDER = {
+  ok: false,
+  error: {
+    code: "refused",
+    message:
+      "This command or page is older than your kitshn. Nothing changed. Update the command and run it again, or reload the page.",
+  },
+};
+// Recorded from the command of 3.1 (build edge-9773de82be56), with only the IDs changed to those of this map.
+const NEW_SHARE =
+  '{"op":"wire.set","input":{"wireId":null,"targetKind":"card","targetId":"app","who":"jo","level":"use","ops":null,"endsAt":null,"asks":null,"needsPasskey":false}}';
+const EDITED =
+  '{"op":"wire.set","input":{"wireId":"kims","targetKind":"card","targetId":"app","who":"kim","level":"use","ops":null,"asks":null,"needsPasskey":false,"endsAt":null}}';
+const REVOKED = '{"op":"wire.delete","input":{"wireId":"kims"}}';
+const WAS =
+  '{"id":"kims","targetKind":"card","targetId":"app","who":"kim","level":"view","ops":null,"needsPasskey":false,"asks":null,"endsAt":null}';
+scenario("the command of 3.1 reads that it is older when it checks a share before the call", async (f) => {
+  const { who, targetId, level } = { who: "kim", targetId: "app", level: "view" } as const;
+  f.shareAll([{ id: "kims", targetKind: "card", targetId, who, level, requirements: [] }]);
+  const before = f.sql.exec("SELECT * FROM wires ORDER BY id").toArray();
+  for (const [op, body] of [
+    ["state.access", `{"_passive":true,"call":${NEW_SHARE}}`],
+    ["state.access", `{"_passive":true,"call":${EDITED},"expectedWire":${WAS}}`],
+    ["state.access", `{"_passive":true,"call":${REVOKED},"expectedWire":${WAS}}`],
+    ["state.readiness", `{"_passive":true,"call":${NEW_SHARE}}`],
+    ["state.readiness", `{"_passive":true,"call":${REVOKED}}`],
+  ] as const) {
+    // An agent, and a person with their login.
+    expect(await f.op("bot", op, JSON.parse(body)), body).toMatchObject(OLDER);
+    expect(await f.own("owner", op, JSON.parse(body)), body).toMatchObject(OLDER);
+  }
+  // What the command of now asks still has its answer.
+  expect(await f.own("owner", "state.access", { _passive: true, cardId: "app" })).toMatchObject({ ok: true });
+  const check = { op: "card.delete", input: { cardId: "app" } };
+  expect(await f.own("owner", "state.readiness", { _passive: true, call: check })).toMatchObject({
+    ok: true,
+  });
+  expect(f.sql.exec("SELECT * FROM wires ORDER BY id").toArray()).toEqual(before);
+});
+
+scenario("a page that was open during the update shares nothing by the review of before", async (f) => {
+  const count = () => f.sql.exec("SELECT count(*) AS n FROM wires").one()["n"];
+  const before = count();
+  const { input } = JSON.parse(NEW_SHARE) as { input: object };
+  const reviewedWire = { viewerId: "owner", expectedWire: null };
+  expect(
+    await f.own("owner", "wire.set", { input, reviewedWire: { ...reviewedWire, impactId: "a".repeat(64) } }),
+  ).toMatchObject(OLDER);
+  expect(count()).toBe(before);
+  // The same call of a page of now goes through.
+  expect(await f.own("owner", "wire.set", { input, reviewedWire })).toMatchObject({ ok: true });
+});

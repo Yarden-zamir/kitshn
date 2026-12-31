@@ -87,7 +87,7 @@ import {
   type Plugin,
   type PluginOff,
 } from "../plugins/contract.ts";
-import type { Registry } from "../plugins/registry.ts";
+import { refuseOlderCheck, type Registry } from "../plugins/registry.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
@@ -621,6 +621,7 @@ export function policyAccess(
     readonly until?: number | null;
   },
 ) {
+  refuseOlderCheck("state.access", input);
   let decoded;
   try {
     decoded = Schema.decodeUnknownSync(AccessInput, { onExcessProperty: "error" })(input);

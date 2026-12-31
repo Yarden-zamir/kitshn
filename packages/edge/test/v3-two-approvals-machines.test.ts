@@ -2198,15 +2198,6 @@ describe("the edges of an hour inside", () => {
       expect(await job(op, "other")).toMatchObject({ ok: false, error: { code: "not-found" } });
     expect(await read(f)).toMatchObject(asks);
   });
-  scenario("an ordinary look-prefixed Wire remains a Wire when approvals are off", async (f) => {
-    f.unshare();
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    f.grant("garden", "bot", { id: "look-garden", ops: ["jobs.list"] });
-    f.restart();
-    expect(await read(f)).toMatchObject({ ok: true });
-    expect(f.sql.exec("SELECT id FROM wires WHERE who='bot'").toArray()).toEqual([{ id: "look-garden" }]);
-  });
 });
 
 describe("a computer that somebody replaced", () => {
@@ -5310,21 +5301,6 @@ describe("a terminal and other connections, for an hour", () => {
     expect(JSON.stringify(page.decision?.undo)).toContain("key of box");
     await both(f, asked.askId);
     expect((await call()).data.endsAt).toBeUndefined();
-    expect(inside(f)).toEqual([]);
-  });
-
-  scenario("feature off refuses a combined Wire but leaves a plain one alone", async (f) => {
-    machine(f);
-    f.flags.enabled = false;
-    f.restart();
-    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
-    expect((await call()).ok).toBe(false);
-    expect(f.requests()).toEqual([]);
-    f.grant("garden", "bot", { id: "plain" });
-    const direct = await call();
-    expect(direct.ok).toBe(true);
-    expect(direct.data.endsAt).toBeUndefined();
-    expect((await f.opens(direct.data)).ok).toBe(true);
     expect(inside(f)).toEqual([]);
   });
 

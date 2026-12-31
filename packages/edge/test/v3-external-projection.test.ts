@@ -1,8 +1,7 @@
-import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { CONTENT_MFA_MS, LEASE_MS, type CardId } from "@kitshn/core/client";
+import { CONTENT_MFA_MS, type CardId } from "@kitshn/core/client";
 import type { V3Env } from "../src/v3/worker.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";

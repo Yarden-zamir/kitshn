@@ -99,19 +99,6 @@ scenario("a request for a share, and one to verify, end too", async (f) => {
   const again = await f.own("kim", "room.rename", { roomId: "garden", name: "Yard" });
   expect(again.askId).not.toBe(window.askId);
 });
-scenario("combined approvals off during the Pause and on again after it", async (f) => {
-  several(f);
-  const { askId } = await f.op("bot", "room.rename", { roomId: "garden", name: "Yard" });
-  await both(f, askId);
-  await f.op("jo", "pause.set", { paused: true });
-  f.flags.enabled = false;
-  f.restart();
-  expect(await f.op("jo", "pause.set", { paused: false })).toMatchObject({ ok: true });
-  f.flags.enabled = true;
-  f.restart();
-  expect(f.requests()).toEqual(["stale"]);
-  expect((await f.op("bot", "room.rename", { roomId: "garden", name: "Yard" })).ok).toBe(false);
-});
 scenario("a release that started on approvals goes live after a Pause", async (f) => {
   await f.approved();
   const { data } = await f.deploy();

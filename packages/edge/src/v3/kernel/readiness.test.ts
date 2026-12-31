@@ -196,7 +196,7 @@ describe("state.readiness", () => {
       { _passive: false, call: run },
       { _passive: true, call: { ...run, input: { cardId: "box", argv: ["sensitive"] } } },
       { _passive: true, call: { ...release, input: { ...release.input, manifest: {} } } },
-      { _passive: true, call: { op: "wire.set", input: { cardId: "menu", who: "bob" } } },
+      { _passive: true, call: { op: "wire.share", input: { cardId: "menu", who: "bob" } } },
       { _passive: true, call: { ...forward, input: { cardId: "box", port: -1 } } },
     ])
       expect(() => registry.prepare("state.readiness", input)).toThrow(

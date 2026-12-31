@@ -1738,13 +1738,18 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
       name: "kitshn local people-passkey",
       decision: "allow",
       updated_at: new Date(NOW - 3000).toISOString(),
-      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+      mfa_config: {
+        mfa_disabled: false,
+        allowed_authenticators: ["security_key"],
+        session_duration: "24h",
+      },
     };
     const app = {
       id: "app",
       aud: "aud",
       domain,
       name: "kitshn " + domain,
+      session_duration: "24h",
       updated_at: new Date(NOW - 5000).toISOString(),
       policies: [policy],
     };
@@ -1806,6 +1811,9 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
         policies: [{ ...policy, mfa_config: { mfa_disabled: false, allowed_authenticators: ["otp"] } }],
       },
       { ...app, updated_at: "unknown" },
+      // A login that lasts longer than a day proves no passkey of today.
+      { ...app, session_duration: "720h" },
+      { ...app, policies: [{ ...policy, mfa_config: { ...policy.mfa_config, session_duration: "720h" } }] },
       { ...app, id: "other" },
       { ...app, aud: "other" },
       { ...app, domain: "other.example.com" },
@@ -1855,7 +1863,11 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
     const mfa = {
       ...policy("people-passkey", 2),
       include: [email("Ana@example.com"), email("former@example.com")],
-      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key", "biometrics"] },
+      mfa_config: {
+        mfa_disabled: false,
+        allowed_authenticators: ["security_key", "biometrics"],
+        session_duration: "24h",
+      },
     };
     const tokens = {
       ...policy("tokens", 3),
@@ -1870,6 +1882,7 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       self_hosted_domains: [domain],
       type: "self_hosted",
       name: "kitshn " + domain,
+      session_duration: "24h",
       updated_at: new Date(NOW - 8000).toISOString(),
       policies: [people, mfa, tokens],
     };
@@ -1924,6 +1937,7 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       { policies: [{ ...people, include: [email("*@example.com")] }, mfa, tokens] },
       { policies: [{ ...people, require: [email("bo@example.com")] }, mfa, tokens] },
       { policies: [people, { ...mfa, mfa_config: null }, tokens] },
+      { session_duration: "720h" },
       { policies: [people, { ...mfa, precedence: 1 }, tokens] },
       { policies: [people, { ...mfa, name: "kitshn other people-passkey" }, tokens] },
       { policies: [people, { ...mfa, id: "wrong" }, tokens] },
