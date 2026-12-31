@@ -252,7 +252,7 @@ export function StoreEditor({
     setNotice(notice);
     return notice === null;
   };
-  const setAllowInPreviews = (allowInPreviews: boolean) => void writeMeta({ allowInPreviews });
+  const setAllowInPreviews = (allowInPreviews: boolean) => void writeMeta({ allowInPreviews }).then(reload);
   const setKeyMeta = (key: string, meta: KeyMeta) => writeMeta(keyMetaChange(key, data.keys[key], meta));
 
   /** Test now or Rotate now: runs an Action of the card by name, then reads the health again. */
@@ -517,7 +517,7 @@ export function StoreEditor({
       {load.status === "ready" && (
         <ul className="store-keys" aria-label="Keys">
           {load.data.keys.length === 0 && <li className="muted">No keys yet.</li>}
-          {load.data.keys.map(({ key, previewOverride }) => {
+          {load.data.keys.map(({ key, previewOverride, allowInPreviews }) => {
             const list = load.data;
             const value = valueOf(list, key);
             const secret = isSecret(key);
@@ -651,9 +651,10 @@ export function StoreEditor({
                 <span className="store-preview">
                   <Checkbox
                     label="Previews"
-                    checked={allowsPreview(data, key)}
+                    // The map leaves the settings of a key out for somebody who has to ask, and the list has this one.
+                    checked={meta === undefined ? allowInPreviews : allowsPreview(data, key)}
                     onChange={(event) =>
-                      void setKeyMeta(key, { ...meta, allowInPreviews: event.target.checked })
+                      void setKeyMeta(key, { ...meta, allowInPreviews: event.target.checked }).then(reload)
                     }
                   />
                   {previewOverride && (
