@@ -88,6 +88,8 @@ export default defineConfig({
               compatibilityDate: "2026-10-20",
               r2Buckets: ["RELEASE_BUCKET"],
               durableObjects: { KITSHN_V3: { className: "TestKitshnV3", useSQLite: true } },
+              // The name of the version that leaves its database (scripts/older-database.mjs).
+              bindings: { LEAVES: process.env.KITSHN_LEAVES ?? "" },
             },
           }),
         ],
