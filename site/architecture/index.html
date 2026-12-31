@@ -287,7 +287,7 @@
         <div class="head">
           <h2>Where data is stored</h2>
           <p class="lede">
-            Only the recipe is in Git. Rooms, Wires and Members are stored in kitshn. Compose app data stays on your machines, apart from encrypted backups in R2.
+            Only the recipe is in Git. Rooms, Wires and Members are stored in kitshn. Compose app data stays on your machines. Only the backups that you turn on go to R2, encrypted.
           </p>
         </div>
         <div class="homes">
@@ -302,7 +302,7 @@
               <dt>One more Durable Object per edge Active Site</dt>
               <dd>Its keys, rows, upload list, queued hook calls and crons, in SQLite. A plain static site has none.</dd>
               <dt>R2</dt>
-              <dd>Site releases, files, Active Site uploads and Compose backups</dd>
+              <dd>Site releases, files, Active Site uploads, and Compose backups if you turn them on</dd>
               <dt>Access, DNS, routes, tunnels</dt>
               <dd>Compiled from the map by one reconciler. kitshn can rebuild them at any time.</dd>
             </dl>
@@ -374,7 +374,7 @@
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🧯</span>
             <h3>Pause and Lockdown</h3>
-            <p>Pause stops every change and new Ask, while ops that only take access away still run. Lockdown also puts public cards behind an Access login.</p>
+            <p>Pause stops every change and ends each open request. What only takes access away still works. Lockdown also puts public cards behind an Access login.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">↩️</span>
