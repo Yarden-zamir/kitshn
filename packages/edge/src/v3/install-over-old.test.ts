@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { CLIENT_HEADER, CLIENT_VERSION } from "@kitshn/core";
 import { sendRelease } from "@kitshn/core/publish";
 import { type Fate, fateOfKind, fateOfMeta, isCopied, TABLE_FATES } from "./db/moves.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
@@ -31,6 +32,11 @@ const RELEASES = {
   "22cfa4ad479d": {
     "kitshn-edge.tar.gz": "1ff8f0bb470e27340c62acbdfaa660a0712bd6ef007f95c766f7d8d4526c8bc4",
     "kitshn-install.sh": "85700ec6d9b8f3f08b1181bac03485a48065f6479c5b894918ad9fa0e44b6fe3",
+  },
+  /** 30 December 2026: one of the last in which a person could turn combined approvals off. */
+  "96967bf91922": {
+    "kitshn-edge.tar.gz": "51b3270bb3ffc366d20590ad4f9dc3ba8b3700b58c1e157ce2b7bb0d081d48c5",
+    "kitshn-install.sh": "744d5135b5d28c77c373b3e3485c7f752bb7250a606828c8c108533e6c0bd5ef",
   },
 } as const;
 type Old = keyof typeof RELEASES;
@@ -61,13 +67,12 @@ beforeAll(async () => {
       expect(createHash("sha256").update(readFileSync(to)).digest("hex"), name).toBe(sum);
     }
   }
-  // Nobody waits a day until combined approvals come on, nor until the rules of older machines ran out.
-  buildRelease(release, (worker) =>
-    [/\bMOVE_DAY_MS\d* = 24 \* HOUR\d*/g, /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g].reduce((text, wait) => {
-      expect(text.match(wait)).toHaveLength(1);
-      return text.replace(wait, (found) => `${found.split("=")[0]}= 5000`);
-    }, worker),
-  );
+  // Nobody waits until the rules of older machines ran out.
+  buildRelease(release, (worker) => {
+    const wait = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
+    expect(worker.match(wait)).toHaveLength(1);
+    return worker.replace(wait, (found) => `${found.split("=")[0]}= 5000`);
+  });
 }, 300_000);
 afterEach(() => cloudflare.stop());
 afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
@@ -132,12 +137,17 @@ const fate = (table: string, row: Row) =>
 const stays = (table: string, row: Row) =>
   // What Cloudflare has, and which copy is the last one: the new version compares the first and makes another copy.
   table !== "cf_objects" && row["key"] !== "installation_copy" && fate(table, row) !== "again";
-/** Bob asked again, so his new request took the place of the older one. */
-const staysLater = (table: string, row: Row) => table !== "asks" && stays(table, row);
+/** After the change-over: it ended the open request, and keeps other notes about itself. */
+const staysLater = (table: string, row: Row) =>
+  table !== "asks" && !/^identity-(move|switch)/.test(String(row["key"])) && stays(table, row);
 const moves = (table: string, row: Row) => stays(table, row) && isCopied(fate(table, row) as Fate | null);
 
 /** Puts one of each thing into an old kitshn, through its own operations. */
-async function fill() {
+async function fill(old: Old) {
+  /** Who comes into a group, as this release takes it. */
+  const who = (name: "leafIds" | "memberIds", ids: readonly unknown[]) => ({
+    [old === "96967bf91922" ? "add" : name]: ids,
+  });
   const { roomId: team } = await op("room.create", { name: "Team", parentRoomId: null });
   const { roomId: tools } = await op("room.create", { name: "Tools", parentRoomId: team });
   const card = async (name: string, roomId: string, capabilities: object) =>
@@ -158,12 +168,12 @@ async function fill() {
     name: "Bob",
     externalId: "bob@example.org",
   });
-  await op("member.set", { memberId: null, name: "Bob", kind: "identity", leafIds: [bob, phone] });
+  await op("member.set", { memberId: null, name: "Bob", kind: "identity", ...who("leafIds", [bob, phone]) });
   const { memberId: friends } = await op("member.set", {
     memberId: null,
     name: "Friends",
     kind: "set",
-    memberIds: [bob],
+    ...who("memberIds", [bob]),
   });
   const share = { wireId: null, ops: null, needsPasskey: false, asks: null, endsAt: null };
   await op("wire.set", { ...share, targetKind: "card", targetId: page, who: friends, level: "use" });
@@ -185,13 +195,19 @@ async function fill() {
     level: "control",
     needsPasskey: true,
   });
-  const layout = await cloudflare.as(ANA, "/api/layout", { scope: "map", body: { zoom: 2 } }, false, "PUT");
-  expect(layout.status, await layout.text()).toBe(200);
+  // Later releases keep places only for a Screen.
+  if (old !== "96967bf91922") {
+    const layout = await cloudflare.as(ANA, "/api/layout", { scope: "map", body: { zoom: 2 } }, false, "PUT");
+    expect(layout.status, await layout.text()).toBe(200);
+  }
   return { vault, page, team };
 }
 type Filled = Awaited<ReturnType<typeof fill>>;
 
-/** What each share still opens, asks and refuses. */
+const state = async () => (await op("identity.status", {}))["state"];
+const changesOver = () => expect.poll(state, { timeout: 60_000, interval: 1000 }).toBe("on");
+
+/** What each share still opens, asks and refuses. Returns the request of Bob. */
 async function works({ vault, page, team }: Filled, site = true) {
   expect(await op("secrets.read", { cardId: vault, key: "TOKEN" })).toEqual({ value: SECRET });
   expect(await op("values.read", { cardId: vault, key: "PORT" })).toMatchObject({ value: "8080" });
@@ -207,6 +223,7 @@ async function works({ vault, page, team }: Filled, site = true) {
   expect(passkey.error?.code, JSON.stringify(passkey)).toBe("passkey");
   const no = await call(BOB, "room.create", { name: "Mine", parentRoomId: team });
   expect([no.error?.code, no.askId], JSON.stringify(no)).toEqual(["refused", undefined]);
+  return asks.askId!;
 }
 
 const start = async (old: Old) => {
@@ -239,21 +256,20 @@ describe.each(["b01d1f5f7393", "22cfa4ad479d"] as const)("a kitshn of the releas
     { timeout: 600_000 },
     async () => {
       await start(old);
-      const filled = await fill();
-      await works(filled);
+      const filled = await fill(old);
+      const older = await works(filled);
       const before = data();
 
       const update = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
       expect(update.status, update.text).toBe(0);
-      expect(lost(before.map, data().map, stays)).toEqual([]);
       expect(before.sites.flatMap((site, at) => lost(site, data().sites[at]!, () => true))).toEqual([]);
-      await works(filled);
-      // Its day begins with the first alarm, which a change brings.
-      await op("room.create", { name: "Later", parentRoomId: null });
-      const state = async () => (await op("identity.status", {}))["state"];
-      await expect.poll(state, { timeout: 60_000, interval: 1000 }).toBe("on");
+      await changesOver();
       expect(lost(before.map, data().map, staysLater)).toEqual([]);
-      await works(filled);
+      // The request that was open ended, and the same call asks anew.
+      const rows = (table: string) => data().map[table]!;
+      expect(rows("asks").map(({ id, state }) => [id, state])).toEqual([[older, "expired"]]);
+      const asked = await works(filled);
+      expect(rows("request_parents").map(({ id, closed }) => [id, closed])).toEqual([[asked, null]]);
 
       const newer = data();
       cloudflare.waitsAtOnce = true;
@@ -271,12 +287,50 @@ describe.each(["b01d1f5f7393", "22cfa4ad479d"] as const)("a kitshn of the releas
   );
 });
 
+it.each([
+  ["said no to them before they came on", false],
+  ["turned them off again", true],
+])(
+  "an update brings combined approvals to a kitshn whose owner %s, and keeps everything",
+  { timeout: 600_000 },
+  async (_, wereOn) => {
+    await start("96967bf91922");
+    // This release waits its two minutes.
+    if (wereOn) await expect.poll(state, { timeout: 240_000, interval: 2000 }).toBe("on");
+    const { offConfirm } = await op("identity.status", {});
+    await op("identity.set", { enabled: false, ...(offConfirm === null ? {} : { confirm: offConfirm }) });
+    expect(await op("identity.status", {})).toMatchObject({ state: "off", moves: false });
+    const filled = await fill("96967bf91922");
+    await works(filled);
+    const before = data();
+    const login = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+
+    const update = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
+    expect(update.status, update.text).toBe(0);
+    await changesOver();
+    expect(lost(before.map, data().map, staysLater)).toEqual([]);
+    expect(before.sites.flatMap((site, at) => lost(site, data().sites[at]!, () => true))).toEqual([]);
+    await works(filled);
+    // Nobody signs in again: the command line gets a login of kitshn for the sign-in from before (`renew`).
+    const renewed = await cloudflare.visit("/api/identity/capabilities", {
+      method: "POST",
+      headers: {
+        "cf-access-jwt-assertion": login,
+        "content-type": "application/json",
+        [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
+      },
+      body: JSON.stringify({ version: 1 }),
+    });
+    expect(await renewed.json()).toMatchObject({ handle: expect.any(String) });
+  },
+);
+
 it.each(["fbd084731e73", "22cfa4ad479d"] as const)(
   "a copy that the release %s made comes back with everything that a person decided",
   { timeout: 600_000 },
   async (old) => {
     await start(old);
-    const filled = await fill();
+    const filled = await fill(old);
     const { name } = await op("copies.make", {}, true);
     const copy = await cloudflare.as(ANA, "/op/passkey/copies.read", { name }, true);
     const path = join(release.dir, "copy.json");
@@ -292,6 +346,7 @@ it.each(["fbd084731e73", "22cfa4ad479d"] as const)(
     const kept = (table: string, row: Row) => moves(table, row) && row["encrypted"] !== 1;
     expect(lost(before, data().map, kept)).toEqual([]);
     await op("pause.set", { paused: false }, true);
+    await changesOver();
     // The rows of a Site are in no copy.
     await works(filled, false);
   },

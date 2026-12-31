@@ -245,7 +245,10 @@ const CardIcon = Schema.NullOr(
 );
 const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(CARD_NAME_MAX));
 
-/** The windows of an approval; `once` approves the waiting call only. */
+/**
+ * The windows of an approval from before combined approvals. One of today is for one call or for good, so nobody asks for
+ * another one any more.
+ */
 export const ASK_DURATIONS = ["once", "15m", "1h", "24h", "forever"] as const;
 export type AskDuration = (typeof ASK_DURATIONS)[number];
 
@@ -1064,7 +1067,7 @@ export const kernelOps = {
       job: Schema.optionalKey(Schema.String),
     }),
     description:
-      "Approve or deny a pending Ask as its approver. To withdraw all unchanged grants from your approval, send answer revoke with its askId. Check remaining access in grants.",
+      "Withdraw the shares that your approval of an earlier request gave: send answer revoke with its askId. Check remaining access in grants. A person answers a request of today on its page, askUrl.",
   }),
   "ask.cancel": defineOp({
     input: Schema.Struct({ askId: AskId }),
@@ -1131,7 +1134,13 @@ export const kernelOps = {
 };
 
 /** The id schemas of the kernel, so the ops of other modules (exec-ops.ts) take the same ids. */
-export { Id as IdSchema, CardId as CardIdSchema, MemberId as MemberIdSchema, Time as TimeSchema };
+export {
+  AskId as AskIdSchema,
+  Id as IdSchema,
+  CardId as CardIdSchema,
+  MemberId as MemberIdSchema,
+  Time as TimeSchema,
+};
 
 type KernelOps = typeof kernelOps;
 export type OpName = keyof KernelOps;

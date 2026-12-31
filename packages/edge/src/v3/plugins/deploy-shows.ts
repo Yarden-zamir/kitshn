@@ -12,6 +12,8 @@ import {
   joined,
   isRecord,
   line,
+  lasting,
+  orOnce,
   newAppPage,
   parts,
   said,
@@ -135,19 +137,21 @@ export const previewShows: Shows<Suggest> = {
   room: decides("Room of a new preview", (room: string | undefined, _input: unknown, names) =>
     room === undefined ? names.room(PRIVATE_ROOM_ID) : said`${room}`,
   ),
-  wires: decides.line((wires: Suggest["wires"]) => {
-    const lasts = ({ who, level }: SuggestedWire) => level === "control" || who.kind === "repo";
-    const all = wires ?? [];
-    const out = all.filter(lasts).map((wire) => recipeWire(wire).label || "everyone");
-    return [
-      ...all.filter((wire) => !lasts(wire)).map((wire) => wireText(recipeWire(wire), said`the preview`)),
-      ...(out.length === 0
-        ? []
-        : [
-            said`Its recipe suggests a share for ${out} too. Nobody gets that, because it would outlive this run.`,
-          ]),
-    ];
-  }),
+  wires: lasting(
+    decides.line((wires: Suggest["wires"]) => {
+      const lasts = ({ who, level }: SuggestedWire) => level === "control" || who.kind === "repo";
+      const all = wires ?? [];
+      const out = all.filter(lasts).map((wire) => recipeWire(wire).label || "everyone");
+      return [
+        ...all.filter((wire) => !lasts(wire)).map((wire) => wireText(recipeWire(wire), said`the preview`)),
+        ...(out.length === 0
+          ? []
+          : [
+              said`Its recipe suggests a share for ${out} too. Nobody gets that, because it would outlive this run.`,
+            ]),
+      ];
+    }),
+  ),
 };
 
 /** What the page for several approvers says besides `newAppPage`. An ordinary approver still chooses there. */
@@ -269,7 +273,7 @@ export function givenCardLines(
     ...(openers.length > 0
       ? [line.power(said`These can open what ${deployer} deploys to it: ${openers}.`.text)]
       : []),
-    ...keepsLines({ ...card, several: false, builds: null }, names),
+    ...orOnce(keepsLines({ ...card, several: false, builds: null }, names), []),
     onceSays(
       said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card`
         .text,

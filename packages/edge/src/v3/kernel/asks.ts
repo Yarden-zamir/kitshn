@@ -5,6 +5,7 @@ import { operationSet } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
+  isGuest,
   type AskingApp,
   type AskNames,
   said,
@@ -272,6 +273,8 @@ const AskSpec = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
   kinds: Schema.optionalKey(Schema.Array(LineKindSchema)),
+  /** The texts of `effects` that only a yes for good gives. */
+  forGood: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the page shows as rows, and for each text of `effects` its row and what it says there. */
   things: Schema.optionalKey(Schema.Array(ThingSchema)),
   shared: Schema.optionalKey(SharedSchema),
@@ -483,9 +486,11 @@ export function classified(
     ).map((each) => [each.text, each]),
   );
   const all = [...texts.values()];
+  const forGood = all.flatMap((each) => (each.forGood ? [each.text] : []));
   return {
     effects: [...texts.keys()],
     kinds: all.map(({ kind }) => kind),
+    ...(forGood.length === 0 ? {} : { forGood }),
     ...(things.length === 0
       ? {}
       : {
@@ -838,12 +843,12 @@ export const durationFor = (...of: Parameters<typeof domainStaysHidden>) =>
  */
 export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
   const spec = decodeSpec(ask.spec);
-  const caller = graph.members.get(ask.caller as MemberId);
+  const caller = graph.members.get(ask.caller);
   const main = askTarget(spec);
   if (main === undefined) throw new Error(`Ask ${ask.id} has no requirement`);
-  const card = main.targetKind === "card" ? (graph.cards.get(main.targetId as CardId) ?? null) : null;
+  const card = main.targetKind === "card" ? (graph.cards.get(main.targetId) ?? null) : null;
   const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);
-  const room = roomId === null ? null : (graph.rooms.get(roomId as RoomId) ?? null);
+  const room = roomId === null ? null : (graph.rooms.get(roomId) ?? null);
   let choices: AskPlaceChoice[] | null = null;
   if (spec.placeCriteria !== undefined) {
     choices = placesFor(graph, spec, options?.machineStatus).map((place) => {
@@ -1082,7 +1087,7 @@ function deployView(
     ).verdict === "run";
   return {
     roomId: deploy.roomId,
-    roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
+    roomName: graph.rooms.get(deploy.roomId)?.name ?? deploy.roomId,
     missingRoom: deploy.missingRoom,
     wires: suggestedFor(graph, deploy.wires, viewer, now).map((wire) => ({
       ...wire,
@@ -1150,7 +1155,7 @@ function transitionView(
 }
 
 const placeTitle = (graph: Graph, placeId: string | null) => {
-  const place = placeId === null ? undefined : graph.cards.get(placeId as CardId);
+  const place = placeId === null ? undefined : graph.cards.get(placeId);
   return place === undefined ? placeId : cardTitle(place);
 };
 
@@ -1394,7 +1399,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
     }
   for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
   return {
-    members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
+    members: [...ids].map((id) => reviewMember(graph.members.get(id))),
     wires: [...graph.wires.values()].filter(
       (wire) => isActive(wire, now) && [wire.who, ...approversOf(graph, wire)].some((id) => ids.has(id)),
     ),
@@ -1452,8 +1457,8 @@ export function reviewKey(
   // A renamed set still denotes the same recipients. Bind its id, kind and actual leaves.
   const members = [...subjects, ...(spec.receivers ?? [])].map((id) => [
     id,
-    graph.members.get(id as MemberId)?.kind,
-    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => {
+    graph.members.get(id)?.kind,
+    [...(graph.leavesOf.get(id) ?? [])].map((leaf) => {
       const member = graph.members.get(leaf);
       // The Member of a machine stays when the machine goes, and when somebody connects another computer as it.
       return member?.kind === "leaf" && member.verifier === "place"
@@ -1479,10 +1484,10 @@ export function reviewKey(
     ...(membership?.wires.map((wire) => wire.id) ?? []),
   ]);
   return fingerprint(ask.argsHash, {
-    caller: reviewMember(graph.members.get(ask.caller as MemberId)),
+    caller: reviewMember(graph.members.get(ask.caller)),
     approver: ask.approver,
     targets,
-    ...(spec.wire ? { wire: graph.wires.get(spec.wire as WireId) ?? null } : {}),
+    ...(spec.wire ? { wire: graph.wires.get(spec.wire) ?? null } : {}),
     members,
     ...(membership ? { membership } : {}),
     ...(combined.length ? { combined } : {}),
@@ -1496,7 +1501,7 @@ export function reviewKey(
     effects: spec.effects,
     deploy: spec.deploy,
     conflict,
-    approverLeaf: answer ? reviewMember(graph.members.get(answer.by as MemberId)) : null,
+    approverLeaf: answer ? reviewMember(graph.members.get(answer.by)) : null,
     approved: answer ? [answer.choice, answer.room, answer.wires] : null,
   });
 }
@@ -1679,7 +1684,7 @@ function mapEffects(
       );
     } else if (gone && workloadDriver(gone) === "site")
       lines.push(
-        line.final(
+        line.decides(
           `Undo restores this Site for ${SITE_RETENTION_MS / 86_400_000} days. Then its data goes for good.`,
         ),
       );
@@ -1753,7 +1758,13 @@ export function giftLines(
   // Whoever approves somebody who comes back, or is new, may read the name.
   const name = (id: MemberId) => (before.members.has(id) ? names.member(id) : said`${nameOf(after, id)}`);
   const rows = gifts.flatMap(({ wire, on, to }) => {
-    const place = on.targetKind === "card" ? names.card(on.targetId) : names.room(on.targetId);
+    // A card that an Undo brings back has its name only after it.
+    const back = on.targetKind === "card" && !before.cards.has(on.targetId) && after.cards.get(on.targetId);
+    const place = back
+      ? said`${cardTitle(back)}`
+      : on.targetKind === "card"
+        ? names.card(on.targetId)
+        : names.room(on.targetId);
     const group = after.members.get(wire.who);
     const who = group?.kind === "leaf" || group === undefined ? to : [wire.who];
     return who.map((id) => said`${name(id)} gets ${Said.of([permission(after, wire)], [])} on ${place}`.text);
@@ -1761,7 +1772,9 @@ export function giftLines(
   const all = [...new Set(rows)];
   return [
     line.power(
-      said`An owner decides, because this gives access that ${names.member(caller)} does not have.`.text,
+      gifts.every(({ wire }) => isGuest(after.members.get(wire.who)) && !before.members.has(wire.who))
+        ? "An owner decides, because a guest comes back with this."
+        : said`An owner decides, because this gives access that ${names.member(caller)} does not have.`.text,
     ),
     ...all.slice(0, GIFTS_SHOWN).map(line.power),
     ...(all.length > GIFTS_SHOWN
@@ -1820,7 +1833,7 @@ export function proposedEffects(
   // An approval makes the access itself. Only what comes again from its caller says that it does not.
   if (spec.requestedWire && !spec.applies) add(STARTS_WITH_CALL);
   if (spec.wire) {
-    const wire = graph.wires.get(spec.wire as WireId);
+    const wire = graph.wires.get(spec.wire);
     if (wire) {
       const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
       if (spec.op === "wire.delete") headline = text;
@@ -1904,7 +1917,7 @@ export function grantStatus(
         : roomTarget(origin.targetId as RoomId);
     if (target.targetKind === "card" ? !graph.cards.has(target.targetId) : !graph.rooms.has(target.targetId))
       continue;
-    const leaves = graph.leavesOf.get(origin.who as MemberId);
+    const leaves = graph.leavesOf.get(origin.who);
     const targets: Target[] = [target];
     // A Room-wide grant may have covered a call on a card with its own, narrower access.
     if (target.targetKind === "room")

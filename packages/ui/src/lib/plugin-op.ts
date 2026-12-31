@@ -15,6 +15,7 @@ import {
   type PluginOpName,
   type PluginOpResult,
 } from "./op.ts";
+import { mapRequestWatcher } from "./map-requests.ts";
 import { holdWhile } from "./reload.ts";
 
 /** The JSON input of an op with a raw body, such as `release.upload` (`INPUT_HEADER` of the Worker). */
@@ -203,7 +204,11 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 }
 
 const refusalText = (result: PluginOpRefusal) =>
-  "askId" in result && "identityRequest" in result && result.identityRequest === true
+  "askId" in result &&
+  "identityRequest" in result &&
+  result.identityRequest === true &&
+  // A tab without its login for approvals does not hear of the answer.
+  mapRequestWatcher() !== undefined
     ? `${ASKED} After it, this happens by itself while this tab stays open.`
     : "askId" in result
       ? `${ASKED} Once somebody approved it, do the same again here.` +
@@ -213,6 +218,13 @@ const refusalText = (result: PluginOpRefusal) =>
 /** The text for people of a call that did not run, or null when it ran. */
 export const resultNotice = (result: PluginOpResult): string | null =>
   result.ok ? null : refusalText(result);
+
+/**
+ * Why a change of the map did not run. null also for one that kitshn asked about: that is no error, and the notice of the
+ * map says whom it waits for and how it ended.
+ */
+export const refusalNotice = (result: PluginOpResult): string | null =>
+  !result.ok && "askId" in result ? null : resultNotice(result);
 
 /** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
 export function pluginData(result: PluginOpResult): unknown {

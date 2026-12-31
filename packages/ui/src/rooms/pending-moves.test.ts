@@ -113,8 +113,8 @@ describe("placeMoves", () => {
   });
 
   it("puts a dropped card's ghost in a free dropped slot, falls back below the grid when occupied, and never overlaps unslotted ghosts", () => {
-    const docsCard = graph.cards.get("docs" as CardId);
-    const notesCard = graph.cards.get("notes" as CardId);
+    const docsCard = graph.cards.get("docs");
+    const notesCard = graph.cards.get("notes");
     if (!docsCard || !notesCard) throw new Error("no demo cards");
     // One column more than its cards need.
     const wide = { "home-lab": { x: 0, y: 0, cols: 3 } };

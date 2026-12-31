@@ -1,7 +1,10 @@
 import { jsonBody } from "../lib/kernel-fixture.ts";
 import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { watchMapRequests } from "../lib/map-requests.ts";
+import { REQUEST_DENIED } from "../lib/waiting.ts";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
@@ -9,7 +12,11 @@ import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
+import { Identity } from "../ask/identity.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
+import { OtherMap } from "../ask/sharing-client.ts";
+import { MapIdentitySettings } from "../panels/SettingsPanel.tsx";
+import { MapSharing, OTHER_MAP_MS } from "./MapSharing.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
@@ -117,7 +124,7 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
     const place = group ? within(await screen.findByRole("group", { name: group })) : screen;
     await user.click(await place.findByRole("button", { name }));
   };
-  return { open, matrix, click, read, runCall };
+  return { open, matrix, click, read, runCall, snapshot };
 }
 
 it("opens the inline Matrix from the map and copies the address without a Wire", async () => {
@@ -1359,6 +1366,104 @@ it("finds a person by address, and offers no second one", async () => {
   expect(read.mock.calls.at(-1)?.[0]).toMatchObject({ call: { op: "wire.set", input: { who: "dana" } } });
 });
 
+describe("while the list of shares and the map of the page do not fit", () => {
+  const failed = "Could not check sharing for this account.";
+  function sharing(content: (matrix: ReturnType<typeof fixture>["matrix"]) => ReactNode) {
+    const { matrix, read, snapshot, ...rest } = fixture();
+    const login = new Identity(
+      { origin: location.origin, installation: "home", member: snapshot.viewer, email: "alice@example.test" },
+      Date.now() + 60_000,
+      vi.fn(),
+    );
+    const { trust, wires, methods } = identityFixture();
+    const source = { viewer: snapshot.viewer, revision: "r1", wires, methods, trust };
+    const check = vi.fn(async () => ({ ...source, extendedWrites: true, manageTrust: true, partial: false }));
+    const client = { snapshot: check, access: () => read, editor: (now: object) => now };
+    const nothing = { receipts: [], count: 0, version: 0, openInbox: vi.fn(), refresh: vi.fn() };
+    const page = (map: typeof snapshot) => (
+      <MapSharing.Provider value={{ client, login, map, ...nothing } as never}>
+        {content(matrix)}
+      </MapSharing.Provider>
+    );
+    const view = render(page(snapshot));
+    return {
+      ...rest,
+      check,
+      /** Something changed, and the check that follows goes wrong like this. */
+      goesWrong: async (error: Error) => {
+        check.mockRejectedValueOnce(error);
+        await act(async () => login.invalidate());
+      },
+      /** The next map is there, and it fits. */
+      newMap: async () => {
+        view.rerender(page({ ...snapshot, graph: { ...snapshot.graph } }));
+        await act(async () => {});
+      },
+    };
+  }
+
+  it.each([
+    ["only says that it checks, for the next map", new OtherMap(), "status", "Checking sharing…"],
+    ["says that a check failed", new Error("offline"), "alert", failed],
+  ])("%s, and keeps what stands in the panel", async (_, error, role, text) => {
+    const { click, runCall, goesWrong, newMap } = sharing((matrix) => matrix());
+    await click("Share");
+    await typeAddress("dana@example.com{Enter}");
+    await click("Review access");
+    runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+    await click(/^(Share|Request approval)$/);
+    const waits = await screen.findByText("Open approval");
+    const shown = () => getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display !== "none";
+    await goesWrong(error);
+    expect(screen.getByText(text).getAttribute("role")).toBe(role);
+    expect(screen.queryAllByRole("alert")).toHaveLength(role === "alert" ? 1 : 0);
+    // Nobody presses anything in it meanwhile.
+    expect([waits.isConnected, shown()]).toEqual([true, false]);
+    await newMap();
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByText("Open approval")).toBe(waits);
+    expect(shown()).toBe(true);
+  });
+
+  it("says so after a while, when no map comes that fits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { goesWrong } = sharing((matrix) => matrix());
+      await screen.findByRole("button", { name: "Share" });
+      await goesWrong(new OtherMap());
+      expect(screen.queryByText(failed)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(OTHER_MAP_MS));
+      expect(screen.getByRole("alert").textContent).toBe(failed);
+      expect(screen.getByRole("button", { name: "Reload access" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps what stands in the settings for sharing, and lets a person save it after the next map", async () => {
+    const { check, goesWrong, newMap } = sharing(() => <MapIdentitySettings />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Custom" }));
+    const field = screen.getByLabelText("Custom duration in seconds");
+    fireEvent.change(field, { target: { value: "90" } });
+    await goesWrong(new OtherMap());
+    expect(screen.queryByRole("alert")).toBeNull();
+    const now = await check();
+    check.mockResolvedValueOnce({ ...now, revision: "r2" });
+    await newMap();
+    expect(screen.getByLabelText("Custom duration in seconds")).toBe(field);
+    expect((field as HTMLInputElement).value).toBe("90");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review settings" }).disabled).toBe(false);
+    // Somebody else changed these settings themselves.
+    check.mockResolvedValueOnce({ ...now, revision: "r3", trust: { ...now.trust, defaultAgeMs: 3_600_000 } });
+    await newMap();
+    expect(screen.getByText(/^Somebody changed these settings meanwhile/).textContent).toMatch(/1 hour/);
+    expect(screen.queryByRole("button", { name: "Review settings" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start again from theirs" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review settings" }).disabled).toBe(true);
+  });
+});
+
 it("keeps a guest that waits for approval, and sends it again only once it is approved", async () => {
   const { open, click, runCall } = fixture();
   const first = open();
@@ -1389,8 +1494,127 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
     "ask.read",
     "wire.share",
   ]);
-  expect(runCall.mock.calls[3]).toEqual(runCall.mock.calls[0]);
+  // The same request, so nothing is made twice. It only reads, so no press and no passkey stands behind it.
+  const [[call, sent], [, last]] = [runCall.mock.calls[0]!, runCall.mock.calls[3]!];
+  expect(runCall.mock.calls[3]![0]).toEqual(call);
+  expect(last).toEqual({ click: false, quiet: true, sharing: sent!.sharing });
   expect(screen.queryByText("Resume approval")).toBeNull();
+});
+
+describe("a page that hears of its requests", () => {
+  let count = 0;
+  const asked = async () => {
+    const id = `heard-${++count}`;
+    const refresh = vi.fn();
+    const page = fixture();
+    const said: string[] = [];
+    const requests = watchMapRequests("sam", refresh, (text) => said.push(text));
+    const tell = (state: string, more: object = {}) =>
+      act(async () =>
+        requests.update([
+          {
+            id: id,
+            op: "wire.share",
+            caller: "sam",
+            state,
+            expiresAt: Date.now() + 60_000,
+            rows: [{ id: "row", kind: "approval", label: "Robin", answered: state !== "pending" }],
+            ...more,
+          } as never,
+        ]),
+      );
+    const view = page.open();
+    await page.click("Share");
+    await typeAddress("dana@example.com{Enter}");
+    await page.click("Review access");
+    page.runCall.mockResolvedValueOnce({ ok: false, askId: id as AskId });
+    await page.click(/^(Share|Request approval)$/);
+    await screen.findByText("Open approval");
+    await tell("pending");
+    return { ...page, view, requests, tell, said, refresh };
+  };
+  const answer = (state: string, kind: string) => ({
+    ok: true as const,
+    data: { state, next: "Denied.", nextAction: { kind } } as OpOutput<"ask.read">,
+  });
+
+  it("shows the text to send as soon as the approval made the share, without a press", async () => {
+    const { runCall, requests, tell } = await asked();
+    expect(screen.getByText(/^Waiting for Robin to approve\. The access then starts by itself/)).toBeTruthy();
+    expect(screen.queryByText("Finish sharing")).toBeNull();
+    runCall.mockResolvedValueOnce(answer("approved", "done")).mockResolvedValueOnce(guestAnswer("Hello"));
+    await tell("consumed");
+    expect(await screen.findByText("Hello")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    requests.close();
+  });
+
+  it("says a no by itself, and leaves the rest to the map once the person goes", async () => {
+    const { runCall, requests, tell, said, view } = await asked();
+    view.unmount();
+    await tell("denied");
+    expect(said.at(-1)).toBe(REQUEST_DENIED);
+    expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.share"]);
+    requests.close();
+  });
+
+  it.each([
+    [
+      "the page stops hearing of it",
+      (page: Awaited<ReturnType<typeof asked>>) => act(async () => page.requests.close()),
+    ],
+    [
+      "the call that it sends by itself fails",
+      async ({ runCall, tell }: Awaited<ReturnType<typeof asked>>) => {
+        runCall.mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "No." } } as never);
+        await tell("ready");
+      },
+    ],
+    [
+      "the call that it sends by itself gets no reply",
+      async ({ runCall, tell }: Awaited<ReturnType<typeof asked>>) => {
+        runCall.mockRejectedValueOnce(new Error("Lost."));
+        await tell("ready");
+      },
+    ],
+  ])("gives the button back once %s", async (_, happens) => {
+    const page = await asked();
+    expect(screen.queryByText("Finish sharing")).toBeNull();
+    await happens(page);
+    page.runCall
+      .mockResolvedValueOnce(answer("approved", "done"))
+      .mockResolvedValueOnce(guestAnswer("Hello"));
+    await page.click("Finish sharing");
+    expect(await screen.findByText("Hello")).toBeTruthy();
+    page.requests.close();
+  });
+
+  it("says that somebody changed the share since", async () => {
+    const { runCall, requests, tell } = await asked();
+    runCall
+      .mockResolvedValueOnce(answer("approved", "done"))
+      .mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "No." } } as never);
+    await tell("consumed");
+    expect(await screen.findByText(/somebody changed it since/)).toBeTruthy();
+    requests.close();
+  });
+
+  it("asks kitshn no more often when the dialog comes and goes", async () => {
+    const { open, click, requests, tell, refresh, view, runCall } = await asked();
+    const before = refresh.mock.calls.length;
+    view.unmount();
+    // The map loads anew after each change, and takes the dialog away for a moment.
+    for (let turn = 0; turn < 20; turn += 1) {
+      const again = open();
+      await click("Resume approval");
+      await screen.findByText("Open approval");
+      again.unmount();
+    }
+    await tell("consumed");
+    expect(refresh.mock.calls.length).toBe(before);
+    expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.share"]);
+    requests.close();
+  });
 });
 
 it("does not ask again after a refusal, unless the person sends it", async () => {

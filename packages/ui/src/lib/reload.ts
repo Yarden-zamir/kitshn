@@ -6,7 +6,7 @@
 // the page (`useHold`, `holdPage`), and a held page never reloads itself. Each version gets one automatic reload in a
 // tab, so a stale cache, or two versions that alternate during a deploy, end at the button and never in a loop.
 //
-// It is the same after combined approvals came on or went off. The kernel reads this page as before until then.
+// It is the same after combined approvals came on or went off, only sooner (`RULES_IDLE_MS`).
 import { useEffect, useState } from "react";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
@@ -31,6 +31,8 @@ export interface ReloadView {
 
 /** A visible tab that nobody touched for this long may reload itself. */
 export const IDLE_MS = 120_000;
+/** The same once the rules changed: the Worker refuses each read of this page, so it only shows what was before. */
+export const RULES_IDLE_MS = 3_000;
 /** An answer this soon after the tab came into view reloads it before anybody reads it. */
 export const RETURN_MS = 1_000;
 /** The Worker announces a deploy before each location serves the new files, so the tab looks a little later. */
@@ -96,10 +98,10 @@ function markTried({ id }: Need): boolean {
 }
 
 /** How long the tab must stay untouched before a reload interrupts nobody. */
-function quietFor(blank: boolean): number {
+function quietFor({ blank, reason }: Need): number {
   const now = Date.now();
   if (blank || (touchedAt < shownAt && now - shownAt < RETURN_MS)) return 0;
-  return Math.max(0, Math.max(touchedAt, shownAt) + IDLE_MS - now);
+  return Math.max(0, Math.max(touchedAt, shownAt) + (reason === "rules" ? RULES_IDLE_MS : IDLE_MS) - now);
 }
 
 /** `fresh`: `/ui.json` named another version just now, so the server is there and the login works. */
@@ -110,7 +112,7 @@ function decide(fresh = false) {
   if (tried(need)) return;
   // The login page needs a person.
   if (tabHidden() && need.reason === "login") return;
-  const wait = tabHidden() ? 0 : quietFor(need.blank);
+  const wait = tabHidden() ? 0 : quietFor(need);
   if (wait > 0) {
     idle = setTimeout(decide, wait);
     return;

@@ -6,7 +6,7 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 
 - Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
 - Use **Inbox** to answer requests. Each one shows what it does, with its buttons below. **You asked** holds your own: whom each waits for, and which one everybody approved, so that you do it again. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. After your answer, the request says what became of it.
-- Use **Activity** to see who did what. Select a row for its request, its output and what to do next. **Undo** shows on the changes that kitshn can take back. It cannot reverse an external action.
+- Use **Activity** to see who did what: your own changes, and for an owner all of them. Select a row for its request, its output and what to do next. **Undo** shows on the changes that kitshn can take back. It cannot reverse an external action.
 - Use **Activity → Deploys** to see which apps are live. A label shows only when something is off. Select an app for the version that its target reported. Restart it or roll it back from its card. Check the route before you retire an old app.
 - Use **Health** to see what needs you. **Fix now** holds what somebody notices today: an app that is down, a page that does not answer, more access than the map says, or a limit that stops everything. The number on the tab counts exactly these. The rest is under **Can wait**. When a Worker outside kitshn holds the address of a card, **Take over…** shows an owner which Worker loses it before anything changes. Open a row for the error, the raw names and **Ignore**. Health says when a check did not run.
 
@@ -33,7 +33,7 @@ When a change requires a passkey, Kitshn tries to open confirmation from the act
 
 Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it. Select a dashed Wire to see who inherits access and where it comes from. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
 
-Choose **Share** and type a name or an email address. If your control needs a passkey, a name shows only for a whole address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** without an end. Choose an end under **Expiry**, or **Until…** for a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
+Choose **Share** and type a name or an email address. An address that nobody has shows as **New guest**. If you do not see everybody, so does somebody who is here already. The request then says who it is. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. After the approval, the text to send shows by itself. If you left, open **Share** again and choose **Resume approval**. The default is **View** without an end. Choose an end under **Expiry**, or **Until…** for a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
 **Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email. After you share with a new address, **Copy message** has the text to send. For anybody else, **Copy link** or **Copy address** in Share has the link of the Card. A Card link shows that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
@@ -146,7 +146,7 @@ Check the recipient, access level, card or Room and expiry before you approve.
 A share that you approve stays in effect until its end, or until someone removes it. So its button says **Approve**. **Approve once** covers only one call.
 Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` and `resubmit` tell the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
 
-A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes if you approve once. If you approve for longer, it controls the Rooms that it makes in that time without asking. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
+A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
 
 A set can include **Everyone**, even through another set. The request then shows **Open to the internet**. **Approve** works only after those lines were on screen.
 The first example gives one person edit access. The second gives public read access through a set.
@@ -211,8 +211,8 @@ Any other share can ask the person at the page too: choose **The person at the p
 
 **Delete card** in the menu of a card takes the card and its direct Wires off the map. If an app of the card is on a machine, the map names the machine and the folder and gives you two buttons:
 
-- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in Activity can bring the card back, and the app is still there.
-- **Remove app and delete card** first checks that the card may go. A card that holds secrets or values, or that another card links to, has to stay. The dialog then says why, and nothing was removed. Else it removes the app, and deletes the card only once that worked. If the machine is offline, refuses it or gives no answer, the card stays and the dialog says what is known. **Undo** then brings back only the card, not the app. You see this button if you may do both. Each of the two asks for the passkey or the approval that it needs. If the removal waits for an approval, delete the card after the app is gone.
+- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in Activity can bring the card back, and the app is still there. An app with approved access to its machine (`hostAccess`) is the exception: the dialog says that Undo cannot bring its card back, so deploy it again instead.
+- **Remove app and delete card** first checks that the card may go. A card that holds secrets or values, that another card links to, or whose app from before a move is still there, has to stay. The dialog then says why and what to do, and nothing was removed. Else it removes the app, and deletes the card only once that worked. If the machine is offline, refuses it or gives no answer, the card stays and the dialog says what is known. **Undo** then brings back only the card, not the app. You see this button if you may do both. Each of the two asks for the passkey or the approval that it needs. If the removal waits for an approval, delete the card after the app is gone.
 
 A request to delete a card says what stays on the machine.
 
@@ -240,7 +240,7 @@ Open a card and click the icon beside its name, or choose **Change icon…** in 
 - **Website favicon** follows the first web address on the card, even if automatic favicons are off. Kitshn checks the workload first, then connected plugins. **Refresh** checks that address again. Deployment artwork appears separately. **Built-in symbol** uses the Kitshn default.
 - **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KB. This works on cards without a site too.
 
-You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
+You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or undo the change in **Activity**.
 
 ### Set an icon from the CLI
 
@@ -258,7 +258,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 
 | Group | What you can do |
 | --- | --- |
-| Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
+| Run | Choose one workload. A website or Worker can start on the edge. A Compose app needs a machine. Deploy separately to start the workload. |
 | Connect | Link a GitHub repository, or connect a local or shared port on a machine. Linking a repository also requires control of the top Room. Its card then shows [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy). |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
@@ -314,7 +314,7 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 ## Places on the map
 
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
-- **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
+- **Configured place** shows where Kitshn directs the Card. For Compose apps and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
 - Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.

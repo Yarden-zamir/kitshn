@@ -1,8 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Identity } from "../ask/identity.ts";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
-import { SharingClient, type Receipt } from "../ask/sharing-client.ts";
+import { OtherMap, SharingClient, type Receipt } from "../ask/sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
 import { whenVisible } from "../lib/visible.ts";
@@ -12,6 +12,8 @@ const none = () => empty;
 const noop = () => () => {};
 export const MapSharing = createContext<ReturnType<typeof useMapSharing>>(null);
 
+/** After this long the page looks again at a change that it could not read. */
+export const LOOK_AGAIN_MS = 3_000;
 export function useMapSharing(
   connection: IdentityState | null,
   map: RoomsSnapshot | null,
@@ -25,6 +27,25 @@ export function useMapSharing(
     [login],
   );
   const receipts = useSyncExternalStore(client?.subscribe ?? noop, client?.list ?? none);
+  // Its person confirmed the change already, and kitshn takes it only if it still does exactly what they read. So it goes
+  // on by itself once nothing is missing, one time. If a read fails before it goes out, the page looks again once soon and
+  // later with each event. The Inbox always has its button.
+  const sent = useRef(new Set<string>());
+  const looked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!client || !map) return;
+    for (const { id, state } of receipts)
+      if (state === "ready" && !sent.current.has(id)) {
+        sent.current.add(id);
+        void client.retry(id, map).then((went) => {
+          if (went) return;
+          sent.current.delete(id);
+          if (looked.current.has(id)) return;
+          looked.current.add(id);
+          setTimeout(() => void client.status(id), LOOK_AGAIN_MS);
+        });
+      }
+  }, [client, map, receipts]);
   // A verification may also be listed in the authenticated request inbox.
   const count = receipts.filter(
     (item) =>
@@ -65,6 +86,8 @@ export function useMapSharing(
   return connection && map ? { count, client, login, map, receipts, openInbox, refresh, version } : null;
 }
 
+/** If no map that fits comes within this time, something is wrong, and the person can load it again. */
+export const OTHER_MAP_MS = 5_000;
 export function useSharingSurface(read?: ReadAccess) {
   const runtime = useContext(MapSharing);
   const client = runtime?.client;
@@ -77,6 +100,8 @@ export function useSharingSurface(read?: ReadAccess) {
         map: RoomsSnapshot;
         snapshot: Awaited<ReturnType<SharingClient["snapshot"]>>;
         signal: AbortSignal;
+        /** How a later check went wrong. The view over it stays as it is, out of sight, so nothing in it is lost. */
+        wrong?: "other-map" | "failed";
       }
     | "failed"
   >();
@@ -85,12 +110,29 @@ export function useSharingSurface(read?: ReadAccess) {
     const controller = new AbortController();
     const { signal } = controller;
     let sequence = 0;
+    let waits: ReturnType<typeof setTimeout> | undefined;
+    const fails = () => {
+      setLoaded((last) =>
+        last && last !== "failed" && last.client === client ? { ...last, wrong: "failed" } : "failed",
+      );
+    };
     const load = async () => {
       sequence += 1;
       const token = sequence;
-      const snapshot = await client.snapshot(map, signal).catch(() => null);
-      if (!signal.aborted && sequence === token)
-        setLoaded(snapshot ? { client, map, snapshot, signal } : "failed");
+      const snapshot = await client
+        .snapshot(map, signal)
+        .catch((error: unknown) => (error instanceof OtherMap ? "other-map" : null));
+      if (signal.aborted || sequence !== token) return;
+      if (snapshot === "other-map") {
+        // Right after a change of access kitshn has the new shares, and the map of this page comes a moment later.
+        waits ??= setTimeout(fails, OTHER_MAP_MS);
+        setLoaded((last) => (last && last !== "failed" && !last.wrong ? { ...last, wrong: snapshot } : last));
+        return;
+      }
+      clearTimeout(waits);
+      waits = undefined;
+      if (snapshot) setLoaded({ client, map, snapshot, signal });
+      else fails();
     };
     const unseen = whenVisible(() => void load());
     const stop = login.subscribe(unseen.run);
@@ -98,6 +140,7 @@ export function useSharingSurface(read?: ReadAccess) {
     unseen.run();
     return () => {
       controller.abort();
+      clearTimeout(waits);
       unseen.cancel();
       stop();
       window.removeEventListener("focus", load);
@@ -112,32 +155,31 @@ export function useSharingSurface(read?: ReadAccess) {
     [source, read],
   );
   if (!runtime) return null;
-  if (!source || !map || !(login instanceof Identity)) {
-    const failed = loaded === "failed" || (login !== "loading" && !client);
-    return {
-      message: failed ? (
-        <div className="identity-stack">
-          <p role="alert">Could not check sharing for this account.</p>
-          {client ? (
-            <Button
-              onClick={() => {
-                void runtime.refresh();
-                reload((n) => n + 1);
-              }}
-            >
-              Reload access
-            </Button>
-          ) : (
-            <Button onClick={runtime.openInbox}>Reconnect in Inbox</Button>
-          )}
-        </div>
+  const failed = loaded === "failed" || source?.wrong === "failed" || (login !== "loading" && !client);
+  const message = failed ? (
+    <div className="identity-stack">
+      <p role="alert">Could not check sharing for this account.</p>
+      {client ? (
+        <Button
+          onClick={() => {
+            void runtime.refresh();
+            reload((n) => n + 1);
+          }}
+        >
+          Reload access
+        </Button>
       ) : (
-        <p role="status">Checking sharing…</p>
-      ),
-    };
-  }
+        <Button onClick={runtime.openInbox}>Reconnect in Inbox</Button>
+      )}
+    </div>
+  ) : (
+    <p role="status">Checking sharing…</p>
+  );
+  if (!source || !map || !(login instanceof Identity)) return { message, identity: null };
   return {
-    refreshing: source.map.graph !== map.graph || source.signal.aborted,
+    message: failed ? message : null,
+    refreshing:
+      source.wrong !== undefined || failed || source.map.graph !== map.graph || source.signal.aborted,
     key: JSON.stringify([login.account.installation, map.viewer]),
     identity: source.client.editor(source.snapshot, source.signal),
     access,

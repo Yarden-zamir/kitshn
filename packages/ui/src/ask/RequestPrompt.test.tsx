@@ -83,6 +83,24 @@ it("takes a request back for the one who asked, at once while nobody approved", 
   expect(source.takeBack).toHaveBeenCalledExactlyOnceWith("one");
 });
 
+it("says that nothing waits only once kitshn said it twice, also when the page reads again at once", async () => {
+  const { source, refresh } = fixture();
+  source.load.mockResolvedValueOnce({ ...account, requests: [] });
+  source.load.mockResolvedValueOnce({ ...account, requests: [] });
+  render(<RequestInbox source={source} opened="one" />);
+  await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
+  await refresh();
+  expect(source.load).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(/Nothing here waits/)).toBeNull();
+  await waitFor(() => expect(approve()).not.toBeNull(), { timeout: 4_000 });
+  cleanup();
+  source.load.mockResolvedValue({ ...account, requests: [] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Refreshing requests…");
+  await screen.findByText(/^Nothing here waits for you/, {}, { timeout: 4_000 });
+  expect(source.load).toHaveBeenCalledTimes(5);
+});
+
 it("says that signing everybody out took a yes back, only to those who can say it again", async () => {
   const { source } = fixture();
   const again = { ...approval, again: true as const };
@@ -723,7 +741,8 @@ it("offers two ways to say yes only where one can last, and says who said once",
 });
 it.each([
   ["pending", /^Only onceKim approved this once: one deploy goes live and no share comes from it/],
-  ["consumed", /^Only onceKim approved this once\. So it was for one deploy/],
+  ["ready", /^Only onceKim approved this once: one deploy goes live and no share comes from it\.$/],
+  ["consumed", /^Only onceKim approved this once\. So it was for one deploy.*The next one asks again\.$/],
   ["expired", /^Only onceKim approved this once\.$/],
 ] as const)("says first that somebody approved it once, above what it would open: %s", (state, words) => {
   const made = newApp({ answered: true, without: "shares" });

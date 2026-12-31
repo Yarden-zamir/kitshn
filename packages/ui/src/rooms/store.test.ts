@@ -2,7 +2,7 @@ import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/cl
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
-import { OpTransportError } from "../lib/op.ts";
+import { NO_REPLY, OpTransportError } from "../lib/op.ts";
 import { SaidNo } from "../lib/page-questions.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
@@ -30,7 +30,7 @@ describe("useRooms", () => {
     const { source, hook } = await mountDemo();
     const store = () => hook.result.current;
     const graph = buildGraph(store().snapshot!.graph);
-    const cards = ["pi", "studio"].map((id) => graph.cards.get(id as CardId)!);
+    const cards = ["pi", "studio"].map((id) => graph.cards.get(id)!);
     const rooms = () =>
       cards.map((card) => store().snapshot!.graph.cards.find((each) => each.id === card.id)!.roomId);
     await act(async () => void (await moveCards(store(), graph, cards, "games" as RoomId)));
@@ -535,7 +535,7 @@ describe("moveCards", () => {
     const first = hook.result.current.snapshot;
     if (first === null) throw new Error("no snapshot");
     const graph = buildGraph(first.graph);
-    const cards = MOVED.map((id) => graph.cards.get(id as CardId)).filter((card): card is Card => !!card);
+    const cards = MOVED.map((id) => graph.cards.get(id)).filter((card): card is Card => !!card);
     expect(cards).toHaveLength(MOVED.length);
 
     const load = vi.spyOn(source, "load");
@@ -584,7 +584,7 @@ describe("moveCards", () => {
     const graph = buildGraph(
       hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
     );
-    const card = graph.cards.get("docs" as CardId);
+    const card = graph.cards.get("docs");
     if (!card) throw new Error("no docs card");
     const gate = held<void>();
     vi.spyOn(source, "call").mockImplementationOnce(async () => {
@@ -612,7 +612,7 @@ describe("moveCards", () => {
     const graph = buildGraph(
       hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
     );
-    const card = graph.cards.get("docs" as CardId);
+    const card = graph.cards.get("docs");
     if (!card) throw new Error("no docs card");
     const gate = held<void>();
     const send = source.call;
@@ -646,7 +646,7 @@ describe("moveCards", () => {
     const graph = buildGraph(
       hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
     );
-    const card = graph.cards.get("docs" as CardId);
+    const card = graph.cards.get("docs");
     if (!card) throw new Error("no docs card");
     const gate = held<void>();
     const send = source.call;
@@ -753,7 +753,7 @@ describe("moveCards", () => {
     const graph = buildGraph(
       hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
     );
-    const card = graph.cards.get("docs" as CardId);
+    const card = graph.cards.get("docs");
     if (!card) throw new Error("no docs card");
     const load = source.load.bind(source);
     const slowLoad = held<void>();
@@ -797,15 +797,9 @@ describe("moveCards", () => {
     const landed = vi.fn();
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(
-        hook.result.current,
-        graph,
-        [graph.cards.get("docs" as CardId)!],
-        "machines" as RoomId,
-        {
-          onLanded: landed,
-        },
-      );
+      done = moveCards(hook.result.current, graph, [graph.cards.get("docs")!], "machines" as RoomId, {
+        onLanded: landed,
+      });
     });
     await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
     let newer: Promise<void> = Promise.resolve();
@@ -833,8 +827,8 @@ describe("moveCards", () => {
     const graph = buildGraph(
       hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
     );
-    const first = graph.cards.get("docs" as CardId);
-    const second = graph.cards.get("notes" as CardId);
+    const first = graph.cards.get("docs");
+    const second = graph.cards.get("notes");
     if (!first || !second) throw new Error("missing demo cards");
     const gateA = held<void>();
     const gateB = held<void>();
@@ -882,7 +876,7 @@ describe("moveCards", () => {
     const hook = renderHook(() => useRooms(source, () => {}));
     await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
     const graph = buildGraph(hook.result.current.snapshot!.graph);
-    const docs = graph.cards.get("docs" as CardId);
+    const docs = graph.cards.get("docs");
     if (!docs) throw new Error("missing docs");
 
     const origLoad = source.load;
@@ -1088,6 +1082,18 @@ describe("a new Room that waits for an approval", () => {
     await act(async () => answer.release(APPROVED));
     expect(tab.read).toHaveBeenCalledTimes(2);
     expect(tab.sent).toHaveBeenCalledTimes(2);
+  });
+
+  it("says only that it does not know, when kitshn did not answer", async () => {
+    const tab = await ask();
+    tab.sent.mockReset().mockRejectedValue(new OpTransportError(0, NO_REPLY));
+    const save = () =>
+      tab.hook.result.current.run("card.set_data", { cardId: "docs" as CardId, notes: "New" });
+    expect(await act(save)).toMatchObject({ ok: false, error: { message: NO_REPLY } });
+    tab.sent.mockRejectedValue(new OpTransportError(0, "Offline."));
+    expect(await act(save)).toMatchObject({
+      error: { message: "The change did not reach kitshn: Offline." },
+    });
   });
 
   it("is sent when the approval came before the answer that names the Ask", async () => {

@@ -24,7 +24,7 @@ import {
 import { evaluateRule } from "./acting.ts";
 
 export const isPerson = (graph: Graph, id: string) => {
-  const member = graph.members.get(id as MemberId);
+  const member = graph.members.get(id);
   return member?.kind === "leaf" && member.verifier === "person";
 };
 

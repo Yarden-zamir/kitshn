@@ -3,7 +3,7 @@
 // (pillar 2).
 import {
   ASK_RECOVERY_LIMIT,
-  ASK_DURATIONS,
+  AskIdSchema,
   REQUEST_ID,
   COMPOSE_MACHINE_OPS,
   composeOps,
@@ -14,13 +14,12 @@ import {
   eventOpNames,
   eventOps,
   statsOps,
-  type AskDuration,
   type Graph,
   type MemberId,
   execOpNames,
   isRecord,
 } from "@kitshn/core";
-import { retiredOp } from "../plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
 import { INTENT_ARG, INTENT_MAX_CHARS, passOn, RAW_BODY_META } from "@kitshn/core";
@@ -36,12 +35,13 @@ const JsonRpcRequest = Schema.Struct({
 });
 const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.optionalKey(Schema.Unknown) });
 
-/** The arguments of a tool call that are no op input: why the agent asks, and the window it wants. */
+/** An older agent can still ask for a window with it. It changes nothing, and the answer says so. */
 const DURATION_ARG = "_duration";
+const NO_WINDOW = `${DURATION_ARG} changes nothing any more: an approval is for this one call or for good, as the approver decides.`;
 
 const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
 with ok: false, askId and askUrl: do what message says with askUrl, read ask.read { askId } and follow its next instruction. Never retry an unconfirmed Job. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
-approver) and ${DURATION_ARG} (${ASK_DURATIONS.join(", ")}: the window you want).`;
+approver). An approval is for one call or for good. For access for a time, propose a share with an end: wire.set with endsAt.`;
 
 /** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
 export const MCP_PASSKEY_MESSAGE =
@@ -78,11 +78,6 @@ const hintProperties = {
     maxLength: INTENT_MAX_CHARS,
     description: "Why you make this call. If it needs approval, the approver sees it.",
   },
-  [DURATION_ARG]: {
-    type: "string",
-    enum: [...ASK_DURATIONS],
-    description: "If the call needs approval: the window that you ask the approver for. Default once.",
-  },
 };
 
 /**
@@ -106,9 +101,17 @@ function tool(name: string, input: Schema.Top, meta: ToolMeta): McpTool {
   };
 }
 
+/**
+ * What `ask.answer` still does for an agent. A request of today is answered on its page, and this operation goes with the
+ * requests from before combined approvals.
+ */
+const withdraws = Schema.Struct({ askId: AskIdSchema, answer: Schema.Literal("revoke") });
 export const kernelTools: readonly McpTool[] = opNames.map((name) => {
   const def = kernelOps[name];
-  return tool(name, def.input, { description: def.description, read: def.read !== undefined });
+  return tool(name, name === "ask.answer" ? withdraws : def.input, {
+    description: def.description,
+    read: def.read !== undefined,
+  });
 });
 
 /**
@@ -186,11 +189,10 @@ export function mcpCall(body: unknown) {
   return Option.getOrNull(Schema.decodeUnknownOption(CallParams)(request.value.params));
 }
 
-/** What a tool call tells a new Ask: the `_intent` and `_duration` arguments. */
+/** What a tool call tells a new Ask: the `_intent` argument. */
 export interface McpAskHint {
   readonly requestId?: string;
   readonly intent: string | null;
-  readonly requestedDuration: AskDuration;
 }
 
 // A fresh tools/list authenticates each Tab. This opaque value only partitions short-lived local labels.
@@ -227,22 +229,19 @@ export interface McpRun {
 
 /** The op input without the Ask arguments, and the hint they give; or what is wrong with them. */
 function splitArguments(args: unknown): { readonly input: unknown; readonly hint: McpAskHint } | string {
-  if (!isRecord(args)) return { input: args, hint: { intent: null, requestedDuration: "once" } };
-  const { _requestId: requestId, [INTENT_ARG]: rawIntent, [DURATION_ARG]: rawDuration, ...input } = args;
+  if (!isRecord(args)) return { input: args, hint: { intent: null } };
+  const { _requestId: requestId, [INTENT_ARG]: rawIntent, [DURATION_ARG]: _window, ...input } = args;
   if (requestId !== undefined && (typeof requestId !== "string" || !REQUEST_ID.test(requestId)))
     return "Invalid command request id.";
   if (rawIntent !== undefined && typeof rawIntent !== "string") return `${INTENT_ARG} is text.`;
   const intent = rawIntent?.trim() || null;
   if (intent !== null && intent.length > INTENT_MAX_CHARS)
     return `${INTENT_ARG} holds at most ${INTENT_MAX_CHARS} characters.`;
-  const requestedDuration =
-    rawDuration === undefined ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
-  if (requestedDuration === undefined) return `${DURATION_ARG} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { input, hint: { intent, requestedDuration, ...(requestId === undefined ? {} : { requestId }) } };
+  return { input, hint: { intent, ...(requestId === undefined ? {} : { requestId }) } };
 }
 
 /** The tool result of an op result. An Ask is no error: the call waits, and the agent gets what to do next. */
-function toolResult(result: AnyOpResult, run: McpRun): object {
+function toolResult(result: AnyOpResult, run: McpRun, window = false): object {
   let structured: object = result;
   if (!result.ok && "askId" in result) {
     const url = run.askUrl(result.askId) + ("identityRequest" in result ? "?request=1" : "");
@@ -250,7 +249,8 @@ function toolResult(result: AnyOpResult, run: McpRun): object {
       `Waiting for ${"onlyCaller" in result ? "a passkey" : "approval"}. ` +
       passOn(url, "onlyCaller" in result ? "the person of this login" : null) +
       ` When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
-      (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "");
+      (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "") +
+      (window ? " " + NO_WINDOW : "");
     structured = { ...result, state: "pending", askUrl: url, message };
   } else if (!result.ok && result.error.code === "passkey")
     structured = { ok: false, error: { code: "passkey", message: MCP_PASSKEY_MESSAGE } };
@@ -283,7 +283,7 @@ export async function handleMcp(
       if (typeof split === "string")
         return toolResult({ ok: false, error: { code: "invalid", message: split } }, run);
       const { result } = await run.call(name, split.input, split.hint);
-      return toolResult(result, run);
+      return toolResult(result, run, isRecord(args) && args[DURATION_ARG] !== undefined);
     },
   });
 }

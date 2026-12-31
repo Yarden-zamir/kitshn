@@ -197,7 +197,7 @@ function SubscriptionRow(props: {
   const { graph, subscription } = props;
   const { spec, approval } = subscription;
   const subject = spec.where.subject;
-  const owner = graph.members.get(subscription.owner as MemberId)?.name ?? subscription.owner;
+  const owner = graph.members.get(subscription.owner)?.name ?? subscription.owner;
   return (
     <li className="ops-item" aria-label={`Subscription to ${spec.on}`}>
       <div className="ops-item-main">

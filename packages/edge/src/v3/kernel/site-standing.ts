@@ -108,7 +108,7 @@ function buttonNeeds(graph: Graph, button: OpButtonConfig): readonly Requirement
     return CARD_OPERATIONS.has(op) ? [{ ...target, level: OPERATION_LEVELS[op]!, op }] : null;
   // Keys that the call itself names come on top.
   if (allowInputKeys.includes("secrets") || Object.hasOwn(fixedInput, "secrets")) return null;
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   const action = name && actionOn(card, name);
   if (!card || !action || action.secrets?.some((id) => id !== cardId)) return null;
   return actionRunNeeds(graph, card, name, action);
@@ -189,7 +189,7 @@ export function forPreview(graph: Graph, cardId: CardId, active: ActiveConfig): 
   const pr = site && previewLink(site)?.config["pr"];
   const repoId = site ? repoOfPreview(graph, site) : null;
   const outside = (id: string) => {
-    const card = graph.cards.get(id as CardId);
+    const card = graph.cards.get(id);
     return id !== cardId && !(card && isPreviewOf(graph, card, pr, repoId));
   };
   for (const [key, { config, needs }] of siteEntries(active)) {
@@ -467,7 +467,7 @@ function buttonLines(
   const { op, cardId, level = "use", fixedInput = {}, allowInputKeys = [] } = entry.config;
   const card = names.card(cardId);
   const action = actionIn(entry.config);
-  const runs = action && actionOn(graph.cards.get(cardId as CardId), action);
+  const runs = action && actionOn(graph.cards.get(cardId), action);
   const does = action
     ? said`run the Action ${action} of ${card}`.text
     : `${wantWords(op, { kind: "card" })} ${card.text}`;

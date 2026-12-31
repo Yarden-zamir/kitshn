@@ -1373,7 +1373,7 @@ it("renames a person whose address the caller leaves out, and a new one still ne
   const rename = { memberId, kind: "leaf", name: "Dana", verifier: "person" };
   await done(object, ana, "member.set", rename);
   expect(await idOf(object, "dana")).toBe(memberId);
-  expect(await inDb(object, (sql) => loadGraph(sql).members.get(memberId as MemberId))).toMatchObject({
+  expect(await inDb(object, (sql) => loadGraph(sql).members.get(memberId))).toMatchObject({
     name: "Dana",
     externalId: "dana@example.com",
     guest: true,

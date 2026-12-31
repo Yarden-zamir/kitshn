@@ -3,8 +3,11 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import MobileInbox, { WebInbox } from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
-import { useIdentity } from "./use-identity.ts";
-import { Identity } from "./identity.ts";
+import { TRY_AGAIN_MS, useIdentity } from "./use-identity.ts";
+import { mapRequestWatcher } from "../lib/map-requests.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
+import { REQUEST_DENIED } from "../lib/waiting.ts";
+import { Identity, MANY_READS } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { reloadView, resetReload } from "../lib/reload.ts";
 import { jsonBody } from "../lib/kernel-fixture.ts";
@@ -123,6 +126,114 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   await act(async () => result.current?.reconnect());
   await waitFor(() => expect(result.current?.state).toBe("offline"));
   expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
+});
+
+it.each([
+  ["somebody said no to a change", { state: "denied" }, REQUEST_DENIED],
+  [
+    "a change went through that kitshn carried out itself",
+    { state: "consumed" },
+    "Everybody approved, and it went ahead.",
+  ],
+])("says that %s, which kitshn tells only whoever asks for that request", async (_, end, text) => {
+  // Only an open request comes by itself. One that is over comes when the page names it.
+  let answered = { ...request, id: "mine", caller: "sam", state: "pending" };
+  const calls = vi.fn(async (path: string, init: RequestInit) => {
+    if (path === "/api/identity/refresh") return Response.json(login);
+    const { opened = [] } = JSON.parse(init.body as string) as { opened?: string[] };
+    const shown = answered.state === "pending" || opened.includes("mine");
+    return Response.json({ ...inbox, requests: shown ? [answered] : [] });
+  });
+  vi.stubGlobal("fetch", calls);
+  const said: string[] = [];
+  renderHook(() => useIdentity(true, "sam", false, (text) => said.push(text)));
+  await waitFor(() => expect(mapRequestWatcher()).toBeDefined());
+  act(() => void mapRequestWatcher()!("mine", { retry: vi.fn() }));
+  await waitFor(() => expect(said).toEqual([expect.stringContaining("Waiting for Maintainer")]));
+  answered = { ...answered, ...end };
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+  await waitFor(() => expect(said.at(-1)).toBe(text));
+});
+
+it("tries the login of a tab again after it failed, and then follows its requests", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let works = false;
+    routes({
+      "/api/identity/refresh": () => (works ? login : refusal("signed-out")),
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.state).toBe("offline"));
+    // It does not hear of an answer, so it promises nothing.
+    expect(mapRequestWatcher()).toBeUndefined();
+    const asked = { ok: false, askId: "one" as AskId, identityRequest: true } as const;
+    expect(resultNotice(asked)).toContain("do the same again here");
+    works = true;
+    await act(() => vi.advanceTimersByTimeAsync(TRY_AGAIN_MS[0]!));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    expect(resultNotice(asked)).toContain("this happens by itself");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reads the Inbox again a few times after a read failed, because no event comes a second time", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let works = true;
+    let open = true;
+    const mine = { ...request, id: "mine", caller: "sam", state: "pending" };
+    const calls = routes({
+      "/api/identity/inbox": () => {
+        if (!works) throw new TypeError("Failed to fetch");
+        return { ...inbox, requests: [open ? mine : { ...mine, state: "denied" }] };
+      },
+    });
+    const said: string[] = [];
+    renderHook(() => useIdentity(true, "sam", false, (text) => said.push(text)));
+    await waitFor(() => expect(mapRequestWatcher()).toBeDefined());
+    act(() => void mapRequestWatcher()!("mine", { retry: vi.fn() }));
+    await waitFor(() => expect(said).toEqual([expect.stringContaining("Waiting for Maintainer")]));
+    const reads = () => calls.mock.calls.filter(([path]) => path === "/api/identity/inbox").length;
+    [works, open] = [false, false];
+    const before = reads();
+    await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    for (const wait of TRY_AGAIN_MS) await act(() => vi.advanceTimersByTimeAsync(wait + 100));
+    await act(() => vi.advanceTimersByTimeAsync(200_000));
+    expect(reads()).toBe(before + 1 + TRY_AGAIN_MS.length);
+    expect(said).toHaveLength(1);
+    // A look at the tab reads it.
+    works = true;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(said.at(-1)).toBe(REQUEST_DENIED));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reads the Inbox only a few times, however often something asks for it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const calls = routes();
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    calls.mockClear();
+    const reads = () => calls.mock.calls.filter(([path]) => path === "/api/identity/inbox").length;
+    // Ten seconds of a fault, with a hundred reads a second.
+    for (let turn = 0; turn < 1_000; turn += 1) {
+      Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" }));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+    }
+    expect(reads()).toBeLessThanOrEqual(MANY_READS.most + MANY_READS.within / MANY_READS.gap + 1);
+    // Once it is calm, the next one goes out at once again, and nothing is missing.
+    await act(() => vi.advanceTimersByTimeAsync(MANY_READS.within + MANY_READS.gap));
+    const before = reads();
+    await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+    await waitFor(() => expect(reads()).toBe(before + 1), { timeout: 100 });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reads nothing in a hidden tab, and catches up when it returns", async () => {

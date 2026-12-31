@@ -887,7 +887,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       if (
         !spec.answer ||
         // Who approved it, or their group, is gone.
-        ![spec.answer.by, ask.approver].every((id) => graph.members.has(id as MemberId)) ||
+        ![spec.answer.by, ask.approver].every((id) => graph.members.has(id)) ||
         (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
         spec.revoked ||
         spec.superseded ||
@@ -2160,7 +2160,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     },
     async takes(placeId, { cardId, revision }) {
       const graph = loadGraph(sql);
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       // As at the switch: after any other release of the Site this one can never go live.
       const now = card && (await jobSpecHash(snapshot(graph, card)));
       const row = findRow(cardId as CardId, revision);

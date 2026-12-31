@@ -14,7 +14,7 @@ import {
   type Trust,
 } from "../ask/identity-sharing.ts";
 import "./share.css";
-import { useDraftHold } from "../lib/reload.ts";
+import { useHold } from "../lib/reload.ts";
 
 const keyFields = {
   ES256: { fixed: { kty: "EC", crv: "P-256" }, fields: ["x", "y"] },
@@ -118,19 +118,25 @@ export function IdentitySettings({
   identity: IdentitySharing;
   onCommitted?: () => void;
 }) {
-  const [baseline] = useState(() => ({ revision: identity.revision, viewer: identity.viewer }));
-  const [trust, setTrust] = useState(identity.trust);
-  const [saved, setSaved] = useState(false);
+  const [viewer] = useState(identity.viewer);
+  /** What this person typed, and the settings that it began from. null: nothing, so the form follows kitshn. */
+  const [draft, setDraft] = useState<{ readonly trust: Trust; readonly was: Trust } | null>(null);
+  /** The map that these settings were saved on. The next one brings the new settings. */
+  const [saved, setSaved] = useState<string | null>(null);
   const review = useIdentityReview(identity, () => {
-    setSaved(true);
+    setSaved(identity.revision);
+    setDraft(null);
     onCommitted?.();
   });
-  useDraftHold(trust, saved || review.uncertain ? trust : undefined);
-  if (!identity.manageTrust || baseline.viewer !== identity.viewer) return null;
-  if (saved)
+  const trust = draft?.trust ?? identity.trust;
+  const setTrust = (next: Trust) => setDraft({ trust: next, was: draft?.was ?? identity.trust });
+  useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust) && !review.uncertain);
+  if (!identity.manageTrust || viewer !== identity.viewer) return null;
+  if (saved === identity.revision)
     return <p role="status">Settings saved. Check the updated methods before making another change.</p>;
   const { providers, defaultAgeMs } = trust;
-  const stale = baseline.revision !== identity.revision;
+  // Another change of the map does not matter to what was typed. One of these settings does.
+  const stale = draft !== null && canonicalJson(draft.was) !== canonicalJson(identity.trust);
   const valid = validPins(providers) && Number.isSafeInteger(defaultAgeMs) && defaultAgeMs >= 0;
   const inherited = [...identity.wires.values()].filter((w) =>
     normalizeWireRequirements(w).some((r) => r.kind === "verification" && r.maxAgeMs === null),
@@ -157,12 +163,16 @@ export function IdentitySettings({
             hardware or how you unlocked it.
           </p>
           <strong>Default for permissions that require verification</strong>
-          {!identity.extendedWrites || stale ? (
-            <p role="status">
-              {stale
-                ? "Access changed. Reopen settings."
-                : ageLabel(identity.trust.defaultAgeMs) + " · Editing unavailable"}
-            </p>
+          {!identity.extendedWrites ? (
+            <p role="status">{ageLabel(identity.trust.defaultAgeMs) + " · Editing unavailable"}</p>
+          ) : stale ? (
+            <>
+              <p role="status">
+                Somebody changed these settings meanwhile. What you typed is not saved. The default is now:{" "}
+                {ageLabel(identity.trust.defaultAgeMs)}.
+              </p>
+              <Button onClick={() => setDraft(null)}>Start again from theirs</Button>
+            </>
           ) : (
             <>
               <Duration

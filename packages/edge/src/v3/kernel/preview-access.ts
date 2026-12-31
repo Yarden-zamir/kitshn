@@ -94,7 +94,7 @@ const holdsOtherwise = (graph: Graph, caller: Asking, id: CardId, now: number) =
 
 const madeBy = (graph: Graph, { memberId }: Asking, id: CardId) =>
   [deployWireId(id, memberId), removeWireId(id, memberId)].some(
-    (wireId) => graph.wires.get(wireId as never)?.who === memberId,
+    (wireId) => graph.wires.get(wireId)?.who === memberId,
   );
 /** A run of the pull request, whose number or branch the gate checks, or a caller that is no run at all. */
 const mayRemove = (caller: Asking) => !byEvent(caller) && (runOf(caller) === null || caller.preview === true);
@@ -147,6 +147,8 @@ export const previewSays = (
     readonly all: readonly Said[];
     readonly some: readonly Said[];
   },
+  /** Its recipe suggests a share. */
+  shares: boolean,
   /** Only the address needs a yes (`addressAsks`), whose lines say what it covers. */
   address = false,
 ) => [
@@ -175,13 +177,18 @@ export const previewSays = (
     ? [line.power(said`Its code can get some keys of these cards now: ${gets.some}`.text)]
     : []),
   ...(address
-    ? []
+    ? shares
+      ? [line.choice("Approve once: no share comes from it.")]
+      : []
     : [
-        line.power(
-          "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
-        ),
+        {
+          ...line.power(
+            "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
+          ),
+          forGood: true as const,
+        },
         line.choice("Approve: for this pull request, until its preview goes."),
-        line.choice("Approve once: only this push."),
+        line.choice(`Approve once: only this push${shares ? ", and no share comes from it" : ""}.`),
       ]),
 ];
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
@@ -229,7 +236,7 @@ export function approvedBefore(
 ): Note | null {
   const card = graph.cards.get(id);
   const config = (card && previewLink(card)?.config) ?? {};
-  const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
+  const wire = graph.wires.get(deployWireId(id, caller.memberId));
   const { approvedBy } = config;
   return card !== undefined &&
     config["approvedRun"] === WHOLE &&
@@ -279,7 +286,7 @@ export function previewWires(
       share(deploy, { ops: null, endsAt: note.approvedRun === WHOLE ? null : now + APPROVED_MS }),
       share(removeWireId(id, memberId), { ops: [...PREVIEW_REMOVALS], endsAt: null }),
     ];
-  return graph.wires.get(deploy as never)?.endsAt === null || holdsOtherwise(graph, caller, id, now)
+  return graph.wires.get(deploy)?.endsAt === null || holdsOtherwise(graph, caller, id, now)
     ? []
     : [share(deploy, { ops: null, endsAt: null })];
 }
@@ -359,7 +366,7 @@ export function endOnce(sql: SqlStorage, cardId: CardId, now: number): void {
 
 /** Whether this caller may make one deploy of a new app go live, or finishes it just now. */
 export function approvedOnce(graph: Graph, memberId: MemberId, cardId: CardId, now: number): boolean {
-  const wire = graph.wires.get(onceWireId(cardId, memberId) as never);
+  const wire = graph.wires.get(onceWireId(cardId, memberId));
   return wire !== undefined && wire.who === memberId && isActive(wire, now);
 }
 
@@ -395,7 +402,7 @@ export function previewProblem(
       rule.missing.map(({ requirement }) => requirement),
     );
   const config = previewLink(card)?.config ?? {};
-  const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
+  const wire = graph.wires.get(deployWireId(id, caller.memberId));
   const approved =
     config["approvedFor"] === caller.memberId &&
     covers(config, caller) &&

@@ -65,7 +65,7 @@ describe("before the first Resume", () => {
     expect(control.getByText("Agent, needs an approval each time")).toBeTruthy();
     expect(control.queryByRole("button", { name: "Take out you" })).toBeNull();
     const work = within(view.getByRole("region", { name: "To do after Resume" }));
-    expect(work.getByRole("heading").textContent).toBe("To do after Resume 12");
+    expect(work.getByRole("heading").textContent).toBe("To do after Resume 11");
     expect(view.getByRole("region", { name: "Others 8" })).toBeTruthy();
     for (const name of [
       "2 machines to connect again",
@@ -73,7 +73,6 @@ describe("before the first Resume", () => {
       "2 webhooks without a token",
       "2 secrets without a value",
       "2 Sites without files",
-      "Combined approvals are off",
     ])
       expect(work.getByText(name)).toBeTruthy();
     const know = within(view.getByRole("region", { name: "Good to know" }));
@@ -313,7 +312,7 @@ describe("before the first Resume", () => {
     }
   });
 
-  it("says that nobody knows about combined approvals apart from the work, and names no empty address", async () => {
+  it("says that combined approvals come on by themselves, and names no empty address", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
     const read = source.panels.returned.read;
     vi.spyOn(source.panels.returned, "read").mockImplementation(async () => ({
@@ -324,8 +323,7 @@ describe("before the first Resume", () => {
     render(<App demo source={source} />);
     const view = await dialog(CLOSED);
     const know = within(await view.findByRole("region", { name: "Good to know" }));
-    expect(know.getByText("Combined approvals are off")).toBeTruthy();
-    expect(view.getAllByText("Combined approvals are off")).toHaveLength(1);
+    expect(know.getByText(/^kitshn turns them on by itself after Resume/)).toBeTruthy();
     expect(view.getByText(/It is from another Cloudflare account\./)).toBeTruthy();
   });
 
@@ -425,7 +423,7 @@ describe("Resume", () => {
     await click("Resume kitshn");
     const view = await dialog(LEFT);
     expect(call.mock.calls).toEqual([["pause.set", { paused: false }, { passkey: true }]]);
-    expect(await view.findByText(/12 things are left to do/)).toBeTruthy();
+    expect(await view.findByText(/11 things are left to do/)).toBeTruthy();
     expect(view.queryByRole("region", { name: /^Can control/ })).toBeNull();
     expect(view.queryByRole("button", { name: "Resume kitshn" })).toBeNull();
     expect(document.querySelector(".pause-banner")).toBeNull();
@@ -464,7 +462,7 @@ describe("after Resume", () => {
     await screen.findByRole("region", { name: "Room Games" });
     expect(screen.queryByRole("dialog")).toBeNull();
     await openHealth();
-    expect(screen.getByText("12 things are left to do.")).toBeTruthy();
+    expect(screen.getByText("11 things are left to do.")).toBeTruthy();
     const again = async () => {
       await click("Open the list");
       return dialog(LEFT);

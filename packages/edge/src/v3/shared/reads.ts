@@ -142,13 +142,14 @@ export interface InstallationRead {
     readonly program: "cli" | "desktop";
     readonly at: number;
   }[];
-  /**
-   * What an owner can do before kitshn changes over to combined approvals, or null (kernel/identity-move.ts). `stops`:
-   * kitshn waits for that.
-   */
-  readonly approvalsWait: { readonly text: string; readonly stops: boolean } | null;
+  /** What kitshn waits for before it changes over to combined approvals, or null (kernel/identity-move.ts). */
+  readonly approvalsWait: { readonly text: string; readonly command?: string } | null;
   /** Why no passkey counts now, and what an owner does about it. */
   readonly passkeyLogin: { readonly text: string; readonly at: "account" | "token" | "app" } | null;
+  /** The shares that gave nothing until kitshn changed over to combined approvals, for four weeks. */
+  readonly sharesSinceMove: readonly string[];
+  /** Every full control of kitshn asks for a passkey, so a broken passkey login leaves nobody who can change it. */
+  readonly passkeyOnly: boolean;
   /** The address from before a move, and the last call to it. null: there is none, or nobody called since kitshn counts. */
   readonly oldAddress: { readonly host: string; readonly usedAt: number | null } | null;
   /** The copies of kitshn itself (kernel/copies.ts). */

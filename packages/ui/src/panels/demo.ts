@@ -39,7 +39,6 @@ import { demoUsage } from "./demo-usage.ts";
 import type { PlanView } from "@kitshn/core/usage";
 import type {
   Change,
-  IdentityStatus,
   Job,
   NotificationFeed,
   NotificationKind,
@@ -53,16 +52,6 @@ import type {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** A real start waits about two minutes for the machines. */
-const DEMO_IDENTITY_START_MS = 8000;
-const DEMO_OFF_ENDS = [
-  "These shares give no access until this is on again: Dana in Garden, Kim in recipes.",
-  "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
-  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals.",
-  "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
-  "A new app that somebody approved stays with whoever deploys it. So do its builds.",
-  "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
-];
 const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
 
@@ -224,7 +213,6 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     state: "pending",
     approverId: "admins",
     approverName: "admins",
-    requestedDuration: "1h",
     expiresAt: now + 12 * MINUTE,
   }),
   pastAsk("ask-cache", now - 3 * HOUR, {
@@ -259,7 +247,6 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     text: "values.set config FEED_LIMIT=200",
     intent: "CI sets the feed limit of the release.",
     state: "expired",
-    requestedDuration: "24h",
     expiresAt: now - 6 * HOUR,
   }),
 ];
@@ -478,17 +465,6 @@ export function demoPanelsSource({
   let plan: PlanView = { plan: "free", assumed: true };
   let appsOn = true;
   let apps = connectedApps(Date.now());
-  let identity: IdentityStatus = {
-    state: "off",
-    readyAt: null,
-    blockers: [],
-    suspendedWires: 0,
-    moves: false,
-    movesAt: null,
-    startNotes: [],
-    offEnds: DEMO_OFF_ENDS,
-    offConfirm: "demo",
-  };
   const source: PanelsSource = {
     async usage() {
       await wait();
@@ -722,6 +698,8 @@ export function demoPanelsSource({
         oldPrograms: [],
         approvalsWait: null,
         passkeyLogin: null,
+        passkeyOnly: false,
+        sharesSinceMove: [],
         oldAddress: null,
       };
     },
@@ -812,22 +790,6 @@ export function demoPanelsSource({
     async signOutAll() {
       await wait();
       return { revoked: ["riffle", "trek-site", "docs"], left: [] };
-    },
-    identity: {
-      async status() {
-        await wait();
-        if (identity.readyAt !== null && Date.now() >= identity.readyAt)
-          identity = { ...identity, state: "on", readyAt: null };
-        return identity;
-      },
-      async set(enabled) {
-        await wait();
-        identity = {
-          ...identity,
-          state: enabled ? "starting" : "off",
-          readyAt: enabled ? Date.now() + DEMO_IDENTITY_START_MS : null,
-        };
-      },
     },
     apps: {
       async list() {

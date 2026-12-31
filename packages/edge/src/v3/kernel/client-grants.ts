@@ -24,7 +24,8 @@ import {
   refusalSentence,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
+import { changesOver } from "./identity-move.ts";
+import { identitySwitchState } from "./identity-switch.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { askState } from "./ask-state.ts";
@@ -34,7 +35,6 @@ import { pluginOwnsTunnel } from "./hosts.ts";
 import { shownGraph } from "./shown-members.ts";
 import {
   commit,
-  createAsk,
   NO_ASK_MESSAGE,
   OpFailure,
   pickApprover,
@@ -444,7 +444,7 @@ export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Write
       row.table === "members"
         ? row.before?.member
         : row.table === "wires" && row.before
-          ? graph.members.get(row.before.who as MemberId)
+          ? graph.members.get(row.before.who)
           : null;
     if (member?.kind !== "leaf" || member.verifier !== "place") continue;
     const id = member.externalId.split(":client/")[1];
@@ -639,7 +639,7 @@ function decide(
     const after = { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } } as const;
     const client = { id: idOf(c), expiresAt: c.expiresAt, wires: proposed };
     // Only a login can verify in the request, for a share that needs a passkey besides.
-    if (needsPasskey && !verifies && identitySwitchedOn(sql))
+    if (needsPasskey && !verifies)
       throw refused(refusalSentence({ reason: "no-login-to-verify", from: caller.from ?? "program" }));
     const several = severalOf(sql, "client.grant", graph, caller, plugins);
     // The request looks at what is chosen, from its first moment (`clientStands`).
@@ -676,31 +676,13 @@ function decide(
       gated.use(now);
       return connect(storage, graph, c, caller, mode.op, now, result);
     }
-    if (identitySwitchedOn(sql)) throw refused(refusalSentence({ reason: "approvals-missing" }));
-    // Combined approvals are not on here yet, so one person is asked in the way from before.
-    const outcome = createAsk(
-      storage,
-      graph,
-      { ...caller, passkey: needsPasskey },
-      {
-        op: "client.grant",
-        text,
-        hash,
-        requirements,
-        pending: verdict.pending,
-        oneUse: true,
-        lines,
-        headline,
-        after,
-        client,
-      },
-      now,
+    throw refused(
+      refusalSentence(
+        identitySwitchState(sql) === "on"
+          ? { reason: "approvals-missing" }
+          : { reason: "not-changed-over", starting: changesOver(sql, now) },
+      ),
     );
-    if (outcome.result.ok || !("askId" in outcome.result)) throw refused("No approval was recorded.");
-    c.state = "waiting";
-    c.askId = outcome.result.askId;
-    save(sql, c);
-    return { result, events: outcome.events };
   }
   return connect(storage, graph, c, caller, mode.op, now, result);
 }

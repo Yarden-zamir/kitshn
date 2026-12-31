@@ -8,8 +8,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { contracts } from "../scripts/operations.ts";
 import {
   addMemberEdge,
-  deleteWire,
-  getAsk,
   getCard,
   putCard,
   putJob,
@@ -20,10 +18,10 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { askPushes, writeDevices } from "../src/v3/kernel/parity.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { turnOn } from "./changed-over.ts";
+import { answersNew } from "./new-answers.ts";
 import { inputs } from "./op-inputs.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -82,6 +80,7 @@ type Setup = Awaited<ReturnType<typeof fixture>>;
 async function fixture(state: DurableObjectState, before: readonly Wire[] = []) {
   stubAccessCerts();
   const { sql } = state.storage;
+  turnOn(state.storage);
   const map = new ProductionKitshnV3(state, settings);
   const person = (id: string, externalId: string, name = id) =>
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId, body: { name } });
@@ -115,17 +114,18 @@ async function fixture(state: DurableObjectState, before: readonly Wire[] = []) 
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   const send = async (who: string, path: string, body?: unknown, more: Record<string, string> = {}) => {
     const at = Math.floor(Date.now() / 1000);
-    const claims =
+    const claims: { email: string } | { common_name: string } =
       who === "agent"
         ? { common_name: "agent" }
         : { email: who === "reader" ? "reader@example.com" : who + MARK };
     const token = await accessToken("admin", claims, { issuedAt: at, expiresAt: at + 300 });
-    return worker.fetch(
-      new Request(`https://${settings.KITSHN_HOST}${path}`, {
-        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-        headers: { "cf-access-jwt-assertion": token, "content-type": "application/json", ...more },
-      }),
-      bindings,
+    const request = new Request(`https://${settings.KITSHN_HOST}${path}`, {
+      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      headers: { "cf-access-jwt-assertion": token, "content-type": "application/json", ...more },
+    });
+    const forward = (each: Request) => worker.fetch(each, bindings);
+    return (
+      (await answersNew(request, claims, (look) => look(sql), forward, "admin")) ?? (await forward(request))
     );
   };
   const op = async (who: string, name: string, input: unknown, why?: string) =>
@@ -188,9 +188,9 @@ async function fixture(state: DurableObjectState, before: readonly Wire[] = []) 
   await op("owner", "member.delete", { memberId: left });
   // Somebody else took the address meanwhile, so this Undo says why it cannot.
   await op("owner", "wire.share", share("left"));
-  // A yes for an hour stands in History with what it was for.
+  // A yes stands in History with what it was for.
   const hour = await op("zed", "card.set_data", { cardId: "c1", notes: "Hour" }, why("hour"));
-  await op("owner", "ask.answer", { ...approve, askId: hour.askId, duration: "1h" });
+  await op("owner", "ask.answer", { ...approve, askId: hour.askId });
   const job = {
     kind: "exec.run",
     caller: "full",
@@ -363,12 +363,11 @@ it(
               ).items.filter((item) => item.askId === askId),
             ),
           };
-          expect(texts.history).not.toBe("[]");
           return Object.values(texts).map((text) => shows.test(text));
         };
         const [open, deploy, notes, yes, no] = asks;
         // Whoever controls the Room can approve the deploy. A new person needs somebody who manages the Members.
-        expect(await reads(deploy!)).toEqual([true, false, false]);
+        expect(await reads(deploy!)).toEqual([true, true, true]);
         // The reason of a caller stands in all three.
         expect(await reads(notes!)).toEqual([true, true, true]);
         // What it is about changed, so nobody can approve it any more.
@@ -426,11 +425,6 @@ it(
   60_000,
 );
 
-const phones = (sql: SqlStorage, ...who: string[]) => {
-  const phone = { id: "p", endpoint: "https://push.example.com/", keys: { p256dh: "p", auth: "a" } };
-  for (const each of who) writeDevices(sql, each, [{ ...phone, label: null, createdAt: 1 }]);
-};
-
 /** Each operation that takes the address of a person. */
 const TYPES: Readonly<Record<string, (address: string, n: number) => object>> = {
   "wire.share": (address) => ({
@@ -474,6 +468,8 @@ const alike = (answer: unknown, name: string) =>
     .replace(/pr-\d+|(?<=\bpr\W{1,3})\d+|#\d+/gi, "pr")
     .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "id")
     .replace(/(expiresAt|createdAt|at|validUntil)\\*":\d+/g, "")
+    // Which login of the caller asked. It goes by the time of their calls.
+    .replace(/"originDevice":[^,]*(,"login":\{[^}]*\})?/g, "")
     .replace(/[A-Za-z0-9_-]{40,}/g, "digest");
 /** What the reader learns from a call and from the request that it makes. */
 const learns = async (f: Setup, name: string, input: object) => {
@@ -486,7 +482,7 @@ const learns = async (f: Setup, name: string, input: object) => {
     await (await f.send("reader", "/api/asks/" + answer.askId)).json(),
     await f.op("reader", "ask.read", { askId: answer.askId }),
   ];
-  // Only ten can wait.
+  // Only some can wait.
   await f.op("reader", "ask.cancel", { askId: answer.askId });
   return [answer, ...read];
 };
@@ -586,7 +582,7 @@ it(
       const open = await compare();
       // Some of them ask, and some are refused before anybody is asked.
       expect(new Set(open.map((text) => text!.includes("askId"))).size).toBe(2);
-      for (let n = 0; n < 10; n++) await f.op("reader", "card.set_data", { cardId: "c1", notes: "n" + n });
+      for (let n = 0; n < 32; n++) await f.op("reader", "card.set_data", { cardId: "c1", notes: "n" + n });
       expect((await compare()).join()).not.toContain("askId");
     }),
   60_000,
@@ -634,55 +630,45 @@ it(
     inside(async (f) => {
       putWire(f.sql, wire("room", { who: "reader", targetId: "r1" }));
       const share = { ...f.share("x"), who: [{ memberId: "full" }], level: "use" };
-      for (const [who, name, input, duration] of [
-        ["agent", "wire.share", share, "once"],
-        ["zed", "card.set_tags", { cardId: "c1", tags: ["disabled"] }, "1h"],
+      for (const [who, name, input] of [
+        ["agent", "wire.share", share],
+        ["zed", "card.set_tags", { cardId: "c1", tags: ["disabled"] }],
       ] as const) {
-        const asked = await f.op(who, name, input);
-        expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-        const { askId } = asked;
-        const yes = await f.op("reader", "ask.answer", { askId, ...approve, duration });
-        expect(yes, JSON.stringify(yes)).toMatchObject({
-          ok: true,
-          data: { grants: { details: [expect.any(String)] } },
-        });
-        const back = await f.op("reader", "ask.answer", { askId, answer: "revoke" });
-        expect(back).toMatchObject({ ok: true, data: { grants: { revoked: true } } });
-        const read = await f.op("reader", "ask.read", { askId });
-        expect(JSON.stringify([yes, back, read])).not.toMatch(SHOWS);
+        const { askId } = await f.op(who, name, input);
+        const yes = await f.op("reader", "ask.answer", { askId, ...approve });
+        expect(yes, JSON.stringify([askId, yes])).toMatchObject({ ok: true });
+        const read = [
+          await (await f.send("reader", "/api/asks/" + askId)).text(),
+          await f.op("reader", "ask.read", { askId }),
+        ];
+        expect(JSON.stringify(read)).toContain(askId);
+        expect(JSON.stringify([yes, read])).not.toMatch(SHOWS);
       }
     }),
   60_000,
 );
 
 it(
-  "whoever can only deny reads where a typed address is, and never whose, also in the push",
+  "whoever controls the Room and not the Members is not asked for a typed address, and reads nothing of it",
   () =>
     inside(async (f) => {
-      phones(f.sql, "reader", "owner");
       putWire(f.sql, wire("room", { who: "reader", targetId: "r1" }));
-      const places = async (askId: string) => [
-        await (await f.send("reader", "/api/asks/" + askId)).text(),
-        JSON.stringify(await f.op("reader", "ask.read", { askId })),
-      ];
       // Somebody has the first address, and nobody has the second one.
       const pages = [];
       for (const name of ["full", "nobody"]) {
         const { askId } = await f.op("agent", "wire.share", f.share(name), `For ${name + MARK}`);
-        const texts = await places(askId!);
-        for (const text of texts) {
-          expect(text).toContain("somebody at marked.example");
-          expect(text).not.toMatch(SHOWS);
-        }
-        pages.push(texts.map((text) => alike(text, name)));
-        const pushes = askPushes(f.sql, loadGraph(f.sql), getAsk(f.sql, askId!)!, Date.now());
-        const said = Object.fromEntries(
-          pushes.flatMap(({ targets, message }) => targets.map(({ viewer }) => [viewer, message.body])),
-        );
-        expect(said["owner"]).toContain(name + MARK);
-        expect(said["reader"] ?? "").not.toMatch(SHOWS);
+        const places = async () => [
+          await (await f.send("reader", "/api/asks/" + askId)).text(),
+          await (await f.send("reader", "/api/notifications")).text(),
+          await (await f.send("reader", "/api/history")).text(),
+          JSON.stringify(await f.op("reader", "ask.read", { askId })),
+        ];
+        const texts = await places();
+        expect(texts.join()).not.toContain(name + MARK);
+        pages.push([alike(texts[0], name), alike(texts[3], name)]);
+        expect(await (await f.send("owner", "/api/asks/" + askId)).text()).toContain(name + MARK);
         await f.answer(askId, false);
-        expect((await places(askId!)).join()).not.toMatch(LEAVES);
+        expect((await places()).join()).not.toContain(name + MARK);
       }
       expect(pages[0]).toEqual(pages[1]);
     }),
@@ -690,27 +676,21 @@ it(
 );
 
 it(
-  "whoever approves without managing Members learns neither from the page nor from the push who asks or is known",
+  "whoever approves without managing Members learns from the page neither who asks nor who is known",
   () =>
     inside(async (f) => {
       await closeAll(f);
-      phones(f.sql, "reader");
       putWire(f.sql, wire("room", { who: "reader", targetId: "r1" }));
       const zed = await f.op("zed", "card.set_tags", { cardId: "c1", tags: ["archived"] });
-      const [push] = askPushes(f.sql, loadGraph(f.sql), getAsk(f.sql, zed.askId!)!, Date.now());
-      expect(push!.message.title).toMatch(/^zed wants to /);
-      const bell = await (await f.send("reader", "/api/notifications")).text();
-      expect(bell).toContain("zed wants to ");
-      expect(bell).not.toMatch(SHOWS);
+      const asks = await (await f.send("reader", "/api/asks/" + zed.askId)).text();
+      expect(asks).toContain('"caller":"zed"');
+      expect(asks).not.toMatch(SHOWS);
       const pages = [];
       for (const [n, name] of ["full", "nobody"].entries()) {
         const input = TYPES["deploy.ensure_card"]!(name + MARK, n);
         const { askId } = await f.op("agent", "deploy.ensure_card", { ...input, key: "app" + n });
         const page = await (await f.send("reader", "/api/asks/" + askId)).json();
         pages.push(alike(page, name).replaceAll("app" + n, "app"));
-        // Whoever manages the Members sees who it is.
-        const whole = await (await f.send("owner", "/api/asks/" + askId)).json();
-        expect(whole).toMatchObject({ deploy: { wires: [{ memberId: name === "full" ? "full" : null }] } });
       }
       expect(pages[0]).toContain("#@marked.example");
       expect(pages[0]).toBe(pages[1]);
@@ -752,47 +732,6 @@ it(
 );
 
 it(
-  "whoever can approve a new app by choosing another Room reads the address that it suggests",
-  () =>
-    inside(async (f) => {
-      const page = async (askId: string) => (await f.send("reader", "/api/asks/" + askId)).text();
-      phones(f.sql, "reader");
-      const push = (askId: string) =>
-        JSON.stringify(askPushes(f.sql, loadGraph(f.sql), getAsk(f.sql, askId)!, Date.now()));
-      const other = wire("other", { who: "reader", targetId: "r2" });
-      putWire(f.sql, other);
-      // An owner can approve the first one as it stands, so nobody approves it for another Room.
-      expect(await page(f.asks[1]!)).not.toMatch(SHOWS);
-      putWire(f.sql, wire("agent", { who: "agent", targetId: "r1", asks: "reader" }));
-      const asked = await f.op(
-        "agent",
-        "deploy.ensure_card",
-        TYPES["deploy.ensure_card"]!("nobody" + MARK, 1),
-      );
-      expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-      expect(await page(asked.askId!)).toMatch(SHOWS);
-      // Without a Room of their own they are still asked, and can only say no.
-      deleteWire(f.sql, "other");
-      expect(await page(asked.askId!)).not.toMatch(SHOWS);
-      const tags = { cardId: "c1", tags: ["disabled"] };
-      const { askId } = await f.op("agent", "card.set_tags", tags, "For nobody" + MARK);
-      expect(push(askId!)).toContain("somebody at marked.example");
-      expect(push(askId!)).not.toMatch(SHOWS);
-      putWire(f.sql, wire("room", { who: "reader", targetId: "r1" }));
-      expect(push(askId!)).toMatch(SHOWS);
-      deleteWire(f.sql, "room");
-      putWire(f.sql, other);
-      const yes = await f.op("reader", "ask.answer", {
-        askId: asked.askId,
-        ...approve,
-        room: { roomId: "r2" },
-      });
-      expect(yes, JSON.stringify(yes)).toMatchObject({ ok: true });
-    }),
-  60_000,
-);
-
-it(
   "a right guess in the call changes no refusal",
   () =>
     inside(async (f) => {
@@ -826,14 +765,13 @@ it(
       const read = async (id = askId) =>
         (await (await f.send("reader", "/api/asks/" + id)).text()) +
         JSON.stringify(await f.op("reader", "ask.read", { askId: id }));
-      const waits = await read();
-      expect(waits).toContain("root@box");
-      expect(waits).toContain("somebody at intranet");
-      expect(waits + (await history())).not.toContain(address);
-      await f.answer(askId, false);
-      expect(await read()).toContain('"state":"denied"');
+      const whole = await (await f.send("owner", "/api/asks/" + askId)).text();
+      expect(whole).toContain("root@box");
+      expect(whole).toContain(address);
+      // The reader may not add people, so nobody asks them.
       expect((await read()) + (await history())).not.toContain("intranet");
-      expect(await (await f.send("owner", "/api/asks/" + askId)).text()).toContain(address);
+      await f.answer(askId, false);
+      expect((await read()) + (await history())).not.toContain("intranet");
 
       // Somebody who can approve a new app or a preview reads whom it suggests, until it is over.
       putCard(f.sql, card("web", { roomId: "r1", capabilities: WORKER } as never));

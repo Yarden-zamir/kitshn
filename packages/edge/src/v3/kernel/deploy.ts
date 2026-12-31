@@ -68,6 +68,7 @@ import {
   BY_CALL,
   lost,
   line,
+  orOnce,
   type Aftermath,
   type AskNames,
   SIGNED_IN_LINE,
@@ -128,6 +129,7 @@ import {
   suggestsSignedIn,
   wireGrant,
   writeRoom,
+  hasWire,
   writeWires,
 } from "./suggest.ts";
 import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
@@ -188,7 +190,7 @@ import { addressAsks, keepsItsAddress } from "./preview-address.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { reserveSite, unfinishedMove } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
 import {
@@ -876,7 +878,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         `GitHub Actions deploys ${names[0]}, so nothing changed. To deploy it from here all the same: ${command}`,
       );
     // Only the first deploy of somebody makes this share, so they put the card into its Room themselves.
-    const own = graph.wires.get(deployWireId(cardId, memberId) as never)?.who === memberId;
+    const own = graph.wires.get(deployWireId(cardId, memberId))?.who === memberId;
     if (!own && othersControl(graph, cardId, roomId, memberId, now))
       throw new PluginError(
         "refused",
@@ -981,7 +983,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     stored: StoredRecipe,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
-    const seen = (cardId: string) => graph.cards.has(cardId as CardId) && sees(cardTarget(cardId as CardId));
+    const seen = (cardId: string) => graph.cards.has(cardId) && sees(cardTarget(cardId as CardId));
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(
@@ -2015,58 +2017,64 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
               // The repository reads this too, and may not know the Room.
               text: () => `Create ${what} "${input.key}"`,
-              inputs: (names, _titled, sees) => [
-                line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
-                line.decides(said`Its Room: ${names.room(roomId)}`.text),
-                ...domainLines,
-                ...(known ? [known] : []),
-                // Nobody hears of a card that they may not see, and with several each of them counts.
-                ...(notUsed?.cards.every(({ id }) => sees(cardTarget(id)))
-                  ? [notUsedLine(notUsed, names.member(caller.memberId), names)]
-                  : []),
-                ...claimSaid,
-                ...viewSays(sees),
-                ...settledAppLines(
-                  {
-                    placeId,
-                    // A machine that sleeps says nothing about itself.
-                    unguarded:
-                      input.driver === "compose" && place?.online === true && place.composeGuard !== true,
-                    roomId,
-                    openRoom: isOpen(graph, roomId, now),
-                    inherited: inheritedAccess(graph, roomId, now),
-                    hostnames,
-                    hostAccess,
-                    env: input.envSummary ?? [],
-                    wires: suggestion.wires
-                      .filter(({ index }) => given.has(index))
-                      .map((wire) => ({
-                        ...wire,
-                        asksName: wire.asks && names.member(wire.asks),
-                        // A visitor without a login has no passkey.
-                        open:
-                          !wire.needsPasskey &&
-                          wire.memberId !== null &&
-                          leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
-                      })),
-                    skipped,
-                    keeps,
-                    deployer: names.member(caller.memberId),
-                    repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
-                    several: one === null,
-                    buttons: input.buttons === true,
-                    builds,
-                  },
-                  names,
-                ),
-                // Nobody asks about these again.
-                ...(builds && sent ? releaseLines(sent.filter(({ handler }) => handler.kind !== "op")) : []),
-                ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
-                  ? [SIGNED_IN_LINE]
-                  : []),
-                ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
-                ...uploadsSaid(made.wires)(names),
-              ],
+              inputs: (names, _titled, sees) => {
+                /** `once`: what a yes for once gives, which is no share, no view and no builds. */
+                const says = (once: boolean) => [
+                  line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
+                  line.decides(said`Its Room: ${names.room(roomId)}`.text),
+                  ...domainLines,
+                  ...(known ? [known] : []),
+                  // Nobody hears of a card that they may not see, and with several each of them counts.
+                  ...(notUsed?.cards.every(({ id }) => sees(cardTarget(id)))
+                    ? [notUsedLine(notUsed, names.member(caller.memberId), names)]
+                    : []),
+                  ...claimSaid,
+                  ...(once ? [] : viewSays(sees)),
+                  ...settledAppLines(
+                    {
+                      placeId,
+                      // A machine that sleeps says nothing about itself.
+                      unguarded:
+                        input.driver === "compose" && place?.online === true && place.composeGuard !== true,
+                      roomId,
+                      openRoom: isOpen(graph, roomId, now),
+                      inherited: inheritedAccess(graph, roomId, now),
+                      hostnames,
+                      hostAccess,
+                      env: input.envSummary ?? [],
+                      wires: suggestion.wires
+                        .filter(({ index }) => !once && given.has(index))
+                        .map((wire) => ({
+                          ...wire,
+                          asksName: wire.asks && names.member(wire.asks),
+                          // A visitor without a login has no passkey.
+                          open:
+                            !wire.needsPasskey &&
+                            wire.memberId !== null &&
+                            leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
+                        })),
+                      skipped,
+                      keeps: once && keeps === true ? false : keeps,
+                      deployer: names.member(caller.memberId),
+                      repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
+                      several: one === null,
+                      buttons: input.buttons === true,
+                      builds: once ? null : builds,
+                    },
+                    names,
+                  ),
+                  // Nobody asks about these again.
+                  ...(!once && builds && sent
+                    ? releaseLines(sent.filter(({ handler }) => handler.kind !== "op"))
+                    : []),
+                  ...(!once && suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
+                    ? [SIGNED_IN_LINE]
+                    : []),
+                  ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
+                  ...uploadsSaid(once ? [] : made.wires)(names),
+                ];
+                return orOnce(says(false), says(true));
+              },
             });
             if (!gated) throw changed();
             if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
@@ -2299,6 +2307,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const once = (id: string) => config.combined?.()?.once(id) === true;
           const holds = (on: RunsOn) => config.combined?.()?.holds(on) === true;
           const skipped: string[] = [];
+          const { basis } = context.caller;
+          const asked = basis?.kind === "request";
+          const bare = asked && once(basis.id);
+          /** Its page named the shares. A push that asks nobody brings none to a preview that is there. */
+          const suggests = existing === null || asked;
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
             const graph = loadGraph(sql);
@@ -2323,15 +2336,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               effectiveAudience(graph, roomTarget(roomId), context.now)
                 .grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID)
                 .every((grant) => withinApp(grant));
-            const suggestion =
-              existing === null
-                ? resolveSuggest(graph, input.suggest, {
-                    memberId: context.caller.memberId,
-                    now: context.now,
-                  })
-                : null;
+            const suggestion = suggests
+              ? resolveSuggest(graph, input.suggest, {
+                  memberId: context.caller.memberId,
+                  now: context.now,
+                })
+              : null;
             const requested = suggestion?.roomId ?? null;
-            if (suggestion?.missingRoom != null)
+            if (existing === null && suggestion?.missingRoom != null)
               skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
             let targetRoomId: RoomId;
             if (existing !== null) {
@@ -2424,7 +2436,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The deploy and the removal of the preview pass the one rule with these.
             for (const wire of previewWires(loadGraph(sql), context.caller, previewId, note, context.now))
               store.putWire(sql, wire);
-            if (existing !== null || suggestion === null) return;
+            if (suggestion === null || suggestion.wires.length === 0) return;
+            if (bare) return void skipped.push("the shares: an approver approved this once");
             // The Wires of a new preview: only for Members that exist, and to everyone (or a set that holds everyone)
             // only within the preview guard.
             const wires: ApprovedWire[] = [];
@@ -2454,7 +2467,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   skipped.push(`the Wire for ${view.label}: it gives everyone more than the app does`);
                   continue;
                 }
-                wires.push(wire);
+                // An earlier yes gave it already.
+                if (!hasWire(graph, previewId, wire)) wires.push(wire);
               }
             }
             if (wires.length === 0) return;
@@ -2509,8 +2523,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (existing === null) return { removed: false, cardId: previewId };
           if (previewId === input.cardId || previewOf(existing) !== input.cardId)
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
-          if (hasPendingRetirement(sql, previewId))
-            throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
+          const waits = unfinishedMove(sql, previewId);
+          if (waits !== null)
+            throw new PluginError("refused", `This preview cannot be removed yet: ${waits}.`);
           storage.transactionSync(() => {
             const holders = store.holdersOfCard(sql, previewId);
             trackSiteCard(sql, previewId, existing, null, Date.now());

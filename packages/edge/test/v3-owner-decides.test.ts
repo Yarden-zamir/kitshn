@@ -14,7 +14,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, approval, type Fixture, HOUR, plainScenario } from "./two-approvals.ts";
+import { type Answer, approval, type Fixture, HOUR, plainScenario, approvesAsPage } from "./two-approvals.ts";
 
 const NO = "You can't give more access than you have. An owner can make this change.";
 const full = {
@@ -185,6 +185,41 @@ for (const on of [false, true])
       expect(getWire(f.sql, "crew-shed")).toMatchObject({ who: "crew", level: "view" });
     });
 
+    // The share of a card goes with it, and the guest goes with their last share.
+    for (const approver of [null, "jo"] as const)
+      test(`a deleted card with a guest comes back after a yes, for ${approver ? "somebody who asks for each change" : "somebody with only the Room"}`, async (f) => {
+        f.sql.exec("DELETE FROM wires WHERE who IN ('jo','kim')");
+        gives(f, "jo", { targetId: "shed" });
+        gives(f, "kim", { targetId: "shed", asks: approver as never });
+        const guest = { kind: "leaf", verifier: "person", externalId: "lee@example.org" } as const;
+        putMember(f.sql, { id: "lee", ...guest, body: { name: "Lee", guest: true } });
+        putWire(f.sql, {
+          ...full,
+          id: "lees",
+          targetKind: "card",
+          targetId: "plain",
+          who: "lee",
+          level: "view",
+        });
+        f.changed();
+        const remove = () => f.op("kim", "card.delete", { cardId: "plain" });
+        let gone = await remove();
+        if (approver) {
+          expect(await answers(f, approver, gone.askId)).toMatchObject({ ok: true });
+          gone = await remove();
+        }
+        expect(gone, JSON.stringify(gone)).toMatchObject({ ok: true });
+        expect(getMember(f.sql, "lee")).toBeNull();
+        await asked(
+          f,
+          "kim",
+          ["change.undo", { changeId: gone.data.changeId }],
+          ["An owner decides, because a guest comes back with this.", "Lee gets view on plain"],
+          () => getMember(f.sql, "lee") !== null || getCard(f.sql, "plain") !== null,
+        );
+        expect(getWire(f.sql, "lees")).toMatchObject({ who: "lee", level: "view" });
+      });
+
     test("whoever controls everything for good asks nobody", async (f) => {
       gives(f, "kim", {});
       expect(await f.op("kim", ...moves("plain", "garden"))).toMatchObject({ ok: true });
@@ -236,7 +271,12 @@ for (const on of [false, true])
       expect((await answers(f, "jo", askId)).ok).toBe(false);
       expect(await f.op("bot", "member.set", input)).toMatchObject({ ok: false, askId });
       expect(membersOf(f.sql, "crew")).toEqual([]);
-      if (on) return;
+      if (on) {
+        await approvesAsPage(f, "jo", askId!);
+        const added = await f.op("bot", "member.set", input);
+        expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+        return expect(membersOf(f.sql, "crew")).toEqual(["kim"]);
+      }
       const jo = {
         verifier: "person",
         externalId: "jo@example.com",
@@ -286,6 +326,34 @@ for (const on of [false, true])
     });
 
     if (on)
+      test("a deleted card with a guest comes back after a yes, for somebody whom two people approve", async (f) => {
+        f.sql.exec("DELETE FROM wires WHERE who IN ('jo','kim')");
+        for (const who of ["jo", "kim"]) gives(f, who, { targetId: "shed" });
+        f.share([approval("jo"), approval("kim")], { targetId: "shed" });
+        const guest = { kind: "leaf", verifier: "person", externalId: "lee@example.org" } as const;
+        putMember(f.sql, { id: "lee", ...guest, body: { name: "Lee", guest: true } });
+        const lees = { targetKind: "card", targetId: "plain", who: "lee", level: "view" } as const;
+        putWire(f.sql, { ...full, id: "lees", ...lees });
+        f.changed();
+        const remove = () => f.op("bot", "card.delete", { cardId: "plain" });
+        const { askId } = await remove();
+        for (const who of ["jo", "kim"]) expect(await answers(f, who, askId)).toMatchObject({ ok: true });
+        const gone = await remove();
+        expect(gone, JSON.stringify(gone)).toMatchObject({ ok: true });
+        const undo = () => f.op("bot", "change.undo", { changeId: gone.data.changeId });
+        const back = await undo();
+        expect(back, JSON.stringify(back)).toMatchObject({ askId: expect.any(String) });
+        expect(await read(f, back.askId)).toEqual(
+          expect.arrayContaining(["An owner decides, because a guest comes back with this."]),
+        );
+        expect(await answers(f, "jo", back.askId)).toMatchObject({ ok: false });
+        expect(await answers(f, "owner", back.askId)).toMatchObject({ ok: true });
+        const ran = await undo();
+        expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+        expect(getWire(f.sql, "lees")).toMatchObject({ who: "lee", level: "view" });
+      });
+
+    if (on)
       test("people who approve together hold it together", async (f) => {
         const crew = { kind: "set", memberId: "crew", name: "Crew" };
         putMember(f.sql, { id: "crew", kind: "set", body: { name: "Crew" } });
@@ -295,10 +363,14 @@ for (const on of [false, true])
         for (const who of ["jo", "kim"]) putWire(f.sql, { ...team, id: who + "-members", who });
         f.share([approval("jo"), approval("kim")], { targetId: "kitshn" });
         const add = (id: string) => f.op("bot", "member.set", { ...crew, add: [id] });
-        // jo holds the garden, and nobody of them the shed.
-        expect(await add("bot")).toMatchObject({
-          error: { message: expect.stringContaining("do not have all of the access") },
-        });
+        // jo holds the garden, and nobody of them the shed, so an owner decides.
+        const alone = await add("bot");
+        expect(alone, JSON.stringify(alone)).toMatchObject({ askId: expect.any(String) });
+        expect([await sees(f, "jo", alone.askId), await sees(f, "owner", alone.askId)]).toEqual([
+          false,
+          true,
+        ]);
+        expect(await answers(f, "owner", alone.askId, "deny")).toMatchObject({ ok: true });
         putWire(f.sql, { ...full, id: "kim-shed", targetId: "shed", who: "kim" });
         const { askId } = await add("bot");
         for (const who of ["jo", "kim"]) expect(await answers(f, who, askId)).toMatchObject({ ok: true });

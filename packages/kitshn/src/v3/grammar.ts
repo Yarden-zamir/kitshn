@@ -107,7 +107,8 @@ export function validateCommand(typed: readonly string[], scope: Scope): string 
       return "op takes JSON. Pass a JSON argument or use kitshn tool call <tool> --arg key=value.";
     if (name === "do" && own.includes("--env"))
       return "An Action takes no --env. Use --secrets for its environment.";
-    if (own.includes("--offline") && name !== "send") return `--offline goes with send, not ${name}.`;
+    if (own.includes("--offline"))
+      return "--offline is gone. Run kitshn send once the machine is connected. A vault is read while kitshn answers.";
     if (name === "tool" && own.includes("--passkey"))
       return "tool does not support --passkey. For an operation that needs caller proof use kitshn op <name> --passkey.";
     // Parser messages can include arbitrary command-line text. Only name flags from the registry.

@@ -60,7 +60,6 @@ import {
   scenario,
   send,
   settings,
-  origin,
 } from "./two-approvals.ts";
 
 const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
@@ -376,7 +375,7 @@ scenario("somebody who approves a move to a machine holds what its people get", 
   };
   const less = await moves([approval("ann")]);
   expect(less.error?.message, JSON.stringify(less)).toContain(
-    "do not have all of the access that you want to give",
+    "You can't give more access than you have. An owner can make this change.",
   );
   expect(f.requests()).toHaveLength(before);
   expect(await moves([approval("ann"), approval("owner")])).toMatchObject({ askId: expect.any(String) });
@@ -1060,8 +1059,7 @@ describe("a Compose app under a share that needs two approvals", () => {
 
     describe("second look at #1007", () => {
       const clean = { ...backup, title: "Clean", run: ["prune"] };
-      const onCard = (f: Fixture) =>
-        loadGraph(f.sql).cards.get("app" as never)!.capabilities["actions"]?.config;
+      const onCard = (f: Fixture) => loadGraph(f.sql).cards.get("app")!.capabilities["actions"]?.config;
       const set = (f: Fixture, actions: object) =>
         f.op("owner", "actions.configure", { cardId: "app", actions });
       scenario("the next try leaves what the owner changed since the first", async (f) => {
@@ -3934,16 +3932,6 @@ describe("settings and Site data under a share that needs two approvals", () => 
     "a Pause that is over": async (f, { read }) => {
       for (const paused of [true, false])
         expect(await f.op("owner", "pause.set", { paused })).toMatchObject({ ok: true });
-      return read("one");
-    },
-    "combined approvals that went off and on": async (f, { read }) => {
-      const headers = { origin };
-      const status = await f.post("owner", "/op/identity.status", "{}", headers);
-      const { data } = await status.json<{ data: { offConfirm: string } }>();
-      const input = { enabled: false, confirm: data.offConfirm };
-      const off = await f.post("owner", "/op/identity.set", JSON.stringify(input), headers);
-      expect(await off.json()).toMatchObject({ ok: true });
-      f.flags.enabled = true;
       return read("one");
     },
     "a request that nobody approved yet": async (f, { files, read, take }) => {

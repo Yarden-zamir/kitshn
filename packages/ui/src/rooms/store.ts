@@ -5,6 +5,7 @@ import {
   buildGraph,
   localConnection,
   isGraphGated,
+  operationSet,
   type AskId,
   type Card,
   type CardId,
@@ -20,7 +21,16 @@ import {
   type MemberId,
   type Room,
 } from "@kitshn/core/client";
-import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
+import {
+  type RefObject,
+  startTransition,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useOptimistic,
+  useRef,
+  useState,
+} from "react";
 import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
@@ -30,6 +40,7 @@ import {
   PlanLimitError,
   type PluginOpName,
   type PluginOpResult,
+  NO_REPLY,
 } from "../lib/op.ts";
 import { SAID_NO } from "../lib/page-questions.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
@@ -63,6 +74,8 @@ import { REQUEST_CLOSED, waitingChanges } from "../lib/waiting.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
 export const RELOAD_FAILED = "Could not reload the map";
+/** The reload prompt says why no read works, and the page comes anew. */
+const willReload = () => reloadView().reason === "rules";
 
 export type Load =
   | { readonly status: "loading" }
@@ -134,7 +147,12 @@ const unreached = (error: unknown): OpResult<OpName> =>
     ? { ok: false, error: { code: "refused", message: error.message } }
     : {
         ok: false,
-        error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
+        error: {
+          code: "internal",
+          // Without an answer, nobody knows whether it got there.
+          message:
+            message(error) === NO_REPLY ? NO_REPLY : `The change did not reach kitshn: ${message(error)}`,
+        },
       };
 
 export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-actions.ts";
@@ -279,6 +297,15 @@ export const undoable = (message: string, results: readonly OpResult<OpName>[]):
   undo: results.flatMap((result) => (result.ok ? (changeIdOf(result.data) ?? []) : [])),
 });
 
+/** What takes a tile to another Room. */
+const CHANGES_ROOM = operationSet(
+  "card.move",
+  "room.move",
+  "room.turn_into_room",
+  "organize.createRoomAndMove",
+  "change.undo",
+);
+
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
   stack: readonly ChangeId[],
@@ -295,7 +322,15 @@ function undoAfter(
   return changeId === null || stack.includes(changeId) ? stack : [...stack, changeId];
 }
 
-export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
+/** Sends the places of tiles that wait on a page (`useSyncedLayout`). undefined: none waits. */
+export type PlacesFirst = RefObject<(() => Promise<void> | undefined) | null>;
+
+/** `placesFirst`: runs before a tile changes its Room. */
+export function useRooms(
+  source: RoomsSource,
+  onEvent: (event: LiveEvent) => void,
+  placesFirst?: PlacesFirst,
+) {
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
@@ -472,8 +507,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       if (error instanceof PlanLimitError || lostAccess(error)) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
-      // The reload prompt already says why, and another try cannot work.
-      const told = reloadView().reason === "rules";
+      const told = willReload();
       if (!initial) {
         if (error instanceof KernelReadError && error.status === 401) return "login" as const;
         if (!told) setNotice("Could not refresh the agent status. Try again when the map reconnects.");
@@ -585,6 +619,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             });
           }
           const answered = answers.current;
+          const placing = calls.some(({ name }) => CHANGES_ROOM.has(name)) && placesFirst?.current?.();
+          if (placing) await placing;
           const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
             markPasskey(owner),
           );
@@ -626,7 +662,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             }
           }
           const reloaded =
-            loaded.status === "error" && lostAccess(loaded.error)
+            loaded.status === "error" && (lostAccess(loaded.error) || willReload())
               ? { next: null, seq: null, startedLiveSeq: 0, failure: null }
               : loaded.status === "ok"
                 ? {
@@ -819,6 +855,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
    * somebody just did something. Without that, kitshn asks nobody for it, and the view alone hears why it did not run.
    */
   const operate = async (name: PluginOpName, input: unknown, view: MemberId, pressed: boolean) => {
+    const placing = CHANGES_ROOM.has(name) && placesFirst?.current?.();
+    if (placing) await placing;
     const sent = source.operate?.(name, input, null, { view, interactive: pressed });
     const result = await holdWhile(
       (sent ?? Promise.reject(new Error("Nothing runs it here."))).catch(unreached),

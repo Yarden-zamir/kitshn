@@ -1223,7 +1223,7 @@ describe("Site release recovery", () => {
       ["card.remove_capability", { capability: "workload" }],
     ] as const) {
       const denied = await op(object, ana, action, { cardId: "web", ...fields });
-      expect(denied.body.error?.message).toContain("Finish Site cleanup");
+      expect(denied.body.error?.message).toContain("Deploy it again, which removes that one.");
     }
     await routed(object, "web");
     await runInDurableObject(stub(object), (machine) => {

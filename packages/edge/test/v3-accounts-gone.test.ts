@@ -174,7 +174,7 @@ describe.each([
       expect(capabilitiesOf(sql)).toEqual(["external:manager"]);
       expect(opsOf(sql)).toEqual(LEFT);
       const graph = loadGraph(sql);
-      expect(graph.cards.get("seats" as never)?.capabilities).toEqual({
+      expect(graph.cards.get("seats")?.capabilities).toEqual({
         "external:manager": { version: 1, config: { type: "x" }, grantedBy: null },
       });
       if (identity) {

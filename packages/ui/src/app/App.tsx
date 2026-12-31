@@ -9,7 +9,6 @@ import {
   base64,
   buildGraph,
   cardTarget,
-  childrenOf,
   type Card,
   type AskId,
   type CardId,
@@ -154,7 +153,7 @@ import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
+import { isSessionExpired, moveCards, type PlacesFirst, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
@@ -191,6 +190,7 @@ import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
+import { useAccessLosses } from "./access-loss.ts";
 import { ActivityView, type ActivityScope } from "../views/ActivityView.tsx";
 import { issueMutesFor } from "../views/health.ts";
 import { NOT_ALL_SHOWN } from "../views/advice.ts";
@@ -559,7 +559,8 @@ export function App({
   const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
   const due = useRef<DueReads>(NOTHING_DUE);
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
-  const everyScreen = useRooms(source, dispatchEvent);
+  const placesFirst: PlacesFirst = useRef(null);
+  const everyScreen = useRooms(source, dispatchEvent, placesFirst);
   const prefs = useUiPrefs();
   const screenAddress = useScreenAddress();
   const screens = everyScreen.snapshot?.screens ?? NO_SCREENS;
@@ -665,12 +666,15 @@ export function App({
     const known = patchOf(tiles, (target) => here.has(targetKey(target)));
     if (known !== null) await source.saveTiles(known, screen.id, view);
   };
-  const [layout, setLayout] = useSyncedLayout(
+  const [layout, setLayout, settleLayout] = useSyncedLayout(
     store.snapshot?.layout ?? null,
     saveTiles,
     store.setNotice,
     screen?.id ?? null,
   );
+  useInsertionEffect(() => {
+    placesFirst.current = settleLayout;
+  });
 
   /** The last Arrange, while its Undo is still possible: until somebody moves a Room. */
   const [lastArrange, setLastArrange] = useState<Arranged | null>(null);
@@ -837,18 +841,7 @@ export function App({
   const sharing = useMapSharing(identity, snapshot, store.refresh, openInbox);
   // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
   // can remove one without changing map access. Discard both cached and pending reads immediately.
-  const viewKey = useMemo(() => {
-    if (!snapshot) return "";
-    const { cards, rooms, members, wires } = snapshot.graph;
-    return JSON.stringify([
-      snapshot.viewer,
-      snapshot.admin,
-      wires.filter((wire) => wire.endsAt === null || wire.endsAt > now),
-      members.map((member) => [member.id, childrenOf(member)]),
-      rooms.map((room) => [room.id, room.parentRoomId]),
-      cards.map((card) => [card.id, card.roomId, card.placeId]),
-    ]);
-  }, [snapshot, now]);
+  const viewKey = useAccessLosses(snapshot, now);
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   const homeTab = useRef<HTMLButtonElement>(null);
@@ -1709,7 +1702,7 @@ export function App({
                 <>
                   <Portrait id={snapshot.viewer} size={24} />
                   <span className="top-name">
-                    {ready?.members.get(snapshot.viewer as MemberId)?.name ?? snapshot.viewer}
+                    {ready?.members.get(snapshot.viewer)?.name ?? snapshot.viewer}
                   </span>
                 </>
               )}
@@ -2000,7 +1993,6 @@ export function App({
                 admin={snapshot.admin}
                 owner={ownsKitshn(ready, snapshot.viewer, now)}
                 section={settingsAt}
-                canSwitchIdentity={snapshot.canSwitchIdentity === true}
                 now={now}
                 theme={theme}
                 onTheme={changeTheme}
@@ -2228,7 +2220,6 @@ export function App({
               return again && leaving(again);
             }}
             onOpenCard={(cardId) => leaving(() => entityNav.onOpenCard?.(cardId))()}
-            onOpenSettings={leaving(() => openPanel("settings"))}
             onOpenCopies={leaving(openCopies)}
             onClose={() => setReturnOpen(false)}
           />
@@ -2360,7 +2351,7 @@ export function App({
               const result = importDoDraft(text, window.location.origin, snapshot.graph);
               if (!result.ok) return result.error;
               const { draft } = result;
-              const card = ready.cards.get(draft.cardId as CardId);
+              const card = ready.cards.get(draft.cardId);
               if (!card) return "This Action is unavailable.";
               setActionSelection(selectAction(card, snapshot.viewer, draft.action, draft));
               return null;

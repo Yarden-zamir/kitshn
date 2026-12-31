@@ -98,7 +98,7 @@ export function newAppBuilds(
     const places = resolveRunOn(graph, runOn, null, "without");
     for (const place of "places" in places ? places.places : []) add("machines", place, runNeed(place));
     for (const id of secrets === true ? [] : secrets)
-      if (graph.cards.has(id as CardId)) add("keys", id as CardId, readAllNeed(id as CardId));
+      if (graph.cards.has(id)) add("keys", id as CardId, readAllNeed(id as CardId));
   }
   return { machines: [...found.machines], keys: [...found.keys], left: [...found.left] };
 }

@@ -248,8 +248,8 @@ describe("over the Worker", () => {
           {
             table: "cards",
             id: "riffle",
-            before: graph.cards.get("riffle" as never),
-            after: { ...graph.cards.get("riffle" as never), roomId: "games" },
+            before: graph.cards.get("riffle"),
+            after: { ...graph.cards.get("riffle"), roomId: "games" },
           },
         ],
       },
@@ -278,7 +278,7 @@ describe("over the Worker", () => {
     expect(undo).toHaveBeenCalledWith("2");
   });
 
-  it("Activity hides Map and Can be undone from a viewer who reads no changes", async () => {
+  it("Activity offers Map and Can be undone to somebody who reads only some changes", async () => {
     worker({
       "GET /api/history?limit=50": {
         items: [],
@@ -290,11 +290,11 @@ describe("over the Worker", () => {
     });
     render(<ActivityView {...activityProps} />);
     expect(await screen.findByText("Nothing happened here yet.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Map" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Map" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Access" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Any state" }));
     expect(screen.getByRole("menuitem", { name: "Failed" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "Can be undone" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Can be undone" })).toBeTruthy();
   });
 
   it("Activity shows a request of several people in the same row, with its own page", async () => {
@@ -589,10 +589,6 @@ describe("over the Worker", () => {
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
-      "POST /op/identity.status": {
-        ok: true,
-        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0, moves: false, movesAt: null },
-      },
       "GET /api/plugins": {
         ...pluginsBody,
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
@@ -623,7 +619,6 @@ describe("over the Worker", () => {
         source={source}
         admin
         owner={false}
-        canSwitchIdentity
         now={NOW}
         subscribeBrowser={subscribeBrowser}
         {...settingsProps}
@@ -667,7 +662,6 @@ describe("over the Worker", () => {
     expect(
       http.sent.filter((each) => each.route.startsWith("POST") || each.route.startsWith("DELETE")),
     ).toEqual([
-      { route: "POST /op/identity.status", body: {} },
       { route: "POST /op/oauth.list", body: {} },
       { route: "POST /api/push/subscribe", body: newDevice },
       { route: "DELETE /api/push/dev-1", body: null },
@@ -731,16 +725,7 @@ describe("over the Worker", () => {
       },
       "POST /op/passkey/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: [] } },
     });
-    render(
-      <SettingsPanel
-        {...settingsProps}
-        admin
-        owner={false}
-        canSwitchIdentity={false}
-        now={NOW}
-        source={source}
-      />,
-    );
+    render(<SettingsPanel {...settingsProps} admin owner={false} now={NOW} source={source} />);
     await userEvent.click(screen.getByRole("button", { name: "Sign out everywhere…" }));
     await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await screen.findByText(/^Signed out of 1 sites/)).toBeTruthy();

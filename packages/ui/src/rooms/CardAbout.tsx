@@ -2,7 +2,7 @@
 // change them reads the notes only.
 import { CARD_NAME_MAX, type Card, type Graph, type MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { refusalNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { TextArea } from "../viewers/ActiveSiteParts.tsx";
@@ -19,8 +19,10 @@ interface Draft {
   readonly notes: string | null;
   /** What stood there when this person began to type over it. */
   readonly was: { readonly name?: string; readonly notes?: string };
+  /** What this person last sent. After an approval it stands on the card, and that is no change of somebody else. */
+  readonly asked: { readonly name?: string; readonly notes?: string };
 }
-const UNTOUCHED: Draft = { name: null, notes: null, was: {} };
+const UNTOUCHED: Draft = { name: null, notes: null, was: {}, asked: {} };
 /** What somebody typed stays in this tab when they close the card, until they save or reset it. */
 function useDraft(viewer: MemberId, cardId: string) {
   const key = draftKey(viewer, cardId);
@@ -81,29 +83,33 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
     ...(title !== card.name ? { name: title } : {}),
     ...(notes !== card.notes ? { notes } : {}),
   };
+  const began = (field: "name" | "notes") =>
+    draft.asked[field] === card[field] ? card[field] : (draft.was[field] ?? card[field]);
   /** What somebody else changed since this person began to type over it. */
   const theirs = (["name", "notes"] as const).filter(
-    (field) => changed[field] !== undefined && (draft.was[field] ?? card[field]) !== card[field],
+    (field) => changed[field] !== undefined && began(field) !== card[field],
   );
   /** `text`: null for what stands on the card, so it follows the card again. */
   const type = (field: "name" | "notes", text: string | null) => {
-    const { [field]: before = card[field], ...was } = draft.was;
-    setDraft({ ...draft, [field]: text, was: text === null ? was : { ...was, [field]: before } });
+    const { [field]: _, ...was } = draft.was;
+    setDraft({ ...draft, [field]: text, was: text === null ? was : { ...was, [field]: began(field) } });
   };
   const nameError = title === "" ? "Give the card a name." : null;
   const ready = Object.keys(changed).length > 0 && nameError === null && !saving;
   const reset = () => setDraft(UNTOUCHED);
-  const save = async (over = draft.was) => {
+  /** `over`: they read what somebody else wrote, so that is what this one replaces. */
+  const save = async (over: boolean) => {
     setSaving(true);
+    setDraft({ ...draft, asked: { ...draft.asked, ...changed } });
     setAlert(null);
     const was = {
-      ...(changed.name === undefined ? {} : { name: over.name ?? card.name }),
-      ...(changed.notes === undefined ? {} : { notes: over.notes ?? card.notes }),
+      ...(changed.name === undefined ? {} : { name: over ? card.name : began("name") }),
+      ...(changed.notes === undefined ? {} : { notes: over ? card.notes : began("notes") }),
     };
     const result = await store.run("card.set_data", { cardId: card.id, ...changed, was });
     setSaving(false);
-    if (!result.ok) setAlert(resultNotice(result) ?? "The card was not saved.");
-    else reset();
+    if (result.ok) reset();
+    else setAlert(refusalNotice(result));
   };
   return (
     <form
@@ -111,8 +117,7 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
       aria-label="Name and notes"
       onSubmit={(event) => {
         event.preventDefault();
-        // They read what the other one wrote, so theirs is what this one replaces.
-        if (ready) void save(theirs.length > 0 ? {} : draft.was);
+        if (ready) void save(theirs.length > 0);
       }}
     >
       <Field

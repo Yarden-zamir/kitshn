@@ -1,6 +1,7 @@
 // What a change of people says to whoever approves it, and who gets more by it. `member.set`, `member.delete` and
 // `device.invite` share it, for one approver as for several.
 import {
+  type ById,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
@@ -44,7 +45,7 @@ import { shownGraph } from "./shown-members.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
 
-type Members = ReadonlyMap<MemberId, Member>;
+type Members = ById<MemberId, Member>;
 export type MemberChange = OpInput<"member.set"> | OpInput<"member.delete">;
 /** Stands for a Member that has no ID yet. */
 const NEW = "(new)" as MemberId;
@@ -111,10 +112,10 @@ export function readsOf(
   };
 }
 const targetOf = (graph: Graph, id: string): Target =>
-  graph.rooms.has(id as RoomId) ? roomTarget(id as RoomId) : cardTarget(id as CardId);
+  graph.rooms.has(id) ? roomTarget(id as RoomId) : cardTarget(id as CardId);
 const placeName = (graph: Graph) => (id: string) => {
-  const card = graph.cards.get(id as CardId);
-  return said`${card ? cardTitle(card) : (graph.rooms.get(id as RoomId)?.name ?? id)}`;
+  const card = graph.cards.get(id);
+  return said`${card ? cardTitle(card) : (graph.rooms.get(id)?.name ?? id)}`;
 };
 /** `Garden (control), Shop (view, in part) and 2 more` */
 export const places = (graph: Graph, wires: Iterable<Wire>, sees: Sees): Said | null => {
@@ -544,7 +545,7 @@ function pairsOf({ graph, before, after, leaves, deletes, changed }: Plan, now: 
 /** Two of one name, or a name that reads like another person, says nothing about who it is. */
 function isUnclear(graph: Graph, id: string, name: string): boolean {
   // An account has the name of its person, and so does a login in it.
-  const person = (each: string) => graph.identityOf.get(each as MemberId) ?? each;
+  const person = (each: string) => graph.identityOf.get(each) ?? each;
   return (
     name === "you" ||
     name.includes("@") ||
@@ -558,8 +559,8 @@ function isUnclear(graph: Graph, id: string, name: string): boolean {
 export const nameIn =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
-    const member = members.get(id as MemberId);
-    const known = graph.members.has(id as MemberId);
+    const member = members.get(id);
+    const known = graph.members.has(id);
     const name = known ? nameOf(graph, id) : (member?.name ?? "");
     // A device that is not there yet has nothing else.
     if (!(known || id === NEW) || !isUnclear(graph, id, name)) return said`${name}`;
@@ -585,7 +586,7 @@ const oneOf = (words: string): Said => Said.of([words], []);
 const whoIs =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
-    const member = members.get(id as MemberId);
+    const member = members.get(id);
     const name = nameIn(graph, members)(id);
     if (member?.kind !== "leaf" || !graph.members.has(member.id) || member.verifier === "everyone")
       return name;
@@ -606,7 +607,7 @@ const sized =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
     const name = nameIn(graph, members)(id);
-    if (members.get(id as MemberId)?.kind !== "set") return name;
+    if (members.get(id)?.kind !== "set") return name;
     return said`${name} (${many(loginsOf(members, id as MemberId).length, "person", "people")})`;
   };
 /** Who gets the power, for each group that gets it too. Nobody approves it for somebody whom the page only counts. */
@@ -999,8 +1000,7 @@ export function changeWords(map: Graph, finished: Graph, summary: string): Said 
   // Before the Undo is after the change.
   const { graph: old, before: after, after: before } = undone(map, finished);
   const graph = reviewGraph(map);
-  const name = (id: string) =>
-    (graph.members.has(id as MemberId) ? nameIn(graph, after) : nameIn(old, before))(id);
+  const name = (id: string) => (graph.members.has(id) ? nameIn(graph, after) : nameIn(old, before))(id);
   const several = (ids: readonly MemberId[]) =>
     ids.length > 2 ? oneOf(`${ids.length} people`) : allBy(ids, name);
   const away = gone(before, after);

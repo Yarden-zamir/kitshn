@@ -47,7 +47,7 @@ An app whose connection ended stays in the list as **Signed out**, with its Wire
 
 These also end the connection: its time is over, somebody deletes the Member of the person who connected it or gives them another address, somebody uses **Sign out everywhere**, or an owner turns connected apps off. If one of its tokens comes twice, somebody else may have it, so kitshn ends the connection and says so in the list.
 
-With [combined approvals](combined-approvals.md) on, "This wasn't me" and **Revoke** also disconnect every app that the signed out login connected, and each one of yours that kitshn cannot match to a login. The question names them before you confirm. Signing out in the ordinary way ends no app.
+"This wasn't me" and **Revoke** also disconnect every app that the signed out login connected, and each one of yours that kitshn cannot match to a login. The question names them before you confirm. Signing out in the ordinary way ends no app.
 
 A request that an app sends has no "This wasn't me". Deny it, and disconnect the app.
 

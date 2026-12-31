@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CardMark } from "./CardMark.tsx";
 import { writeUiPrefs } from "../lib/prefs.ts";
 import { App } from "../app/App.tsx";
-import { buildGraph, type Card, type RoomId } from "@kitshn/core/client";
+import { buildGraph, type Card } from "@kitshn/core/client";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { FolderFace, RESIZE_TIP, folderSlots } from "./RoomCard.tsx";
 import { createSiteMetaStore } from "./site-meta.ts";
@@ -238,7 +238,7 @@ describe("card tile site display", () => {
 
 describe("Folder face", () => {
   const g = buildGraph(demoGraph(Date.UTC(2026, 11, 1)));
-  const folder = g.rooms.get("previews" as RoomId)!;
+  const folder = g.rooms.get("previews")!;
   const cards = [...g.cards.values()].slice(0, 5);
   const emptySiteMeta = () => createSiteMetaStore(() => new Promise(() => {}));
 

@@ -34,11 +34,11 @@ import {
   type Graph,
   type JobView,
   type Level,
-  type MemberId,
   type ReturnedCopy,
   type RoomId,
   type Target,
   isRecord,
+  type Wire,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import {
@@ -136,6 +136,8 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   client_old: "Old command line",
   approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
+  passkey_only: "One way in",
+  share_counts: "Share counts again",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -262,6 +264,9 @@ export interface HealthInput extends Pick<
   readonly version?: string | null;
   readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
+  readonly passkeyOnly?: boolean;
+  /** The shares that count only since kitshn changed over, for an owner. */
+  readonly sharesSinceMove?: readonly string[];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -289,7 +294,7 @@ const TUNNEL_SINGLE_MS = HOUR;
 const SITE_CLOSED_MS = 5 * MINUTE;
 
 const title = (graph: Graph, cardId: string) => {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   return card === undefined ? cardId : cardFace(card).title;
 };
 
@@ -338,7 +343,7 @@ function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
 /** All of them in one place, so that somebody can go through them at once. */
 function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
   const waiting = Object.entries(liveMachines ?? {}).flatMap(([placeId, { sshAgain }]) => {
-    const machine = graph.cards.get(placeId as CardId);
+    const machine = graph.cards.get(placeId);
     return machine && sshAgain ? [{ machine, ...sshAgainSteps(machine.id, sshAgain) }] : [];
   });
   const [first] = waiting;
@@ -538,7 +543,7 @@ function waitIssues(input: HealthInput): Issue[] {
     ];
   });
   const closed = Object.entries(input.waits?.closed ?? {}).flatMap(([id, wait]): Issue[] => {
-    const card = graph.cards.get(id as CardId);
+    const card = graph.cards.get(id);
     if (card === undefined || !wait.stuck || !long(wait.since, SITE_CLOSED_MS)) return [];
     return [
       issue({
@@ -611,7 +616,7 @@ export const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "st
 
 function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
   const sick = Object.entries(input.cardHealth).flatMap(([id, health]): Issue[] => {
-    const card = input.graph.cards.get(id as CardId);
+    const card = input.graph.cards.get(id);
     // The row of an offline machine already names its apps.
     if (card === undefined || (card.placeId !== null && offline.has(card.placeId))) return [];
     return [
@@ -725,7 +730,7 @@ const CAN: Readonly<Record<Level, string>> = { view: "view", use: "use", control
 function permissionIssues(input: HealthInput): Issue[] {
   const { graph, now } = input;
   const keys = Object.entries(input.cardAlerts).flatMap(([cardId, alerts]): Issue[] => {
-    const card = graph.cards.get(cardId as CardId);
+    const card = graph.cards.get(cardId);
     if (card === undefined) return [];
     const { expired, expiring, failing } = alerts;
     const titles = failingTitles(input, cardId);
@@ -776,8 +781,8 @@ function permissionIssues(input: HealthInput): Issue[] {
         : []),
     ];
   });
-  const wires = [...graph.wires.values()].flatMap((wire): Issue[] => {
-    if (!isActive(wire, now)) return [];
+  const active = [...graph.wires.values()].filter((wire) => isActive(wire, now));
+  const about = (wire: Wire) => {
     const cardId = wire.targetKind === "card" ? (wire.targetId as CardId) : null;
     const base = {
       name:
@@ -795,6 +800,30 @@ function permissionIssues(input: HealthInput): Issue[] {
       steps,
       command: cardId === null ? null : command(["access", cardId], null),
     });
+    return { base, access };
+  };
+  const since = active
+    .filter(({ id }) => input.sharesSinceMove?.includes(id))
+    .map((wire) => {
+      const { base, access } = about(wire);
+      return issue({
+        ...base,
+        id: `counts:${wire.id}`,
+        kind: "share_counts",
+        when: "later",
+        icon: "key",
+        text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it again.`,
+        detail:
+          "This share gave nothing until kitshn changed over to its new approvals. Now it gives what it says, on its conditions.",
+        advice: access(
+          "Decide whether this share may stay. Nothing is broken.",
+          "If not, change or remove it under Access.",
+          "If it may stay, ignore this. It goes away by itself after four weeks.",
+        ),
+      });
+    });
+  const wires = active.flatMap((wire): Issue[] => {
+    const { base, access } = about(wire);
     // An owner may have made it for visitors, who could ask without a login until 27 Dec 2026.
     if (wire.who === EVERYONE_MEMBER_ID && wire.asks !== null)
       return [
@@ -845,7 +874,7 @@ function permissionIssues(input: HealthInput): Issue[] {
       ];
     return [];
   });
-  return [...keys, ...wires];
+  return [...keys, ...since, ...wires];
 }
 
 /**
@@ -921,7 +950,7 @@ function cloudflareIssues(input: HealthInput): Issue[] {
     const effect = effectOf(worst);
     const { holder } = worst;
     const offered = holder != null && worst.takeover === "offer";
-    const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
+    const card = cardId === null ? undefined : graph.cards.get(cardId);
     const { guard } = worst;
     const text = guard
       ? guardText(guard, effect === "down", card !== undefined)
@@ -1091,7 +1120,7 @@ const JOB_NAME: Readonly<Record<string, string>> = {
 
 /** The titles of the Actions of a card that are failing. */
 function failingTitles({ graph, cardAlerts }: HealthInput, cardId: string): string[] {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   const names = alertsOf(cardAlerts, cardId)?.actions ?? [];
   return card === undefined
     ? []
@@ -1193,7 +1222,7 @@ const isHostTool = (card: Card) =>
 function containmentIssues(input: HealthInput): Issue[] {
   const { graph, liveMachines } = input;
   return Object.entries(liveMachines ?? {}).flatMap(([placeId, live]): Issue[] => {
-    const place = graph.cards.get(placeId as CardId);
+    const place = graph.cards.get(placeId);
     if (place === undefined || !isMachineCard(place)) return [];
     const cards = cardsOn(graph, place.id);
     const compose = cards.filter((card) => workloadDriver(card) === "compose");
@@ -1306,7 +1335,7 @@ function reportedAdvice({ kind, advice }: CardIssue, cardId: CardId): Advice {
 
 const reportedIssues = (input: HealthInput): Issue[] =>
   Object.entries(input.cardIssues ?? {}).flatMap(([cardId, reported]) => {
-    const card = input.graph.cards.get(cardId as CardId);
+    const card = input.graph.cards.get(cardId);
     if (card === undefined) return [];
     return reported
       .filter((each) => ISSUE_KIND_PATTERN.test(each.kind))
@@ -1364,7 +1393,7 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
     StorageKind,
     number,
   ][];
-  const cards = (parts?.cards ?? []).filter((each) => input.graph.cards.has(each.id as CardId));
+  const cards = (parts?.cards ?? []).filter((each) => input.graph.cards.has(each.id));
   const largest = cards[0]?.id as CardId | undefined;
   const most = kinds[0] === undefined ? "" : ` Mostly ${STORAGE_KIND[kinds[0][0]].toLowerCase()}.`;
   const cost = storageCost(used);
@@ -1495,8 +1524,7 @@ function usageIssues(input: HealthInput): Issue[] {
   });
   const anomalies = usage.anomalies.map((anomaly) => {
     const { culprit } = anomaly;
-    const cardId =
-      culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? (culprit.id as CardId) : null;
+    const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id) ? (culprit.id as CardId) : null;
     return issue({
       id: `usage-anomaly:${anomaly.id}`,
       kind: "usage_anomaly",
@@ -1546,7 +1574,7 @@ function usageIssues(input: HealthInput): Issue[] {
 /** One entry for each person or agent. It goes by itself some days after the last such call. */
 const programIssues = ({ oldPrograms, version, graph }: HealthInput): Issue[] =>
   (oldPrograms ?? []).flatMap(({ memberId, program, at }) => {
-    const name = graph.members.get(memberId as MemberId)?.name;
+    const name = graph.members.get(memberId)?.name;
     // Somebody whom an owner removed since.
     if (name === undefined) return [];
     const what = program === "desktop" ? "Kitshn Desktop" : "command line";
@@ -1605,25 +1633,46 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
     }),
   ];
 };
-/** What to do before kitshn changes over by itself. */
+/** Advice before the trouble starts: a passkey login that breaks at Cloudflare locks every owner out of each change. */
+const passkeyOnlyIssues = ({ passkeyOnly }: HealthInput): Issue[] =>
+  passkeyOnly
+    ? [
+        issue({
+          id: "passkey:only",
+          kind: "passkey_only",
+          when: "later",
+          icon: "key",
+          name: "One way in",
+          text: "Every full control of kitshn asks for a passkey.",
+          detail:
+            "If the passkey login in Cloudflare breaks, nobody can change anything here until it works again. Then run the kitshn installer again. It repairs that login.",
+          advice: look(
+            "Give one person you trust control of kitshn without a passkey. Or keep it as it is, and ignore this.",
+            "The entry goes away once somebody has that control.",
+          ),
+          cardId: null,
+          fix: { kind: "room", roomId: KITSHN_ROOM_ID },
+        }),
+      ]
+    : [];
+/** What keeps kitshn from changing over to combined approvals. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
     ? [
         issue({
           id: "approvals:wait",
           kind: "approvals_wait",
-          when: "later",
+          when: "now",
           icon: "key",
           name: "New approvals",
-          text: `${approvalsWait.stops ? "kitshn waits with a change." : "kitshn changes over soon."} ${approvalsWait.text}`,
-          detail: approvalsWait.stops
-            ? "Everything works as before until then. kitshn tries again each day."
-            : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
+          text: `kitshn cannot ask anybody for an approval until this is done. ${approvalsWait.text}`,
+          detail:
+            "Whatever needs no approval works as before. kitshn tries again every few minutes, and changes over by itself then.",
           facts: [],
-          advice: look(
-            "Do what the text above says.",
-            "Look under Settings, Combined approvals & trusted devices, how it stands.",
-          ),
+          advice: {
+            steps: ["Do what the text above says.", "A few minutes later this entry goes away by itself."],
+            command: approvalsWait.command ? { text: approvalsWait.command, needs: null } : null,
+          },
           cardId: null,
           fix: { kind: "settings" },
         }),
@@ -1765,6 +1814,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...programIssues(input),
     ...moveIssues(input),
     ...passkeyIssues(input),
+    ...passkeyOnlyIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

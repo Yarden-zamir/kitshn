@@ -253,7 +253,7 @@ function writeHealth(
 
 /** A daemon may report only the Compose cards of its own place. */
 const ownsCard = (graph: Graph, placeId: CardId, cardId: string) => {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   return card !== undefined && workloadDriver(card) === "compose" && card.placeId === placeId;
 };
 
@@ -420,7 +420,7 @@ function writeIssues(sql: SqlStorage, placeId: CardId, next: IssueMap): void {
 
 /** The card of a report, when it runs on the reporting place. */
 function reportedCard(graph: Graph, placeId: CardId, cardId: string): Card | null {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   return card !== undefined && machinePlace(card) === placeId ? card : null;
 }
 

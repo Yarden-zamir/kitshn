@@ -1,5 +1,5 @@
 import { NotSent, reasonFor } from "./identity.ts";
-import type { RequestResponse, RequestView } from "@kitshn/core/client";
+import { isPrivateOrigin, type RequestResponse, type RequestView } from "@kitshn/core/client";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
@@ -64,7 +64,7 @@ function trusted(source: RequestSource) {
     source.member.trim() &&
     source.installation.trim() &&
     URL.canParse(source.origin) &&
-    new URL(source.origin).protocol === "https:" &&
+    isPrivateOrigin(new URL(source.origin)) &&
     new URL(source.origin).origin === source.origin
   );
 }
@@ -108,6 +108,8 @@ const goesOn = ({ state, ran, run, code }: RequestView) =>
   (ran !== undefined && ["waits", "starts", "runs"].includes(ran)) ||
   (run !== undefined && ["waits", "starts", "retries"].includes(run.state));
 
+/** An answer that lacks the opened request counts only if one after this time lacks it too. */
+export const SECOND_LOOK_MS = 1_500;
 type Status = "loading" | "offline" | "mismatch" | "read";
 
 function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
@@ -119,6 +121,9 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const [status, setStatus] = useState<Status>(standing ? "read" : "loading");
   /** The last list. It stays while it loads again, so an open request that did not change stays as it is. */
   const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);
+  /** The requests that this page had. kitshn says the same of any other one: over, for others to decide, or none at all. */
+  const had = useRef(new Set<string>());
+  for (const { id } of list) had.current.add(id);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
   const [did, setDid] = useState({ words: "", version: "" });
@@ -147,6 +152,10 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
 
   /** In a list, a request that is over keeps its last text. It reads no more, so it costs the open ones nothing. */
   const finished = useRef(false);
+  /** When an answer first lacked the opened request. kitshn leaves out one that it cannot read at that moment. */
+  const lacked = useRef<number>(undefined);
+  const second = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(second.current), []);
 
   async function read(token: number, reconnect = false) {
     if (finished.current) return;
@@ -167,6 +176,16 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
         return;
       }
       const latest = data.requests.find(({ id }) => id === opened);
+      if (opened !== undefined && !latest && !had.current.has(opened)) {
+        lacked.current ??= Date.now();
+        const left = lacked.current + SECOND_LOOK_MS - Date.now();
+        if (left > 0) {
+          setStatus("loading");
+          clearTimeout(second.current);
+          second.current = setTimeout(() => void read(++generation.current), left);
+          return;
+        }
+      }
       finished.current = standing !== undefined && !(latest && goesOn(latest));
       setList(data.requests);
       setStatus("read");
@@ -391,7 +410,11 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
             />
           ) : (
             <Gone
-              text="This request is over. Somebody answered it, or it was taken back."
+              text={
+                selected !== undefined && had.current.has(selected)
+                  ? "This request is over. Somebody answered it, or it was taken back."
+                  : "Nothing here waits for you. The request is over, or other people decide it."
+              }
               actions={
                 standing ? null : next ? (
                   <Button variant="primary" onClick={next.go}>

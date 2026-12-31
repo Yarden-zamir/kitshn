@@ -281,7 +281,7 @@ describe("CardOps", () => {
       job("j1", { kind: "exec.run", state: "succeeded", exitCode: 0, caller: "t3-studio" as MemberId }),
     ]);
     // You hold control on Machines through a passkey Wire.
-    renderOps({ card: graph.cards.get("studio" as CardId)!, jobs });
+    renderOps({ card: graph.cards.get("studio")!, jobs });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     await userEvent.click(within(list).getByRole("button", { name: "Output" }));
     const viewer = await screen.findByRole("region", { name: "Output of j1" });
@@ -298,7 +298,7 @@ describe("CardOps", () => {
       job("j1", { kind: "action", state: "running", caller: "claude-laptop" as MemberId }),
     ]);
     // Games asks dana before your control Wire runs.
-    renderOps({ card: graph.cards.get("valheim" as CardId)!, jobs });
+    renderOps({ card: graph.cards.get("valheim")!, jobs });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     await userEvent.click(within(list).getByRole("button", { name: "Attach" }));
     const viewer = await screen.findByRole("region", { name: "Output of j1" });
@@ -887,6 +887,37 @@ describe("card.delete of an app card", () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it("says before the deletion when Undo cannot bring the card back", () => {
+    const shows = (hostAccess: readonly string[]) => {
+      const capabilities = {
+        workload: { version: 1, config: { driver: "compose", hostAccess }, grantedBy: null },
+      };
+      const deep = {
+        ...[...demoGraph(Date.now()).cards].find(({ id }) => id === "riffle")!,
+        capabilities,
+      } as never;
+      const nothing = () => {};
+      const { container, unmount } = render(
+        <AppDeleteDialog
+          card={deep}
+          app="compose"
+          machine="studio"
+          source={demoRoomsSource({ latencyMs: 0, live: false }).apps}
+          mayRemove
+          onOpenCard={nothing}
+          onDelete={nothing}
+          onClose={nothing}
+        />,
+      );
+      const text = container.ownerDocument.body.textContent;
+      unmount();
+      return text;
+    };
+    expect(shows(["privileged"])).toContain("Undo cannot bring this card back");
+    expect(shows(["privileged"])).not.toContain("can bring back the card");
+    expect(shows([])).toContain("Undo in History can bring back the card");
+  });
+
   it("removes the app first and then the card, and keeps the data without a tick", async () => {
     const { call, remove } = renderApp();
     let answer!: (result: PluginOpResult) => void;
@@ -1019,7 +1050,7 @@ describe("card.delete of an app card", () => {
     };
     const map = buildGraph({ ...input, wires: [wire] as never });
     const allowed = (pauseMode: "off" | "pause") =>
-      mayRemoveWithCard(map, sam, map.cards.get("riffle" as CardId)!, now, { complete: true, pauseMode });
+      mayRemoveWithCard(map, sam, map.cards.get("riffle")!, now, { complete: true, pauseMode });
     expect(allowed("off")).toBe(may);
     // A Pause still removes apps, and deletes no card.
     expect(allowed("pause")).toBe(false);

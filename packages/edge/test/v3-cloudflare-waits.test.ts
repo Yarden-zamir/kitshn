@@ -153,7 +153,7 @@ it("a Site waits for an old application on its own address, and no other Site do
     };
     const first = await reconcile(site, now, refuse);
     expect(first.state, domain).toBe(state);
-    expect(first.result.heldCards.has(site.cardId as never), domain).toBe(domain.startsWith(HOST));
+    expect(first.result.heldCards.has(site.cardId), domain).toBe(domain.startsWith(HOST));
     expect(first.problems).toEqual([
       {
         key: "the applications from before the copy",

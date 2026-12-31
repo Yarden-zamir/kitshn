@@ -98,7 +98,8 @@ import { lanCardsOf } from "../src/v3/reconcile/plan.ts";
 import { observeSiteRoutes, pendingSiteRoutes, routeEvidence } from "../src/v3/kernel/release-store.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
-import { createRegistry, retiredOp } from "../src/v3/plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
+import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames, daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
@@ -521,10 +522,10 @@ describe("recovering a command", () => {
     // The approval made the Wire, without a second request, and the lost calls learn its ID.
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(2);
     expect((await read("app")).body.data?.wires).toHaveLength(1);
-    // Its request says so, and the same command again changes nothing.
+    // Its request says so. The same command again reads what it made and changes nothing, and a no stays one.
     expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed" });
-    for (const again of await Promise.all([write("app"), write("app"), write("worker")]))
-      expect(again.ok).toBe(false);
+    const again = await Promise.all([write("app"), write("app"), write("worker")]);
+    expect(again.map(({ ok }) => ok)).toEqual([true, true, false]);
     expect((await read("app")).body.data?.wires).toMatchObject([{ who: "bob", level: "use" }]);
     expect((await read("worker")).body.data?.wires).toEqual([]);
   });
@@ -2615,6 +2616,11 @@ describe("/mcp", () => {
       expect(retired.error?.message).toBe(retiredOp(name));
       expect(retired.error?.message).toContain("kitshn publish");
     }
+    for (const name of ["service.remove", "routes.configure", "infrastructure", "clipboard.set"])
+      expect((await op(object, "agent", name, {})).body.error).toEqual({
+        code: "not-found",
+        message: retiredOp(name),
+      });
   });
 
   it("describes each tool and marks reads from the op definition", async () => {
@@ -4164,7 +4170,6 @@ describe("demo seed and /api/state", () => {
         "siteMeta",
         "siteReleases",
         "emptySites",
-        "canSwitchIdentity",
         "siteStorageBound",
         "uiLayout",
         "waits",
@@ -4200,7 +4205,7 @@ describe("demo seed and /api/state", () => {
         member.kind === "set" && member.managedBy !== undefined ? [member.id] : [],
       ),
     );
-    expect(state.memberEdges.filter((edge) => !automated.has(edge.setId as MemberId))).toHaveLength(2);
+    expect(state.memberEdges.filter((edge) => !automated.has(edge.setId))).toHaveLength(2);
     expect(state.pendingAsksCount).toBe(2);
     expect(state.pauseMode).toBe("off");
     expect(state.admin).toBe(true);
@@ -5025,7 +5030,7 @@ describe("parity routes", () => {
     });
   });
 
-  it("GET /api/history: a viewer without change.read sees reachable jobs and own Asks, never changes", async () => {
+  it("GET /api/history: a viewer without change.read sees reachable jobs, own Asks and own changes, and no change of others", async () => {
     const { object, c1, askId } = await seedHistory();
     const bob = await historyOf(object, "bob");
     expect([bob.includeChanges, bob.items.map((item) => item.key)]).toEqual([false, ["job:j-site"]]);
@@ -5033,7 +5038,31 @@ describe("parity routes", () => {
     expect(await keysOf(object, "agent")).toContain(`ask:${askId}`);
     expect((await keysOf(object, "agent")).some((key) => key.startsWith("change:"))).toBe(false);
     expect(await keysOf(object, "stranger")).toEqual([]);
-    expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(403);
+    // As for a change that does not exist.
+    expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(404);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-own", { who: "bob", targetKind: "card", targetId: "app" })),
+    );
+    const { changeId } = (await op(object, "bob", "card.set_data", { cardId: "app", notes: "mine" })).body
+      .data!;
+    const own = `change:${String(changeId)}`;
+    const read = async () => (await keysOf(object, "bob")).filter((key) => key.startsWith("change:"));
+    // The older one is of the owner, on the same card.
+    expect(await read()).toEqual([own]);
+    expect(await keysOf(object, "bob", "?status=undoable")).toEqual([own]);
+    const detail = async () =>
+      (
+        await getJson<{ undoable: boolean; entries: unknown[] }>(
+          object,
+          "bob",
+          `/api/changes/${String(changeId)}`,
+        )
+      ).body;
+    expect(await detail()).toMatchObject({ undoable: true, entries: [{ table: "cards", id: "app" }] });
+    // Without the share, what the card holds now is none of theirs.
+    await inDb(object, (sql) => deleteWire(sql, "w-bob-own"));
+    expect((await detail()).entries).toEqual([]);
+    expect(await read()).toEqual([own]);
   });
 
   it("GET /api/changes/<id>: the rows before and after a change, and why it cannot be undone", async () => {
@@ -6633,10 +6662,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       { name: "screen.select", level: "use", mode: "call" },
       { name: "screen.search", level: "use", mode: "call" },
     ]);
-    expect(byName.get("identity")?.ops).toEqual([
-      { name: "identity.status", level: "view", mode: "call" },
-      { name: "identity.set", level: "control", mode: "call" },
-    ]);
+    expect(byName.get("identity")?.ops).toEqual([{ name: "identity.status", level: "view", mode: "call" }]);
     expect(byName.get("oauth")?.ops).toEqual([
       { name: "oauth.review", level: "view", mode: "call" },
       { name: "oauth.grant", level: "control", mode: "call" },

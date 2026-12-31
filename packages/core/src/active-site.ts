@@ -1249,13 +1249,9 @@ export function grantRuns(
   op: string,
   now: number,
 ): boolean {
-  if (
-    grantedBy === undefined ||
-    grantedBy === null ||
-    graph.members.get(grantedBy as MemberId)?.kind !== "leaf"
-  )
+  if (grantedBy === undefined || grantedBy === null || graph.members.get(grantedBy)?.kind !== "leaf")
     return false;
-  if (!graph.cards.has(cardId as CardId)) return false;
+  if (!graph.cards.has(cardId)) return false;
   return (
     evaluateRule(
       graph,

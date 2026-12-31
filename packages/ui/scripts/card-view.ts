@@ -205,15 +205,18 @@ async function withView(
   await test(page);
   await context.close();
 }
-const inView = async (page: Page) => {
-  await page.locator("iframe.card-view-page").waitFor();
-  for (let tries = 0; tries < 100; tries++) {
-    const frame = page.frames().find((each) => /^https:\/\/(machine-table|second-map)\./.test(each.url()));
-    if (frame) return frame;
-    await page.waitForTimeout(100);
+/** Asks again until there is an answer. What a test looks up only once can come a moment later on a busy computer. */
+const until = async <T>(page: Page, what: string, look: () => T | Promise<T>) => {
+  for (const end = Date.now() + 12_000; Date.now() < end; await page.waitForTimeout(50)) {
+    const found = await look();
+    if (found) return found as NonNullable<T>;
   }
-  throw new Error("The page of the view never came.");
+  throw new Error(`This never came: ${what}.`);
 };
+/** An iframe is in the page before Playwright knows which address it has. */
+const frameAt = (page: Page, address: RegExp) =>
+  until(page, `the frame of ${address.source}`, () => page.frames().find((each) => address.test(each.url())));
+const inView = (page: Page) => frameAt(page, /^https:\/\/(machine-table|second-map)\./);
 // A press by the keyboard. The WebKit of Playwright can send every click of the mouse to the root of the page, also on a page
 // with one button and no frame.
 const enter = async (page: Page, target: Locator) => {
@@ -221,15 +224,19 @@ const enter = async (page: Page, target: Locator) => {
   await target.focus();
   await page.keyboard.press("Enter");
 };
-/** Where it stands. A view draws its elements anew with each state, so the one that was found can be gone when it is measured. */
+/**
+ * Where it stands, once it stands still. A view draws its elements anew with each state, so the one that was found can be
+ * gone when it is measured.
+ */
 const placeOf = async (target: Locator, what: string) => {
   await target.waitFor();
-  for (let tries = 0; tries < 50; tries++) {
+  let last = "";
+  return until(target.page(), `a place for ${what} that stays`, async () => {
     const box = await target.boundingBox();
-    if (box) return box;
-    await target.page().waitForTimeout(20);
-  }
-  throw new Error(`${what} was drawn anew each time that this measured it.`);
+    const before = last;
+    last = JSON.stringify(box);
+    return last === before ? box : null;
+  });
 };
 const shot = async (page: Page, name: string) => {
   if (args.out) await page.screenshot({ path: resolve(args.out, `${name}.png`) });
@@ -343,7 +350,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       // See `enter`: a click of the mouse is not reliable in the WebKit of Playwright.
       if (name === "webkit") return;
       const frame = await inView(page);
-      const at = await placeOf(frame.getByRole("button", { name: /^Press/ }), "The button");
+      const at = await placeOf(frame.getByRole("button", { name: /^Press/ }), "the button");
       await page.mouse.move(at.x + 20, at.y + 20);
       await page.mouse.down();
       // oxlint-disable-next-line typescript/no-explicit-any
@@ -370,34 +377,41 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       );
       // A file over the frame: kitshn takes it, and the page only says what is under it.
       const over = await placeOf(frame.locator('[data-into="home-lab"]'), "Home lab");
-      const drag = (kind: string) =>
+      // kitshn ends a drag that stops moving, so the page itself goes on with it. From here a move can come too late.
+      const drag = (kind: "dragenter" | "drop") =>
         page.evaluate(
           ([kind, x, y]) => {
-            const data = new DataTransfer();
-            data.items.add(new File(["hello"], "hello.txt", { type: "text/plain" }));
-            const at = document.elementFromPoint(x, y)!;
-            const event = new DragEvent(kind, {
-              bubbles: true,
-              cancelable: true,
-              clientX: x,
-              clientY: y,
-              dataTransfer: data,
-            });
-            at.dispatchEvent(event);
-            return at.className;
+            // oxlint-disable-next-line typescript/no-explicit-any
+            const drags = window as any;
+            const fire = (kind: string) => {
+              const data = new DataTransfer();
+              data.items.add(new File(["hello"], "hello.txt", { type: "text/plain" }));
+              const at = document.elementFromPoint(x, y)!;
+              const event = new DragEvent(kind, {
+                bubbles: true,
+                cancelable: true,
+                clientX: x,
+                clientY: y,
+                dataTransfer: data,
+              });
+              at.dispatchEvent(event);
+              return at.className;
+            };
+            clearInterval(drags.moves);
+            const over = fire(kind);
+            if (kind === "dragenter") drags.moves = setInterval(() => (drags.over = fire("dragover")), 80);
+            return over;
           },
           [kind, over.x + 20, over.y + 20] as const,
         );
       await drag("dragenter");
       await page.locator(".card-view-sheet").waitFor();
-      for (let step = 0; step < 6; step++) {
-        assert.equal(await drag("dragover"), "card-view-sheet");
-        await page.waitForTimeout(80);
-      }
+      // oxlint-disable-next-line typescript/no-explicit-any
+      await page.waitForFunction(() => (window as any).over === "card-view-sheet");
       await frame.getByText("DROPS HERE").waitFor();
       await page.getByText(/Drop into Home lab/).waitFor();
       await shot(page, `${name}-file`);
-      await drag("drop");
+      assert.equal(await drag("drop"), "card-view-sheet");
       // An event that a script makes carries no file in WebKit.
       if (name === "chromium") {
         await page.getByRole("dialog", { name: "Drop on the map" }).waitFor();
@@ -418,7 +432,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
           .map((wire: { id: string }) => wire.id);
       });
       for (const wireId of homes) await run(page, "wire.delete", { wireId });
-      await page.waitForTimeout(1200);
+      await until(page, "the end of the page that knew more", () => frame.isDetached());
       const after = await inView(page);
       await after.getByText("studio").first().waitFor();
       assert.deepEqual(
@@ -429,7 +443,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await run(page, "wire.delete", { wireId: "w-machine-table-0" });
       await run(page, "wire.delete", { wireId: "w-machine-table-3" });
       await page.getByText("Machine table may read nothing.").waitFor();
-      assert.equal(page.frames().length, 1, `${name}: the page is gone with the last share`);
+      await until(page, "the end of the page with the last share", () => page.frames().length === 1);
       await shot(page, `${name}-nothing`);
       await run(page, "card.delete", { cardId: "machine-table" });
       await page.getByText("The view Machine table is gone.").waitFor();
@@ -483,26 +497,30 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       const frame = await inView(page);
       const drawn = page.locator(".preview-layer .card-preview");
       await page.locator(".preview-layer iframe").waitFor({ state: "attached" });
-      const app = page.frames().find((each) => each.url().startsWith("https://riffle."))!;
-      const apart = async () => {
+      // Its script has to run before the press, or it could not have heard one. This runs no code in it (see below).
+      const app = await frameAt(page, /^https:\/\/riffle\./);
+      await app.waitForLoadState();
+      const together = async () => {
         const [kitshn, own] = [await drawn.boundingBox(), await frame.locator("#at").boundingBox()];
-        return Math.max(
-          ...(["x", "y", "width", "height"] as const).map((each) => Math.abs(kitshn![each] - own![each])),
+        return (
+          kitshn !== null &&
+          own !== null &&
+          (["x", "y", "width", "height"] as const).every((each) => Math.abs(kitshn[each] - own[each]) < 1)
         );
       };
-      assert.ok((await apart()) < 1, `${name}: it stands where the page wants it`);
+      await until(page, "the website where the page wants it", together);
       await frame.evaluate(() => (document.querySelector("#list")!.scrollTop = 60));
       await page.waitForTimeout(300);
-      assert.ok((await apart()) < 1, `${name}: it scrolls along`);
-      const list = (await frame.locator("#list").boundingBox())!;
-      const inside = (await page.locator(".preview-layer > div").boundingBox())!;
+      await until(page, "the website that scrolls along", together);
+      const list = await placeOf(frame.locator("#list"), "the list");
+      const inside = await placeOf(page.locator(".preview-layer > div"), "the layer of the websites");
       assert.ok(inside.y >= list.y - 1, `${name}: it stays inside of the part that scrolls`);
 
       // A press goes to the page of the view, and the website gets nothing: no press, no focus, no message, no download.
       if (name === "chromium") {
         await page.mouse.click(list.x + 100, list.y + 60);
         // oxlint-disable-next-line typescript/no-explicit-any
-        assert.equal(await frame.evaluate(() => (window as any).presses), 1);
+        await frame.waitForFunction(() => (window as any).presses === 1);
       }
       await page.waitForTimeout(300);
       await page.keyboard.type("abc");
@@ -538,7 +556,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
         const preview = page.locator(".list-view .card-preview").first();
         await preview.locator("iframe").waitFor({ state: "attached" });
         await preview.scrollIntoViewIfNeeded();
-        const { x, y, width } = await placeOf(preview, "The preview");
+        const { x, y, width } = await placeOf(preview, "the preview");
         await page.mouse.move(x + width / 2, y + 30);
         await page.mouse.down();
         await page.waitForTimeout(120);
@@ -563,14 +581,14 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await shot(page, `${name}-map`);
       if (name === "webkit") return;
       // A card into another Room that asks nobody, with the mouse, through the frame.
-      const from = await placeOf(tile("docs"), "The card docs");
-      const to = await placeOf(frame.locator('.room[data-into="office"]'), "The Room Office");
+      const from = await placeOf(tile("docs"), "the card docs");
+      const to = await placeOf(frame.locator('.room[data-into="office"]'), "the Room Office");
       await page.mouse.move(from.x + 40, from.y + 60);
       await page.mouse.down();
       await page.mouse.move(to.x + to.width - 60, to.y + to.height - 30, { steps: 8 });
       await page.mouse.up();
       await frame.locator('.room[data-into="office"] [data-card="docs"]').waitFor();
-      assert.equal(await roomOf(), "office");
+      await until(page, "the card in the Room Office", async () => (await roomOf()) === "office");
       // The lines of the shares of a Member.
       const dana = frame.locator(".person", { hasText: "dana" }).first();
       await dana.click();
@@ -578,7 +596,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await shot(page, `${name}-map-wires`);
       // A share by a drag of a Member onto a card.
       const person = await placeOf(dana, "dana");
-      const card = await placeOf(tile("wiki"), "The card wiki");
+      const card = await placeOf(tile("wiki"), "the card wiki");
       await page.mouse.move(person.x + 10, person.y + 10);
       await page.mouse.down();
       await page.mouse.move(card.x + 30, card.y + 30, { steps: 8 });

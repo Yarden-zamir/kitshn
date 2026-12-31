@@ -11,7 +11,7 @@ import { allOf, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, onTestFinished } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -21,6 +21,7 @@ import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
+  olderKitshn,
   NO_ASK_HINT,
   renderCardText,
   runOp,
@@ -397,14 +398,9 @@ test("a verification cannot be discharged by caller.passkey, and people read the
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
 });
-test("an approval of one person counts once, however long its caller wants it", async ({
-  sql,
-  run,
-  grant,
-  count,
-}) => {
+test("an approval of one person counts once", async ({ sql, run, grant, count }) => {
   store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
-  const id = pending(await run("sam", {}, { ask: { ...NO_ASK_HINT, requestedDuration: "1h" } }));
+  const id = pending(await run("sam"));
   expect(store.getAsk(sql, id)).toBeNull();
   expect(count("request_parents")).toBe(1);
 });
@@ -2056,7 +2052,9 @@ test("a new Session key with the same request ID is currently rejected by the re
   });
 });
 
-test("with combined approvals off the ordinary Ask should not depend on undisplayed key names", async (f) => {
+test("a request from before the update should not depend on undisplayed key names", async (f) => {
+  olderKitshn.asks = true;
+  onTestFinished(() => void (olderKitshn.asks = false));
   const { exec } = machine(f);
   f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
   store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));

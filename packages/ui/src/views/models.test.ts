@@ -190,6 +190,13 @@ describe("sentenceOf", () => {
     [change({}), "you moved riffle to Games"],
     [change({ undoneBy: "c2" }), "you moved riffle to Games [Undone]"],
     [
+      change({
+        op: "card.create",
+        summary: "card.create card 2a1308b4-dcf5-4055-8d56-7d02b2ae14de in Games",
+      }),
+      "you created a card that is gone in Games",
+    ],
+    [
       change({ op: "oauth.connect", summary: "oauth.connect gone-id 1 Lunch helper" }),
       "you connected app Lunch helper with 1 card",
     ],

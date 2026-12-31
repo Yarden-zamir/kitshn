@@ -1,4 +1,4 @@
-import { buildGraph, type Card, type CardId } from "@kitshn/core/client";
+import { buildGraph, type Card } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { capabilityCard } from "./capability-card.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 
 const graph = buildGraph(demoGraph(Date.UTC(2026, 11, 1)));
-const app = graph.cards.get("riffle" as CardId)!;
+const app = graph.cards.get("riffle")!;
 const plain = capabilityCard({ id: "notes", roomId: "home" });
 
 function open(card: Card, scheduled = false) {

@@ -1065,7 +1065,7 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await told()).not.toContain("left out");
     await approveWithout(f, "jo", askId!);
     // Also for whoever reads and approves it without the page.
-    expect(await told()).toBe("jo left out the shares, so nobody gets one of those below.");
+    expect(await told()).toBe("jo approved this once, so no share comes from it.");
     // The caller reads no effects, so nothing points at them.
     expect((await f.op("bot", "ask.read", { askId })).data).toMatchObject({ effects: [] });
     await f.approve("owner", askId);
@@ -2522,13 +2522,10 @@ describe("a service or a machine whose only share needs several approvals", () =
     f.changed();
     expect((await state(f)).cards).toEqual([]);
   });
-  scenario("sees one approver, as with an ordinary share, and only that there is another", async (f) => {
+  scenario("sees both approvers by name, as each request says them", async (f) => {
     const seen = await state(f);
-    expect(ids(seen.members)).toEqual(["all:signed-in", "bot", "jo"]);
-    expect(seen.rooms[0].wires[0].requirements).toMatchObject([
-      { memberId: "jo" },
-      { memberId: expect.stringMatching(/^:hidden/) },
-    ]);
+    expect(ids(seen.members)).toEqual(["all:signed-in", "bot", "jo", "owner"]);
+    expect(seen.rooms[0].wires[0].requirements).toMatchObject([{ memberId: "jo" }, { memberId: "owner" }]);
   });
 });
 
@@ -3971,7 +3968,7 @@ describe("an Action that runs by itself on the approvals of several people", () 
 
   scenario("rests on what its owner holds alone too, and ends for good when that goes", async (f) => {
     const start = ready(f);
-    putCard(f.sql, { ...loadGraph(f.sql).cards.get("box" as never)!, roomId: "shed" } as never);
+    putCard(f.sql, { ...loadGraph(f.sql).cards.get("box")!, roomId: "shed" } as never);
     f.grant("shed", "bot", { id: "bot-box" });
     f.changed();
     await approved(f);
@@ -4034,7 +4031,7 @@ describe("an Action that runs by itself on the approvals of several people", () 
     expect(page.command!.argv).toEqual(["restic", "backup"]);
     await both(f, askId!);
     // Another command stands there when bot sends it once more.
-    const nas = loadGraph(f.sql).cards.get("nas" as never)! as any;
+    const nas = loadGraph(f.sql).cards.get("nas")! as any;
     const { actions } = nas.capabilities;
     const config = { backup: { ...actions.config.backup, run: ["rm"] } };
     putCard(f.sql, { ...nas, capabilities: { ...nas.capabilities, actions: { ...actions, config } } });
@@ -4303,7 +4300,7 @@ describe("an Action that runs by itself on the approvals of several people", () 
     const start = ready(f);
     await approved(f);
     putCard(f.sql, card("attic", { roomId: "garden", capabilities: { place: {} } }));
-    const nas = loadGraph(f.sql).cards.get("nas" as never)!;
+    const nas = loadGraph(f.sql).cards.get("nas")!;
     putCard(f.sql, { ...nas, placeId: "attic" } as never);
     f.changed();
     await night(f);
@@ -5464,7 +5461,7 @@ describe("a terminal and other connections, for an hour", () => {
         at("Database", "port"),
       ],
     } as never);
-    const page = terminalPage(graph, "kim" as MemberId, graph.cards.get("box" as never)!, { user: "dev" });
+    const page = terminalPage(graph, "kim" as MemberId, graph.cards.get("box")!, { user: "dev" });
     const lines = page.inputs!(null as never, false, ({ targetId }) => targetId === "Shop");
     expect(lines.map(({ text }) => text)).toEqual([
       "That user also runs kitshn there, so Kim can read the values of its apps: Shop and 1 that not everybody here sees.",
@@ -5494,8 +5491,7 @@ describe("a join code that people approved", () => {
     }) as never;
   };
   const clientOf = (f: Fixture, id = "box") =>
-    (loadGraph(f.sql).cards.get(id as never)!.capabilities.place!.config["machine"] as { clientId: string })
-      .clientId;
+    (loadGraph(f.sql).cards.get(id)!.capabilities.place!.config["machine"] as { clientId: string }).clientId;
   const KINDS = {
     "a new machine": { name: "studio-two", roomId: "garden" },
     "another computer": { placeId: "box" },
@@ -5696,9 +5692,9 @@ describe("a join code that people approved", () => {
     expect(clientOf(f)).toBe("studio.access");
     await f.approve("jo", asked.askId);
     expect(await cut()).toMatchObject({ ok: true });
-    expect(
-      loadGraph(f.sql).cards.get("box" as never)!.capabilities.place!.config["machine"],
-    ).not.toHaveProperty("clientId");
+    expect(loadGraph(f.sql).cards.get("box")!.capabilities.place!.config["machine"]).not.toHaveProperty(
+      "clientId",
+    );
   });
 });
 

@@ -25,9 +25,6 @@
 # replaces the data of a running kitshn with an older copy of it.
 # KITSHN_IMPORT=none starts a new kitshn where one still waits for its copy.
 #
-# KITSHN_APPROVALS_OFF=1 turns combined approvals off, for an owner whose map does not open. The script says first what
-# ends. On a terminal it then asks once.
-#
 # An update that breaks something that worked before goes back by itself. Exit status: 0 the update works, 3 the
 # previous version runs again, 4 the new version stays or nobody knows which one runs, 1 the run stopped for another
 # reason. Then the previous version runs, unless this script said that it cannot go back.
@@ -184,24 +181,7 @@ hidden() {
   trap 'rm -rf "$WORK"' EXIT
   printf '\n' >&2
 }
-case "${KITSHN_APPROVALS_OFF-0}" in 0 | 1) ;; *) die "set KITSHN_APPROVALS_OFF to 0 or 1." ;; esac
-# kitshn follows each value once, at its next start (kernel/identity-switch.ts).
-approvals_off=""
-if [ "${KITSHN_APPROVALS_OFF:-0}" = 1 ] && [ "${1:-}" != --google-login ]; then
-  say "This turns combined approvals off:"
-  say "  - Shares that need several approvals give no access until this is on again. The map names them, if it opens."
-  say "  - Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again."
-  say "  - What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals."
-  say "  - A deploy that runs on several approvals stops. It goes on if this comes on again within a day."
-  say "  - A new app that somebody approved stays with whoever deploys it. So do its builds."
-  say "  - Shares that ask nobody or one person go on. So does access that somebody got for a while."
-  if terminal; then
-    printf 'Type off to go on: ' >&2
-    read -r answer <&3 || answer=""
-    [ "$answer" = off ] || die "nothing changed. Combined approvals stay as they are."
-  fi
-  approvals_off=$(date +%s)
-fi
+case "${KITSHN_APPROVALS_OFF:-0}" in 0) ;; *) die "Nobody can turn combined approvals off any more. Run the script again without KITSHN_APPROVALS_OFF." ;; esac
 if [ "${1:-}" = --interactive ]; then
   set +x
   command -v jq >/dev/null || fetch_jq
@@ -1656,7 +1636,6 @@ bind KITSHN_CHECK_KEY "$CHECK_KEY"
 # kitshn remembers which request ended, so this one never runs twice. The key opens only the copy. A Worker keeps the one of
 # an earlier run, so a request without a key says so itself.
 [ -z "$IMPORT" ] || bind KITSHN_IMPORT "$IMPORT"
-[ -z "$approvals_off" ] || bind KITSHN_APPROVALS_OFF "$approvals_off"
 if [ "$COPY" = new ] && [ "$copy_key" = given ]; then
   printf '%s' "$KITSHN_IMPORT_KEY" | secret KITSHN_IMPORT_KEY "gave kitshn the recovery key of the copy"
 fi
@@ -1948,9 +1927,6 @@ fi
 
 say ""
 say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
-if [ -n "$approvals_off" ]; then
-  say "Combined approvals are off now, if they were on. History names the installer."
-fi
 say "First login: register a passkey or a security key in the App Launcher, https://$TEAM (K-1206)."
 say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
 if [ -n "$COPY" ]; then

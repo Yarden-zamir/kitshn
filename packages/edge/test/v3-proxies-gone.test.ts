@@ -85,7 +85,7 @@ function old(storage: DurableObjectStorage, identity: boolean): void {
 
 const left = (sql: SqlStorage) => {
   const graph = loadGraph(sql);
-  const cards = ["api", "noted", "app"].map((id) => graph.cards.get(id as never)!);
+  const cards = ["api", "noted", "app"].map((id) => graph.cards.get(id)!);
   return {
     notes: cards.map(({ notes }) => notes),
     capabilities: cards.map(({ capabilities }) => Object.keys(capabilities)),

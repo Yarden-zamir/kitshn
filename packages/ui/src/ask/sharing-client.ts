@@ -30,6 +30,9 @@ type Snapshot = Pick<
 >;
 const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 
+/** kitshn answered well, but the page has an older map, or a newer one. The next map settles it. */
+export class OtherMap extends Error {}
+
 function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
   const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust } = data;
   check(
@@ -68,10 +71,11 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
     normalizeWireRequirements(wire);
     sources.set(wire.id, wire);
   }
-  check(
-    sources.size === map.graph.wires.length &&
-      map.graph.wires.every((w) => matchesSource(w, sources.get(w.id))),
-  );
+  if (
+    sources.size !== map.graph.wires.length ||
+    !map.graph.wires.every((w) => matchesSource(w, sources.get(w.id)))
+  )
+    throw new OtherMap("The map of this page has other shares");
   return {
     viewer: map.viewer,
     revision,
@@ -297,15 +301,17 @@ export class SharingClient {
       // Storage-denied browsers can read, but cannot dispatch an unrecoverable change.
     }
   };
-  async retry(id: string, map: RoomsSnapshot) {
+  /** false: a read failed before the change went out, so nothing was sent and another try is safe. */
+  async retry(id: string, map: RoomsSnapshot): Promise<boolean> {
     const ready = () =>
       this.receipts.some(
         (r) => r.id === id && (r.state === "resume" || r.state === "ready") && r.expires! > Date.now(),
       );
     const reviewed = ready();
     await this.status(id);
-    if (!reviewed || !ready()) return;
+    if (!reviewed || !ready()) return this.receipts.find((r) => r.id === id)?.state !== "unknown";
     this.update({ id, state: "checking" });
+    let went = false;
     try {
       const stored: { proposal: Proposal; digest: string } = JSON.parse(
         localStorage.getItem(this.prefix + id) ?? "null",
@@ -321,11 +327,16 @@ export class SharingClient {
       );
       const fresh = await this.send("review", p, signal);
       validateReview(fresh, p);
-      if ((await digest(fresh)) !== stored.digest) return this.apply(id, { state: "stale" });
+      if ((await digest(fresh)) !== stored.digest) {
+        await this.apply(id, { state: "stale" });
+        return true;
+      }
+      went = true;
       await this.commit(fresh);
     } catch {
       this.update({ id, state: "unknown" });
     }
+    return went;
   }
 }
 

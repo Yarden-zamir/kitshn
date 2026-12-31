@@ -2,7 +2,7 @@ import { isRecord, refusalIn } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { mapRequestsWait } from "../lib/map-requests.ts";
 import { checkPlan, identityLogin, isRedirectResponse } from "../lib/op.ts";
-import { connectLive } from "../lib/ws.ts";
+import { connectLive, liveUrl } from "../lib/ws.ts";
 
 import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
 import { holdWhile } from "../lib/reload.ts";
@@ -211,6 +211,8 @@ export async function passkeyLogin(signal: AbortSignal) {
 type Queue = Awaited<ReturnType<Identity["inbox"]>>;
 /** The next read waits this long for the one before it. A phone that wakes up can hold a read that never ends. */
 const READ_WAIT_MS = 3_000;
+/** More reads than a person and their requests can cause. From then on each one waits, and those that come meanwhile share it. */
+export const MANY_READS = { within: 10_000, most: 12, gap: 2_000 };
 /** kitshn takes no more of them in one read. */
 const OPENED_MAX = 50;
 /** What the answer of this person to a request has to prove first. */
@@ -273,7 +275,7 @@ export class Identity {
     }, mapRequestsWait);
     this.lifetime.signal.addEventListener("abort", unseen.cancel);
     this.socket = connectLive({
-      url: "wss://" + location.host + api + "events",
+      url: liveUrl(location, api + "events"),
       onMessage: unseen.run,
       onStatus: (status) => {
         if (status !== "connecting") unseen.run();
@@ -337,16 +339,27 @@ export class Identity {
     this.expires = login.expiresAt;
     this.schedule();
   }
+  /** When the last reads began. */
+  private began: number[] = [];
+  /** No fault of the page may read without end: each read costs the plan of whoever owns this kitshn. */
+  private calm(): Promise<void> | undefined {
+    this.began = this.began.filter((at) => at > Date.now() - MANY_READS.within);
+    const wait = this.began.length < MANY_READS.most ? 0 : this.began.at(-1)! + MANY_READS.gap - Date.now();
+    this.began.push(Date.now() + Math.max(0, wait));
+    return wait > 0 ? new Promise((done) => setTimeout(done, wait)) : undefined;
+  }
   private reading: Promise<unknown> = Promise.resolve();
   private next: { readonly opened: Set<string>; readonly result: Promise<Queue> } | undefined;
   /**
    * The queue, from a read that starts after this call. The page never sends two of these at the same moment: whoever
-   * asks during a read shares the one after it. `opened`: one that has to be in the answer, also when it is over.
+   * asks during a read shares the one after it. `opened`: those that have to be in the answer, also when they are over.
    */
-  load = (opened?: string): Promise<Queue> => {
+  load = (...opened: readonly (string | undefined)[]): Promise<Queue> => {
     if (!this.next) {
       const wanted = new Set<string>();
-      const result = this.reading.then(() => {
+      const result = this.reading.then(async () => {
+        const wait = this.calm();
+        if (wait) await wait;
         this.next = undefined;
         return this.inbox([...wanted]);
       });
@@ -356,7 +369,7 @@ export class Identity {
       );
       this.next = { opened: wanted, result };
     }
-    if (opened) this.next.opened.add(opened);
+    for (const id of opened) if (id) this.next.opened.add(id);
     return this.next.result;
   };
   private async inbox(opened: readonly string[]) {

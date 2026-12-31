@@ -1387,34 +1387,6 @@ export type AdapterOperations = {
     };
     readonly output: { readonly checkRunId: number; readonly url: string };
   };
-  readonly "identity.set": {
-    readonly input: { readonly enabled: boolean; readonly confirm?: string };
-    readonly output: {
-      readonly state: "off" | "starting" | "on";
-      readonly readyAt: number | null;
-      readonly blockers: globalThis.ReadonlyArray<{
-        readonly code:
-          | "setup"
-          | "admin-host"
-          | "cloudflare"
-          | "passkey-policy"
-          | "passkey-policy-unknown"
-          | "passkey-account"
-          | "passkey-token"
-          | "paused"
-          | "owner"
-          | "approvers"
-          | "old-machines";
-        readonly message: string;
-      }>;
-      readonly startNotes: globalThis.ReadonlyArray<string>;
-      readonly moves: boolean;
-      readonly movesAt: number | null;
-      readonly offEnds: globalThis.ReadonlyArray<string>;
-      readonly offConfirm: string | null;
-      readonly suspendedWires: number;
-    };
-  };
   readonly "identity.status": {
     readonly input: {};
     readonly output: {
@@ -1436,11 +1408,7 @@ export type AdapterOperations = {
         readonly message: string;
       }>;
       readonly startNotes: globalThis.ReadonlyArray<string>;
-      readonly moves: boolean;
       readonly movesAt: number | null;
-      readonly offEnds: globalThis.ReadonlyArray<string>;
-      readonly offConfirm: string | null;
-      readonly suspendedWires: number;
     };
   };
   readonly "localhost.share": {

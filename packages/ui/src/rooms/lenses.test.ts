@@ -547,7 +547,7 @@ describe("canvas lenses", () => {
       width: home.width,
       height: home.height,
     });
-    const media = graph.rooms.get("media" as RoomId)!;
+    const media = graph.rooms.get("media")!;
     const pack = packRoomSlots(graph, media, EMPTY_LAYOUT.slots, 3);
     const open = edgeAnchors(boxes, {
       roomId: media.id,

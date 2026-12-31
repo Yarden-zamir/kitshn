@@ -2,6 +2,7 @@ import { ASK_HOLD_MS, holdPage } from "./reload.ts";
 
 /** What the person reads when a change that waited is not sent. */
 export const REQUEST_DENIED = "Somebody said no to this change, so nothing changed.";
+export const REQUEST_TAKEN_BACK = "The request was taken back, so nothing changed.";
 export const REQUEST_CLOSED = "The request closed. Check the map before trying again.";
 
 /**

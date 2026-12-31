@@ -191,7 +191,7 @@ export interface StoreLink {
 export function storeLinks(graph: Graph): StoreLink[] {
   const links: StoreLink[] = [];
   const isStore = (id: string) => {
-    const found = graph.cards.get(id as CardId);
+    const found = graph.cards.get(id);
     return found !== undefined && isVault(found);
   };
   for (const app of graph.cards.values()) {
@@ -255,7 +255,7 @@ export function peerLinks(graph: Graph, now: number): PeerLink[] {
     if (
       member.kind === "leaf" &&
       member.verifier === "place" &&
-      maybeLook(graph.cards.get(member.externalId as CardId)) === "place"
+      maybeLook(graph.cards.get(member.externalId)) === "place"
     )
       placeOfLeaf.set(member.id, member.externalId as CardId);
   if (placeOfLeaf.size === 0) return [];
@@ -285,7 +285,7 @@ export function needsLinks(
   recipeNeeds: Readonly<Record<string, readonly CardId[]>>,
 ): { readonly appId: CardId; readonly neededId: CardId }[] {
   return Object.entries(recipeNeeds).flatMap(([appId, needed]) =>
-    graph.cards.has(appId as CardId)
+    graph.cards.has(appId)
       ? needed
           .filter((neededId) => graph.cards.has(neededId))
           .map((neededId) => ({ appId: appId as CardId, neededId }))

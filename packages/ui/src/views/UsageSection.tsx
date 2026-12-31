@@ -1,6 +1,6 @@
 // The Cloudflare free plan of this kitshn in the Health view: one bar per quota, the anomalies with their culprit, and
 // the busiest cards and operations of today. The Worker measures it (`GET /api/usage`); the view only shows it.
-import type { CardId, Graph } from "@kitshn/core/client";
+import type { Graph } from "@kitshn/core/client";
 import {
   OVER_FREE_LIMIT,
   PAID_SHARE,
@@ -288,7 +288,7 @@ function TopList(props: {
       ) : (
         <ol className="usage-top-rows">
           {shown.map((row) => {
-            const card = graph?.cards.get(row.id as CardId);
+            const card = graph?.cards.get(row.id);
             return (
               <li key={row.id} className="usage-top-row">
                 <span className="usage-top-name">

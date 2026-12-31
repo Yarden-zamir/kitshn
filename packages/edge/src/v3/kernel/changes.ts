@@ -1,5 +1,6 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { moveProblem } from "./workload-placement.ts";
 import {
   GONE,
@@ -25,6 +26,15 @@ import {
   viewOfCard,
   viewOfConfig,
   type CardId,
+  cardTarget,
+  type RoomId,
+  roomTarget,
+  targetKey,
+  patchTiles,
+  slotBelow,
+  tilesPatch,
+  type ViewSlot,
+  type ViewTiles,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
@@ -44,7 +54,7 @@ import * as store from "../db/store.ts";
 import { CapabilityError } from "./capability-error.ts";
 import { loadGraph, wholeGraph } from "./graph.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { hasPendingRetirement } from "./release-store.ts";
+import { unfinishedMove } from "./release-store.ts";
 import { canRestoreSite, trackSiteCard } from "./site-retention.ts";
 
 const Id = Schema.String;
@@ -99,10 +109,45 @@ const MemberRow = Schema.Union([
 /** A member row with the direct members of an identity or a set. */
 const MemberState = Schema.Struct({ member: MemberRow, memberIds: Schema.Array(Id) });
 
+const Cells = Schema.Literals([1, 2, 3]);
+/**
+ * Where a card or a Folder was on each Screen when it left its Room (`ui_layout`). null, or a Screen that had no places
+ * yet and so is not in it: it had no place of its own.
+ * `loose`: another tile had that place too, so kitshn drew it elsewhere. It names Screens that not everybody sees, so
+ * only Undo reads it and no page shows it.
+ */
+const Places = Schema.Record(
+  Id,
+  Schema.NullOr(
+    Schema.Struct({
+      col: Schema.Number,
+      row: Schema.Number,
+      w: Cells,
+      h: Cells,
+      loose: Schema.optionalKey(Schema.Literal(true)),
+    }),
+  ),
+);
+/**
+ * How many places one change keeps, about 150 kB of the 2 MB that a row holds. What moves beyond it still comes back to
+ * its Room with Undo, but not to its place there.
+ */
+export const PLACES_KEPT = 2000;
+
 /** One row before the op touched it; `before: null` means the op created the row. */
 const RowPatch = Schema.Union([
-  Schema.Struct({ table: Schema.Literal("rooms"), id: Id, before: Schema.NullOr(RoomRow) }),
-  Schema.Struct({ table: Schema.Literal("cards"), id: Id, before: Schema.NullOr(CardRow) }),
+  Schema.Struct({
+    table: Schema.Literal("rooms"),
+    id: Id,
+    before: Schema.NullOr(RoomRow),
+    places: Schema.optionalKey(Places),
+  }),
+  Schema.Struct({
+    table: Schema.Literal("cards"),
+    id: Id,
+    before: Schema.NullOr(CardRow),
+    places: Schema.optionalKey(Places),
+  }),
   /**
    * One capability of a card: `{ cardId, capability, before, after }`. `after` is what the change left (null: removed);
    * History shows the diff. A value of the card (`values`) never enters a patch, so no secret reaches History.
@@ -178,6 +223,13 @@ const storedCard = ({ id, placeId, roomId, name, icon, notes, links, tags }: sto
   tags: tags.toSorted(),
 });
 
+const taken = (slots: Readonly<Record<string, ViewSlot | null>>, keys: readonly string[]) =>
+  keys.flatMap((key) => slots[key] ?? []);
+
+/** The key of a card or a Folder in the slots of a Screen. */
+const placeKey = (table: "rooms" | "cards", id: string) =>
+  targetKey(table === "cards" ? cardTarget(id as CardId) : roomTarget(id as RoomId));
+
 export const rowKey = (entry: Pick<RowPatch, "table" | "id">) => `${entry.table}:${entry.id}`;
 
 /** Writes rows through the store and keeps the first state of each row that it touches. */
@@ -203,6 +255,67 @@ export class Writer {
     this.patch.push(entry);
   }
 
+  /** Every Screen as it was before this change, read once something changes its Room. */
+  #tiles: Map<string, ViewTiles> | undefined;
+  /** What was in a Room before the first of them left it. */
+  readonly #left = new Map<string | null, readonly string[]>();
+  #kept = 0;
+  readonly #back: { key: string; roomId: string; places: typeof Places.Type }[] = [];
+
+  /** Keeps the places of a card or a Folder that goes to another Room. The first Room is the one that Undo needs. */
+  #leaves(table: "rooms" | "cards", id: string, roomId: string | null) {
+    const at = this.patch.findIndex((entry) => entry.table === table && entry.id === id);
+    const entry = this.patch[at];
+    if ((entry?.table !== "rooms" && entry?.table !== "cards") || entry.places !== undefined) return;
+    this.#tiles ??= store.allTiles(this.#sql);
+    if (this.#kept + this.#tiles.size > PLACES_KEPT) return;
+    this.#kept += this.#tiles.size;
+    if (!this.#left.has(roomId)) this.#left.set(roomId, roomId === null ? [] : this.#tilesIn(roomId));
+    const key = placeKey(table, id);
+    const beside = this.#left.get(roomId)!.filter((each) => each !== key);
+    const places = Object.fromEntries(
+      [...this.#tiles].map(([scope, { slots }]) => {
+        const slot = slots[key];
+        if (slot === undefined) return [scope, null];
+        const free = slotBelow(slot, taken(slots, beside)) === slot;
+        return [scope, free ? slot : { ...slot, loose: true as const }];
+      }),
+    );
+    this.patch[at] = { ...entry, places };
+  }
+
+  readonly #tilesIn = (roomId: string) =>
+    store.contentsOf(this.#sql, roomId).map((each) => placeKey(each.kind, each.id));
+
+  /**
+   * Puts what came back to its Room on its place there, once all of it is back. Nobody chooses a place here, so it needs no
+   * right on a Screen. What somebody put there meanwhile stays, and the tile goes to the next free row below.
+   */
+  placeBack() {
+    if (this.#back.length === 0) return;
+    const inRoom = new Map(
+      [...new Set(this.#back.map((each) => each.roomId))].map((id) => [id, this.#tilesIn(id)]),
+    );
+    for (const [scope, tiles] of store.allTiles(this.#sql)) {
+      const waits = new Set(this.#back.map(({ key }) => key));
+      const slots: Record<string, ViewSlot | null> = {};
+      for (const { key, roomId, places } of this.#back) {
+        const place = places[scope];
+        waits.delete(key);
+        if (!place) {
+          slots[key] = null;
+          continue;
+        }
+        const { loose, ...slot } = place;
+        const beside = inRoom.get(roomId)!.filter((each) => each !== key && !waits.has(each));
+        slots[key] = loose ? slot : slotBelow(slot, taken({ ...tiles.slots, ...slots }, beside));
+      }
+      const next = patchTiles(tiles, { slots });
+      if (tilesPatch(tiles, next) !== null) store.putLayout(this.#sql, scope, next as unknown as store.Json);
+    }
+    this.#back.length = 0;
+  }
+
   /** Removes every Wire of a row. A deleted row drops its Wires here too, because SQLite would drop them unrecorded. */
   dropWires(table: "rooms" | "cards" | "members", id: string) {
     for (const wire of store.wiresOfRow(this.#sql, table, id)) this.wire(wire, null);
@@ -213,6 +326,8 @@ export class Writer {
     const before = store.getRoom(this.#sql, id);
     if (same(before, next)) return;
     this.#record({ table: "rooms", id, before });
+    if (before && next && before.parentRoomId !== next.parentRoomId)
+      this.#leaves("rooms", id, before.parentRoomId);
     if (next === null) store.deleteRoom(this.#sql, id);
     else store.putRoom(this.#sql, next);
   }
@@ -227,6 +342,7 @@ export class Writer {
     const row = before === null ? null : rowState(before);
     const changed = !same(row, next, storedCard);
     if (changed) this.#record({ table: "cards", id, before: row });
+    if (row && next && row.roomId !== next.roomId) this.#leaves("cards", id, row.roomId);
     const keys = new Set([
       ...Object.keys(before?.capabilities ?? {}),
       ...Object.keys(next?.capabilities ?? {}),
@@ -260,6 +376,7 @@ export class Writer {
     if (before === null) throw new Error(`No card ${id} to change.`);
     if (same(before, next, storedCard)) return;
     this.#record({ table: "cards", id, before: rowState(before) });
+    if (before.roomId !== next.roomId) this.#leaves("cards", id, before.roomId);
     store.putCardRow(this.#sql, next);
   }
 
@@ -396,16 +513,28 @@ export class Writer {
     for (const id of store.guestsWithoutShare(this.#sql, this.#losers)) this.member(id, null);
   }
 
-  /** Writes the `before` state of a patch row back. */
+  /** Writes the `before` state of a patch row back. After the last row comes `placeBack`. */
   restore(entry: RowPatch) {
     switch (entry.table) {
       case "rooms":
+        if (entry.places && entry.before?.parentRoomId)
+          this.#back.push({
+            key: placeKey("rooms", entry.id),
+            roomId: entry.before.parentRoomId,
+            places: entry.places,
+          });
         return this.room(entry.id, entry.before);
       case "cards": {
         if (entry.before === null) return this.card(entry.id, null);
         // A card that a later step of this Undo brings back gets its capabilities from their own patch rows.
         if (store.getCard(this.#sql, entry.id) === null)
           return this.card(entry.id, { ...entry.before, capabilities: {} });
+        if (entry.places)
+          this.#back.push({
+            key: placeKey("cards", entry.id),
+            roomId: entry.before.roomId,
+            places: entry.places,
+          });
         return this.cardRow(entry.id, entry.before);
       }
       case "card_capabilities":
@@ -590,6 +719,13 @@ function withoutGone(entry: RowPatch): readonly RowPatch[] {
 /** The row of a guest that the change created, which Undo leaves to the rule of guests. */
 export const createdGuest = (entry: RowPatch) => entry.table === "members" && entry.guest === true;
 
+/** The row of a guest who left, whom Undo brings back. */
+export const guestReturns = (sql: SqlStorage, entry: RowPatch) =>
+  entry.table === "members" &&
+  entry.before !== null &&
+  store.isGuestBody(entry.before.member.body) &&
+  store.getMember(sql, entry.id) === null;
+
 export const UNDOES_NOTHING = "Undo would bring nothing back: what this change held is gone from kitshn.";
 /**
  * Whether Undo would write no row: the change made only Wires that are gone, or deleted only Wires to accounts (#909).
@@ -599,11 +735,7 @@ export const undoesNothing = (sql: SqlStorage, patch: readonly RowPatch[]): bool
   patch.every((entry) =>
     entry.table === "wires"
       ? entry.before === null && store.recordedWire(sql, entry.id) === null
-      : entry.table === "members" &&
-        (createdGuest(entry) ||
-          (entry.before !== null &&
-            store.isGuestBody(entry.before.member.body) &&
-            store.getMember(sql, entry.id) === null)),
+      : entry.table === "members" && (createdGuest(entry) || guestReturns(sql, entry)),
   );
 
 /** K-1506: a later change that touches a row of `change` blocks its undo, so an undo never reverts newer work. */
@@ -703,7 +835,7 @@ export function lostApprovals(
   return approvedWires(sql, after)
     .filter(({ id, who, approvals, endsAt }) => {
       if (endsAt !== null && endsAt <= now) return false;
-      const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
+      const recipients = [...(after.leavesOf.get(who) ?? [])];
       const known = recipients.filter((leaf) => before.members.has(leaf));
       if (!answerable(after, [], approvals)) return back.has(id) || answerable(before, [], approvals);
       // A recipient that an Undo brings back had no approvals to lose, and `answerable` reads no recipients as anybody.
@@ -729,8 +861,8 @@ const namesGrant = (value: JsonValue): boolean =>
 /**
  * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
  * that the caller may set it (`undoRequirements`). Any other capability comes back only with its whole card (Undo of
- * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
- * Actions that name one), which only its own op writes after its own checks.
+ * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`), which only
+ * its own op writes after its own checks. Actions and an Active Site get a new grant (`setUpAgain`).
  */
 function capabilityUndoProblem(
   sql: SqlStorage,
@@ -752,12 +884,10 @@ function capabilityUndoProblem(
       (each.before === null || store.getCard(sql, each.id) === null),
   );
   if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
-  if (entry.before === null) return null;
-  const spends =
-    entry.before.grantedBy !== null ||
-    namesGrant(entry.before.config) ||
-    (key === "actions" && Object.keys(entry.before.config).length > 0);
-  return spends
+  if (entry.before === null || key === "actions") return null;
+  if (key === "data" && activeConfigOf({ capabilities: { data: entry.before } as never }) !== null)
+    return null;
+  return entry.before.grantedBy !== null || namesGrant(entry.before.config)
     ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
     : null;
 }
@@ -826,7 +956,8 @@ export function undoProblem(
         : entry.table === "card_capabilities" && entry.capability === "workload" && entry.before === null
           ? entry.cardId
           : null;
-    if (remove !== null && hasPendingRetirement(sql, remove)) return "finish Site cleanup first";
+    const waits = remove === null ? null : unfinishedMove(sql, remove);
+    if (waits !== null) return waits;
   }
   for (const entry of patch)
     if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)

@@ -10,6 +10,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { GITHUB_ISSUER } from "../src/v3/plugins/github.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { turnOn } from "./changed-over.ts";
 import { wire } from "./kernel.ts";
 
 const HOST = "kit.example.com";
@@ -83,11 +84,13 @@ async function call(headers: Record<string, string>, path: string, input: object
 }
 const deploy = async (name: string, claims: Record<string, string> = {}, input: object = {}) =>
   call({ authorization: `Bearer ${await token(name, claims)}` }, "/deploy/op/deploy.ensure_card", input);
-const requests = () => inKernel((sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks").one().n);
+const requests = () =>
+  inKernel((sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM request_parents").one().n);
 
 describe("a production run of a trusted repository asks", () => {
   // The first call of a person on the real host makes the owner.
   beforeAll(async () => {
+    await runInDurableObject(kernel(), (_, { storage }) => turnOn(storage));
     const owner = await accessToken("admin-aud", { email: "owner@example.com" });
     await worker.fetch(
       new Request(`https://${HOST}/api/state`, { headers: { "cf-access-jwt-assertion": owner } }),
@@ -100,7 +103,7 @@ describe("a production run of a trusted repository asks", () => {
     ["a start by hand", "hand-app-1", { event_name: "workflow_dispatch" }],
   ])("%s of a trusted owner", async (_, name, claims) => {
     const { status, body } = await deploy(name, claims);
-    expect([status, body]).toEqual([202, { ok: false, askId: expect.any(String) }]);
+    expect([status, body]).toMatchObject([202, { ok: false, askId: expect.any(String) }]);
     expect(await inKernel((sql) => getMember(sql, `repo:acme/${name}`))).not.toBeNull();
   });
 

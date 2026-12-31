@@ -29,7 +29,7 @@ export function BackupsPanel({ source, graph, nav, onClose }: BackupsPanelProps)
   const runtime = useLoad(source.plugins).state;
   const off = runtime.status === "ready" && !runtime.data.runtime.backupConfigured;
   const nameOf = (cardId: string) => {
-    const card = graph.cards.get(cardId as CardId);
+    const card = graph.cards.get(cardId);
     return card ? cardFace(card).title : cardId;
   };
 
@@ -70,7 +70,7 @@ export function BackupsPanel({ source, graph, nav, onClose }: BackupsPanelProps)
                 byCard.set(card.id, []);
             if (byCard.size === 0) return <p className="muted">No card runs on a machine yet.</p>;
             return [...byCard].map(([cardId, list]) => {
-              const card = graph.cards.get(cardId as CardId);
+              const card = graph.cards.get(cardId);
               return (
                 <section key={cardId} className="ops-group" aria-label={`Backups of ${nameOf(cardId)}`}>
                   <div className="ops-row">

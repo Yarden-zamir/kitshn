@@ -551,13 +551,16 @@ describe("review 1002, each test says what should be true", () => {
     expect(await row(f)).toMatchObject({ lastStatus: null, lastError: null });
   });
   // These pass.
-  scenario("Undo brings no Action and no card with one back", async (f) => {
+  // A deleted card comes back with its Actions, in the name of whoever presses Undo (v3-undo-actions.test.ts). So their
+  // old approvals do not count any more, and the right of nobody else is used.
+  scenario("Undo brings no old approval of an Action back", async (f) => {
     ready(f);
     await approved(f, { backup, clean });
     const { data } = await set(f, { backup: { ...backup, title: "Other" }, clean }, "owner");
     expect((await f.op("owner", "change.undo", { changeId: data.changeId })).ok).toBe(false);
     const gone = await f.op("owner", "card.delete", { cardId: "nas" });
-    expect((await f.op("owner", "change.undo", { changeId: gone.data.changeId })).ok).toBe(false);
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
+    expect((await row(f)).approval).toBeNull();
     f.advance(8 * DAY);
     f.sweeps();
     expect(f.requests()).toEqual([]);
@@ -2887,7 +2890,7 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     const forged = { ...active.hooks.contact, maxAttempts: 2, approval: request, grantedBy: "owner" };
     const next = await passed(f, () => set(f, { hooks: { contact: forged } }));
     expect((await views(f))["hook:contact"]).toMatchObject({ request: next });
-    expect(loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!.config).toMatchObject({
+    expect(loadGraph(f.sql).cards.get(cardId)!.capabilities.data!.config).toMatchObject({
       hooks: { contact: { grantedBy: "bot", approval: next } },
     });
   });
@@ -3100,7 +3103,7 @@ describe("what the hooks and webhooks of a Site keep to", () => {
   const send = (f: Fixture, hook = "contact") => f.site().resolveHook(cardId, hook, false);
   const calls = (f: Fixture) => f.site().inboundSecretMatches(cardId, "ci", "ci-token");
   // oxlint-disable-next-line typescript/no-explicit-any
-  const stored = (f: Fixture): any => loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!.config;
+  const stored = (f: Fixture): any => loadGraph(f.sql).cards.get(cardId)!.capabilities.data!.config;
   const page = async (f: Fixture, id: string | undefined) => (await f.view("jo", id!))!.effects.join("\n");
   /** The queue of a Site, with an address that answers as told. */
   const queue = (f: Fixture) => {
@@ -3787,7 +3790,7 @@ describe("the buttons of a Site on the approvals of several people", () => {
   scenario("the approvals give the named operation on its card and nothing else", async (f) => {
     await ready(f);
     await passed(f, () => set(f));
-    const stored = () => loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!;
+    const stored = () => loadGraph(f.sql).cards.get(cardId)!.capabilities.data!;
     const tamper = (button: object) =>
       f.sql.exec(
         "UPDATE card_capabilities SET config=json_set(config,'$.ops.lamp',json(?)) WHERE card_id=? AND capability='data'",
@@ -3896,7 +3899,7 @@ describe("what the buttons of a Site keep to", () => {
       .siteOp(cardId, button, { leafId: who as MemberId, passkey: false }, given as never) as Promise<any>;
   const page = async (f: Fixture, id: string | undefined) => (await f.view("jo", id!))!.effects.join("\n");
   // oxlint-disable-next-line typescript/no-explicit-any
-  const stored = (f: Fixture): any => loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!.config;
+  const stored = (f: Fixture): any => loadGraph(f.sql).cards.get(cardId)!.capabilities.data!.config;
   const views = async (f: Fixture) =>
     Object.fromEntries(
       // oxlint-disable-next-line typescript/no-explicit-any
@@ -5784,32 +5787,24 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
     const { rowsRead, rowsWritten } = await f.costOf(work);
     return `${rowsRead}r ${rowsWritten}w`;
   };
-  for (const on of [true, false])
-    scenario(`cost, the feature ${on ? "on" : "off"}`, async (f) => {
-      await ready(f);
-      if (on) await passed(f);
-      else {
-        f.flags.enabled = false;
-        for (const id of Object.keys(PLACES)) f.grant("r-" + id, "kim", { id: "kim-" + id });
-        f.grant("garden", "kim");
-        f.changed();
-        expect(await set(f, active, "kim")).toMatchObject({ ok: true });
-      }
-      f.changed();
-      expect(await works(f)).toEqual(NAMES);
-      const map = f.site() as unknown as { endLooks(): boolean };
-      const all = {
-        hook: await costOf(f, () => f.site().resolveHook(cardId, "mail", false)),
-        hookWithKey: await costOf(f, () => f.site().resolveHook(cardId, "out", false)),
-        webhook: await costOf(f, () => f.site().inboundSecretMatches(cardId, "ci", "ci-token")),
-        press: await costOf(f, () => press(f, "lamp")),
-        look: await costOf(f, () => map.endLooks()),
-      };
-      const rows = Object.values(all).map((each) => Number(each.split("r")[0]));
-      const most = on ? [32, 32, 31, 90, 70] : [5, 5, 5, 39, 5];
-      rows.forEach((each, at) => expect(each).toBeLessThanOrEqual(most[at]!));
-      expect(Object.values(all).map((each) => each.split(" ")[1])).toEqual(["0w", "0w", "0w", "3w", "0w"]);
-    });
+  scenario("cost", async (f) => {
+    await ready(f);
+    await passed(f);
+    f.changed();
+    expect(await works(f)).toEqual(NAMES);
+    const map = f.site() as unknown as { endLooks(): boolean };
+    const all = {
+      hook: await costOf(f, () => f.site().resolveHook(cardId, "mail", false)),
+      hookWithKey: await costOf(f, () => f.site().resolveHook(cardId, "out", false)),
+      webhook: await costOf(f, () => f.site().inboundSecretMatches(cardId, "ci", "ci-token")),
+      press: await costOf(f, () => press(f, "lamp")),
+      look: await costOf(f, () => map.endLooks()),
+    };
+    const rows = Object.values(all).map((each) => Number(each.split("r")[0]));
+    const most = [32, 32, 31, 90, 70];
+    rows.forEach((each, at) => expect(each).toBeLessThanOrEqual(most[at]!));
+    expect(Object.values(all).map((each) => each.split(" ")[1])).toEqual(["0w", "0w", "0w", "3w", "0w"]);
+  });
 
   // ── the line about a group of machines ──
   const LINE = /another machine of the group, once bot holds that one alone/;
@@ -6221,7 +6216,7 @@ describe("a deploy of a Site brings what runs by itself", () => {
       await ready(f);
       await secret(f, "TURN", "t");
       const stop = { title: "Stop", level: "use", run: ["stop"], grantedBy: "owner" };
-      const app = loadGraph(f.sql).cards.get("app" as never)! as any;
+      const app = loadGraph(f.sql).cards.get("app")! as any;
       const { workload, actions } = app.capabilities;
       putCard(f.sql, {
         ...app,
@@ -6375,7 +6370,7 @@ describe("a deploy of a Site brings what runs by itself", () => {
   /** kim deploys on the approvals of two people. `box`: how kim holds the machine. */
   const kimDeploys = (f: Fixture, box: object | null, ordinary?: object) => {
     putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
-    const machine = loadGraph(f.sql).cards.get("box" as never)! as any;
+    const machine = loadGraph(f.sql).cards.get("box")! as any;
     putCard(f.sql, { ...machine, roomId: "attic" });
     f.grant("attic", "jo", { id: "jo-attic" });
     f.shareAll([
@@ -6789,7 +6784,7 @@ describe("what the page of a request shows without a tap", () => {
     };
     f.report(data.jobId, { kind: "exit", code: 0, signal: null, deploy });
     await f.done();
-    expect(loadGraph(f.sql).cards.get("app" as never)?.capabilities).toHaveProperty("actions");
+    expect(loadGraph(f.sql).cards.get("app")?.capabilities).toHaveProperty("actions");
     const two = { a: act("other", daily), b: act("more", { trigger: "webhook" }) };
     const seen = (await seenBy(f, await f.deployApp("b", { port: 22 }, { actions: two }))).split("\n");
     for (const power of ["can do everything on box", "every key of vault"])
@@ -6813,7 +6808,7 @@ describe("what the page of a request shows without a tap", () => {
       hooks: { mail: { target: { kind: "card", cardId: "mailer", path: "/in" } } },
     };
     const third = await site(f, mail);
-    putCard(f.sql, { ...(loadGraph(f.sql).cards.get("mailer" as never) as any), name: "somebody else" });
+    putCard(f.sql, { ...(loadGraph(f.sql).cards.get("mailer") as any), name: "somebody else" });
     f.changed();
     expect((await site(f, mail)).askId).not.toBe(third.askId);
     // A limit that only a detail says.

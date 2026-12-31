@@ -28,6 +28,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import {
@@ -171,7 +172,7 @@ scenario(
     expect(old.headers.get("Kitshn-Identity")).toBe("on");
     expect(await old.json()).toMatchObject({
       error: {
-        message: "Your login is from before combined approvals. Run kitshn login, or reload the page.",
+        message: "The rules of kitshn changed. Reload the page.",
       },
     });
     flags.enabled = false;
@@ -271,6 +272,45 @@ scenario("a share with two approvals shares and removes a share, as its review s
     }
     expect(await commit()).toEqual({ state: "committed" });
     expect(held(edit.id)).toBe(after);
+  }
+});
+
+scenario("whoever confirmed a share takes it back until it is made, and nobody else", async (f) => {
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"on"}');
+  putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
+  putWire(f.sql, { ...owner, id: "second", who: "jo" });
+  const { body } = await f.grant([second, approval]);
+  putWire(f.sql, { ...owner, id: "sees", who: "sam", level: "view" });
+  for (const asks of ["owner", "kim"])
+    putWire(f.sql, { ...owner, id: "ask-" + asks, who: "sam", targetKind: "card", targetId: "app", asks });
+  const [sam, jo] = [await f.login("sam"), await f.login("jo")];
+  const mine = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
+  const share = { targetKind: "room", targetId: "garden", who: "kim", level: "use", ops: null, endsAt: null };
+  const count = () => f.sql.exec("SELECT 1 FROM wires").toArray().length;
+  const before = count();
+  for (const [edit, approvers] of [
+    [{ ...share, requirements: [second, approval] }, []],
+    [{ ...share, requirements: [second, approval] }, [f.admin, jo]],
+    [{ id: mine, delete: true }, [f.admin]],
+  ] as const) {
+    const proposal = {
+      viewer: "sam",
+      revision: (await (await sam.post("sharing/snapshot")).json<{ revision: string }>()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [{ id: crypto.randomUUID(), ...edit }],
+    };
+    const review = await (await sam.post("sharing/review", proposal)).json();
+    const commit = async () =>
+      (await sam.post("sharing/commit", review)).json<{ state: string; parent: string }>();
+    const { parent } = await commit();
+    for (const person of approvers)
+      await person.post("respond", { response: await person.action(parent, "approve") });
+    const cancel = async (person: typeof sam, request: string) =>
+      (await person.op("ask.cancel", { askId: parent }, undefined, request)).json();
+    expect(await cancel(jo, crypto.randomUUID())).toMatchObject({ ok: false });
+    expect(await cancel(sam, crypto.randomUUID())).toMatchObject({ ok: true });
+    expect(await commit()).toMatchObject({ state: "stale" });
+    expect(count()).toBe(before);
   }
 });
 
@@ -1466,8 +1506,8 @@ describe("a request of several people that somebody takes back", () => {
     });
     expect(await cancel(f.admin, askId)).toMatchObject({ ok: true });
     expect((await read(jo))?.next).toMatch(/^An owner took this request back/);
-    // Neither Jo nor Sam sees that person on their map. The owner does.
-    expect((await sam.inbox(askId))[0]?.takenBackBy).toBe("An owner");
+    // Jo does not see that person on their map. Sam does, because Sam's share asks them.
+    expect((await sam.inbox(askId))[0]?.takenBackBy).toBe("owner");
     expect((await f.admin.inbox(askId))[0]?.takenBackBy).toBe("owner");
     expect(f.sql.exec("SELECT member, summary FROM changes ORDER BY id DESC LIMIT 1").one()).toEqual({
       member: "owner",

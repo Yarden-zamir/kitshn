@@ -31,6 +31,7 @@ import {
   type ViewSubject,
   type ViewTiles,
   leftOnMachine,
+  neverComesBack,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -732,13 +733,14 @@ export function ViewFrame({
     const asked = removed !== null && leavesToPerson("card.delete", cardTarget(card.id), rights);
     const deleted = await store.run("card.delete", { cardId: card.id }, asked ? {} : { view: by });
     const { title } = cardFace(card);
+    const stays = neverComesBack(card) !== null;
     if (deleted.ok)
       store.setNotice(
         undoable(
           removed
-            ? `Removed the app${removed === "data" ? " and its data" : ""} and deleted ${title}. Undo brings back only the card.`
+            ? `Removed the app${removed === "data" ? " and its data" : ""} and deleted ${title}.${stays ? "" : " Undo brings back only the card."}`
             : `Deleted ${title}.`,
-          [deleted],
+          stays ? [] : [deleted],
         ),
       );
     else if (removed) store.setNotice(cardStays(card, removed, resultNotice(deleted)));

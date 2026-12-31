@@ -1,6 +1,5 @@
 import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
 import { useSharingSurface } from "../rooms/MapSharing.tsx";
-import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
 import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
@@ -15,7 +14,7 @@ import {
   type ViewEntry,
   unbase64url,
 } from "@kitshn/core/client";
-import { useState } from "react";
+import { Activity, useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
   DISPLAY_DEFAULTS,
@@ -102,8 +101,6 @@ export interface SettingsPanelProps {
   readonly owner: boolean;
   /** Health led to this section. */
   readonly section?: "copies" | null;
-  /** The viewer may turn combined approvals on or off. An owner whose share needs a passkey is not an `admin` here. */
-  readonly canSwitchIdentity: boolean;
   readonly now: number;
   /** The theme of the app; `⌘K` Toggle theme changes it too. */
   readonly theme: Theme;
@@ -122,12 +119,18 @@ export interface SettingsPanelProps {
   readonly onClose: () => void;
 }
 
-function MapIdentitySettings() {
+export function MapIdentitySettings() {
   const surface = useSharingSurface();
   if (!surface) return null;
-  if (surface.message) return surface.message;
-  if (surface.refreshing) return <p role="status">Checking settings…</p>;
-  return <IdentitySettings key={surface.key} identity={surface.identity} />;
+  if (!surface.identity) return surface.message;
+  return (
+    <>
+      {surface.refreshing && (surface.message ?? <p role="status">Checking settings…</p>)}
+      <Activity mode={surface.refreshing ? "hidden" : "visible"}>
+        <IdentitySettings key={surface.key} identity={surface.identity} />
+      </Activity>
+    </>
+  );
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
@@ -156,7 +159,6 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
-        {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
         <ConnectedApps source={source.apps} openMember={props.openMember} />
         <section className="ops-group" aria-label="Security and sessions">
           <h3>Security & sessions</h3>

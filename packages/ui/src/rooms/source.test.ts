@@ -83,8 +83,8 @@ describe("httpRoomsSource", () => {
     expect(account).toMatchObject({ kind: "identity", leafIds: ["ana"] });
     // The raw `memberIds` name the hidden `bo`; the snapshot must still build.
     const graph = buildGraph(snapshot.graph);
-    expect(graph.cards.get("riffle" as never)?.roomId).toBe("home-lab");
-    expect(graph.members.has("bo" as MemberId)).toBe(false);
+    expect(graph.cards.get("riffle")?.roomId).toBe("home-lab");
+    expect(graph.members.has("bo")).toBe(false);
     expect([snapshot.pauseMode, snapshot.admin]).toEqual(["off", false]);
     expect(snapshot.layout.rooms["home-lab"]).toEqual({ x: 40, y: 80, cols: 4 });
   });

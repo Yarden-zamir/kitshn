@@ -27,7 +27,7 @@ function renderStore(
     .mockImplementation(async (...args) => usage(await askConsumers(...args)));
   const now = Date.now();
   const graph = buildGraph(demoGraph(now));
-  const card = graph.cards.get(cardId as CardId)!;
+  const card = graph.cards.get(cardId)!;
   const run = vi.fn(async (..._args: unknown[]) => ({ ok: true as const, data: {} }));
   const runAction = vi.fn<RunAction>(async () => ({
     ok: true,
@@ -531,7 +531,7 @@ describe("The health of each key", () => {
 
   it("goes on with a one-click test whose Action waited for the passkey", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const card = buildGraph(demoGraph(Date.now())).cards.get("secrets" as CardId)!;
+    const card = buildGraph(demoGraph(Date.now())).cards.get("secrets")!;
     const run = vi.fn(async () => ({ ok: true, data: { changeId: "chg-1" } }));
     const configureActions = vi.fn(async (_cardId: CardId, _actions: unknown): Promise<void> => {
       throw new Error("It waits for your passkey.");
@@ -569,7 +569,7 @@ describe("The health of each key", () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const schedules = vi.fn(source.actionSchedules);
     const graph = buildGraph(demoGraph(Date.now()));
-    const card = graph.cards.get("notes-secrets" as CardId)!;
+    const card = graph.cards.get("notes-secrets")!;
     const view = (shown: typeof card) => (
       <StoreEditor
         card={shown}

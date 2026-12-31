@@ -272,7 +272,7 @@ export function findCardByRepoKey(graph: Graph, repoId: string, key: string): Ca
  * workflows can do all of that already.
  */
 export function ownRepoId(graph: Graph, memberId: MemberId, cardId: string): string | null {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   const repoId = repoNumberOf(graph.members.get(memberId));
   return card !== undefined && repoIdOf(card) === repoId ? repoId : null;
 }

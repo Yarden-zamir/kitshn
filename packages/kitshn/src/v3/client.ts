@@ -409,6 +409,11 @@ export function opClient(
           );
         }
         const answer = toAnswer(raw);
+        // Only a login of kitshn gets a link for the passkey. Nothing happened, so the same call goes once more.
+        if (answer && !answer.ok && "error" in answer && answer.error.code === "passkey") {
+          const renewed = await again();
+          if (renewed) return renewed;
+        }
         if (personal && !response.ok && (answer?.ok || (answer && "askId" in answer)))
           return fail("Inconsistent operation response. Check the target before acting again.");
         if (answer === null)

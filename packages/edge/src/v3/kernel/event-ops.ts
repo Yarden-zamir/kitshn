@@ -22,7 +22,6 @@ import {
   lookSays,
   type LookOp,
   type Requirement,
-  type RoomId,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   decodeEventOpInput,
   decodeEventPayload,
@@ -199,7 +198,7 @@ const refused = (message: string) => new OpFailure("refused", message);
 function callerMachine(graph: Graph, caller: Caller): CardId | null {
   const leaf = graph.members.get(caller.memberId);
   if (leaf?.kind !== "leaf" || leaf.verifier !== "place" || leaf.externalId.includes("/")) return null;
-  const card = graph.cards.get(leaf.externalId as CardId);
+  const card = graph.cards.get(leaf.externalId);
   return card !== undefined && machinePlace(card) === card.id ? card.id : null;
 }
 
@@ -816,11 +815,11 @@ function listed(
     )).has(id);
   /** Whether this names a card, a Room, a machine or a group, by its ID or its name, that the caller does not see. */
   const hides = (ref: string): boolean => {
-    const member = graph.members.get(ref as MemberId);
+    const member = graph.members.get(ref);
     // A machine by its own Member: what counts is its card.
     if (member?.kind === "leaf" && member.verifier === "place")
       return !sees(member.externalId.split("/")[0]!);
-    if (member || graph.cards.has(ref as CardId) || graph.rooms.has(ref as RoomId)) return !sees(ref);
+    if (member || graph.cards.has(ref) || graph.rooms.has(ref)) return !sees(ref);
     const found = resolveRunOnRef(graph, ref);
     return "member" in found && found.member !== ref && hides(found.member);
   };

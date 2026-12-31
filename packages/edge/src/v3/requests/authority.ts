@@ -25,6 +25,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly effects: readonly string[];
     /** What the decision screen shows of the effects. A request of an older Worker has none. */
     readonly decision?: AskDecision;
+    /** The effects that only a yes for good gives. No reader gets this list (`shownNow`). */
+    readonly forGood?: readonly string[];
     /** Extended reviewKey over selected paths, effects, policy, eligibility and trust. */
     readonly scopeDigest: string;
     readonly paths: readonly string[];

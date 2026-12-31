@@ -39,7 +39,7 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { refusalNotice } from "../lib/plugin-op.ts";
 import { kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
@@ -252,7 +252,9 @@ export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: Access
         onPointerDown={(event) => event.stopPropagation()}
       >
         {surface.message ?? (
-          <p role="status">{surface.refreshing ? "Checking sharing…" : "Access unavailable."}</p>
+          <p role="status">
+            {surface.identity && surface.refreshing ? "Checking sharing…" : "Access unavailable."}
+          </p>
         )}
         {props.onClose && <Button onClick={props.onClose}>Close access</Button>}
       </div>
@@ -414,7 +416,7 @@ function MatrixBody({
   const send = async (call: Call, partOfHoist = false) => {
     if (pending) return false;
     if (identity && (call.name === "wire.set" || call.name === "wire.delete") && call.input.wireId !== null) {
-      const wire = graph.wires.get(call.input.wireId as WireId);
+      const wire = graph.wires.get(call.input.wireId);
       if (!wire || protectedWire(wire)) return false;
     }
     if (!partOfHoist && store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {
@@ -428,7 +430,7 @@ function MatrixBody({
     }
     setAlert(null);
     const result = await runCall(call);
-    setAlert(resultNotice(result));
+    setAlert(refusalNotice(result));
     return result.ok;
   };
   /** Hoist to Room: the calls run as one batch (or in order when `runBatch` is omitted) and stop at the first refusal. */
@@ -447,7 +449,7 @@ function MatrixBody({
       setAlert(null);
       const results = await runBatch(calls);
       const last = results.at(-1);
-      setAlert(last === undefined ? null : resultNotice(last));
+      setAlert(last === undefined ? null : refusalNotice(last));
       return;
     }
     for (const call of calls) if (!(await send(call, true))) return;
