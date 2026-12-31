@@ -198,8 +198,7 @@ async function personalAccess(
   if (!source.writable) return fail("Personal sharing is unavailable for this login. No change submitted.");
   // One UUID also gives a new Wire a stable ID in the review. The confirmation names the review that the person read, and
   // kitshn refuses the change if it would do something else by then.
-  const [requestId = crypto.randomUUID(), revision = source.revision, confirmed, confirms] =
-    flags.confirm?.split(".") ?? [];
+  const [requestId = crypto.randomUUID(), confirmed, confirms] = flags.confirm?.split(".") ?? [];
   const context = {
     server: person.origin,
     installation: person.installation,
@@ -251,16 +250,17 @@ async function personalAccess(
     };
   };
   const wire = change();
-  const proposal = { viewer: source.viewer, revision, requestId, wires: [wire] };
+  const { id: _, ...given } = "delete" in wire ? { id: wire.id } : wire;
+  // The review and the change are one call, so nothing else can go out than what the person read.
+  const [op, input] =
+    "delete" in wire
+      ? (["wire.delete", { wireId: wire.id }] as const)
+      : (["wire.set", { ...given, wireId: before?.id ?? null }] as const);
   if (!flags.confirm) {
-    const review = await identity.sharing("review", proposal);
-    const { effects, reviewKey, revisionProof, proposal: read } = review;
+    const review = await identity.sharing("review", { viewer: source.viewer, call: { op, input } });
+    const { effects, reviewKey } = review;
     const details = isRecord(review.details) ? review.details : {};
-    // Until 3.1 a review came with a proof for the way of sharing that this command does not know any more.
-    if (typeof revisionProof === "string" && revisionProof !== "none")
-      return fail("This kitshn is older than your kitshn command. Nothing changed. Update kitshn first.");
     if (
-      !same(read, proposal) ||
       typeof reviewKey !== "string" ||
       !/^[0-9a-f]{64}$/.test(reviewKey) ||
       !Array.isArray(effects) ||
@@ -268,7 +268,7 @@ async function personalAccess(
       effects.some((e) => typeof e !== "string" || !e.trim())
     )
       return fail("The server did not review this exact Wire change.");
-    const confirm = [requestId, revision, reviewKey, commandKey(command)].join(".");
+    const confirm = [requestId, reviewKey, commandKey(command)].join(".");
     // A span such as 1h means another time later, and so another share.
     const exact = command.kind === "revoke" ? null : exactUntil(flags.until, command.change.endsAt ?? null);
     line(person.member + " on " + person.origin + " · " + person.installation);
@@ -286,12 +286,7 @@ async function personalAccess(
     return command.preview ? EXIT.ok : EXIT.failed;
   }
 
-  const { id: _, ...given } = "delete" in wire ? { id: wire.id } : wire;
-  const [op, input] =
-    "delete" in wire
-      ? (["wire.delete", { wireId: wire.id }] as const)
-      : (["wire.set", { ...given, wireId: before?.id ?? null }] as const);
-  const reviewedWire = { viewerId: person.member, review: { proposal, reviewKey: confirmed } };
+  const reviewedWire = { viewerId: person.member, review: { reviewKey: confirmed } };
   const answer = await client.call(op, { input, reviewedWire }, { requestId });
   if (!answer.ok && "error" in answer && answer.error.message === CHANGED_SINCE_READ)
     return fail("Access changed meanwhile, and nothing was sent. Preview again before confirming.");

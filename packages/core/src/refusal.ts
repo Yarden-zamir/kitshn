@@ -271,7 +271,6 @@ const REASONS = {
     "Combined approvals are off, so this share can't be saved.",
     "An owner turns them on under Settings.",
   ),
-  starting: says("kitshn is still turning combined approvals on.", "Try again in about two minutes."),
   paused: says("kitshn is paused.", "Resume it, then try again."),
   "settings-changed": says(
     "Somebody changed these settings in the meantime.",

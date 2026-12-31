@@ -1,6 +1,6 @@
 // Shared by the tests of approvals by several people (`v3-two-approvals-*.test.ts`): a kitshn whose agent `bot` holds one
 // share that needs both `owner` and `jo`, and the calls that they make.
-import { confirmed } from "./reviewed.ts";
+import { confirmed, reviewOf, withEdit } from "./reviewed.ts";
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
   CLIENT_HEADER,
@@ -596,8 +596,10 @@ export async function fixture(
         [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
       });
     }
-    const response = await post(who, "/api/identity/" + path, JSON.stringify(body), logins.get(who));
-    return response.json<T>();
+    const reviews = path === "sharing/review";
+    const sent = JSON.stringify(reviews ? reviewOf(sql, body) : body);
+    const answer = await (await post(who, "/api/identity/" + path, sent, logins.get(who))).json<object>();
+    return (reviews ? withEdit(answer, body) : answer) as T;
   }
   /** A browser of this person: each call goes out as its page sends it, with the cookie and the login of the browser. */
   const browser = async (who: string) => {

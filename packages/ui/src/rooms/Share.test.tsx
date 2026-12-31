@@ -483,7 +483,7 @@ it.each(["invite", "edit", "remove"] as const)(
         sharing: expect.objectContaining({
           reviewedWire: {
             viewerId: "alice",
-            review: { proposal: vi.mocked(identity.review).mock.calls[0]![0], reviewKey: "exact" },
+            review: { reviewKey: "exact" },
           },
         }),
       }),
@@ -617,26 +617,21 @@ describe("what the panel says of a share that waits", () => {
     ).toBeTruthy();
   });
 });
-it("keeps explicit empty Wires off legacy writes and refuses mismatched review", async () => {
+it("reviews the call that it sends, also for a share with an empty list of conditions", async () => {
   const identity = identityFixture();
   const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
   const wires = new Map(identity.wires);
   wires.set(direct.id, { ...base, requirements: [] });
-  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
-    proposal: { ...proposal, revision: "other" },
-    reviewKey: "wrong",
-    effects: ["wrong"],
-  }));
   const { open, click, runCall } = fixture();
+  runCall.mockResolvedValue({ ok: true, data: { changeId: "1" as ChangeId } });
   open(graph, { ...identity, wires });
   await click(/^bob ends/);
   await click("Review removal");
-  expect((await screen.findByRole("alert")).textContent).toMatch(/did not match/);
+  await click("Confirm changes");
   expect(identity.review).toHaveBeenCalledWith(
     expect.objectContaining({ wires: [{ id: direct.id, delete: true }] }),
   );
-  expect(runCall).not.toHaveBeenCalled();
-  expect(screen.queryByText("Confirm changes")).toBeNull();
+  expect(runCall.mock.calls[0]![0]).toEqual(vi.mocked(identity.review).mock.calls[0]![0].call);
 });
 it("says what a share allows before anyone saves requirements that only combined approvals can check", async () => {
   const { open, click } = fixture();
