@@ -317,6 +317,8 @@ The repairs that you may notice. The [list of all changes](https://github.com/Ya
 
 ### Known limits
 
+- **The window of a share that people approve** can close or keep saying **Waiting for …** after the last yes. The share is made. To get the text to send, share with the same address again: nobody is asked twice. Repaired in the next version.
+- **A share whose conditions name several people** goes ahead only while kitshn is open in the browser of whoever asked for it. If they closed it, they open kitshn again in the same browser after the last yes. Until then nobody gets access, although Activity says that they were allowed to change it.
 - **Undo of a move** brings a card back to its Room, but to the first place there. Drag it to where it was.
 - **A new public share has no Undo.** Take **Everyone** off the card, or open `/stop` at the address of your map to close all public pages.
 - **A button in a view of your own that needs an approval** may ask and then still be refused after the yes. Use the same button on the card.

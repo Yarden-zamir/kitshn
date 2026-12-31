@@ -88,6 +88,19 @@ const sameEntry = (a: object | undefined, b: object | undefined): boolean => {
   );
 };
 
+/** `slot`, or the first one below it that covers none of `taken`. */
+export function slotBelow(slot: ViewSlot, taken: readonly ViewSlot[]): ViewSlot {
+  const over = taken.filter(
+    (each) =>
+      slot.col < each.col + each.w &&
+      each.col < slot.col + slot.w &&
+      slot.row < each.row + each.h &&
+      each.row < slot.row + slot.h,
+  );
+  if (over.length === 0) return slot;
+  return slotBelow({ ...slot, row: Math.max(...over.map((each) => each.row + each.h)) }, taken);
+}
+
 /** What changes `before` into `after`. null: nothing. */
 export function tilesPatch(before: ViewTiles, after: ViewTiles): ViewTilesPatch | null {
   const patch: Record<string, Record<string, object | null>> = {};
