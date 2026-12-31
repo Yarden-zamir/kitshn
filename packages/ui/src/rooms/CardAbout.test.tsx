@@ -121,6 +121,40 @@ describe("the name and notes of a card", () => {
     });
   });
 
+  it.each([
+    ["after the approval", false],
+    ["while it still waits", true],
+  ])("takes their own approved change for no change of somebody else, typed on %s", async (_, early) => {
+    const card = { ...graph.cards.get("docs" as CardId)!, notes: "Old" };
+    const run = vi.fn(async () => ({ ok: false as const, askId: "one", identityRequest: true }));
+    const about = (notes: string) => (
+      <CardAbout
+        card={{ ...card, notes }}
+        graph={graph}
+        viewer={"you" as MemberId}
+        now={NOW}
+        gateOptions={{ complete: true, pauseMode: "off" }}
+        store={{ run: run as never }}
+      />
+    );
+    const view = render(about("Old"));
+    const field = screen.getByLabelText("Notes");
+    await userEvent.type(field, " one");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    if (early) await userEvent.type(field, " two");
+    view.rerender(about("Old one"));
+    if (!early) await userEvent.type(field, " two");
+    expect(screen.queryByRole("status")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(run).toHaveBeenLastCalledWith("card.set_data", {
+      cardId: "docs",
+      notes: "Old one two",
+      was: { notes: "Old one" },
+    });
+    view.rerender(about("Theirs"));
+    expect(screen.getByRole("status").textContent).toMatch(/changed the notes meanwhile.*Theirs$/);
+  });
+
   it("keeps what somebody typed when they close the card, until they save or reset it", async () => {
     const card = graph.cards.get("docs" as CardId)!;
     const run = vi.fn(async () => ({ ok: true as const, data: {} }));

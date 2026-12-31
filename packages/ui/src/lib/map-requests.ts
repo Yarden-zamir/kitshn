@@ -1,6 +1,6 @@
 import { wentAhead, type RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
-import { REQUEST_CLOSED, REQUEST_DENIED, waitingChanges } from "./waiting.ts";
+import { REQUEST_CLOSED, REQUEST_DENIED, REQUEST_TAKEN_BACK, waitingChanges } from "./waiting.ts";
 
 /** `retry`: null for a call whose answer somebody must see, so they send it again themselves. */
 type Pending = {
@@ -154,9 +154,11 @@ function readerText({ rows }: RequestView) {
 const endOf = (view: RequestView | undefined) =>
   view?.state === "denied"
     ? REQUEST_DENIED
-    : view?.state === "consumed" && wentAhead(view.ran)
-      ? "Everybody approved, and it went ahead."
-      : REQUEST_CLOSED;
+    : view?.state === "cancelled"
+      ? REQUEST_TAKEN_BACK
+      : view?.state === "consumed" && wentAhead(view.ran)
+        ? "Everybody approved, and it went ahead."
+        : REQUEST_CLOSED;
 const THEN = "It happens by itself after that, while this tab stays open.";
 const thenOf = ({ retry }: Pending) => (retry ? THEN : "After that, send it again here.");
 

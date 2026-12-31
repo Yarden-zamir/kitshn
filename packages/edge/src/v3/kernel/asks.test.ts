@@ -159,7 +159,9 @@ describe("the kind of each effect line", () => {
   it("says that the data of a Site goes after its time in History", () => {
     const spec = specOf("card.delete", [need(onCard("first"), "card.delete")]);
     const after = mapOf([card("second", "private")]);
-    expect(kinds(proposedEffects(graphOf(), spec, NOW, undefined, after).lines, "final")).toEqual([
+    const { lines } = proposedEffects(graphOf(), spec, NOW, undefined, after);
+    expect(kinds(lines, "final")).toEqual([]);
+    expect(kinds(lines, "decides")).toEqual([
       "Undo restores this Site for 7 days. Then its data goes for good.",
     ]);
   });
