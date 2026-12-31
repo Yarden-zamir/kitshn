@@ -119,12 +119,12 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
 
   it("goes by the newest answer", async () => {
     const object = await seed();
-    await approve(object, await asked(object, { commands: ["one"] }), ONCE);
+    await approve(object, await asked(object), ONCE);
     // A request that ends later is newer.
     await scheduler.wait(5);
-    await approve(object, await asked(object, { commands: ["two"] }));
+    await approve(object, await asked(object, { unlimitedUploads: true }));
     await allowRepo(object);
-    expect(await deploy(object, { commands: ["two"] })).toMatchObject({ ok: true, data: { created: true } });
+    expect(await deploy(object, { unlimitedUploads: true })).toMatchObject({ ok: true, data: { created: true } });
     expect(await appOf(object)).toEqual(OPEN);
   });
 
