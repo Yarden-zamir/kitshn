@@ -316,6 +316,10 @@ export class Sessions {
         .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", hash)
         .toArray()[0];
       if (handle !== undefined) {
+        // The login is good, and this browser is signed in as somebody else now.
+        allow(!old || this.signedOut(old.digest) || old.member === verified.member, {
+          reason: "another-account",
+        });
         allow(
           old &&
             !this.signedOut(old.digest) &&
@@ -374,6 +378,10 @@ export class Sessions {
           login.authority,
         );
     });
+  }
+  /** Ends the login of this browser, and no other one of its person. */
+  leave(handle: string) {
+    this.sql.exec("UPDATE auth_sessions SET active=0 WHERE handle_hash=? AND active=1", digest(handle));
   }
   /** The login behind `id`, for a request that keeps it. A renewed assertion stays the same login. */
   starter(id: string) {
