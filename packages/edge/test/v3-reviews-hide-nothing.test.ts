@@ -66,6 +66,13 @@ describe("a review leaves out nobody", () => {
       'ann has use on "Site one" already, but only after a yes. That limit goes.',
     );
   });
+  scenario("but says nothing of somebody who has more, with the same limit or without one", async (f) => {
+    start(f);
+    has(f, "x", "ann", "one", { level: "control" });
+    has(f, "y", "ben", "one", { level: "control", asks: "owner" });
+    const effects = await says(f, sent(fresh(), "team", "one", { level: "use", requirements: [approval] }));
+    expect(effects.join()).not.toMatch(/\b(ann|ben)\b/);
+  });
   scenario("but says nothing of somebody who keeps the same", async (f) => {
     start(f);
     has(f, "x", "ann", "one", { level: "use" });
