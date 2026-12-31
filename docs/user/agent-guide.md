@@ -14,6 +14,7 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 | Files into a Site, or a copy of a Site | `copy-site` |
 | Make a view of kitshn, such as "my machines as a table" | `views` |
 | Share a Card, change its keys or its capabilities | `cards` |
+| Several Screens, a display on the wall, open something in front of a person | `screens` |
 | A command with a name, or one that an event starts | `actions`, `events` |
 | Build each push or tag, files into a GitHub release | `commit-builds` |
 | Several approvals for one change | `combined-approvals`, `approval-details` |
