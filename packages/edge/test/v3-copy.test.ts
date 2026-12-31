@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { FIRST_TILES, screenTiles, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
-import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
+import { IDENTITY_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { identityEnabled } from "../src/v3/db/store.ts";
 import {

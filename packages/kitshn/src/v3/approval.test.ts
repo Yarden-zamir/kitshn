@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { refusalSentence } from "@kitshn/core/client";
 import { runApproved, withApprovals } from "./approval.ts";
 import type { OpAnswer, OpClient } from "./client.ts";
 import { doAction, type Remote } from "./remote.ts";

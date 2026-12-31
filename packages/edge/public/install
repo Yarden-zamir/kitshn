@@ -73,13 +73,15 @@ too_old() {
 }
 
 # change_over_first WHERE HOW ARGUMENTS...: the way through 3.0, for a kitshn that still approves in the way from before it.
-# WHERE: what one does on the map before Health. HOW: how the run after it differs. ARGUMENTS: those of this script.
+# WHERE: what one does on the map first. HOW: how the run after it differs. ARGUMENTS: those of this script.
+changing_over='Open the map as an owner, and wait until it says "kitshn has changed over to the new approvals". That takes about five minutes.
+   If it takes longer, resume kitshn if it is paused, then open Health and do what "New approvals" says there.'
 change_over_first() {
   step=$(with_build edge-9ce3165ad759 "${3:-}")
   printf '%s\n' "Take three steps:
 1. Install kitshn 3.0, with the same settings:
   $step
-2. ${1}Open Health on the map. If it says that approvals wait for something, do that first. Then wait five minutes.
+2. $1$changing_over
 3. Run this setup again$2."
 }
 
@@ -573,7 +575,8 @@ argument=${1:-}
 # kitshn 3.1 says whether it still approves in the way from before 3.0. The new one would refuse then.
 if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ] && ask && jq -e '.changedOver == false' "$WORK/now" >/dev/null; then
   die "this kitshn has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.
-Open Health on the map. If it says that approvals wait for something, do that first. Five minutes later, run this setup again."
+$changing_over
+Then run this setup again."
 fi
 # visit HOSTS END: asks each address once, as a visitor, 20 at a time. It prints "status address", 000 for no answer.
 # What it does not reach before END, in seconds, gave no answer.

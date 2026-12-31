@@ -4,45 +4,29 @@ A share can need several approvals, a recent passkey check, or both. People can 
 
 This guide is for everybody who asks or approves. [What each approval covers](approval-details.md) has the details for commands, deploys, Actions, Sites, machines and people.
 
-## How kitshn changes over
+## Update a kitshn that is older than 3.0
 
-You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself right after the update, and nobody turns them off. After [a copy came back](infrastructure.md#bring-kitshn-back-from-a-copy), it changes over when an owner presses Resume.
+A new kitshn has these approvals from its first start, and nobody turns them off. One that is older than 3.0 gets them from kitshn 3.0:
 
-This is what kitshn does:
+1. Install kitshn 3.0, with the same settings. If you run the newest installer, it stops and prints that command.
+2. Open the map as an owner, and wait until it says **kitshn has changed over to the new approvals**. That takes about five minutes. If it takes longer, resume kitshn if it is paused. Then open **Health** and do what **New approvals** says there.
+3. Run the [installer](https://kitshn.com/install/) again.
 
-1. It checks that the machines run a current daemon, that the passkey login has the right settings, that one person controls all of kitshn without an approval, and that a person can give every approval that a share asks for.
-2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
-3. It starts. About two minutes later the machines use the new rules, and a line on the map says so to everybody who was here before.
+If you already run kitshn 3.0 or later, only do steps 2 and 3.
 
-**If something is missing, nobody can be asked for an approval until it is done.** Whatever needs one is refused and says so. Everything else goes on: shares that ask nobody, your own work, and what runs already. **Health** says what kitshn waits for, with the command where there is one. kitshn tries again every five minutes, and each hour if its copy failed.
+If you skip a step, the new version does not start and changes none of your data. The installer brings the version from before back, usually within a minute. Until then the map, commands, deploys and every page that needs a login stand still. Public pages and everything that runs on your machines go on. An app on a machine that lets people in by their kitshn login goes on for one to two minutes.
 
-| What Health says | What to do |
-| --- | --- |
-| A machine to update first | A machine that is connected updates by itself. Wait for it, or [update it](machines.md). A machine that is offline stops nothing. |
-| The passkey login in Cloudflare is not as it should be | Run the [installer](https://kitshn.com/install/) again. It makes that login again, or says what to set back in Cloudflare. |
-| No person can approve what a share asks for | Name a person as the approver of that share, or change the share. |
-| No person controls all of kitshn without an approval | Give one person that control, for good. |
-| No copy | Look at **Settings → Copies**. |
-| The old address of a move | Finish the move, and run the installer without `KITSHN_OLD_HOST`. |
-| The step at which it is for more than an hour | Run the installer again. If it stays so, report the step. |
+[A copy](infrastructure.md#bring-kitshn-back-from-a-copy) from before that change comes back only into kitshn 3.0. The installer says so and prints the command.
 
-**Health also names each share that gave nothing until kitshn changed over,** for four weeks. Decide whether it may stay.
+**For four weeks after the change, Health names each share that gave nothing until then.** Decide whether it may stay.
 
 **Only a person can approve.** An agent that a share names as approver, alone or in a group, cannot answer requests.
 
-kitshn does not wait for a machine that is offline. Its old rules end while kitshn changes over, unless its daemon is from before 4.4: then they stay until it connects again. After that, an old daemon gets the update and gives nobody access until it has it.
+## If the passkey login does not work
 
-**What stays:** every share, with the people it asks. What somebody approved before the change still counts, except for a new app that was not made yet: it asks once more. An approval counts once, and one with a passkey for ten minutes. For a new app and for the preview of a pull request, whoever approves can also choose one that lasts. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
-
-**What ends:** each request that was open. Whoever asked sends the same call again.
-
-**What changes for good:** this kitshn cannot go back to a release from before combined approvals.
-
-An open tab shows **Access rules changed** at the bottom. One that nobody uses for two minutes reloads by itself. One with unfinished work waits for you.
+Approvals go on without it. Only what needs a passkey is refused, and **Health** says why and what to do.
 
 **If your own share asks for a passkey,** and the passkey login in Cloudflare breaks, run the [installer](https://kitshn.com/install/) again. It repairs that login. Another owner can also give you access, or you [bring back a copy](infrastructure.md#bring-kitshn-back-from-a-copy). **Health** says so before it happens, while every full control of kitshn asks for a passkey.
-
-A script reads how it stands with `kitshn op identity.status`. `state` is `on` once kitshn has changed over. Before that, `blockers` says what it waits for, and `movesAt` when it tries next.
 
 ## What a share can do
 

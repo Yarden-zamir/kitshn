@@ -8,13 +8,12 @@ import {
   hasCommandReceipt,
   isLook,
   isRecord,
-  refusalSentence,
 } from "@kitshn/core/client";
 import { NotApproved } from "../cli-error.ts";
 import { withoutStdin, type CallOptions, type OpAnswer, type OpClient } from "./client.ts";
 import { APPROVAL_MAX_S, WAIT_ENV, WAIT_FLAG } from "./commands.ts";
-import { NO_INPUT, askLine, askStaysOpen, askUrlOf, safeText, usage, type CliIo } from "./common.ts";
-import { pollAsk, wait, type Remote } from "./remote.ts";
+import { NO_INPUT, askLine, askStaysOpen, askUrlOf, safeText, usage } from "./common.ts";
+import { pollAsk, type Remote } from "./remote.ts";
 
 /** Why a call that waits for its approval does not go out. `problem`: why the CLI could not read the request any more. */
 export interface Stopped {

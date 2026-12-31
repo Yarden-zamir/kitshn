@@ -4427,6 +4427,7 @@ describe("identities", () => {
     expect(made.body.ok, JSON.stringify(made.body)).toBe(true);
     const id = String(made.body.data?.memberId);
     expect(await inDb(object, (sql) => [getMember(sql, id)?.kind, membersOf(sql, id)])).toEqual([
+      "identity",
       ["agent", "ana"],
     ]);
     const taken = await setIdentity(object, null, ["agent"]);

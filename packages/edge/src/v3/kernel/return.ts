@@ -33,7 +33,6 @@ import {
   openCopy,
   openUnchecked,
   resealed,
-  type Copy,
   type CopyRefusal,
 } from "./copy.ts";
 import { cardTitle, wholeGraph } from "./graph.ts";

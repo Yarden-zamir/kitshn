@@ -23,7 +23,6 @@ import {
   migrateV3,
   sqlList,
   OLDEST_SCHEMA_VERSION,
-  V3_BASE_SCHEMA_VERSION,
   V3_VERSION_KEY,
   noteWasProxy,
 } from "../db/schema.ts";
@@ -455,8 +454,8 @@ function fateOf(table: string, kind: Value): Fate | null {
 const SEEDED = ["wires", "card_capabilities", "cards", "rooms", "member_edges", "members", "trust_settings"];
 
 /**
- * Brings a copy back into an empty database, in one transaction: the database starts in the form that it had when the
- * copy was made, takes the rows, and then goes through the later changes as an update does. In another Cloudflare
+ * Brings a copy back into an empty database, in one transaction: the database starts as a new
+ * one, takes the rows, and then goes through the later changes as an update does. In another Cloudflare
  * account everything that belonged to the old one stays out. It changes nothing outside the database.
  */
 export function bringBack(
@@ -469,10 +468,7 @@ export function bringBack(
     throw new CopyError("A copy comes back only into an empty kitshn, and this one holds data.", "not-empty");
   const sameAccount = copy.account === account;
   storage.transactionSync(() => {
-    // Since the base version, `ADDITIONS` brings each compatible change, and all of them are safe to repeat after the rows.
-    const current = copy.schema >= V3_BASE_SCHEMA_VERSION;
-    migrateV3(storage, current ? undefined : copy.schema);
-    if (copy.schema === IDENTITY_SCHEMA_VERSION) migrateV3(storage, "activate-identity");
+    migrateV3(storage);
     // The rows were valid together. Checked one by one, they would fail on their order, and the triggers would add
     // rows of their own.
     sql.exec("PRAGMA defer_foreign_keys = ON");
@@ -490,10 +486,8 @@ export function bringBack(
       if (row[held!.columns.indexOf("capability")] === "proxy")
         sql.exec(noteWasProxy("?"), decodeValue(row[held!.columns.indexOf("card_id")]!));
     for (const trigger of triggers) sql.exec(trigger.sql);
-    if (current) {
-      sql.exec("UPDATE meta SET value = ? WHERE key = ?", String(copy.schema), V3_VERSION_KEY);
-      store.deleteMeta(sql, "v3_additions");
-    }
+    // `ADDITIONS` brings each later change to the rows too, and all of them are safe to repeat.
+    store.deleteMeta(sql, "v3_additions");
     migrateV3(storage);
     if (!sameAccount) leaveAccount(sql, now);
     makeAgain(sql, now);

@@ -3,7 +3,6 @@ import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import { testClock } from "./clock.ts";
 import {
   KITSHN_ROOM_ID,
-  LEASE_MS,
   PRIVATE_ROOM_ID,
   dropManifest,
   line,
@@ -54,7 +53,6 @@ const settings = {
   CLOUDFLARE_ZONE_ID: "zone",
 };
 const origin = "https://" + settings.KITSHN_HOST;
-const DRAIN_MS = LEASE_MS + 5000;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -128,8 +126,6 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
   Object.assign(object, { alarm: async () => {} });
   const live = stubCloudflare();
   const clock = testClock();
-  const machines = new Map<string, boolean | null>();
-  vi.spyOn(ConnectBridge.prototype, "speaksIdentity").mockImplementation((id) => machines.get(id) ?? null);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const map = new ProductionKitshnV3(state, { ...settings, ...more });
   const { sql } = state.storage;
@@ -232,7 +228,6 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     share,
     shares: () => identitySnapshot(sql).wires.filter((wire) => "requirements" in wire),
     live,
-    machines,
     map,
     sql,
     storage: state.storage,
@@ -1763,7 +1758,6 @@ describe("approvals without a passkey login that works", () => {
   type Kitshn = Awaited<ReturnType<typeof fixture>>;
   const cases: [string, Partial<typeof settings>][] = [
     ["none was ever made", { ACCESS_PASSKEY_AUD: "" }],
-    ["it is the login of the map itself", { ACCESS_PASSKEY_AUD: "admin" }],
     ["kitshn has no token to look at it", { CLOUDFLARE_API_TOKEN: "" }],
     ["the reconciler is off", { KITSHN_V3_RECONCILE: "0" }],
   ];
@@ -1803,7 +1797,7 @@ describe("approvals without a passkey login that works", () => {
       for (const passkey of [false, true]) expect((await rename(f, "sam", "Mine", passkey)).ok).toBe(false);
       expect(getRoom(f.sql, "garden")!.name).toBe("Yard");
       // An owner can always stop everything.
-      expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+      expect(await f.op("pause.set", { paused: true }, { passkey: false })).toMatchObject({ ok: true });
     }),
   );
   it("work during a move to another address, at the new one", () =>

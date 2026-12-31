@@ -733,7 +733,8 @@ describe.concurrent("a kitshn that has not changed over to the approvals of 3.0"
     `Take three steps:
 1. Install kitshn 3.0, with the same settings:
   ${command}
-2. Open Health on the map. If it says that approvals wait for something, do that first. Then wait five minutes.
+2. Open the map as an owner, and wait until it says "kitshn has changed over to the new approvals". That takes about five minutes.
+   If it takes longer, resume kitshn if it is paused, then open Health and do what "New approvals" says there.
 3. Run this setup again.`;
   const over = (changes: Partial<Cloudflare> = {}) =>
     cloudflare({ fresh: () => ({ ...refuses, refused: "not-changed-over" }), ...changes });
@@ -775,7 +776,7 @@ describe.concurrent("a kitshn that has not changed over to the approvals of 3.0"
     expect(err).toContain(
       "has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.",
     );
-    expect(err).toContain("Open Health on the map.");
+    expect(err).toContain('wait until it says "kitshn has changed over to the new approvals"');
     expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
       [],
     );

@@ -69,13 +69,7 @@ try {
   const { cards } = (await state.json()) as { cards: unknown[] };
   assert(cards.length > 0, "DEV_DEMO does not fill the map.");
   // Without Cloudflare, the local sign-in is enough for approvals too (src/v3/local-login.ts).
-  const status = await fetch(`${origin}/op/identity.status`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-  const said = (await status.json()) as { data?: { state: string } };
-  assert.equal(said.data?.state, "on", `Approvals do not work here: ${JSON.stringify(said)}`);
+  assert.equal(state.headers.get("Kitshn-Identity"), "on", "Approvals do not work here.");
   console.log(`The local server shows the map at ${origin} with ${cards.length} Cards of the demo.`);
 } finally {
   // The whole group: pnpm, Wrangler and the runtime.
