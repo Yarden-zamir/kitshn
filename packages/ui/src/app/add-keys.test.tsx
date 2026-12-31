@@ -81,6 +81,7 @@ it("shows only the card on the map to somebody who may add no key", async () => 
   await waitFor(() => expect(window.location.hash).toBe("#card/wiki"));
   expect(document.querySelector(".tile.selected")?.getAttribute("data-card")).toBe("wiki");
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText(/^This link asks for keys on wiki\. Only somebody with control/i)).toBeTruthy();
   expect(list).not.toHaveBeenCalled();
 });
 
