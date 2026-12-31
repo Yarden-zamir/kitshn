@@ -53,6 +53,8 @@ export interface PolicyCall {
   /** Whom the shares name, also where nobody of them holds what they would approve. The answer checks that. */
   readonly named?: true;
   readonly requestedWire?: PolicyGrant;
+  /** What else it gives, by the same rule: each share of an app that somebody connects. */
+  readonly requestedGrants?: readonly PolicyGrant[] | undefined;
   /** The approvers give `requestedWire`, so each of them holds all of it. Else the caller gives it, and holds it too. */
   readonly approversGive?: boolean | undefined;
   /** The caller goes on alone, with a passkey of the last ten minutes. A share that this does not open does not count. */
@@ -216,7 +218,8 @@ export function policyOn(
       );
     };
     const canGrant = (leaf: MemberId, verified: PolicyCall["verified"]) =>
-      !requestedWire || holds(leaf, requestedWire, now, verified);
+      (!requestedWire || holds(leaf, requestedWire, now, verified)) &&
+      (call.requestedGrants ?? []).every((grant) => holds(leaf, grant, now, verified));
     const reservedLeaves = new Set(answers.values());
     /** What each login holds of each need, and whether that counts now. null: they cannot give what the call gives. */
     const held = new Map<
