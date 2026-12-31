@@ -3,12 +3,12 @@ import { operationReference } from "../kernel/operation-references.ts";
 import { PREVIEW_OP } from "../kernel/preview-access.ts";
 import type { FrozenAsk } from "../requests/authority.ts";
 import { rowId } from "../requests/planning.ts";
-import type { sharingAdapter } from "../sharing/adapter.ts";
+import type { snapshot as sharingSnapshot } from "../sharing/adapter.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { type Sessions, type Session, allow, wellFormed } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 
-type Snapshot = ReturnType<ReturnType<typeof sharingAdapter>["snapshot"]>;
+type Snapshot = ReturnType<typeof sharingSnapshot>;
 const DAY = 24 * 3600_000;
 /** So often somebody approved the same before, within a week, until the request offers a share. */
 const ASKED_BEFORE = 2;

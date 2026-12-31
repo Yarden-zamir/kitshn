@@ -406,6 +406,8 @@ export const NO_ACCESS: ReadonlySet<string> = new Set([
   "place.set_local_network",
   "place.set_build_cache",
   "pause.set",
+  // It changes no share. Easier conditions have a rule of their own (`holdsKitshn`).
+  "verification.set",
 ]);
 
 export const loginRow = (sql: SqlStorage, id: string) => {

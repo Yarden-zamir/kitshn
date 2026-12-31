@@ -555,7 +555,7 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
           <Fact label="Ended">
             {item.endedByPause
               ? "With a Pause"
-              : "Something that it decides on changed, so nobody could approve it any more"}
+              : (item.why ?? "Something that it decides on changed, so nobody could approve it any more")}
           </Fact>
         )}
         <Fact label="Created">{fullTime(item.at)}</Fact>

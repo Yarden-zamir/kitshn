@@ -311,7 +311,7 @@ describe("who reads an email address (state/addresses)", () => {
     [
       ...(who.verifier === "person" ? [await post(object, who, "/api/state")] : []),
       await post(object, who, "/api/history"),
-      await post(object, who, "/api/notifications"),
+      await post(object, who, "/api/asks/pending"),
       await post(object, who, "/api/asks/mine"),
       JSON.stringify(await op(object, who, "state.read", {})),
       JSON.stringify(await op(object, who, "state.access", { _passive: true, cardId: "menu" })),

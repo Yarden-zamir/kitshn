@@ -3,8 +3,11 @@
 import {
   ANY_OF,
   canonicalJson,
+  CHANGED_SINCE_READ,
   isRecord,
   wantWords,
+  type OpInput,
+  type OpResult,
   type RequestView,
   type WireId,
 } from "@kitshn/core/client";
@@ -21,7 +24,9 @@ import { plain } from "./RequestText.tsx";
 export interface ForAWhile {
   readonly offer: (request: string) => Promise<Record<string, unknown>>;
   /** The way of every share, for the map that the offer was made from. */
-  readonly share: (revision: string) => Pick<IdentitySharing, "viewer" | "review" | "commit" | "status">;
+  readonly share: (revision: string) => Pick<IdentitySharing, "viewer" | "review"> & {
+    readonly give: (wire: OpInput<"wire.set">, read: IdentityReview) => Promise<OpResult<"wire.set">>;
+  };
 }
 interface Offer {
   readonly count: number;
@@ -231,20 +236,14 @@ function Give(props: {
     if (!review || busy) return;
     setBusy(true);
     setNotice("");
-    const commit = async ({ revision }: Made, shown: Review) => {
-      const { endsAt: _, ...read } = shown;
-      const share = source.share(revision);
-      const state = await share.commit(read);
-      // The answer got lost, or the share itself needs a passkey first.
-      return state === "pending" ? share.status(requestId.current) : state;
-    };
+    const send = ({ revision, scope }: Made, { endsAt, ...read }: Review) =>
+      source.share(revision).give({ ...scope, wireId: null, endsAt } as OpInput<"wire.set">, read);
     try {
-      let state;
-      try {
-        state = await commit(offer, review);
-      } catch (error) {
+      let answer = await send(offer, review);
+      if (!answer.ok && "error" in answer && answer.error.message === CHANGED_SINCE_READ) {
         // Once more with the same press, as long as the share is what the person read.
-        const fresh = await newer(error, offer);
+        const fresh = await offerOf(source, request.id);
+        if (!fresh) return setNotice("Access changed. Close this and open the request again.");
         const now = await look(fresh, review.endsAt);
         // The request changed or ended meanwhile, and the page went with it.
         if (!here.current) return;
@@ -260,13 +259,13 @@ function Give(props: {
           ]);
           return setNotice("Access changed, and nothing is shared yet. Read this again before you share it.");
         }
-        state = await commit(fresh, now);
+        answer = await send(fresh, now);
       }
-      if (state === "stale") return setNotice("Access changed. Close this and open the request again.");
+      if (!answer.ok && "error" in answer) return setNotice(answer.error.message);
       onDone(
-        state === "committed"
+        answer.ok
           ? `Shared until ${until}. ${who} can send it again now.`
-          : "Not shared yet: kitshn wants one more step from you, or it did not answer. Go on in the Inbox of the map.",
+          : "Not shared yet: kitshn asked for an approval first. The last one makes the share. The Inbox shows the request.",
       );
     } catch (error) {
       setNotice(reasonFor(error, "Could not share this. Close this and open the request again."));

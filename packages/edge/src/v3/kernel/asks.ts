@@ -1771,6 +1771,10 @@ export function giftLines(
     return who.map((id) => said`${name(id)} gets ${Said.of([permission(after, wire)], [])} on ${place}`.text);
   });
   const all = [...new Set(rows)];
+  if (gifts.length === 0)
+    return [
+      line.power(said`An owner decides, because ${names.member(caller)} holds less than this changes.`.text),
+    ];
   return [
     line.power(
       gifts.every(({ wire }) => isGuest(after.members.get(wire.who)) && !before.members.has(wire.who))

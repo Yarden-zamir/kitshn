@@ -60,9 +60,9 @@ const ROWS: Readonly<Record<string, Row>> = {
     change: passkeyFor(60_000),
     says: [
       "A passkey counts for 1 minute instead of 10 minutes, for each share that does not name its own time.",
+      "That is too short for a passkey login. Whoever verifies only with that cannot use the shares that follow it.",
       "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
       "Requests that wait for an answer end if a share with a passkey counts for them. Whoever asked has to send them again.",
-      "That is shorter than a passkey login at Cloudflare can prove, so each share that follows it opens less.",
       "Owners of this kitshn afterwards: owner.",
     ],
     before: async (f) => {

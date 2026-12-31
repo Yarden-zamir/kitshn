@@ -6,6 +6,8 @@ import { card } from "../src/v3/db/testkit.ts";
 import { approval, scenario, second, verification, type Fixture, type Login } from "./identity-login.ts";
 
 const DAY = 86_400_000;
+// The ordinary call keeps a plain passkey share in its old form, which opens a website with every time.
+const onlyPasskey = { ...verification, methods: ["access-passkey"] };
 const passkey = { ...verification, methods: ["access-passkey", "trusted-device"] };
 const at = (id: string, who: string, targetId: string, more: object = {}) => ({
   id,
@@ -71,8 +73,7 @@ async function propose(f: Fixture, change: object, by: Login = f.admin) {
 }
 const says = async (f: Fixture, change: object, by?: Login) => (await propose(f, change, by)).effects;
 async function save(f: Fixture, change: object) {
-  const answer = await f.admin.post("sharing/commit", await propose(f, change));
-  expect(await answer.json()).toEqual({ state: "committed" });
+  expect(await f.admin.confirm(await propose(f, change))).toMatchObject({ state: "committed" });
 }
 
 describe("a review leaves out nobody", () => {
@@ -148,8 +149,8 @@ describe("addresses", () => {
   });
   scenario("nobody gets a website in the words that they do not get", async (f) => {
     start(f);
-    await save(f, sent(fresh(), "ann", "one", { requirements: [passkey] }));
-    await save(f, sent(fresh(), "ben", "two", { requirements: [passkey] }));
+    await save(f, sent(fresh(), "ann", "one", { requirements: [onlyPasskey] }));
+    await save(f, sent(fresh(), "ben", "two", { requirements: [onlyPasskey] }));
     const effects = await says(f, passkeyFor(DAY));
     expect(effects).toContain('ann can now open the website of "Site one".');
     expect(effects).toContain('ben can now open the website of "Site two".');
@@ -158,7 +159,7 @@ describe("addresses", () => {
     start(f);
     for (let n = 0; n < 6; n++) {
       person(f, "guest-" + n);
-      await save(f, sent(fresh(), "guest-" + n, n % 2 ? "one" : "two", { requirements: [passkey] }));
+      await save(f, sent(fresh(), "guest-" + n, n % 2 ? "one" : "two", { requirements: [onlyPasskey] }));
     }
     const longer = await propose(f, passkeyFor(DAY));
     // Three of them each at one website: two lines with their names say it exactly.

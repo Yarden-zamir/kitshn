@@ -15,7 +15,8 @@ import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { WorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import {
   markCapabilityDesired,

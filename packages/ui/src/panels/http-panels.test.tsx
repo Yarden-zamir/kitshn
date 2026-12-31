@@ -574,16 +574,6 @@ describe("over the Worker", () => {
       "POST /api/push/subscribe": { ok: true, data: device },
       "DELETE /api/push/dev-1": { ok: true, data: { id: "dev-1" } },
       "GET /api/notifications": {
-        events: [
-          {
-            kind: "machine",
-            id: "machine:pi",
-            at: null,
-            title: "pi is offline",
-            placeId: "pi",
-            muted: false,
-          },
-        ],
         mutes: {},
         quietHours: 6,
       },
@@ -638,9 +628,8 @@ describe("over the Worker", () => {
     );
     await screen.findByText("Removed the device.");
 
-    expect(await screen.findByText("pi is offline")).toBeTruthy();
     await userEvent.click(
-      within(screen.getByRole("listitem", { name: "Offline machines" })).getByRole("button", {
+      within(await screen.findByRole("listitem", { name: "Offline machines" })).getByRole("button", {
         name: "Mute",
       }),
     );
@@ -718,7 +707,7 @@ describe("over the Worker", () => {
     const http = worker({
       "GET /api/plugins": pluginsBody,
       "GET /api/push": { vapidPublicKey: null, devices: [] },
-      "GET /api/notifications": { events: [], mutes: {}, quietHours: 6 },
+      "GET /api/notifications": { mutes: {}, quietHours: 6 },
       "POST /api/sessions/sign-out-all": {
         ok: false,
         error: { code: "passkey", message: "Your Wire needs a passkey login." },

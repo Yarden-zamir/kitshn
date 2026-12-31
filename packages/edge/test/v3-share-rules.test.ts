@@ -97,13 +97,11 @@ const WAYS: Readonly<Record<string, Way>> = {
       const review = await f.identity<Refusal & object>(by, "sharing/review", proposal);
       const send = async (): Promise<Said> => {
         if (review.error) return refusedBy(review);
-        const done = await f.identity<Refusal & { state?: string; parent?: string }>(
-          by,
-          "sharing/commit",
-          review,
-        );
+        const done = await f.confirm(by, review);
         if (done.state === "committed") return { said: "made" };
-        return done.state === "pending" ? { said: "asked", askId: done.parent! } : refusedBy(done);
+        if (done.state === "pending") return { said: "asked", askId: done.parent };
+        const why = done.error!.message;
+        return { said: "refused", why: why === CHANGED_SINCE_READ ? "changed" : why };
       };
       return { send };
     },

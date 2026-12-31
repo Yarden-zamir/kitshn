@@ -46,7 +46,7 @@ describe("the list", () => {
         requestId: crypto.randomUUID(),
         wires: [{ id: "share", delete: true }],
       });
-      const removed = await f.identity<{ state?: string }>("owner", "sharing/commit", review);
+      const removed = await f.confirm("owner", review);
       expect(removed).toMatchObject({ state: "committed" });
       const gone = await by(f);
       await f.settle();
@@ -87,7 +87,7 @@ describe("the list", () => {
         },
       ],
     });
-    const sent = await f.identity<{ parent?: string }>("kim", "sharing/commit", review);
+    const sent = await f.confirm("kim", review);
     expect(sent.parent).toBeDefined();
     const may = (await f.view("owner", sent.parent!))!.rows.some(({ actions }) =>
       actions.includes("approve"),

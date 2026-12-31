@@ -659,7 +659,7 @@ it(
         const { askId } = await f.op("agent", "wire.share", f.share(name), `For ${name + MARK}`);
         const places = async () => [
           await (await f.send("reader", "/api/asks/" + askId)).text(),
-          await (await f.send("reader", "/api/notifications")).text(),
+          await (await f.send("reader", "/api/asks/pending")).text(),
           await (await f.send("reader", "/api/history")).text(),
           JSON.stringify(await f.op("reader", "ask.read", { askId })),
         ];

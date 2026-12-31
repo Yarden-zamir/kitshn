@@ -120,6 +120,8 @@ export type Projection = {
 /** A call that shares, by an agent or a program. Its last approval makes the share. */
 const SHARES = operationSet("wire.share", "wire.set", "wire.delete");
 export const isShareCall = (name: string) => SHARES.has(name);
+/** The last approval carries these out on the server, so whoever asked has nothing left to send. */
+export const lastYesMakes = (name: string) => isShareCall(name) || name === "verification.set";
 /** Its files stay readable on its approvals for a day (`copied`). */
 export const COPY_OP = "site.export";
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
@@ -128,10 +130,6 @@ export interface RecipePart {
   readonly names: readonly string[];
 }
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-const EDITOR_SHARES = operationSet("wire.set", "wire.delete");
-/** The editor of the map shares with a review of its own, and changes the verification settings. */
-export const isSharing = (name: string) => name === "identity.trust" || EDITOR_SHARES.has(name);
-
 export type Asker = Pick<
   Caller,
   "memberId" | "preview" | "oidcRepoId" | "oidcPr" | "oidcEvent" | "oidcHeadRef" | "oidcRunId"

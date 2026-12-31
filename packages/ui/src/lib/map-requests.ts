@@ -162,10 +162,10 @@ const endOf = (view: RequestView | undefined) =>
         : (view && view.state !== "ready" && requestEnd(view, Date.now())) || REQUEST_CLOSED;
 const APPLIED = "Change applied.";
 const THEN = "It happens by itself after that, while this tab stays open.";
-/** The last approval of a share makes it, wherever its caller is then. */
-const SHARES = operationSet("wire.set", "wire.share", "wire.delete");
+/** The last approval makes these, wherever their caller is then. */
+const BY_ITSELF = operationSet("wire.set", "wire.share", "wire.delete", "verification.set");
 const thenOf = ({ op, retry }: Pending) =>
-  op !== undefined && SHARES.has(op)
+  op !== undefined && BY_ITSELF.has(op)
     ? "It happens by itself after that."
     : retry
       ? THEN

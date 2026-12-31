@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { hostname } from "node:os";
 import { Option, Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
-import { NotApproved, RefusedError, SignedOutError, fail } from "../cli-error.ts";
+import { RefusedError, SignedOutError, fail } from "../cli-error.ts";
 import {
   askLink,
   checkPlan,
@@ -14,7 +14,7 @@ import {
   type Fetch,
 } from "./client.ts";
 import { requestLines } from "./request-lines.ts";
-import { AskedError, askLine, isRecord, safeText, usage, type CliIo } from "./common.ts";
+import { askLine, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
 const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
@@ -61,6 +61,8 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
 
 /** kitshn said no and why, and changed nothing. */
 class IdentityRefusal extends RefusedError {}
+/** The saved login ended before its time, such as by a change of the settings for verification. */
+class LoginEnded extends IdentityRefusal {}
 /** An owner turned combined approvals off, so a login of theirs means nothing any more. */
 class IdentityOff extends RefusedError {}
 
@@ -87,7 +89,10 @@ async function post(
   if (response.status === 403 || response.status === 409) {
     const data: unknown = await response.json().catch(() => null);
     const refused = refusalIn(data);
-    if (refused !== null) throw new IdentityRefusal(safeText(refused));
+    if (refused !== null) {
+      const ended = isRecord(data) && isRecord(data["error"]) && data["error"]["reason"] === "signed-out";
+      throw new (ended ? LoginEnded : IdentityRefusal)(safeText(refused));
+    }
   }
   if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
     return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
@@ -101,18 +106,26 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
   const previous = saved?.identity && checkedLogin(origin, saved.identity);
   // Only the authority can rotate a still-live handle onto a new Access assertion.
   const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
+  const fresh = () =>
+    post(fetcher, origin, loginHeaders(token), "capabilities", {
+      version: 1,
+      device: ("kitshn on " + hostname()).slice(0, 80),
+    });
   const asked = rotate
-    ? post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
-    : post(fetcher, origin, loginHeaders(token), "capabilities", {
-        version: 1,
-        device: ("kitshn on " + hostname()).slice(0, 80),
-      });
+    ? post(fetcher, origin, loginHeaders(token, previous), "refresh", {}).then(
+        (data) => ({ ...data, handle: previous.handle }),
+        (error: unknown) => {
+          if (error instanceof LoginEnded) return fresh();
+          throw error;
+        },
+      )
+    : fresh();
   const data = await asked.catch((error: unknown) => {
     if (error instanceof IdentityOff) return undefined;
     throw error;
   });
   if (data === undefined || (data === null && !previous)) return undefined;
-  const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
+  const login = checkedLogin(origin, data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
   return login;
 }
@@ -293,73 +306,13 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     return { person, handle, view };
   }
 
-  async function sharing(route: "snapshot" | "review" | "commit" | "status", body: unknown) {
+  async function sharing(route: "snapshot" | "review", body: unknown) {
     const session = (await current()) ?? invalid();
     const data = await post(fetcher, origin, session.headers, "sharing/" + route, body);
     if (!data || ("installation" in data && data["installation"] !== session.login.person.installation))
       return invalid();
     return data;
   }
-  function receipt({ state, parent }: Record<string, unknown>) {
-    if (state === "pending" && typeof parent === "string" && REQUEST_ID.test(parent))
-      return { state, parent } as const;
-    if (state === "committed" || state === "stale") return { state } as const;
-    return fail("Unknown sharing receipt. Check access before acting again.");
-  }
-
-  const status = async (requestId: string) => receipt(await sharing("status", { requestId }));
-
-  async function commitSharing(
-    op: "wire.set" | "wire.delete",
-    requestId: string,
-    review: Record<string, unknown>,
-    approvalMs: number | null = null,
-  ) {
-    async function commit() {
-      try {
-        const data = await sharing("commit", review);
-        const refused = refusalIn(data);
-        if (refused !== null) throw new IdentityRefusal(safeText(refused));
-        return receipt(data);
-      } catch (error) {
-        if (error instanceof IdentityRefusal) throw error;
-        // A missing or malformed reply permits only a receipt read, never another write.
-        let limit = error instanceof DailyLimitError ? error.message + " " : "";
-        const result = await status(requestId).catch((cause: unknown) => {
-          if (cause instanceof DailyLimitError) limit = cause.message + " ";
-          return null;
-        });
-        if (result?.state === "committed") return { state: "committed" } as const;
-        return fail(
-          limit +
-            `Sharing outcome unconfirmed. Run kitshn requests sharing-status ${requestId} and check current access before acting again.`,
-        );
-      }
-    }
-    let result = await commit();
-    if (result.state === "pending") {
-      const { parent } = result;
-      const asked = () =>
-        new AskedError(op, { askId: parent, askUrl: requestLink(origin, parent) }, [
-          "Run the same command again after the approval, or add --wait-for-approval to wait here.",
-        ]);
-      if (approvalMs === null) throw asked();
-      const stop = AbortSignal.timeout(approvalMs);
-      await wait(op, parent, stop).catch((error: unknown) => {
-        throw stop.aborted ? asked() : error;
-      });
-      const prior = await status(requestId);
-      if (prior.state === "committed") return;
-      if (prior.state !== "pending" || prior.parent !== result.parent)
-        return fail("Sharing request changed. Check the receipt before acting again.");
-      result = await commit();
-    }
-    if (result.state !== "committed")
-      return fail(
-        "Sharing change " + result.state + ". Check the receipt and current access before acting again.",
-      );
-  }
-
   async function command(args: readonly string[], json: boolean, confirm?: string) {
     const [verb, id, rowId, action] = args;
     if (!verb || verb === "inbox") {
@@ -368,19 +321,6 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       return;
     }
     if (!id || !REQUEST_ID.test(id)) return usage("Use a request ID from kitshn requests.");
-    if (verb === "sharing-status") {
-      const result = await status(id);
-      io.out(
-        json
-          ? JSON.stringify({ requestId: id, ...result })
-          : result.state === "pending"
-            ? "Pending · " + requestLink(origin, result.parent)
-            : result.state === "committed"
-              ? "Committed. Check the current access with kitshn access <card>."
-              : "No active receipt for this login. Check the current access before acting again.",
-      );
-      return;
-    }
     const { person, handle, view } = await read(id);
     if (verb === "read") {
       show(person, [view], json, handle);
@@ -486,48 +426,10 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
   }
 
-  /** Waits for a sharing request. It is no call of an operation, so `ask.read` does not know it. */
-  async function wait(name: string, id: string, stop: AbortSignal) {
-    if (!REQUEST_ID.test(id)) return invalid();
-    let shown = false;
-    for (;;) {
-      if (stop.aborted) throw new NotApproved("Stopped waiting. Check the request before acting again.");
-      const { person, view } = await read(id, stop);
-      if (view.op !== name || view.caller !== person.member) return invalid();
-      if (view.expiresAt <= Date.now())
-        throw new NotApproved("Request expired. Check the target before acting again.");
-      if (view.state === "ready") {
-        if (!view.rows.length || view.rows.some((row) => !row.answered))
-          return fail("Request is missing required answers.");
-        if (!(await current()) || stop.aborted || view.expiresAt <= Date.now()) return invalid();
-        return;
-      }
-      if (view.state !== "pending")
-        throw new NotApproved(`Request ${id} is ${view.state}. Check the target before acting again.`);
-      if (!shown) {
-        const names = view.rows.flatMap((row) =>
-          row.kind === "approval" && !row.answered ? [row.label] : [],
-        );
-        const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
-        io.err(safeText(`Waiting for approval: ${requestLink(origin, id)}`));
-        io.err(
-          safeText(
-            names.length ? `Waiting for ${who} to approve: ${askLine(view.text)}` : askLine(view.text),
-          ),
-        );
-        if (view.rows.some((row) => row.kind === "verification" && !row.answered))
-          io.err("Verify this request on a device where you are signed in.");
-        shown = true;
-      }
-      await (io.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(2000);
-    }
-  }
   return {
     credentials,
     command,
     sharing,
-    sharingStatus: status,
-    commitSharing,
     renew,
     /** The credentials of a tool call. A login from before combined approvals renews itself first. */
     renewed: async (options?: Parameters<Credentials>[0]) => {

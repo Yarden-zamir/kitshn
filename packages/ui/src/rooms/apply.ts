@@ -141,6 +141,9 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       return withGraph({ wires: graph.wires.filter((wire) => wire.id !== call.input.wireId) });
     case "pause.set":
       return { ...snapshot, pauseMode: pauseModeOf(call.input) };
+    // The map shows none of it.
+    case "verification.set":
+      return snapshot;
     case "room.rename": {
       const { roomId, ...patch } = call.input;
       return withGraph({

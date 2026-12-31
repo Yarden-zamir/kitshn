@@ -192,7 +192,6 @@ export function undoMoves(patch: readonly RowPatch[]) {
 }
 export type MemberState = typeof MemberState.Type;
 type WireState = typeof WireRow.Type;
-type PolicyRows = Pick<ReturnType<typeof store.policyGraphRows>, "wires" | "members" | "edges">;
 export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
 
 /** The patch id of one capability of a card. A card id holds no `/`. */
@@ -637,37 +636,6 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
     case "card_capabilities":
       return null;
   }
-}
-
-/**
- * The rows that a sharing change wrote, for History and for `touchedLater`. Trust settings, keys and evidence are in
- * no patch, and a retired app connection leaves only its Member row.
- */
-export function sharingPatch(before: PolicyRows, after: PolicyRows): RowPatch[] {
-  const wires = (rows: PolicyRows) =>
-    new Map(rows.wires.map((wire) => [wire.id, store.describedWire(wire) as WireState]));
-  const [old, next] = [wires(before), wires(after)];
-  const members = new Set(after.members.map((member) => member.id));
-  return [
-    ...[...new Set([...old.keys(), ...next.keys()])].flatMap((id): RowPatch[] => {
-      const was = old.get(id) ?? null;
-      return same(was, next.get(id) ?? null) ? [] : [{ table: "wires", id, before: was }];
-    }),
-    ...before.members.flatMap((member): RowPatch[] =>
-      members.has(member.id)
-        ? []
-        : [
-            {
-              table: "members",
-              id: member.id,
-              before: {
-                member,
-                memberIds: before.edges.get(member.id)?.map((edge) => edge.member_id) ?? [],
-              },
-            },
-          ],
-    ),
-  ];
 }
 
 export const encodePatch = (patch: readonly RowPatch[]): store.Json => Schema.encodeSync(Patch)(patch);

@@ -751,7 +751,6 @@ kitshn mcp
 ~~~text
 kitshn requests [inbox] [--json]
 kitshn requests read <id> [--json]
-kitshn requests sharing-status <id> [--json]
 kitshn requests answer <id> <row> deny [--json]
 kitshn requests answer <id> <row> approve --confirm <value> [--json]
 ~~~
@@ -761,7 +760,6 @@ kitshn requests answer <id> <row> approve --confirm <value> [--json]
 **Daemon only**  `--as-machine`
 
 - `inbox` — list your requests
-- `sharing-status` — check a sharing receipt under the original login
 - `read` — review one request and its effects
 - `answer` — approve or deny one eligible row
 

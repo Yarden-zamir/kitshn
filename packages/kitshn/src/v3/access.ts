@@ -78,7 +78,9 @@ export function parseAccess(
   if (
     flags.confirm !== undefined &&
     (preview ||
-      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[A-Za-z0-9_-]+\.[0-9a-f]{64}$/.test(flags.confirm))
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\.[0-9a-f]{16}$/.test(
+        flags.confirm,
+      ))
   )
     return usage("Replace --preview with --confirm and the exact review value.");
   if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card or an access command.");
