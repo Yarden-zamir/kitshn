@@ -111,6 +111,19 @@ export function passkeyEnded(
   );
 }
 
+/** Whose login a browser or program has now, or null. */
+export function memberOfLogin(sql: SqlStorage, handle: string, now: number): string | null {
+  const [row] = sql
+    .exec<{ member: string }>(
+      `SELECT member FROM auth_sessions WHERE handle_hash=? AND active=1 AND expires>?
+        AND digest NOT IN (SELECT digest FROM auth_signouts)`,
+      digest(handle),
+      now,
+    )
+    .toArray();
+  return row?.member ?? null;
+}
+
 export class Sessions {
   constructor(
     readonly store: IdentityStore,
@@ -261,9 +274,8 @@ export class Sessions {
   }
   checkPasskey(evidence: Awaited<ReturnType<Sessions["passkey"]>>, session: string) {
     const login = this.live(session);
-    allow(evidence.member === login.member && evidence.authority === login.authority, {
-      reason: "another-account",
-    });
+    allow(evidence.member === login.member, { reason: "passkey-of-another" });
+    allow(evidence.authority === login.authority, { reason: "another-account" });
     allow(this.auth.passkeyPolicyConfirmed(), { reason: "passkey-unconfirmed" });
     allow(evidence.issued >= (this.auth.passkeyTrustedFrom?.() ?? 0), { reason: "passkey-from-before" });
     allow(
