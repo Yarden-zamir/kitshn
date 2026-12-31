@@ -165,6 +165,8 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
   };
   watch = register;
   return {
+    /** The requests that this page waits for. One that is over tells how it ended only when somebody asks for it. */
+    waits: () => mine.entries().map(([id]) => id),
     update(requests: readonly RequestView[]) {
       if (watch !== register) return;
       for (const [id, operation] of mine.entries()) {

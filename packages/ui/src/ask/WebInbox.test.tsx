@@ -4,6 +4,8 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import MobileInbox, { WebInbox } from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
 import { useIdentity } from "./use-identity.ts";
+import { mapRequestWatcher } from "../lib/map-requests.ts";
+import { REQUEST_DENIED } from "../lib/waiting.ts";
 import { Identity } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { reloadView, resetReload } from "../lib/reload.ts";
@@ -123,6 +125,26 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   await act(async () => result.current?.reconnect());
   await waitFor(() => expect(result.current?.state).toBe("offline"));
   expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
+});
+
+it("says that somebody said no to a change, which kitshn tells only whoever asks for that request", async () => {
+  // Only an open request comes by itself. One that is over comes when the page names it.
+  let answered = { ...request, id: "mine", caller: "sam", state: "pending" };
+  const calls = vi.fn(async (path: string, init: RequestInit) => {
+    if (path === "/api/identity/refresh") return Response.json(login);
+    const { opened = [] } = JSON.parse(init.body as string) as { opened?: string[] };
+    const shown = answered.state === "pending" || opened.includes("mine");
+    return Response.json({ ...inbox, requests: shown ? [answered] : [] });
+  });
+  vi.stubGlobal("fetch", calls);
+  const said: string[] = [];
+  renderHook(() => useIdentity(true, "sam", false, (text) => said.push(text)));
+  await waitFor(() => expect(mapRequestWatcher()).toBeDefined());
+  act(() => void mapRequestWatcher()!("mine", { retry: vi.fn() }));
+  await waitFor(() => expect(said).toEqual([expect.stringContaining("Waiting for Maintainer")]));
+  answered = { ...answered, state: "denied" };
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+  await waitFor(() => expect(said.at(-1)).toBe(REQUEST_DENIED));
 });
 
 it("reads nothing in a hidden tab, and catches up when it returns", async () => {

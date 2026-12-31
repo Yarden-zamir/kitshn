@@ -341,9 +341,9 @@ export class Identity {
   private next: { readonly opened: Set<string>; readonly result: Promise<Queue> } | undefined;
   /**
    * The queue, from a read that starts after this call. The page never sends two of these at the same moment: whoever
-   * asks during a read shares the one after it. `opened`: one that has to be in the answer, also when it is over.
+   * asks during a read shares the one after it. `opened`: those that have to be in the answer, also when they are over.
    */
-  load = (opened?: string): Promise<Queue> => {
+  load = (...opened: readonly (string | undefined)[]): Promise<Queue> => {
     if (!this.next) {
       const wanted = new Set<string>();
       const result = this.reading.then(() => {
@@ -356,7 +356,7 @@ export class Identity {
       );
       this.next = { opened: wanted, result };
     }
-    if (opened) this.next.opened.add(opened);
+    for (const id of opened) if (id) this.next.opened.add(id);
     return this.next.result;
   };
   private async inbox(opened: readonly string[]) {
