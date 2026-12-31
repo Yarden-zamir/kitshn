@@ -122,3 +122,24 @@ plainScenario("an approver reads that somebody loses a card only where that is s
   const none = (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text).join("\n");
   expect(none).toContain("bot can no longer see app");
 });
+
+scenario(
+  "a request from before the update still waits for its caller, who makes the same Room again",
+  async (f) => {
+    ready(f);
+    const askId = await ask(f);
+    // As the older kitshn kept it: nothing starts by itself.
+    f.sql.exec(
+      "UPDATE request_operation_refs SET projection=json_remove(projection,'$.start') WHERE parent=?",
+      askId,
+    );
+    f.update();
+    await both(f, askId);
+    await f.settle();
+    untouched(f);
+    expect((await f.view("kim", askId))!.state).toBe("ready");
+    // A page that loaded anew sends another request ID, and nobody is asked twice.
+    expect(await f.own("kim", OP, plan({ requestId: "after" }))).toMatchObject({ ok: true });
+    expect(labs(f)).toHaveLength(1);
+  },
+);
