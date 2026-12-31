@@ -788,25 +788,18 @@ function MapView(props: ViewProps) {
   );
   const lanPorts = useMemo(() => lanDoors(graph, now, state.paused ?? "off"), [graph, now, state.paused]);
   const bloomed = useArrivals(litIds, BLOOM_MS);
-  /** A card that a panel points at wins over the search, and both win over the lens. */
+  /** The search wins over the lens. */
   const { found, searchText } = state;
-  const pointed = state.linked ? null : (state.show?.cardId ?? null);
   const override = useMemo<Highlight | null>(
     () =>
-      pointed !== null
+      found !== null
         ? {
-            label: cardTitle(graph, pointed),
-            cards: new Map([[pointed, null]]),
-            rooms: new Set<RoomId>(),
+            label: searchText ?? "",
+            cards: new Map(found.cards.map((id) => [id, null])),
+            rooms: new Set(found.rooms),
           }
-        : found !== null
-          ? {
-              label: searchText ?? "",
-              cards: new Map(found.cards.map((id) => [id, null])),
-              rooms: new Set(found.rooms),
-            }
-          : null,
-    [graph, pointed, found, searchText],
+        : null,
+    [found, searchText],
   );
   const prepared = useMemo(
     () =>

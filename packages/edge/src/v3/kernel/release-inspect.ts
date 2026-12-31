@@ -11,7 +11,7 @@ import {
 import { evaluateRule } from "./acting.ts";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { askableVerdict, reusable } from "./op.ts";
+import { pauseModeOf, askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
 import {
@@ -52,7 +52,8 @@ export function inspectReleases(
       )
       .toArray();
     if (!row || (row.closed === null && row.ends <= Date.now()) || row.closed === "expired") return "expired";
-    if (row.closed === null) return null;
+    // A Pause ends it, also before anybody looked at it.
+    if (row.closed === null) return pauseModeOf(sql) === "off" ? null : "anew";
     if (row.closed === "consumed") return config.combined?.()?.holds(allOf(id)) ? null : "changed";
     // Something that it rests on changed, or kitshn paused. The same drop asks again.
     return row.closed === "denied" ? "denied" : row.closed === "stale" ? "anew" : "changed";

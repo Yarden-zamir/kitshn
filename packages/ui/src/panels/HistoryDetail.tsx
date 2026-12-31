@@ -44,6 +44,7 @@ import {
 import { messageOf } from "./load.tsx";
 import { RequestText } from "../ask/RequestText.tsx";
 import { restorePointOf, type PanelsSource } from "./source.ts";
+import "./history.css";
 
 export interface HistoryDetailProps {
   readonly item: HistoryItem;
@@ -55,8 +56,6 @@ export interface HistoryDetailProps {
   readonly jobs: JobsSource;
   /** Reads one change, from the panel's cache when it read it before. */
   readonly loadChange: (changeId: string) => Promise<ChangeDetail>;
-  /** Opens the output of a job at once (the row's `Live` or `Output`). */
-  readonly startOutput?: boolean;
   /** Opens a change on the confirm step of its Undo (the row's `Undo`), with what the Undo gives back. */
   readonly confirmUndo?: boolean;
   readonly onUndo: (item: HistoryChangeItem) => void;
@@ -347,7 +346,7 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
     card === undefined ? null : jobGate(graph, viewer, card, job, outputOp(job), now, gateOptions);
   const stopGate =
     card === undefined ? null : jobGate(graph, viewer, card, job, "jobs.stop", now, gateOptions);
-  const [open, setOpen] = useState<JobId | null>(props.startOutput === true ? job.jobId : null);
+  const [open, setOpen] = useState<JobId | null>(null);
 
   const stop = async (passkey: boolean, intent: string | undefined) => {
     if (card === undefined) return;

@@ -99,7 +99,7 @@ export async function commandStatus(
           reference &&
           (caller.cause ||
             !currentIdentity(sql, reference.identity) ||
-            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller)))
+            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller, link.op)))
         )
           throw new CommandError("not-found", "No receipt for this request.");
         if (request.closed === "consumed" && request.outcome)

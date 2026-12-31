@@ -757,6 +757,11 @@ export class Requests {
     const review = this.consumed(id, now);
     return review !== null && this.whole(review);
   }
+  /** Whether the people who said yes to these needs of a request that ran could say so still, whatever it changed. */
+  couldStill(id: string, needs: Needs, now: number) {
+    const review = this.consumed(id, now);
+    return review !== null && this.authority.part(review, needs, undefined) !== null;
+  }
   private consumed(id: string, now: number): Review | null {
     if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
     const { review, closed } = this.load(id, now);

@@ -180,8 +180,10 @@ function pageEnds(sql: SqlStorage, { card, drafts }: Site, now: number): number 
 const pageRequests = (sql: SqlStorage, cardId: string): { readonly made: number; readonly ends: number }[] =>
   sql
     .exec<{ made: number; ends: number }>(
-      `SELECT 1 AS made, closed_at+${FILES_WAIT_MS} AS ends FROM site_drops JOIN request_parents ON id=ask_id
-        WHERE card_id=?1 AND closed_at IS NOT NULL
+      // A week after its end the request is gone, and its page still came from one.
+      `SELECT 1 AS made, coalesce(closed_at,0)+${FILES_WAIT_MS} AS ends FROM site_drops LEFT JOIN request_parents ON id=ask_id
+        WHERE card_id=?1 AND ask_id IS NOT NULL
+          AND (closed_at IS NOT NULL OR (id IS NULL AND ask_id NOT IN (SELECT id FROM asks)))
        UNION ALL SELECT 0, expires_at FROM request_parents JOIN request_operation_refs ON parent=id
         WHERE closed IS NULL AND json_extract(projection,'$.review.app.cardId')=?1`,
       cardId,

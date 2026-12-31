@@ -167,12 +167,14 @@ The panel starts with the name and notes of the card. With `control` on the card
 
 kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. When anybody else moves a tile, it goes back and the page says why. You can rename the card or move it to another Room, but the only Screen stays.
 
+The List shows the website of a large tile below its row. **Previews** at the top hides them on this device.
+
 ### Several Screens
 
 Another Screen shows the same Rooms and cards with places and views of its own, such as for a display in the kitchen. Open the first tab, **Map** or **List**, and choose **New Screen…**. It can start with the places of the one that is open. Your device stays on its own Screen unless you say otherwise, and the link for a display comes right after. With two or more, the first tab says which one this device shows. A phone has room for one name there: **Map** or **List** on the Screen that new devices show, and the name of the Screen on any other.
 
 - **Which one a device shows:** open the first tab and choose it under **Screen of this device**. The device remembers it. You see a Screen there if you see its card.
-- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**.
+- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**. Exactly one Screen does. Whoever chooses another one needs **Control** of both, and the one before keeps its settings.
 - **A display on the wall:** choose **Copy link for a display** on its card and open that link there. It shows nothing around the view. **Show the bars** brings them back, and **Hide the bars** takes them away again.
 
 ### Let an agent open something in front of you
@@ -209,7 +211,7 @@ Any other share can ask the person at the page too: choose **The person at the p
 
 **Delete card** in the menu of a card takes the card and its direct Wires off the map. If an app of the card is on a machine, the map names the machine and the folder and gives you two buttons:
 
-- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in History can bring the card back, and the app is still there.
+- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in Activity can bring the card back, and the app is still there.
 - **Remove app and delete card** first checks that the card may go. A card that holds secrets or values, or that another card links to, has to stay. The dialog then says why, and nothing was removed. Else it removes the app, and deletes the card only once that worked. If the machine is offline, refuses it or gives no answer, the card stays and the dialog says what is known. **Undo** then brings back only the card, not the app. You see this button if you may do both. Each of the two asks for the passkey or the approval that it needs. If the removal waits for an approval, delete the card after the app is gone.
 
 A request to delete a card says what stays on the machine.
@@ -226,7 +228,7 @@ In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":fal
 
 These folders are in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine. The ID of the card is in `kitshn show <card>`.
 
-If you deleted only the card, bring it back with **Undo** in History and remove the app then. If Undo cannot do that any more, look on the machine: `docker ps -a`, `docker volume ls` and `docker image ls` show what a Compose app left. Its names start with the ID of the card, and the images of kept versions with `kitshn-rel/<cardId>`. Copy the data that you need before you delete anything.
+If you deleted only the card, bring it back with **Undo** in Activity and remove the app then. If Undo cannot do that any more, look on the machine: `docker ps -a`, `docker volume ls` and `docker image ls` show what a Compose app left. Its names start with the ID of the card, and the images of kept versions with `kitshn-rel/<cardId>`. Copy the data that you need before you delete anything.
 
 While an app is in use, kitshn keeps its last five versions with their images (`KITSHN_KEEP_RELEASES` on the machine), and a deploy removes older ones. Nothing cleans up after a card that is gone.
 
@@ -302,7 +304,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
+A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` of the card. If settings went by mistake, open the change in Activity: it shows what was there before, and **Undo** brings it back while no later change touched them.
 
 ### Keys of an app card in its deploy
 

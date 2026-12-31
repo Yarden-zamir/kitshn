@@ -1,7 +1,7 @@
 // What this page does with a call from outside (`lib/screen-calls.ts`), in the words that its person reads.
 import type { AskId, CardId, Graph, MemberId, ScreenDoes } from "@kitshn/core/client";
 import type { ScreenBack, ScreenHost, ScreenWords } from "../lib/screen-calls.ts";
-import type { HistoryFilterInit } from "../panels/HistoryPanel.tsx";
+import type { ActivityScope } from "../views/ActivityView.tsx";
 import { cardFace, memberName } from "../rooms/face.ts";
 import { roomPath } from "../primitives/room-path.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -11,7 +11,7 @@ export interface ScreenActs {
   readonly openMember: (id: MemberId) => void;
   /** null: it is not in the Inbox of this person. */
   readonly openRequest: (id: AskId) => (() => void) | null;
-  readonly openHistory: (init: HistoryFilterInit | null) => void;
+  readonly openHistory: (scope: ActivityScope) => void;
   readonly select: (ids: ReadonlySet<CardId>) => void;
   readonly search: (text: string) => void;
   /** What stands on the page now, such as Health or an open card. null: the Rooms alone. */
@@ -96,7 +96,7 @@ export function screenHost(
         }
         if ("memberId" in open) acts.openMember(open.memberId);
         else if ("askId" in open) acts.openRequest(open.askId)?.();
-        else if ("history" in open) acts.openHistory(open.history === "all" ? null : open.history);
+        else if ("history" in open) acts.openHistory(open.history === "all" ? {} : open.history);
       }
       return covers;
     },

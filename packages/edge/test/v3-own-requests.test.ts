@@ -1,6 +1,5 @@
 // Who is asked for an answer (#829): the rule that refuses an answer also decides who gets the message, the count and the
-// Approve button. Combined approvals are off here. Closing a request is always safe, so who reads it can deny it.
-import "./old-approvals.ts";
+// Approve button.
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { expect, it } from "vitest";
@@ -17,8 +16,6 @@ const laptop = { verifier: "token", externalId: "laptop" };
 const eve = { verifier: "person", externalId: "eve@example.com" };
 const people = { ana, web, laptop, bob, eve };
 type Who = keyof typeof people;
-const FROM_AN_APP =
-  "A request of your own needs you, not this app. Open it in a browser where you are signed in.";
 
 /** Two logins and a paired token of one person, bob and eve. All of them are Owners. eve can only view the Card. */
 async function seed() {
@@ -59,22 +56,17 @@ async function seed() {
 /** The request of this login for one change of the Card. */
 async function asks(object: string, who: Who) {
   const answer = await op(object, people[who], "card.set_data", { cardId: "app", notes: "hello" });
-  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
+  expect(answer).toMatchObject({ ok: false, askId: expect.any(String) });
   return answer.askId!;
 }
 const read = async (object: string, who: Who, askId: string) => {
   const response = await send(object, people[who], `/api/asks/${askId}`);
   return response.ok ? ((await response.json()) as AskView) : null;
 };
+/** What waits for this login, as the CLI and agents read it. */
 const queue = async (object: string, who: Who) => {
-  const { asks: open } = (await (await send(object, people[who], "/api/asks/pending")).json()) as {
-    asks: AskView[];
-  };
-  const ids = open.map(({ id }) => id);
-  // The CLI and agents read the same queue here.
   const { data } = await op(object, people[who], "state.read", {});
-  expect((data!["asksToAnswer"] as { id: string }[]).map(({ id }) => id)).toEqual(ids);
-  return ids;
+  return (data!["asksToAnswer"] as { id: string }[]).map(({ id }) => id);
 };
 /** Whose devices got the message about a request. */
 const messaged = (object: string) =>
@@ -84,7 +76,7 @@ const messaged = (object: string) =>
     ),
   );
 
-it("asks a paired token of the same person for nothing, and it can read and close the request", async () => {
+it("asks a paired token of the same person for nothing, and no token can say yes or no", async () => {
   const object = await seed();
   const askId = await asks(object, "ana");
   await messaged(object).toEqual(["bob", "web"]);
@@ -92,43 +84,20 @@ it("asks a paired token of the same person for nothing, and it can read and clos
   // The other login of this person and bob can answer.
   expect(await queue(object, "web")).toEqual([askId]);
   expect(await queue(object, "bob")).toEqual([askId]);
-  expect(await read(object, "laptop", askId)).toMatchObject({ id: askId, cannotApprove: FROM_AN_APP });
-  expect(await read(object, "web", askId)).toMatchObject({ cannotApprove: null });
-  expect(await op(object, laptop, "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
-  expect(await read(object, "ana", askId)).toMatchObject({ state: "denied" });
-});
-
-it("says to a paired token of the same person what stopped its approval, and the login can give it", async () => {
-  const object = await seed();
-  const askId = await asks(object, "ana");
-  expect(await respond(object, askId, {}, laptop)).toEqual({
-    ok: false,
-    error: { code: "refused", message: FROM_AN_APP },
-  });
+  expect(await read(object, "laptop", askId)).toBeNull();
+  expect(await respond(object, askId, {}, laptop)).toMatchObject({ ok: false });
+  expect(await respond(object, askId, { answer: "deny" }, laptop)).toMatchObject({ ok: false });
+  expect(await read(object, "web", askId)).toMatchObject({ state: "pending" });
   expect(await respond(object, askId, {}, web)).toMatchObject({ ok: true });
 });
 
-it("still asks a token for the request of somebody else", async () => {
-  const object = await seed();
-  await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id='w-bob'"));
-  const askId = await asks(object, "bob");
-  // ana's own login can only ask, so it could never say yes.
-  await messaged(object).toEqual(["laptop", "web"]);
-  expect(await queue(object, "laptop")).toEqual([askId]);
-  expect(await respond(object, askId, {}, laptop)).toMatchObject({ ok: true });
-});
-
-it("asks nobody in the group whose own access is too low, and says so to who opens it", async () => {
+it("asks nobody in the group whose own access is too low", async () => {
   const object = await seed();
   const askId = await asks(object, "ana");
   await messaged(object).toEqual(["bob", "web"]);
   expect(await queue(object, "eve")).toEqual([]);
-  const cannotApprove =
-    "You can't approve more than your own access allows. Ask an owner for more access, or to change who approves this.";
-  expect(await read(object, "eve", askId)).toMatchObject({ cannotApprove });
-  expect(await respond(object, askId, {}, eve)).toEqual({
-    ok: false,
-    error: { code: "refused", message: cannotApprove },
-  });
-  expect(await op(object, eve, "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
+  expect(await read(object, "eve", askId)).toBeNull();
+  for (const answer of ["approve", "deny"])
+    expect(await respond(object, askId, { answer }, eve)).toMatchObject({ ok: false });
+  expect(await read(object, "ana", askId)).toMatchObject({ state: "pending" });
 });

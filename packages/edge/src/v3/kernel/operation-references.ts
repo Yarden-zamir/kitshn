@@ -54,6 +54,8 @@ export type Projection = {
   shares?: string;
   /** A repository that no share serves asks an owner for this app (first-deploy.ts). */
   newApp?: AskedApp;
+  /** The key of the new app that it makes for a repository (`appOf`), whoever is asked. Its request ends with the app. */
+  makes?: string;
   /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */
   window?: true;
   /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */
@@ -130,7 +132,9 @@ export type Asker = Pick<
   Caller,
   "memberId" | "preview" | "oidcRepoId" | "oidcPr" | "oidcEvent" | "oidcHeadRef" | "oidcRunId"
 >;
-export function projectIdentity(caller: Asker): Identity {
+/** These are about the app and not about one commit, so a newer run uses the yes too. Else a busy repository gets none. */
+const OF_ANY_RUN = ["deploy.ensure_card", "subscriptions.replace"];
+export function projectIdentity(caller: Asker, op?: string): Identity {
   const { memberId, preview, oidcRepoId, oidcPr, oidcEvent, oidcHeadRef, oidcRunId } = caller;
   return {
     memberId,
@@ -140,7 +144,7 @@ export function projectIdentity(caller: Asker): Identity {
     ...(oidcPr !== undefined ? { oidcPr } : {}),
     ...(oidcEvent !== undefined ? { oidcEvent } : {}),
     ...(oidcHeadRef !== undefined ? { oidcHeadRef } : {}),
-    ...(oidcRunId !== undefined ? { oidcRunId } : {}),
+    ...(oidcRunId !== undefined && !OF_ANY_RUN.includes(op ?? "") ? { oidcRunId } : {}),
   };
 }
 

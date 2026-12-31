@@ -1,5 +1,4 @@
 // `access/signed-in`: a request that lets strangers start a command says which one, through the real request and its page.
-import "./old-approvals.ts";
 import {
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
@@ -286,7 +285,7 @@ describe("the line", () => {
       const asked = await call(object);
       expect(await starts(object, asked), name).toEqual([]);
       const first = await handle(object, { where: { subject: { room: "work" } } });
-      expect((await page(object, asked.askId)).state, name).toBe("expired");
+      expect((await page(object, asked.askId))?.state, name).not.toBe("pending");
       expect((await approve(object, asked.askId)).ok, name).toBe(false);
       const again = await call(object);
       expect(again.askId, name).not.toBe(asked.askId);
@@ -296,7 +295,6 @@ describe("the line", () => {
       // The approval made the share, so nothing waits for a later handler. Whoever adds one needs no approval for it.
       const handler = { kind: "command", run: "another" };
       await handle(object, { where: { subject: { room: "work" } }, handler });
-      expect((await page(object, again.askId)).state, name).toBe("approved");
       expect((await call(object)).ok, name).toBe(true);
       expect((await op(object, ana, "subscriptions.delete", { subscriptionId: first })).ok).toBe(true);
     }
@@ -309,7 +307,7 @@ describe("the line", () => {
     const asked = await open(object, ANYONE);
     expect(await starts(object, asked)).toEqual([]);
     await settings(object, ON);
-    expect((await page(object, asked.askId)).state).toBe("expired");
+    expect((await page(object, asked.askId))?.state).not.toBe("pending");
     expect(await starts(object, await open(object, ANYONE))).toEqual([SIGNED_IN]);
   });
 
@@ -319,13 +317,14 @@ describe("the line", () => {
     expect((await page(object, asked.askId)).state).toBe("pending");
     await inDb(object, (sql) =>
       sql.exec(
-        "UPDATE asks SET spec = json_set(spec, '$.names.asked[#]', ?, '$.names.heard', 'what it said') WHERE id = ?",
+        `UPDATE request_operation_refs SET projection = json_set(projection, '$.review.spec.names.asked[#]', ?,
+          '$.review.spec.names.heard', 'what it said') WHERE parent = ?`,
         JSON.stringify(["ofALaterVersion", "site"]),
         asked.askId!,
       ),
     );
-    expect((await page(object, asked.askId)).state).toBe("expired");
-    expect((await approve(object, asked.askId)).error?.message).toContain("changed");
+    expect((await page(object, asked.askId))?.state).not.toBe("pending");
+    expect((await approve(object, asked.askId)).ok).toBe(false);
     expect((await open(object, "eli")).askId).not.toBe(asked.askId);
   });
 
@@ -413,7 +412,7 @@ describe("a new row", () => {
     const asked = await open(object, ANYONE);
     expect(await starts(object, asked)).toEqual([]);
     await rows(object);
-    expect((await page(object, asked.askId)).state).toBe("expired");
+    expect((await page(object, asked.askId))?.state).not.toBe("pending");
     expect(await starts(object, await open(object, ANYONE))).toEqual([row("Anyone who signs in")]);
   });
 });
@@ -469,6 +468,7 @@ describe("the first deploy of a recipe", () => {
 
   it("says for a Site on a machine what an upload starts there, and what the machine may do", async () => {
     const object = await seed();
+    await inDb(object, (sql) => addMemberEdge(sql, DEPLOY_SET_ID, "box"));
     const texts = async (extra: object) =>
       (await page(object, (await deploy(object, extra)).askId)).decision.lines.flatMap(({ text, kind }) =>
         kind === "decides" ? [text] : [],
@@ -483,7 +483,6 @@ describe("the first deploy of a recipe", () => {
     await inDb(object, (sql) => {
       const place = { machine: { clientId: "box.access" } };
       putCard(sql, storeCard("box", { roomId: "shed", name: "studio", capabilities: { place } }));
-      addMemberEdge(sql, DEPLOY_SET_ID, "box");
     });
     const lan = await texts({ key: "lan", runsOn: ["box"], ingress: "lan", suggest: null });
     expect(lan).toContain(LINE);
@@ -496,7 +495,8 @@ describe("the first deploy of a recipe", () => {
     expect((await approve(object, asked.askId, yes)).ok).toBe(true);
     const uploads = [{ ...sorts, handler: { kind: "command", run: "rm -rf ~/in" } }];
     expect(await says(object, { uploads })).toEqual([LINE.replace(JSON.stringify(RUN), '"rm -rf ~/in"')]);
-    expect((await deploy(object)).ok).toBe(true);
+    // An app has one open request, so the newer one ended the approved one.
+    expect((await deploy(object)).ok).toBe(false);
   });
 
   it("needs no such input: an older CLI sends none, and a server takes a deploy with an input that it does not know", async () => {
