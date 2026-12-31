@@ -3115,6 +3115,7 @@ export function severalOf(
                         callerRepo(graph, caller.memberId),
                         caller.oidcHeadRef,
                         previewGets(sql, graph, caller, call.typed, by[0]),
+                        suggestsShare(call.typed),
                         call.asksOwner,
                       ),
                     ]) satisfies Inputs,
@@ -4288,6 +4289,9 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
 const NOT_OF_COPY =
   "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.";
 
+const suggestsShare = (input: unknown) =>
+  ((input as { readonly suggest?: { readonly wires?: readonly unknown[] } | null }).suggest?.wires?.length ??
+    0) > 0;
 const previewKey = (input: unknown) => {
   const { cardId, pr } = input as { readonly cardId: CardId; readonly pr: number };
   return "preview:" + previewCardId(cardId, pr);

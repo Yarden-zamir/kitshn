@@ -82,14 +82,13 @@ export function saidOnce(
 ): string | null {
   const bare = rows.find((row) => row.without === "shares");
   if (!bare) return null;
-  // A preview gets the shares of its recipe also then, and its page still names them.
-  const [what, none, nothing] =
-    op === "deploy.preview_ensure"
-      ? ["push", "", ""]
-      : ["deploy", " and no share comes from it", ", and no share came from it"];
-  if (!ended || state === "ready") return `${bare.label} approved this once: one ${what} goes live${none}.`;
+  const what = op === "deploy.preview_ensure" ? "push" : "deploy";
+  if (!ended || state === "ready")
+    return `${bare.label} approved this once: one ${what} goes live and no share comes from it.`;
   return (
     `${bare.label} approved this once.` +
-    (state === "consumed" ? ` So it was for one ${what}${nothing}. The next one asks again.` : "")
+    (state === "consumed"
+      ? ` So it was for one ${what}, and no share came from it. The next one asks again.`
+      : "")
   );
 }

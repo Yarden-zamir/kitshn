@@ -1925,10 +1925,7 @@ export async function requestStatus(
     answer: state === "approved" ? { byName, duration: "once" } : null,
     effects:
       bare && effects.length
-        ? [
-            `${bare.label} approved this once${op === "deploy.preview_ensure" ? "" : ", so no share comes from it"}.`,
-            ...effects,
-          ]
+        ? [`${bare.label} approved this once, so no share comes from it.`, ...effects]
         : effects,
     review: null,
     grants: null,

@@ -2306,6 +2306,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const once = (id: string) => config.combined?.()?.once(id) === true;
           const holds = (on: RunsOn) => config.combined?.()?.holds(on) === true;
           const skipped: string[] = [];
+          const { basis } = context.caller;
+          const asked = basis?.kind === "request";
+          const bare = asked && once(basis.id);
+          /** An earlier push of it was approved once, so its shares wait for a yes for good. */
+          const waited = existing !== null && previewLink(existing)?.config["sharesLeft"] === true;
+          const gives = !bare && (existing === null || (waited && asked));
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
             const graph = loadGraph(sql);
@@ -2331,14 +2337,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 .grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID)
                 .every((grant) => withinApp(grant));
             const suggestion =
-              existing === null
+              existing === null || waited
                 ? resolveSuggest(graph, input.suggest, {
                     memberId: context.caller.memberId,
                     now: context.now,
                   })
                 : null;
             const requested = suggestion?.roomId ?? null;
-            if (suggestion?.missingRoom != null)
+            if (existing === null && suggestion?.missingRoom != null)
               skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
             let targetRoomId: RoomId;
             if (existing !== null) {
@@ -2413,6 +2419,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     pr: input.pr,
                     ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
                     ...note,
+                    ...(!gives && (suggestion?.wires.length ?? 0) > 0 ? { sharesLeft: true } : {}),
                   },
                 },
               ],
@@ -2431,7 +2438,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The deploy and the removal of the preview pass the one rule with these.
             for (const wire of previewWires(loadGraph(sql), context.caller, previewId, note, context.now))
               store.putWire(sql, wire);
-            if (existing !== null || suggestion === null) return;
+            if (suggestion === null || suggestion.wires.length === 0) return;
+            if (!gives) return void skipped.push("the shares: an approver approved this once");
             // The Wires of a new preview: only for Members that exist, and to everyone (or a set that holds everyone)
             // only within the preview guard.
             const wires: ApprovedWire[] = [];

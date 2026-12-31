@@ -147,6 +147,8 @@ export const previewSays = (
     readonly all: readonly Said[];
     readonly some: readonly Said[];
   },
+  /** Its recipe suggests a share. */
+  shares: boolean,
   /** Only the address needs a yes (`addressAsks`), whose lines say what it covers. */
   address = false,
 ) => [
@@ -184,7 +186,7 @@ export const previewSays = (
           forGood: true as const,
         },
         line.choice("Approve: for this pull request, until its preview goes."),
-        line.choice("Approve once: only this push."),
+        line.choice(`Approve once: only this push${shares ? ", and no share comes from it" : ""}.`),
       ]),
 ];
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
