@@ -377,6 +377,24 @@ describe("a share that needs a passkey", () => {
       expect(await send("view", false)).toMatchObject({ ok: false, error: { code: "passkey" } });
       expect(await send("view", true)).toMatchObject({ ok: true });
     });
+  for (const [what, more] of [
+    ["one person", { asks: "owner" }],
+    ["several people", { requirements: [approval("owner")] }],
+  ] as const)
+    for (const name of Object.keys(calls("view")))
+      scenario(`${name}: whoever may ask ${what} for more still asks, without a passkey`, async (f) => {
+        f.unshare();
+        f.grant("kitshn", "kim", { id: "kims", level: "control", ops, needsPasskey: true });
+        f.grant("kitshn", "kim", { id: "sees", level: "view" });
+        const whole = { id: "whole", level: "control", who: "kim", targetId: "kitshn", targetKind: "room" };
+        if ("asks" in more) f.grant("kitshn", "kim", { ...whole, ...more });
+        else f.shareAll([{ ...whole, ...more }]);
+        f.changed();
+        expect(await f.onPage("kim", null, "/op/" + name, calls("control")[name])).toMatchObject({
+          ok: false,
+          askId: expect.any(String),
+        });
+      });
   scenario("somebody without a right to share reads only that", async (f) => {
     f.unshare();
     f.grant("garden", "kim", { id: "sees", level: "view" });

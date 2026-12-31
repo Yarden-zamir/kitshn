@@ -3593,14 +3593,6 @@ function decideCall(
   const asker = { caller: caller.memberId, passkey: caller.passkey, ...(page && { page }) };
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
-  // Where only the passkey is missing, nobody gives it just to hear that they give too much.
-  if (call.givesTooMuch && bare.verdict !== "run" && !caller.passkey) {
-    const withPasskey = { ...asker, passkey: true };
-    if (
-      askableVerdict(graph, withPasskey, call.requirements, call.askable ?? [], now, gives).verdict === "run"
-    )
-      call.givesTooMuch();
-  }
   // Nobody is asked for what runs at once.
   const { makes } = call;
   const giver = { memberId: caller.memberId, passkey: caller.passkey, said: saidYesNow() };
@@ -3688,7 +3680,13 @@ function decideCall(
   const ruled = owner ?? rule;
   if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
+    if (ruled.reason === "missing" && ruled.passkeyHelps) {
+      call.beforeAsk?.(false);
+      // Nobody gives their passkey just to hear that they give too much. Whoever can ask somebody else did so above.
+      const proved = { ...asker, passkey: true };
+      if (askableVerdict(graph, proved, call.requirements, call.askable ?? [], now, gives).verdict === "run")
+        call.givesTooMuch?.();
+    }
     const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share, call.typed);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
