@@ -219,7 +219,7 @@ Run `kitshn check` in each repository first. It names each field that is gone or
 
 - **You have a public Site where people sign in.** Everybody signs in once more, and the page has to offer it: a button that calls `kitshn.login()`, or a link to `/_kitshn/login?next=/`. *Check:* open the Site in a private window and sign in.
 - **A public Site is busy.** Visitors without a login now share 2,000 writes a day on each Site, with 200 a day and 30 a minute for one address. For more: `kitshn limits <site> --per-day 20000`, or `visitorLimits` in the recipe. *Check:* `kitshn limits <site>`.
-- **Strangers can upload to a Site.** There is no limit on the sum of all files any more, and storage above 10 GB costs money at Cloudflare. Set `uploads: { maxTotalBytes: 262_144_000 }` for the limit of before, or enter it on the card under **Active Site**.
+- **Strangers can upload to a Site.** There is no limit on the sum of all files any more, and storage above 10 GB costs money at Cloudflare. Set `uploads: { enabled: true, maxTotalBytes: 262_144_000 }` for the limit of before, or enter it on the card under **Active Site**.
 - **A Site needs the place where a photo was taken.** kitshn takes it out of new uploads for good. To keep it, set `uploads: { enabled: true, keepLocation: true }`.
 - **A page puts the file name of an upload into its HTML.** Names keep all their letters now, so escape them, for example with `textContent`.
 - **A Site takes an email address from the name of a visitor.** The name is only the part before the `@` now. Ask for the address in a form, and tell people apart by `principalId`.

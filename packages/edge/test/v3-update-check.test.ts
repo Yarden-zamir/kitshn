@@ -148,8 +148,11 @@ it("sees that due work has no alarm", async () => {
   const { stub, check, seed } = kitshn();
   await seed();
   expect(await check()).toMatchObject({ alarm: true });
-  await runInDurableObject(stub, (_, { storage }) => storage.deleteAlarm());
-  expect(await check()).toMatchObject({ alarm: false });
+  // An alarm that runs in this moment plans the next one, so it is taken away until none comes back.
+  await vi.waitFor(async () => {
+    await runInDurableObject(stub, (_, { storage }) => storage.deleteAlarm());
+    expect(await check()).toMatchObject({ alarm: false });
+  }, 10_000);
 });
 
 it("counts an alarm that runs right now", async () => {
