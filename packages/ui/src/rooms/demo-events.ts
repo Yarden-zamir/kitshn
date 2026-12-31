@@ -69,7 +69,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       files: ["release/*.dmg", "release/latest-mac.yml"],
     }),
     subscription("sub-crash", {
-      on: "service.crashed",
+      on: "app.event",
       where: { subject: "riffle" as CardId },
       handler: { kind: "op", op: "action.run", input: { cardId: "riffle", action: "restart", detach: true } },
     }),
@@ -261,7 +261,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       { error: "Debounced by the newer event ev-6.", check: { title: "Cancelled" } },
       pushed,
     ),
-    delivery("sub-crash", "service.crashed", "riffle", 42, "succeeded", { placeId: "place-edge" as CardId }),
+    delivery("sub-crash", "app.event", "riffle", 42, "succeeded", { placeId: "place-edge" as CardId }),
     delivery("sub-ended", "job.ended", "riffle", 61, "succeeded", { placeId: "studio" as CardId }),
     delivery("sub-login", "place.login", "studio", 480, "failed", {
       placeId: "studio" as CardId,
@@ -317,7 +317,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     ),
   ];
   // A chain of handlers that publish stops at depth 4: a dead letter that its subscriber can replay.
-  const deep = delivery("sub-crash", "service.crashed", "riffle", 300, "dead", {
+  const deep = delivery("sub-crash", "app.event", "riffle", 300, "dead", {
     error: "Loop guard: the event is 4 handlers deep.",
     attempt: 0,
   });

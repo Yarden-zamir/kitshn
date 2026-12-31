@@ -5,22 +5,17 @@ import {
   cardTarget,
   keyRefsOf,
   line,
-  machinePlace,
   said,
   type AskLine,
   type AskNames,
   type Card,
   type CardId,
   type Graph,
-  type MemberId,
   type Requirement,
 } from "@kitshn/core";
-import { evaluateRule } from "./acting.ts";
 import { isHttpAction, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { getsKeys } from "./things.ts";
-import { buttonNeed, lostComputer } from "./app-rights.ts";
-import { cardTitle } from "./graph.ts";
 import { valueKeys } from "../db/store.ts";
 import { httpActionGrants } from "./http-action.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -44,20 +39,11 @@ export function actionRunNeeds(graph: Graph, card: Card, name: string, action: R
     : [own, ...storeRequirements(graph, (action.secrets ?? []) as CardId[])];
 }
 
-/** Why such a button does not run any more, for whoever presses it. null: it does. */
-export function buttonStopped(graph: Graph, card: Card, action: RecipeAction, now: number): string | null {
-  if (action.ofApp === undefined) return null;
-  const place = machinePlace(card);
-  const who = (action.grantedBy ?? null) as MemberId | null;
-  if (place === null || who === null || !graph.members.has(who))
-    return `Nobody who may run it deploys ${cardTitle(card)} any more.`;
-  const need = buttonNeed(graph, who, place, card, now);
-  if (evaluateRule(graph, { caller: who, passkey: false, requirements: [need] }, now).verdict === "run")
-    return null;
-  return lostComputer(graph, who, place, card.id, now) === null
-    ? `Whoever deployed ${cardTitle(card)} may not run its code there any more. A deploy by somebody who may brings the button back.`
-    : `The machine of ${cardTitle(card)} was connected again. The next deploy asks for it while combined approvals are on, and then the button works again.`;
-}
+/** The Actions of an app without Docker (`service()`, before 3.0) ran in its folder, which no command finds any more. */
+export const oldServiceProblem = (card: Pick<Card, "capabilities">): string | null =>
+  card.capabilities.workload?.config["driver"] === "service"
+    ? "This app is from before kitshn 3.0 and runs without Docker, so its Actions do not run any more. Put them into the recipe with cardActions, and deploy that to a card of its own."
+    : null;
 
 /** What a store gives at each run, whatever it holds by then. */
 export function storeDiffers(sql: SqlStorage, id: string, names: AskNames, it: string): AskLine {

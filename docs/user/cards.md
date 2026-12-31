@@ -1,6 +1,6 @@
 # Cards and their capabilities
 
-A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a service, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
+A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
 
 ## Find a change
 
@@ -221,10 +221,9 @@ A request to delete a card says what stays on the machine.
 | App on a machine | What goes | What stays |
 | --- | --- | --- |
 | Compose | The containers, the images that kitshn built and the kept versions. With a tick also the volumes and the data. | The volumes and the data in `apps/<cardId>`, without the tick. Images that Docker pulled from a registry. |
-| Service | The process, its settings and its source. | The data and the logs in `apps/<cardId>`. Delete that folder yourself. |
 | Site | The files, the earlier versions and the data in `sites/<cardId>`. kitshn asks for a tick, because a Site goes only together with its data. | Nothing. |
 
-In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'`, `service.remove` or `site.remove`. The last two take only the `cardId`, and `site.remove` deletes the data without another question.
+In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'` or `site.remove`. The second one takes only the `cardId`, and deletes the data without another question.
 
 These folders are in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine. The ID of the card is in `kitshn show <card>`.
 
@@ -274,7 +273,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure` or `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
@@ -317,13 +316,9 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
 - **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
 - Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
-- If a service launch loses its confirmation, Kitshn keeps the configured place reserved. Retry the deployment there or remove the service there before changing place.
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
 - Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.
 - A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
-- A workload can use [LAN ingress](places.md#a-single-lan-workload-on-a-shared-machine) while other Cards on the same machine keep their tunnel routes.
-- A machine card has an ingress control: `Tunnel` (the default, through Cloudflare) or `LAN` (`place.set_ingress`).
-- A card on a `LAN` machine that `everyone` can view shows a `LAN · Everyone` badge with its `lanPort` in its panel, and a `LAN` pill on its tile: that port is open to the network of the machine. Lockdown closes it.
 
-[Where a card runs](places.md) explains places, sites on a machine and the LAN.
+[Where a card runs](places.md) explains places and sites on a machine.

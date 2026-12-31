@@ -27,12 +27,12 @@ import {
   importDoDraft,
   PLACE_EDGE_ID,
   unseenPlace,
-  daemonGrants,
   hasCapability,
   isMachineCard,
+  LAN_NO_ADDRESS,
   siteFile,
   workloadDriver,
-  resourceLogs,
+  workloadIngress,
   isOwner,
 } from "@kitshn/core/client";
 import {
@@ -2749,8 +2749,9 @@ function CardPanel({
     ? !release.page
     : empty && Object.hasOwn(card.capabilities.workload?.config ?? {}, "appKey");
   const routing = site && checksAddress(release);
+  // Its settings can still name one that nothing serves.
+  const noAddress = workloadIngress(graph, card) === "lan";
   const vault = hasCapability(card, "values_meta");
-  const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   const [section, setSection] = useState<"data" | "automation" | undefined>();
@@ -2871,7 +2872,6 @@ function CardPanel({
           )}
           <ProblemMark cardId={card.id} />
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
-          {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
           {(host || unseen) && (
             <>
               <span className="muted">Configured place</span>
@@ -2957,8 +2957,11 @@ function CardPanel({
             }}
           />
         )}
-        {!routing && face.address !== null && <AddressPill address={face.address} status={status} />}
-        {!routing && !empty && face.address !== null && (
+        {noAddress && <p className="muted">{LAN_NO_ADDRESS}</p>}
+        {!noAddress && !routing && face.address !== null && (
+          <AddressPill address={face.address} status={status} />
+        )}
+        {!noAddress && !routing && !empty && face.address !== null && (
           <CardSitePreview
             card={card}
             address={face.address}
@@ -3097,7 +3100,7 @@ function CardPanel({
             askSource={(intent) => source.logs(card, { intent }) ?? logs}
             gate={logsGated ?? undefined}
             label={`Logs of ${face.title}`}
-            startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
+            startLabel="Open live logs"
           />
         )}
         {mayPublish &&

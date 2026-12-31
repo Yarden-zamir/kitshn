@@ -5,7 +5,6 @@ import {
   EMAIL_PATTERN,
   ACTION_NAME,
   ACTION_STAMPS,
-  validateGatewayRoute,
   DeployStrategySchema,
   ExecStores,
   HealthcheckSchema,
@@ -62,11 +61,6 @@ const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
 );
-/**
- * `lan`: the card serves only on the LAN, with no Cloudflare DNS record, Tunnel route or Access application, so its
- * hostnames may lie outside the zones of this kitshn. A first deploy sends it with `deploy.ensure_card`.
- */
-const Ingress = Schema.Literal("lan");
 /** One hostname or up to 5 hostnames (first is primary; extras may use KITSHN_ZONES). */
 const Hostnames = Schema.Union([
   Hostname,
@@ -247,7 +241,7 @@ const HTTP_FIELDS = ["url", "method", "headers", "body", "expectStatus", "expect
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
  * - `approval`: the request of the people who approved what `grantedBy` lacks. Only kitshn writes it; the Action runs by
  *   itself while they still stand by it.
- * - `ofApp`: `grantedBy` may run it only because they deploy this service. Only kitshn writes it; each run looks again.
+ * - `ofApp`: from before 3.0, on the Actions of an app without Docker, which do not run any more.
  * - `webhookNonce`: a random part of the token of a webhook Action. Only kitshn writes it; `actions.webhook_token` with
  *   `rotate` makes a new one, which ends the old token.
  */
@@ -505,8 +499,8 @@ function actionIssues(
   actions: NonNullable<App["actions"]>,
   issue: (path: string, message: string) => void,
 ) {
-  if (field !== "compose" && field !== "service" && field !== "card-actions")
-    return issue("actions", "Only a compose, service or cardActions app takes Actions.");
+  if (field !== "compose" && field !== "card-actions")
+    return issue("actions", "Only a compose or cardActions app takes Actions.");
   for (const [name, action] of Object.entries(actions)) {
     for (const problem of actionProblems(action, field === "compose"))
       issue(`actions.${name}.${problem.field}`, problem.message);
@@ -578,7 +572,6 @@ const pluginFields = {
         Schema.isUnique(),
       ),
     ),
-    ingress: Schema.optionalKey(Ingress),
   }),
   /**
    * Custom Worker JS on the Cloudflare edge (`main`), with optional static `assets` that it serves first. A site of
@@ -616,7 +609,6 @@ const pluginFields = {
     /** The machines that a first deploy may put the site on (as for `compose`); without them, `place-edge`. */
     runsOn: Schema.optionalKey(RunOn),
     /** A LAN site runs on a machine: it needs `runsOn`, or a `card` on one. */
-    ingress: Schema.optionalKey(Ingress),
     spa: Schema.optionalKey(SiteSpaSchema),
     autoindex: Schema.optionalKey(Schema.Boolean),
     headers: Schema.optionalKey(
@@ -633,21 +625,6 @@ const pluginFields = {
     port: Port,
     protocol: Schema.Literals(["tcp", "udp"]),
     srv: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
-  }),
-  /**
-   * One process that the daemon of a machine keeps running, with no Docker: `command` (an argv), `restart` (`always`,
-   * `on-failure` by default, or `never`), and `port` and `hostname` when it serves HTTP. `kitshn apply` puts it on this
-   * machine; `kitshn deploy` on the card of the app.
-   */
-  service: Schema.Struct({
-    source: Schema.optionalKey(Schema.Boolean),
-    runsOn: Schema.optionalKey(RunOn),
-    command: Command,
-    cwd: Schema.optionalKey(Text.check(Schema.isMaxLength(1024))),
-    restart: Schema.optionalKey(Schema.Literals(["always", "on-failure", "never"])),
-    port: Schema.optionalKey(Port),
-    hostname: Schema.optionalKey(Hostnames),
-    ingress: Schema.optionalKey(Ingress),
   }),
   /**
    * The Actions of a card that this recipe does not deploy: command Actions of a machine or of a card placed on one,
@@ -674,7 +651,7 @@ export const FIELD_TARGETS: Record<
     readonly deploy: string;
     readonly env: boolean;
     readonly backup: boolean;
-    readonly driver: "compose" | "cf-worker" | "site" | "service" | null;
+    readonly driver: "compose" | "cf-worker" | "site" | null;
   }
 > = {
   compose: { kind: "compose", deploy: "deploy.start", env: true, backup: true, driver: "compose" },
@@ -682,7 +659,6 @@ export const FIELD_TARGETS: Record<
   site: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: "site" },
   file: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: null },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
-  service: { kind: "service", deploy: "service.apply", env: true, backup: false, driver: "service" },
   "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false, driver: null },
 };
 
@@ -766,29 +742,23 @@ function subscriptionIssues(
 
 /**
  * The `SubscriptionSpec` of one subscription of a recipe for `subscriptions.create`: the subject defaults to
- * `appCard`, and `source` (which recipe, `recipeSource` of evaluate.ts) marks the recipe that declared it, with the
- * `machine` of a local apply. A machine checks a function handler out of the repo of the app card.
+ * `appCard`, and `source` (which recipe, `recipeSource` of evaluate.ts) marks the recipe that declared it. A machine checks a function handler out of the repo of the app card.
  */
 export function subscriptionSpecOf(
   name: string,
   each: RecipeSubscription,
   at: {
     readonly appCard: string;
-    readonly machine: string | null;
     readonly source: string;
   },
 ): SubscriptionSpec | { readonly problem: string } {
   const { handler, where, secrets, ...rest } = each;
-  if (handler.kind === "recipe" && at.machine !== null)
-    return {
-      problem: `${name} runs a function of the recipe, which a machine checks out of GitHub. Deploy the recipe from its GitHub repository, or run a command instead.`,
-    };
   return Schema.decodeUnknownSync(SubscriptionSpecSchema)({
     ...rest,
     where: { ...where, subject: where.subject ?? at.appCard },
     ...(secrets === undefined ? {} : { secrets: secrets === true ? [at.appCard] : secrets }),
     handler: handler.kind === "recipe" ? { ...handler, repo: at.appCard } : handler,
-    recipe: { ...(at.machine === null ? {} : { repo: at.machine }), source: at.source, name },
+    recipe: { source: at.source, name },
   });
 }
 
@@ -803,34 +773,7 @@ export const CARD_SECRETS_MAX = 10;
 export const secretsCardsOf = (app: { readonly secrets?: true | readonly string[] }): readonly string[] =>
   app.secrets === undefined || app.secrets === true ? [] : app.secrets;
 
-const Route = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("tcp"), port: Port }),
-  Schema.Struct({
-    kind: Schema.Literal("http"),
-    hostname: Schema.String,
-    protocols: Schema.Array(Schema.Literals(["http", "https"])),
-    pathPrefix: Schema.optionalKey(Schema.String),
-    stripPrefix: Schema.optionalKey(Schema.Boolean),
-    streaming: Schema.optionalKey(Schema.Boolean),
-  }),
-]).check(
-  Schema.makeFilter((route) => {
-    try {
-      validateGatewayRoute(route);
-      return true;
-    } catch (error) {
-      return error instanceof Error ? error.message : "Invalid gateway route";
-    }
-  }),
-);
 const App = Schema.Struct({
-  gateway: Schema.optionalKey(
-    Schema.Struct({
-      gatewayId: CardId,
-      routes: Schema.Array(Route),
-      serveOffline: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
   ...optionalPluginFields,
   /**
    * The card that the app deploys to. Without it, a `compose` or `cf-app` app asks kitshn for its card on deploy
@@ -873,7 +816,7 @@ const App = Schema.Struct({
     }),
   ),
   backup: Schema.optionalKey(Backup),
-  /** Named commands that callers run on the card with typed params (`action.<name>`). Compose, service and card-actions apps. */
+  /** Named commands that callers run on the card with typed params (`action.<name>`). Compose and card-actions apps. */
   actions: Schema.optionalKey(RecipeActions),
   /** The event subscriptions that a deploy keeps in step, by a name that is unique in the recipe. */
   subscriptions: Schema.optionalKey(Schema.Record(SubscriptionName, RecipeSubscription)),
@@ -933,26 +876,14 @@ export function pluginFieldOf(app: App): PluginField {
 }
 
 /** The workload driver of the card that `deploy.ensure_card` resolves for an app of `field`, or null (`FIELD_TARGETS`). */
-export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | "site" | "service" | null =>
+export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | "site" | null =>
   field === "plugin" ? null : FIELD_TARGETS[field].driver;
 /** Whether kitshn resolves the card of an app of `field` on deploy (`deploy.ensure_card`) when it names none. */
 export const isEnsuredField = (field: PluginField): boolean => ensuredDriverOf(field) !== null;
 
-/**
- * `lan` when the app serves only on the LAN: its plugin field sets `ingress: "lan"`, or it names a gateway, which
- * serves only LAN workloads. Null for the ingress of its place.
- */
-export function ingressOf(app: App): "lan" | null {
-  if (app.gateway !== undefined) return "lan";
-  const config = app.compose ?? app.site ?? app.service;
-  return config?.ingress === "lan" ? "lan" : null;
-}
-
 /** The card that an app deploys to, or null when kitshn resolves it on deploy (`deploy.ensure_card`). */
 export function cardOf(key: string, app: App): string | null {
   if (app.card !== undefined) return app.card;
-  // Existing service recipes address their card by key. Only runsOn requests first-deploy placement.
-  if (app.service && app.service.runsOn === undefined) return key;
   // No `pluginFieldOf`: `validateRecipe` calls this on apps with a wrong number of plugin fields too.
   return PLUGIN_FIELDS.some((field) => isEnsuredField(field) && app[field] !== undefined) ? null : key;
 }
@@ -1049,18 +980,6 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     issue("", `Set exactly one of ${PLUGIN_FIELDS.join(", ")}; this app sets ${fields.length}.`);
     return issues;
   }
-  if (app.gateway) {
-    if (field !== "compose" && field !== "site" && field !== "service")
-      issue("gateway", "Only machine workloads can use a LAN gateway.");
-    if (app.previews) issue("previews", "Deploy previews separately from a LAN gateway.");
-  }
-  if (ingressOf(app) === "lan") {
-    // A Site with no machine runs on place-edge, which has no LAN.
-    if (field === "site" && !app.card && app.site?.runsOn === undefined)
-      issue("site.runsOn", "Choose a LAN machine for this Site.");
-    // A preview card gets no LAN ingress, so it would take a Cloudflare address.
-    if (app.previews && !app.gateway) issue("previews", "A LAN app has no previews.");
-  }
   const target = field === "plugin" ? { env: true, backup: true } : FIELD_TARGETS[field];
   // Docker takes only lowercase project names, and the daemon names the project after the card.
   if (field === "compose" && app.card !== undefined && !COMPOSE_PROJECT.test(app.card))
@@ -1087,7 +1006,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     if (twice !== undefined) issue("cf-app", `The binding name ${twice} is used twice.`);
   }
   for (const { key: name, message } of envSchemaIssues(app.env ?? {})) issue(`env.${name}`, message);
-  if (app.previews !== undefined && (!isEnsuredField(field) || field === "service"))
+  if (app.previews !== undefined && !isEnsuredField(field))
     issue("previews", "Only a compose, cf-app or site app has previews.");
   else if (app.previews?.limits !== undefined && field !== "compose")
     issue("previews.limits", "Only a compose app limits its previews.");
@@ -1117,10 +1036,6 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   for (const [name, each] of Object.entries(app.subscriptions ?? {})) subscriptionIssues(name, each, issue);
   const problem = app.view ? viewProblem(app.view) : null;
   if (problem !== null) issue("view", problem);
-  if (app.service?.runsOn !== undefined && app.card !== undefined)
-    issue("service.runsOn", "Choose either an existing service card or runsOn for first deployment.");
-  if (app.service?.source && app.service.cwd !== undefined)
-    issue("service.cwd", "A service with source runs at the root of its bundle. Omit cwd.");
   if (app.actions !== undefined) actionIssues(field, app.actions, issue);
   else if (field === "card-actions") issue("actions", "A cardActions app sets actions.");
   if (app.site?.active !== undefined) {
@@ -1151,10 +1066,10 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
       const path = `${key}.site.active.hooks.${name}.target`;
       if (!target || !app.needs?.apps?.includes(sibling))
         issues.push({ path, message: `Hook target ${sibling} must be a dependency in this recipe.` });
-      else if (!target.compose && !target.service?.hostname && !target["cf-app"]?.hostname)
+      else if (!target.compose && !target["cf-app"]?.hostname)
         issues.push({
           path,
-          message: `Hook target ${sibling} needs a Compose app, service or Worker with a hostname.`,
+          message: `Hook target ${sibling} needs a Compose app or Worker with a hostname.`,
         });
     }
     const card = cardOf(key, app);

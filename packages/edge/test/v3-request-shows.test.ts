@@ -438,7 +438,6 @@ it("says where the command of an Action runs, with the folder that the machine g
     expect(await where("compose", { cwd: "/srv" }, "/tmp")).toEqual([
       "Runs on the machine itself, in the folder /srv",
     ]);
-    expect(await where("service", {})).toEqual(["Runs on the machine itself, in the folder of the app"]);
   } finally {
     daemon.socket.close();
   }

@@ -229,7 +229,6 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
   ],
   login: [{ run: () => "login", says: /signed in to https:\/\/home\.example\.com as/, answers: AT_ONCE }],
 
-  apply: MACHINE,
   redeploy: MACHINE,
   rollback: MACHINE,
   restart: MACHINE,

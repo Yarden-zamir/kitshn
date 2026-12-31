@@ -402,7 +402,6 @@ export const NO_ACCESS: ReadonlySet<string> = new Set([
   "card.stage_icon",
   "card.set_capability",
   "card.remove_capability",
-  "place.set_ingress",
   "place.set_mesh",
   "place.set_local_network",
   "place.set_build_cache",

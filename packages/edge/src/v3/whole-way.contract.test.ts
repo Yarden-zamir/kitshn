@@ -20,6 +20,7 @@ import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
+import { lost, openPages, type Things } from "./page-changes.fixture.ts";
 import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
 
 /**
@@ -28,6 +29,7 @@ import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./s
  * set, on the Linux of GitHub: on a computer with kitshn, this daemon would meet the one that runs there.
  */
 const DAEMON = join(import.meta.dirname, "../../../daemon/src/v3/main.ts");
+const PAGES = join(import.meta.dirname, "../../../ui/dist");
 const SSH_PROXY = join(import.meta.dirname, "../../../kitshn/src/v3/ssh-bin.ts");
 const IMAGE = "kitshn-test:busybox";
 /** The machine signs the host that it calls, and this name is this computer. */
@@ -35,6 +37,7 @@ const HOST = "kit.localhost";
 const ANA = "ana@example.com";
 const BOB = "bob@example.com";
 const KIM = "kim@example.com";
+const EVE = "eve@example.com";
 const TIMEOUT = 60_000;
 /** The path of a socket has at most 108 bytes, so the folder has a short name. */
 const home = mkdtempSync("/tmp/kwy-");
@@ -289,7 +292,7 @@ export default defineApps({
       return worker.replace(waits, (text) => `${text.split("=")[0]}= 5000`);
     });
     execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
-    cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
+    cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST, PAGES).start();
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
     // A new kitshn starts with combined approvals. The first tests here are for one without them.
@@ -679,9 +682,12 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       let id = "";
       for (const email of [ANA, KIM]) {
         const { request, row } = await until("the request", async () => {
-          const [request] = (await send(email, "inbox", {})).requests;
-          const row = request?.rows.find(({ actions }: any) => actions.includes("approve"));
-          return row ? { request, row } : null;
+          // One that waits for something else can stand there too.
+          for (const request of (await send(email, "inbox", {})).requests) {
+            const row = request.rows.find(({ actions }: any) => actions.includes("approve"));
+            if (row) return { request, row };
+          }
+          return null;
         });
         id = request.id;
         const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
@@ -947,74 +953,6 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       });
     });
 
-    it("starts a service from new files, once for each version", { timeout: TIMEOUT }, async () => {
-      const { cardId: statusId } = await op("card.create", {
-        name: "Status",
-        roomId: "private",
-        placeId,
-        capabilities: { workload: { driver: "service" } },
-      });
-      const wire = {
-        wireId: null,
-        targetKind: "card",
-        targetId: statusId,
-        needsPasskey: false,
-        endsAt: null,
-      };
-      await op("wire.set", { ...wire, who: people.kim, level: "control", ops: null, asks: null });
-      const git = (...args: string[]) =>
-        execFileSync("git", ["-C", app, "-c", "user.name=Bob", "-c", `user.email=${BOB}`, ...args], {
-          env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-          encoding: "utf8",
-          stdio: "pipe",
-        });
-      const version = (name: string) => {
-        writeFileSync(
-          join(app, "server.sh"),
-          `while :; do date > ${join(home, name)}; sleep 1 & wait $!; done\n`,
-        );
-        git("add", "kitshn.recipe.ts", "server.sh");
-        git("commit", "-q", "-m", name);
-      };
-      writeFileSync(
-        join(app, "kitshn.recipe.ts"),
-        `import { action, defineApps, service } from "kitshn";
-const clean = action({ title: "Clean", level: "control", schedule: "0 3 * * *", run: () => ["true"] });
-export default defineApps({
-  status: service({ card: "${statusId}", source: true, command: ["sh", "server.sh"], actions: { clean } }),
-});`,
-      );
-      git("init", "-q");
-      const deploy = () => cli(BOB, "deploy", "--app", "status");
-      /** Ana and Kim say yes, and the same command then starts it. */
-      const approvedDeploy = async () => {
-        const command = deploy();
-        await both(command);
-        expect(await command, log).toMatchObject({ code: 0 });
-      };
-      /** Bob needs the app and its machine. */
-      const mayDeploy = (during: () => Promise<void>) => shared(null, () => shared(null, during), statusId);
-      await mayDeploy(async () => {
-        version("status-1");
-        await approvedDeploy();
-        await opened("status-1");
-        // The same yes was for its Action, and the command line is done only when the card has it.
-        const approvals = async () =>
-          (await op("actions.schedules", { cardId: statusId })).schedules.map((each: any) => each.approval);
-        const [first] = await approvals();
-        expect(first).toMatchObject({ people: 2, ended: null });
-        // The yes was for those files.
-        version("status-2");
-        await approvedDeploy();
-        await opened("status-2");
-        await until("the end of the version before", () => !runs("status-1") || null);
-        expect(await approvals()).toEqual([first]);
-      });
-      await op("service.remove", { cardId: statusId });
-      await until("the end of the service", () => !runs("status-2") || null);
-      rmSync(join(app, ".git"), { recursive: true });
-    });
-
     it("runs an Action by itself on approvals, until End", { timeout: TIMEOUT }, async () => {
       const ran = () =>
         existsSync(join(home, "hook")) ? readFileSync(join(home, "hook"), "utf8").length : 0;
@@ -1075,6 +1013,81 @@ export default defineApps({
         await op("subscriptions.delete", { subscriptionId: sub.subscriptionId });
         expect(again).not.toBe(request);
       });
+      await op("actions.configure", { cardId: placeId, actions: null });
+    });
+
+    it("keeps what somebody changes on its pages", { timeout: 180_000 }, async () => {
+      const url = `https://${HOST}/`;
+      const eve = { memberId: null, kind: "leaf", verifier: "person", externalId: EVE, name: "Eve" };
+      const { memberId: who } = await op("member.set", eve);
+      // An owner whose share needs a passkey: the page then sends most changes twice.
+      const wire = { wireId: null, targetKind: "room", targetId: "kitshn", who, level: "control" };
+      const { wireId } = await op("wire.set", {
+        ...wire,
+        ops: null,
+        asks: null,
+        needsPasskey: true,
+        endsAt: null,
+      });
+      const { members, cards } = await get("/api/state");
+      const machine = (Object.values(cards) as any[]).find(({ id }) => id === placeId);
+      const things = async (name: string, more: Pick<Things, "guest" | "approvers">): Promise<Things> => {
+        const { roomId } = await op("room.create", { name, parentRoomId: null });
+        const card = async (title: string) => {
+          const { cardId } = await op("card.create", {
+            name: title,
+            roomId,
+            placeId: null,
+            capabilities: {},
+          });
+          return { id: cardId as string, name: title };
+        };
+        const room = { id: roomId as string, name };
+        const [first, tile] = [await card(`${name} notes`), await card(`${name} trip`)];
+        const box = { id: placeId, name: machine.name as string };
+        return { room, card: first, tile, machine: box, page: `${name.toLowerCase()}-menu`, ...more };
+      };
+      const garden = await things("Garden", { guest: "Kim", approvers: [] });
+      // Bob sees no address of the others.
+      const names = [(members[people.ana]?.name ?? ANA).split("@")[0], "Kim"];
+      const shed = await things("Shed", { guest: "Bob", approvers: names });
+      // Only somebody who may do it can approve it.
+      const { wireId: kims } = await op("wire.set", {
+        ...wire,
+        targetId: shed.room.id,
+        who: people.kim,
+        ops: null,
+        asks: null,
+        needsPasskey: false,
+        endsAt: null,
+      });
+      // His page names only the first approver of a share, in the order of their IDs. This one shows him Kim either way.
+      const { wireId: bobs } = await op("wire.set", {
+        ...wire,
+        targetId: shed.room.id,
+        who: people.bob,
+        level: "view",
+        ops: null,
+        asks: people.kim,
+        needsPasskey: false,
+        endsAt: null,
+      });
+      const pages = await openPages(cloudflare);
+      const problems: string[] = [];
+      try {
+        problems.push(...(await lost(await pages.as(EVE, url), url, garden)));
+        const asBob = async () => {
+          const page = await pages.as(BOB, url);
+          problems.push(
+            ...(await lost(page, url, shed, { approve: approved })).map((each) => `Bob, ${each}`),
+          );
+        };
+        await shared(null, asBob, shed.room.id, "room");
+      } finally {
+        await pages.close();
+      }
+      expect(problems, log.slice(-3000)).toEqual([]);
+      for (const each of [wireId, kims, bobs]) await op("wire.delete", { wireId: each });
       await op("actions.configure", { cardId: placeId, actions: null });
     });
 

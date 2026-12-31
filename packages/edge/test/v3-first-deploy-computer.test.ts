@@ -249,34 +249,16 @@ describe("from a computer", () => {
       claimed(f, "home", { driver: "compose", ...ingress }, { placeId: "box" });
       f.changed();
     };
-    const lan = { driver: "compose", ingress: "lan" };
+    const lan = { driver: "compose" };
 
     scenario("the repository gets a card there, and the page says who reaches it", async (f) => {
       made(f, { ingress: "lan" });
       const { askId } = await run(f, 1, lan);
       const page = await text(f, askId);
       expect(page).toContain("Only its own network reaches it, and so what acme/shop deploys to it.");
-      expect(page).not.toContain("Cloudflare stops serving it.");
       expect(await f.approve("owner", askId)).toEqual({ accepted: true });
-      expect((await run(f, 1, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
+      expect((await run(f, 1, lan)).data).toMatchObject({ cardId: "home", created: false });
       expect(workload(f, "home")).toMatchObject({ repoId: "777", ingress: "lan" });
-    });
-
-    scenario("one yes gives the card and takes it from Cloudflare, where the recipe says so", async (f) => {
-      made(f, {});
-      const { askId } = await run(f, 1, lan);
-      const page = await text(f, askId);
-      expect(page).toContain(
-        "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it.",
-      );
-      expect(page).toMatch(/Approve once: .* The change to the network of its machine stays\./);
-      expect(workload(f, "home")["ingress"]).toBeUndefined();
-      expect(await f.approve("owner", askId)).toEqual({ accepted: true });
-      expect((await run(f, 1, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
-      expect(workload(f, "home")).toMatchObject({ repoId: "777", ingress: "lan" });
-      const before = f.requests().length;
-      expect((await run(f, 2, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
-      expect(f.requests()).toHaveLength(before);
     });
   });
 

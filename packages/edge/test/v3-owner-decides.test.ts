@@ -328,7 +328,7 @@ for (const on of [false, true])
         ["key", "exec.ssh_key", move, true],
         ["port", "exec.forward", move, true],
         ["builds", "events.run", move, true],
-        ["service", "app.run.other", move, true],
+        ["build", "app.run.other", move, true],
         // A share of one operation is less than what a command reaches.
         ["same", "exec.run", ["card.set_place", "exec.run"], true],
         ["all", "exec.run", ["*"], false],

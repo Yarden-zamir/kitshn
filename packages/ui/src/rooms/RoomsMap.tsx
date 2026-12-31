@@ -19,6 +19,7 @@ import {
   type ViewProps,
   type ViewState,
   isMachineCard,
+  workloadIngress,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -132,7 +133,6 @@ import {
   PRIVATE_ROOM_ID,
   foldersOf,
   directPublicTargetKeys,
-  lanDoors,
   directWires,
   arrangeRooms,
   flowWidth,
@@ -786,7 +786,6 @@ function MapView(props: ViewProps) {
     () => directPublicTargetKeys(graph, now, publicRooms),
     [graph, now, publicRooms],
   );
-  const lanPorts = useMemo(() => lanDoors(graph, now, state.paused ?? "off"), [graph, now, state.paused]);
   const bloomed = useArrivals(litIds, BLOOM_MS);
   /** The search wins over the lens. */
   const { found, searchText } = state;
@@ -2426,6 +2425,7 @@ function MapView(props: ViewProps) {
         card={card}
         roomId={roomId}
         rect={sized ?? item.rect}
+        lanOnly={workloadIngress(graph, card) === "lan"}
         pushedTo={sized ? undefined : pushedTo}
         dim={tileOf(card.id)?.tone === "dim"}
         reach={tileOf(card.id)?.tier}
@@ -2436,7 +2436,6 @@ function MapView(props: ViewProps) {
         }
         directWires={wiresOn(cardTarget(card.id))}
         directPublic={directPublic.has(targetKey(cardTarget(card.id)))}
-        lanPort={lanPorts.get(card.id)}
         lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}

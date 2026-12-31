@@ -186,7 +186,7 @@ function files(entries: Record<string, string>) {
 }
 
 const recipe = (apps: string) =>
-  `import { action, cardActions, cfApp, compose, defineApps, file, plugin, ports, secret, service, site, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
+  `import { action, cardActions, cfApp, compose, defineApps, file, plugin, ports, secret, site, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
 
 const TSC = fileURLToPath(new URL("../../node_modules/.bin/tsc", import.meta.url));
 const CONTEXT = {
@@ -551,186 +551,6 @@ export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope:
   }, 30_000);
 });
 
-describe("kitshn apply", () => {
-  it("checks gateway approval before starting a service", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { defineApps, service } from "kitshn"; export default defineApps({ sync: service({card:"sync", command:["sync"], gateway:{gatewayId:"front",routes:[{kind:"tcp",port:9494}]}}) });',
-    });
-    const answer = (call: Recorded): Reply =>
-      call.path === "/op/state.read"
-        ? run({
-            places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
-            rooms: [],
-            cards: [{ id: "sync", name: "sync", placeId: "box", capabilities: {} }],
-            myAsks: [],
-            asksToAnswer: [],
-          })
-        : call.path === "/op/routes.configure"
-          ? ask("route-approval")
-          : run({});
-    expect(await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" })).toBe(EXIT.asked);
-    expect(op("routes.configure")?.input).toMatchObject({ cardId: "sync", gatewayId: "front" });
-    expect(op("service.apply")).toBeUndefined();
-  });
-
-  it("makes a LAN service card only on a machine with LAN ingress", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { defineApps, service } from "kitshn"; export default defineApps({ sync: service({ command:["sync"], ingress: "lan", hostname: "sync.corp.internal" }) });',
-    });
-    let made = false;
-    const answer =
-      (ingress: string) =>
-      (call: Recorded): Reply => {
-        if (call.path === "/op/card.create") {
-          made = true;
-          return run({ cardId: "sync-1" });
-        }
-        if (call.path !== "/op/state.read") return run({});
-        return run({
-          places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
-          rooms: [],
-          cards: [
-            { id: "box", name: "box", placeId: "box", capabilities: { place: { config: { ingress } } } },
-            ...(made
-              ? [{ id: "sync-1", name: "sync", look: "service", placeId: "box", capabilities: {} }]
-              : []),
-          ],
-          myAsks: [],
-          asksToAnswer: [],
-        });
-      };
-    expect(await cli(["apply", "--machine", "box"], answer("tunnel"), { GITHUB_REPOSITORY: "" })).toBe(
-      EXIT.failed,
-    );
-    expect(err.join("\n")).toContain("box does not show ingress lan");
-    expect(op("card.create")).toBeUndefined();
-    expect(op("service.apply")).toBeUndefined();
-    await server.close();
-    expect(await cli(["apply", "--machine", "box"], answer("lan"), { GITHUB_REPOSITORY: "" })).toBe(EXIT.ok);
-    expect(op("service.apply")?.input).toMatchObject({ cardId: "sync-1", hostnames: ["sync.corp.internal"] });
-  });
-
-  it("puts a service and the Actions of a card on this machine, making the cards that are missing", async () => {
-    files({
-      "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site, secret } from "kitshn";
-export default defineApps({
-  sync: service({ command: ["rclone", "sync", "a", "b"], restart: "always", env: { MODE: "fast", TOKEN: secret.string() } }),
-  chores: cardActions({ actions: { tidy: action({ title: "Tidy", level: "control", run: () => ["tidy.sh"], trigger: "login" }) } }),
-  docs: site({ output: "dist" }),
-});
-`,
-    });
-    let made = 0;
-    const answer = (call: Recorded): Reply => {
-      if (call.path === "/op/state.read")
-        return run({
-          places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
-          rooms: [],
-          cards: [{ id: "chores-card", name: "chores", placeId: "box", capabilities: {} }],
-          myAsks: [],
-          asksToAnswer: [],
-        });
-      if (call.path === "/op/card.create") return run({ cardId: `new-${++made}` });
-      if (call.path === "/op/stores.env")
-        return run({ values: { MODE: "fast", TOKEN: "fixture" }, missing: [], problems: [] });
-      return run({});
-    };
-    const code = await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" });
-    expect(code).toBe(EXIT.ok);
-    expect(op("card.create")?.input).toEqual({
-      name: "sync",
-      roomId: "private",
-      placeId: "box",
-      capabilities: { workload: { driver: "service" } },
-    });
-    expect(op("service.apply")?.input).toEqual({
-      cardId: "new-1",
-      command: ["rclone", "sync", "a", "b"],
-      restart: "always",
-      // The recipe has no `hostname`, so the service gives up every address.
-      hostnames: [],
-      env: { MODE: "fast", TOKEN: "fixture" },
-      secretKeys: ["TOKEN"],
-      recipeKey: "sync",
-      environment: "prod",
-    });
-    // The card of the machine named by the app key takes the Actions; no second card is made.
-    expect(op("actions.configure")?.input).toMatchObject({
-      cardId: "chores-card",
-      actions: { tidy: { run: ["tidy.sh"] } },
-    });
-    expect(server.calls.filter((call) => call.path === "/op/card.create")).toHaveLength(1);
-    expect(out).toContain("sync (new-1): running `rclone sync a b` on box");
-    expect(out).toContain("chores (chores-card): 1 Action(s)");
-    expect(err.join("\n")).toContain("docs is a site app: kitshn deploy");
-  });
-
-  it("starts a service with no key of a whole store that changes how programs start, unless its env names it", async () => {
-    const apply = async (env: string) => {
-      files({
-        "kitshn.recipe.ts": recipe(`{ sync: service({ command: ["x"], stores: ["flags"], ${env} }) }`),
-      });
-      return cli(
-        ["apply", "--machine", "box"],
-        ({ path }) => {
-          if (path === "/op/state.read")
-            return run({
-              places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
-              rooms: [],
-              cards: [],
-              myAsks: [],
-              asksToAnswer: [],
-            });
-          if (path === "/op/card.create") return run({ cardId: "new-1" });
-          const values = { MODE: "fast", NODE_OPTIONS: "--no-warnings" };
-          if (path === "/op/secrets.inject") return run({ values, secretKeys: [] });
-          return run(path === "/op/stores.env" ? { values: {}, missing: [], problems: [] } : {});
-        },
-        { GITHUB_REPOSITORY: "" },
-      );
-    };
-    expect(await apply("")).toBe(EXIT.failed);
-    expect(op("service.apply")).toBeUndefined();
-    expect(err.join()).toContain("The store flags gives NODE_OPTIONS");
-    expect(await apply("env: { NODE_OPTIONS: value.string() }")).toBe(EXIT.ok);
-    expect(op("service.apply")?.input).toMatchObject({
-      env: { MODE: "fast", NODE_OPTIONS: "--no-warnings" },
-    });
-  });
-
-  it("never takes over a card of another kind that shares the name of an app without card", async () => {
-    files({
-      "kitshn.recipe.ts": `import { defineApps, service } from "kitshn";
-export default defineApps({ sync: service({ command: ["rclone", "sync", "a", "b"] }) });
-`,
-    });
-    const answer = (call: Recorded): Reply =>
-      call.path === "/op/state.read"
-        ? run({
-            places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
-            rooms: [],
-            cards: [
-              {
-                id: "photos",
-                name: "sync",
-                look: "compose",
-                placeId: "box",
-                capabilities: { workload: { config: { driver: "compose" } } },
-              },
-            ],
-            myAsks: [],
-            asksToAnswer: [],
-          })
-        : run({});
-    expect(await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" })).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("give the app its card id with card");
-    expect(op("service.apply")).toBeUndefined();
-    expect(op("card.create")).toBeUndefined();
-  });
-});
-
 describe("kitshn deploy", () => {
   const apps = `{
     web: compose({
@@ -769,21 +589,11 @@ describe("kitshn deploy", () => {
     return run({});
   };
 
-  it("names the buttons that run on the machine of a new service", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { action, defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"], actions: { sync: action({ title: "Sync now", level: "use", run: () => ["sync"] }), ping: action({ kind: "http", title: "Ping", level: "use", url: "https://example.com/" }) } }) });',
-    });
-    await cli(["deploy"], (call) =>
-      call.path === "/op/deploy.ensure_card" ? run({ cardId: "placed" }) : run({}),
-    );
-    expect(op("deploy.ensure_card")!.input).toMatchObject({ buttons: true, commands: ["Sync now"] });
-  });
-
   it("adds the domain of a new address and goes on, and says which domain an app brought", async () => {
     files({
       "kitshn.recipe.ts":
-        'import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"], hostname: "web.garden.example" }) });',
+        'import { cfApp, defineApps } from "kitshn"; export default defineApps({ web: cfApp({ main: "w.js", compatibilityDate: "2026-12-01", hostname: "web.garden.example" }) });',
+      "w.js": "export default {};",
     });
     let added = false;
     const what = "kitshn does not publish at the domain of web.garden.example yet.";
@@ -803,25 +613,10 @@ describe("kitshn deploy", () => {
       }),
     ).toBe(EXIT.ok);
     expect(op("domains.add")?.input).toEqual({ hostname: "web.garden.example" });
-    expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
+    expect(op("cf-app.deploy")?.input).toMatchObject({ cardId: "placed" });
     const said = err.join("\n");
     expect(said).toContain("added the domain garden.example.");
     expect(said).toContain("web: added the domain orchard.example. kitshn did not have it before.");
-  });
-
-  it("uses the placed service card on a first runsOn deploy", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"] }) });',
-    });
-    expect(
-      await cli(["deploy"], (call) =>
-        call.path === "/op/deploy.ensure_card" ? run({ cardId: "placed" }) : run({}),
-      ),
-    ).toBe(EXIT.ok);
-    expect(op("deploy.ensure_card")?.input).toMatchObject({ driver: "service", runsOn: "Linux" });
-    expect(op("deploy.ensure_card")?.input).not.toHaveProperty("ingress");
-    expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
   });
 
   it("tells the first deploy what each upload and each new row of a Site starts, and nothing of other handlers", async () => {
@@ -878,162 +673,10 @@ describe("kitshn deploy", () => {
     expect(await sent("")).not.toHaveProperty("visitorLimits");
   });
 
-  describe("LAN ingress", () => {
-    /** `state.read` with the card `placed` on the machine `box`, whose ingress is `ingress`. */
-    const stateWith = (ingress: string, placeId = "box", workload?: string) =>
-      run({
-        places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
-        rooms: ROOMS,
-        cards: [
-          { id: "placed", name: "web", placeId, ingress: workload, capabilities: {} },
-          { id: "box", name: "box", placeId: "box", capabilities: { place: { config: { ingress } } } },
-        ],
-        myAsks: [],
-        asksToAnswer: [],
-      });
-    const lanService = (options: string) => ({
-      "kitshn.recipe.ts": `import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ ${options}, command:["web"], hostname: "tools.corp.internal", env: { TOKEN: secret.string() } }) });`,
-    });
-    const nothingSent = () => {
-      for (const name of [
-        "stores.env",
-        "secrets.inject",
-        "service.publish",
-        "service.apply",
-        "routes.configure",
-      ])
-        expect(op(name), name).toBeUndefined();
-    };
-
-    it("asks deploy.ensure_card for a LAN card with an external hostname and deploys once it reports LAN", async () => {
-      files(lanService('runsOn: "Linux", ingress: "lan", source: false'));
-      const code = await cli(["deploy"], (call) =>
-        call.path === "/op/deploy.ensure_card"
-          ? run({ cardId: "placed", ingress: "lan" })
-          : call.path === "/op/stores.env"
-            ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
-            : run({}),
-      );
-      expect(code, err.join("\n")).toBe(EXIT.ok);
-      expect(op("deploy.ensure_card")?.input).toMatchObject({
-        driver: "service",
-        runsOn: "Linux",
-        hostnames: ["tools.corp.internal"],
-        ingress: "lan",
-      });
-      expect(op("service.apply")?.input).toMatchObject({ cardId: "placed", secretKeys: ["TOKEN"] });
-    });
-
-    it.each([
-      ["reports tunnel ingress", { cardId: "placed", ingress: "tunnel" }, "lan", "reports tunnel ingress"],
-      ["reports none on a tunnel machine", { cardId: "placed" }, "tunnel", "does not show ingress lan"],
-    ])(
-      "refuses before secrets, routes or source when deploy.ensure_card %s",
-      async (_, ensured, machine, message) => {
-        files(lanService('runsOn: "Linux", ingress: "lan", source: true'));
-        const code = await cli(["deploy"], (call) =>
-          call.path === "/op/deploy.ensure_card"
-            ? run(ensured)
-            : call.path === "/op/state.read"
-              ? stateWith(machine)
-              : run({}),
-        );
-        expect(code).toBe(EXIT.failed);
-        expect(err.join("\n")).toContain(message);
-        nothingSent();
-      },
-    );
-
-    it("accepts a LAN card on a shared tunnel machine", async () => {
-      files(lanService('card: "placed", ingress: "lan", source: false'));
-      expect(
-        await cli(["deploy"], (call) =>
-          call.path === "/op/state.read"
-            ? stateWith("tunnel", "box", "lan")
-            : call.path === "/op/stores.env"
-              ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
-              : run({}),
-        ),
-      ).toBe(EXIT.ok);
-      expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
-    });
-    it("binds an explicit LAN opt-in to its existing machine before sending secrets", async () => {
-      files(lanService('card:"placed", ingress:"lan", source:false'));
-      expect(
-        await cli(["deploy"], (call) =>
-          call.path === "/op/state.read"
-            ? stateWith("tunnel", "box", "tunnel")
-            : call.path === "/op/deploy.ensure_card"
-              ? ask("lan-opt-in")
-              : run({}),
-        ),
-      ).toBe(EXIT.asked);
-      expect(op("deploy.ensure_card")?.input).toMatchObject({
-        ingress: "lan",
-        existingPlace: "box",
-        cardId: "placed",
-        driver: "service",
-      });
-      nothingSent();
-    });
-
-    it("verifies an existing card through the ingress of its machine", async () => {
-      files(lanService('card: "placed", ingress: "lan", source: false'));
-      const answer = (ingress: string) => (call: Recorded) =>
-        call.path === "/op/state.read"
-          ? stateWith(ingress)
-          : call.path === "/op/stores.env"
-            ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
-            : run({});
-      expect(await cli(["deploy"], answer("tunnel"))).toBe(EXIT.failed);
-      expect(err.join("\n")).toContain("its machine box does not show ingress lan");
-      nothingSent();
-      await server.close();
-      err.length = 0;
-      expect(await cli(["deploy"], answer("lan"))).toBe(EXIT.ok);
-      expect(op("service.apply")?.input).toMatchObject({
-        cardId: "placed",
-        hostnames: ["tools.corp.internal"],
-      });
-    });
-
-    it("asks for LAN ingress with a gateway from the first deploy and lets routes.configure verify it", async () => {
-      const gateway = { gatewayId: "front", routes: [{ kind: "tcp", port: 9494 }] };
-      files({
-        "kitshn.recipe.ts": `import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn: "Linux", command:["web"], gateway: ${JSON.stringify(gateway)} }) });`,
-      });
-      expect(
-        await cli(["deploy"], (call) =>
-          call.path === "/op/deploy.ensure_card"
-            ? run({ cardId: "placed" })
-            : call.path === "/op/routes.configure"
-              ? refuse("Choose a non-preview workload and gateway on joined LAN machines.")
-              : run({}),
-        ),
-      ).toBe(EXIT.failed);
-      expect(op("deploy.ensure_card")?.input).toMatchObject({ ingress: "lan" });
-      expect(op("routes.configure")?.input).toEqual({ cardId: "placed", ...gateway });
-      expect(op("service.apply")).toBeUndefined();
-    });
-
-    it("refuses a LAN Site that release.deploy plans on place-edge before sending files", async () => {
-      files({
-        "kitshn.recipe.ts": recipe('{ docs: site({ card: "placed", output: "dist", ingress: "lan" }) }'),
-        "dist/index.html": "hello",
-      });
-      expect(
-        await cli(["deploy"], (call) => (call.path === "/op/state.read" ? stateWith("lan") : run({}))),
-      ).toBe(EXIT.failed);
-      expect(err.join("\n")).toContain("plans placed on place-edge");
-      expect(op("release.upload")).toBeUndefined();
-      expect(op("release.activate")).toBeUndefined();
-    });
-  });
-
-  it("configures scheduled host Actions on the deployed service card", async () => {
+  it("configures scheduled host Actions on the card that the recipe names", async () => {
     files({
       "kitshn.recipe.ts":
-        'import { defineApps, service, action } from "kitshn"; export default defineApps({ web: service({ card: "bot", command:["web"], actions:{ sync:action({title:"Sync",level:"control",run:()=>["sync"],schedule:"* * * * *"}) } }) });',
+        'import { cardActions, defineApps, action } from "kitshn"; export default defineApps({ web: cardActions({ card: "bot", actions:{ sync:action({title:"Sync",level:"control",run:()=>["sync"],schedule:"* * * * *"}) } }) });',
     });
     const answer = (call: Recorded) =>
       run(call.path === "/op/actions.configure" ? { stopped: ["sync"] } : {});
@@ -1047,18 +690,12 @@ describe("kitshn deploy", () => {
     );
   });
 
-  it("is done only when kitshn gave the card the Actions of the service", async () => {
+  it("is done only when kitshn gave the card the Actions of the app", async () => {
     files({
       "app/kitshn.recipe.ts":
-        'import { action, defineApps, service } from "kitshn"; export default defineApps({ web: service({ card: "web", source: true, command: ["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) } }) });',
+        'import { action, compose, defineApps } from "kitshn"; export default defineApps({ web: compose({ card: "web", file: "compose.yaml", actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) } }) });',
     });
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-    for (const args of [
-      ["init", "-q"],
-      ["add", "."],
-      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
-    ])
-      execFileSync("git", args, { cwd: dir, env });
+    files({ "app/compose.yaml": "services: { web: { image: busybox } }" });
     const open = vi
       .spyOn(remote, "openSession")
       .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
@@ -1077,7 +714,6 @@ describe("kitshn deploy", () => {
                   pass: "p",
                   direct: "d",
                   relay: "r",
-                  bringsActions: true,
                 },
           );
         expect(await cli(["deploy", "--dir", join(dir, "app")], answer)).toBe(EXIT.ok);
@@ -1093,229 +729,6 @@ describe("kitshn deploy", () => {
     } finally {
       for (const each of [open, runSession, pause]) each.mockRestore();
     }
-  });
-
-  it("streams only committed source and sends the service env in the Session header", async () => {
-    files({
-      outside: "ignored",
-      "app/kitshn.recipe.ts":
-        'import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ source:true, command:["web"], env:{TOKEN:secret.string()} }) });',
-      "app/web": "content",
-      "app/.env": "ignored",
-      "app/nested/.env.local": "ignored",
-    });
-    const git = (...args: string[]) =>
-      execFileSync("git", args, {
-        cwd: dir,
-        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-      });
-    git("init", "-q");
-    git("add", "-f", ".");
-    git("-c", "user.name=Fixture", "-c", "user.email=test@example.com", "commit", "-qm", "test");
-    files({ "app/private": "ignored" });
-    const open = vi
-      .spyOn(remote, "openSession")
-      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
-    const runSession = vi.spyOn(remote, "runJobSession").mockImplementation(async (_io, _session, stdin) => {
-      if (typeof stdin === "boolean") throw new Error("expected source");
-      const chunks = [];
-      for await (const chunk of stdin) chunks.push(chunk);
-      expect(JSON.parse(Buffer.from(chunks.shift()!).toString())).toEqual({
-        env: { TOKEN: "fixture" },
-        secretKeys: ["TOKEN"],
-      });
-      expect(
-        execFileSync("tar", ["-tzf", "-"], { input: Buffer.concat(chunks), encoding: "utf8" })
-          .trim()
-          .split("\n")
-          .filter((name) => !name.endsWith("/")),
-      ).toEqual(["kitshn.recipe.ts", "web"]);
-      return 0;
-    });
-    try {
-      const result = await cli(["deploy", "--dir", join(dir, "app")], (call) =>
-        call.path === "/op/stores.env"
-          ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
-          : run({ kind: "session", jobId: "j", placeId: "machine", pass: "p", direct: "d", relay: "r" }),
-      );
-      expect(result, err.join("\n")).toBe(EXIT.ok);
-      expect(runSession).toHaveBeenCalledOnce();
-    } finally {
-      open.mockRestore();
-      runSession.mockRestore();
-    }
-  });
-
-  it("keeps source service secrets out of the Session grant request", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ source:true, command:["web"], env:{TOKEN:secret.string()} }) });',
-    });
-    const deploy = () =>
-      cli(["deploy"], (call) =>
-        call.path === "/op/stores.env"
-          ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
-          : run({}),
-      );
-    // Without a commit there is nothing to send, so nobody is asked.
-    expect(await deploy()).not.toBe(EXIT.ok);
-    expect(op("service.publish")).toBeUndefined();
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-    for (const args of [
-      ["init", "-q"],
-      ["add", "."],
-      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
-    ])
-      execFileSync("git", args, { cwd: dir, env });
-    expect(await deploy()).not.toBe(EXIT.ok);
-    expect(op("service.publish")?.input).toMatchObject({
-      cardId: "web",
-      command: ["web"],
-      hostnames: [],
-      files: { count: 1, digest: expect.any(String) },
-      key: expect.any(String),
-    });
-    expect(op("service.publish")?.input).not.toHaveProperty("env");
-    expect(op("service.apply")).toBeUndefined();
-  });
-
-  describe("a service that several people approve", () => {
-    const recipe = (options: string) =>
-      files({
-        "kitshn.recipe.ts": `import { action, defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ card: "web", ${options} }) });`,
-      });
-
-    const withAction =
-      'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }';
-
-    it("sends its Actions with the start, and leaves the rest to kitshn", async () => {
-      recipe(withAction);
-      const answer = (call: Recorded) =>
-        run(call.path === "/op/service.apply" ? { bringsActions: true, stopped: ["sync"] } : {});
-      expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
-      expect(op("service.apply")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
-      expect(op("actions.configure")).toBeUndefined();
-      expect(err.join("\n")).toContain("sync does not run by itself");
-    });
-
-    it("leaves the buttons out where the app was approved once, and ends well", async () => {
-      recipe(withAction);
-      expect(await cli(["deploy"], () => run({ leftOut: "once" }))).toBe(EXIT.ok);
-      expect(op("actions.configure")).toBeUndefined();
-      expect(err.join("\n")).toContain("the buttons of web were left out, because the app was approved once");
-    });
-
-    it("sends its subscriptions with the start, and compares them afterwards", async () => {
-      const event = 'subscriptions: { boot: subscribe({ on: "place.boot", runOn: "box", run: "make" }) }';
-      files({
-        "kitshn.recipe.ts": `import { defineApps, service, subscribe } from "kitshn"; export default defineApps({ web: service({ card: "web", command: ["web"], ${event} }) });`,
-      });
-      await cli(["deploy"], () => run({}));
-      const { subscriptions } = op("service.apply")!.input as {
-        subscriptions: { source: string; specs: object[] };
-      };
-      expect(subscriptions.specs).toMatchObject([
-        {
-          on: "place.boot",
-          where: { subject: "web" },
-          recipe: { name: "boot", source: subscriptions.source },
-        },
-      ]);
-    });
-
-    it("sets them up itself when the start did not cover them, and says how to finish", async () => {
-      recipe(withAction);
-      expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
-      expect(op("actions.configure")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
-      const lost = (call: Recorded): Reply =>
-        call.path === "/op/actions.configure" ? refuse("kitshn is paused.", "paused") : run({});
-      expect(await cli(["deploy"], lost)).toBe(EXIT.failed);
-      expect(err.join("\n")).toContain(
-        "web is live, but its Actions are not set up yet. To finish: kitshn op",
-      );
-    });
-
-    it("says that kitshn can be older than the command line", async () => {
-      recipe(withAction);
-      const older = (call: Recorded): Reply =>
-        call.path === "/op/service.apply"
-          ? refuse("box is offline, so kitshn cannot deploy web now.", "offline")
-          : run({});
-      expect(await cli(["deploy"], older)).toBe(EXIT.failed);
-      expect(err.join("\n")).toContain("Update kitshn first.");
-    });
-
-    it("sets up no Actions when nobody approved the start yet", async () => {
-      recipe(
-        'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }',
-      );
-      const asks: Reply = { json: { ok: false, askId: "a1", identityRequest: true }, status: 202 };
-      expect(await cli(["deploy"], (call) => (call.path === "/op/service.apply" ? asks : run({})))).not.toBe(
-        EXIT.ok,
-      );
-      expect(op("actions.configure")).toBeUndefined();
-    });
-
-    it("sends nothing when a secret stands in the command", async () => {
-      recipe('source: true, command:["web", "--token=hunter2-secret"], env:{TOKEN:secret.string()}');
-      const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-      for (const args of [
-        ["init", "-q"],
-        ["add", "."],
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
-      ])
-        execFileSync("git", args, { cwd: dir, env });
-      const values = {
-        values: { TOKEN: "hunter2-secret" },
-        missing: [],
-        problems: [],
-        secretKeys: ["TOKEN"],
-      };
-      expect(await cli(["deploy"], (call) => (call.path === "/op/stores.env" ? run(values) : run({})))).toBe(
-        EXIT.failed,
-      );
-      expect(op("service.publish")).toBeUndefined();
-      expect(err.join("\n")).toContain("only through env");
-    });
-  });
-
-  it("keeps the secret names beside the service environment on deploy", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { defineApps, service, secret } from "kitshn"; export default defineApps({ sync: service({ card: "sync", command: ["sync"], env: { TOKEN: secret.string() } }) });',
-    });
-    expect(
-      await cli(["deploy"], (call) =>
-        call.path === "/op/stores.env"
-          ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
-          : run({}),
-      ),
-    ).toBe(EXIT.ok);
-    expect(op("service.apply")?.input).toMatchObject({ env: { TOKEN: "fixture" }, secretKeys: ["TOKEN"] });
-  });
-
-  it("checks a LAN gateway before deploying the app and stops on an Ask", async () => {
-    const gateway = {
-      gatewayId: "front",
-      serveOffline: true,
-      routes: [
-        { kind: "http", hostname: "docs.example.test", protocols: ["http", "https"] },
-        { kind: "tcp", port: 9494 },
-      ],
-    };
-    files({
-      "kitshn.recipe.ts": recipe(
-        `{ docs: site({ card:"docs", output:"dist", gateway:${JSON.stringify(gateway)} }) }`,
-      ),
-      "dist/index.html": "hello",
-    });
-    expect(
-      await cli(["deploy"], (call) =>
-        call.path === "/op/routes.configure" ? ask("route-approval") : answer(call),
-      ),
-    ).toBe(EXIT.asked);
-    expect(op("routes.configure")?.input).toEqual({ cardId: "docs", ...gateway });
-    expect(op("release.deploy")).toBeUndefined();
   });
 
   it("deploys only the named folder and saves only its card mapping", async () => {
@@ -2563,7 +1976,6 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     it.each([
       ["secrets.inject", null],
       ["release.deploy", `{ web: site({ card: "web", output: "dist" }) }`],
-      ["service.apply", `{ web: service({ card: "web", command: ["node", "app.js"] }) }`],
       ["ports.set", `{ web: ports({ card: "web", hostname: "web", port: 80, protocol: "tcp" }) }`],
       [
         "actions.configure",
@@ -3346,11 +2758,11 @@ describe("kitshn logs", () => {
     expect(err.at(-1)).toContain("--tail is unavailable");
   });
 
-  it("prints string lines from service.logs and honors the requested limit", async () => {
-    expect(
-      await cli(["logs", "bot", "--plugin", "service", "--tail", "2"], () => run({ lines: ["one", "two"] })),
-    ).toBe(EXIT.ok);
-    expect(op("service.logs")?.input).toEqual({ cardId: "bot", lines: 2 });
+  it("prints string lines from the logs of an outside plugin", async () => {
+    expect(await cli(["logs", "bot", "--plugin", "lamp"], () => run({ lines: ["one", "two"] }))).toBe(
+      EXIT.ok,
+    );
+    expect(op("lamp.logs")?.input).toEqual({ cardId: "bot" });
     expect(out).toEqual(["one", "two"]);
   });
 

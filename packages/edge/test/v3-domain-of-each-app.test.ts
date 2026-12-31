@@ -6,7 +6,6 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getCard, putCard, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { makeDefaultShares } from "../src/v3/kernel/default-shares.ts";
 import { DOMAIN_USE_MS } from "../src/v3/kernel/infrastructure.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -64,53 +63,21 @@ interface App {
   /** Everything after it that takes the app live. */
   readonly finish: (started: Answer, hostnames: readonly string[]) => Promise<void>;
 }
-const machine = (f: Fixture, name: string): App => {
-  f.awake.add("box");
-  if (name !== "deploy.start") {
-    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
-    const workload = { driver: "service", hostnames: ["app.example.com"] };
-    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } }));
-    f.sites.plugins = [
-      {
-        plugin: "service",
-        version: "3.0.0",
-        external: false,
-        capability: { workload: ["service"] },
-        ops: [
-          { name: "service.publish", mode: "session", level: "control" },
-          { name: "service.apply", mode: "call", level: "control" },
-        ],
-      },
-    ];
-    f.restart();
-  }
-  f.changed();
-  const files = { files: { count: 1, digest: "a".repeat(64) }, envNames: [], key: f.thumbprint };
-  return {
-    id: "app",
-    deploy: (hostnames) =>
-      name === "deploy.start"
-        ? f.deployApp("a", {}, { hostnames })
-        : f.op("bot", name, {
-            cardId: "app",
-            command: ["./run"],
-            ...(name === "service.publish" ? files : {}),
-            hostnames,
-          }),
-    finish: async ({ data }) => {
-      if (name !== "service.apply") {
+const APPS: Readonly<Record<string, (f: Fixture) => App>> = {
+  "a Compose app": (f) => {
+    f.awake.add("box");
+    f.changed();
+    return {
+      id: "app",
+      deploy: (hostnames) => f.deployApp("a", {}, { hostnames }),
+      finish: async ({ data }) => {
         expect(await f.opens(data)).toMatchObject({ ok: true });
         f.report(data.jobId, { kind: "start" });
         f.report(data.jobId, { kind: "exit", code: 0, signal: null });
-      }
-      await f.done();
-    },
-  };
-};
-const APPS: Readonly<Record<string, (f: Fixture) => App>> = {
-  "a Compose app": (f) => machine(f, "deploy.start"),
-  "a service": (f) => machine(f, "service.apply"),
-  "a service from source": (f) => machine(f, "service.publish"),
+        await f.done();
+      },
+    };
+  },
   "a Worker": (f) => {
     const workload = { driver: "cf-worker", script: "api", hostnames: ["app.example.com"] };
     putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));

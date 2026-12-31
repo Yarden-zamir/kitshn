@@ -505,11 +505,11 @@ describe("what a daemon reports", () => {
   it("names the machine events that a subscription of a card of the machine takes", () =>
     withWorld((world) => {
       expect(world.engine.subscribedEvents(loadGraph(world.sql), MAC)).toEqual([]);
-      world.subscribe({ on: "service.crashed", where: { subject: "app" } });
+      world.subscribe({ on: "app.event", where: { subject: "app" } });
       world.subscribe({ on: "place.wake", where: { subject: "pi" }, runOn: "pi" });
       world.subscribe({ on: "job.ended" });
       const graph = loadGraph(world.sql);
-      expect(world.engine.subscribedEvents(graph, MAC)).toEqual(["service.crashed"]);
+      expect(world.engine.subscribedEvents(graph, MAC)).toEqual(["app.event"]);
       expect(world.engine.subscribedEvents(graph, PI)).toEqual(["place.wake"]);
     }));
 });

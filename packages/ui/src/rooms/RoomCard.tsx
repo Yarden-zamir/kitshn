@@ -1,6 +1,6 @@
 import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
-import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
+import { cardLook, isMachineCard, LAN_NO_ADDRESS } from "@kitshn/core/client";
 import type {
   Card,
   CardAlerts,
@@ -64,8 +64,6 @@ interface TileProps {
   readonly directWires: number;
   /** True when a direct Wire on this card or Folder makes it public while its enclosing Room is not. */
   readonly directPublic?: boolean;
-  /** The LAN port that the machine of this card opens to everyone (`lanDoors`). */
-  readonly lanPort?: number | undefined;
   /**
    * A move of this card or Folder waits for an approval, or for the Worker (a move of this tab under way): it shows
    * dimmed where it still is, with a sticker.
@@ -291,16 +289,6 @@ export const alertsBadge = (alerts: CardAlerts | undefined, tips: boolean, compa
     </span>,
   );
 };
-
-/** `LAN · Everyone`: the machine of the card serves it to anyone on its network, on this port. */
-const lanPill = (port: number, tips: boolean) =>
-  tip(
-    tips,
-    `Anyone on the LAN of its machine opens it on port ${port}`,
-    <span className="wire-pill public" aria-hidden="true">
-      LAN
-    </span>,
-  );
 
 /** "Out of date": a store value that the app reads changed after its deploy (#384). The tooltip names the stores. */
 const driftTag = (card: Card, tips: boolean) => {
@@ -534,6 +522,8 @@ export function TileFace(props: TileFaceProps) {
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
   readonly roomId: RoomId;
+  /** A card from before 3.0 that only its local network reaches (`workloadIngress`). */
+  readonly lanOnly?: boolean;
   /** Bloom: false renders the artwork grayscale (no Wire of anyone). */
   readonly lit: boolean;
   /** The card turned lit just now: a one-shot bloom. */
@@ -626,9 +616,8 @@ const below = (element: Element) => {
 };
 
 export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
-  const { card, roomId, rect, activity, onPointerDown, onResizeStart, onOpen, onMenu } = props;
+  const { card, roomId, rect, activity, lanOnly, onPointerDown, onResizeStart, onOpen, onMenu } = props;
   const liveZoom = props.liveZoom ?? true;
-  const lanOnly = props.lanPort === undefined && ownWorkloadIngress(card) === "lan";
   const face = useSiteFace(card);
   const site = useTileSite(
     card.id,
@@ -662,7 +651,6 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(lanOnly ? ["LAN only"] : []),
-          ...(props.lanPort === undefined ? [] : [`LAN · Everyone on port ${props.lanPort}`]),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
           ...(props.pendingMark && props.pendingMark.label !== "" ? [markWords(props.pendingMark)] : []),
@@ -719,11 +707,10 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
               {reachMark(props.reach)}
               {lensMarks(props.lens, tips, rect.w === 1)}
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
-              {props.lanPort !== undefined && lanPill(props.lanPort, tips)}
               {lanOnly &&
                 tip(
                   tips,
-                  "LAN only. This workload has no Cloudflare route.",
+                  LAN_NO_ADDRESS,
                   <span className="wire-pill" aria-hidden="true">
                     LAN
                   </span>,

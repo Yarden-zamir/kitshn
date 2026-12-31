@@ -13,7 +13,6 @@ import {
   type MemberId,
   type Requirement,
   type SessionGrant,
-  capabilityConfig,
   isRecord,
   steersPrograms,
 } from "@kitshn/core";
@@ -33,8 +32,6 @@ import { endAppsOpenedBy } from "../oauth/connections.ts";
 import { endCodes } from "./join.ts";
 import { opened, outsideOf, type Opener, type SignedOut } from "./openers.ts";
 import { stillCovered } from "./command-page.ts";
-import { buttonStopped } from "./action-needs.ts";
-import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   PASS_TTL_MS,
   jobSpecHash,
@@ -50,7 +47,6 @@ import { placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { OpFailure, pauseModeOf } from "./op.ts";
-import { otherVersion } from "./workload-placement.ts";
 
 /**
  * What a Session needs from the rule, checked when a client opens it and again after each graph change: the caller,
@@ -397,24 +393,12 @@ export async function redeemPass(
   const check = (graph: Graph, at: number): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
     if (!gatePasses(graph, context, at, holds)) return "The Wire of this Session is gone.";
-    if (context.request !== undefined && spec.kind === "op" && otherVersion(sql, context.request, spec))
-      return "Another version of the app went live since, or somebody stopped it. Deploy again.";
     if (!goesOn()) return "This deploy no longer goes on. Run the same command again.";
     if (context.request !== undefined && !stillCovered(sql, context.request))
       return "Something that the approvals cover changed. Run the same command again.";
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
       return "The Job of this Pass is not running.";
-    if (spec.kind === "action") {
-      // The right that the button rests on can go between the press and this start.
-      const card = graph.cards.get(spec.cardId as CardId);
-      const name = isRecord(job.progress) ? job.progress["action"] : undefined;
-      const all = card && capabilityConfig(card, "actions");
-      const action = all && typeof name === "string" && Object.hasOwn(all, name) ? all[name] : undefined;
-      const why =
-        card && isRecord(action) ? buttonStopped(graph, card, action as unknown as RecipeAction, at) : null;
-      if (why !== null) return why;
-    }
     return job;
   };
   const early = check(loadGraph(sql), now);

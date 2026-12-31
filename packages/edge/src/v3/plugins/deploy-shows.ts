@@ -155,18 +155,14 @@ export interface SettledApp extends NewApp {
   readonly placeId: string;
   readonly hostnames: readonly string[];
   readonly skipped: readonly string[];
-  readonly lan: boolean;
   /** Whether the deployer can keep control of the new app. "already": they control its Room without an approval. */
   readonly keeps: boolean | "already";
   readonly deployer: Said;
   /** The deployer is a repository: its branches and tags that deploy. Whoever can push to them decides what runs. */
   readonly repo: readonly string[] | null;
   readonly several: boolean;
-  readonly service: boolean;
   /** Its recipe has Actions. */
   readonly buttons: boolean;
-  /** The titles of those that run a command on the machine. */
-  readonly commands: readonly string[];
   /** What its builds get with it. `left`: nobody who says yes can give these, so the builds ask for them later. */
   readonly builds: {
     readonly machines: readonly CardId[];
@@ -183,7 +179,6 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
         : said`It runs on the machine ${names.card(app.placeId)}.`
       ).text,
     ),
-    ...(app.lan ? [line.decides("Only its own network reaches it. Cloudflare gets no address for it.")] : []),
     ...inside(null, { hostnames: addresses }, { hostnames: app.hostnames }, names),
     ...reaches.map((text) => line.decides(`Outside its containers: ${text}`)),
     ...opens.map(line.open),
@@ -232,17 +227,17 @@ export function notUsedLine(
 
 /** A repository gets the card that a computer made for it, in place of a new one. */
 export function givenCardLines(
-  card: Pick<SettledApp, "placeId" | "deployer" | "repo" | "service" | "commands"> & {
+  card: Pick<SettledApp, "placeId" | "deployer" | "repo"> & {
     readonly cardId: CardId;
     readonly addresses: readonly string[];
     readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
     readonly openers: readonly MemberId[];
-    /** `onLan`: only the network of its machine reaches it. `joins`: the yes makes that so, for good. `port`: `lanPort`. */
-    readonly network: { readonly onLan: boolean; readonly joins: boolean; readonly port: boolean };
+    /** From before 3.0: only the network of its machine reaches it. */
+    readonly onLan: boolean;
   },
   names: AskNames,
 ): readonly AskLine[] {
-  const { deployer, addresses: hosts, network } = card;
+  const { deployer, addresses: hosts } = card;
   // Whom somebody who reads this may not see only counts.
   const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
     const known = all.flatMap(({ id, limited }) => {
@@ -265,24 +260,8 @@ export function givenCardLines(
       ).text,
     ),
     ...(hosts.length > 0 ? [line.decides(said`Its addresses: ${hosts}`.text)] : []),
-    ...(network.onLan
+    ...(card.onLan
       ? [line.decides(said`Only its own network reaches it, and so what ${deployer} deploys to it.`.text)]
-      : []),
-    ...(network.joins
-      ? [
-          line.decides(
-            network.onLan
-              ? "It stays on that network, also if its machine uses the tunnel again."
-              : "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it. Its DNS records, its sign-in and its tunnel routes go.",
-          ),
-        ]
-      : []),
-    ...(network.port && (network.onLan || network.joins)
-      ? [
-          line.open(
-            "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
-          ),
-        ]
       : []),
     line.power(
       said`These control the card, and so what ${deployer} deploys to it and the keys there: ${people}.`.text,
@@ -292,7 +271,7 @@ export function givenCardLines(
       : []),
     ...keepsLines({ ...card, several: false, builds: null }, names),
     onceSays(
-      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card${network.joins ? said`. The change to the network of its machine stays` : said``}`
+      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card`
         .text,
     ),
     line.choice(
@@ -310,20 +289,6 @@ export const forGood = line.choice(
 
 /** What "Approve once" does. */
 export const onceSays = (does: string) => line.choice(`Approve once: ${does}.`);
-/** The code of a service on its machine. `repo`: whose code it is. */
-export const runsSay = (repo: Said | null, machine: Said) =>
-  line.power(
-    said`Each new version of ${repo ? said`the code of ${repo}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`
-      .text,
-  );
-/** The buttons of a service run on its machine too, by the same right. */
-export const buttonsSay = (titles: readonly string[]) =>
-  line.power(
-    (titles.length === 0
-      ? said`Buttons that later versions bring run there too.`
-      : said`Its buttons run there too: ${titles}. Also buttons that later versions bring.`
-    ).text,
-  );
 /** `refs`: only these branches and tags count. Missing: each push counts, as for a build or a preview. */
 export const pushersSay = (repo: Said, can: Said, refs?: readonly string[]) =>
   line.power(
@@ -354,15 +319,7 @@ export function buildLines(
 
 /** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
 function keepsLines(
-  {
-    deployer,
-    several,
-    service,
-    repo,
-    placeId,
-    builds,
-    commands,
-  }: Pick<SettledApp, "deployer" | "several" | "service" | "repo" | "placeId" | "builds" | "commands">,
+  { deployer, several, repo, builds }: Pick<SettledApp, "deployer" | "several" | "repo" | "builds">,
   names: AskNames,
 ): AskLine[] {
   return [
@@ -372,7 +329,6 @@ function keepsLines(
     ),
     ...(repo ? [pushersSay(deployer, said`do all of this`, repo)] : []),
     ...(several ? [severalSay(deployer)] : []),
-    ...(service ? [runsSay(repo ? deployer : null, names.card(placeId)), buttonsSay(commands)] : []),
     ...(builds ? buildLines(builds, names).map(({ text }) => line.power(text)) : []),
     ...(repo && builds ? [pushersSay(deployer, said`change what its builds run`)] : []),
     ...(builds && builds.left.length > 0

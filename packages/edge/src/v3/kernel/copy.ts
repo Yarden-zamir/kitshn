@@ -103,7 +103,6 @@ const ORDER: Record<CopiedTable, string> = {
   wires: "id",
   wire_requirements: "wire_id",
   trust_settings: "id",
-  gateway_routes: "gateway_id, card_id",
   event_subscriptions: "id",
   ui_layout: "scope",
   values: "card_id, key",

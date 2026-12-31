@@ -13,11 +13,10 @@ import {
   capabilityKeys,
   isPlaceCard,
   ownWorkloadIngress,
-  placeIngress,
+  lanCardsOfMachine,
   previewOf,
   workloadDriver,
   type JsonObject,
-  type PlaceIngress,
 } from "./card.ts";
 import { permissionChanges, effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
@@ -210,14 +209,6 @@ export interface ClientGrants {
 
 /** One projection at one instant. Each effective change in the lease gets its own projection. */
 export interface DaemonGrants {
-  /** Only on the gateway's own table. Omission revokes the corresponding routes. */
-  readonly gatewayRoutes?: readonly {
-    readonly cardId: CardId;
-    readonly placeId: CardId;
-    readonly routes: readonly import("./routing.ts").GatewayRoute[];
-    /** Missing closes at lease expiry. Null permits offline service until the next policy. */
-    readonly offlineUntil?: number | null;
-  }[];
   readonly cardId: CardId;
   /**
    * The capability keys of the card, so the daemon lets an external plugin expose only cards that hold its own
@@ -230,11 +221,6 @@ export interface DaemonGrants {
    * plugin checks `use` for visitors that hold no Wire of their own.
    */
   readonly public: boolean;
-  /**
-   * The LAN door of the card (section 2.2): it is `lan` on a machine (`workloadIngress`), `everyone` views it, and its
-   * workload names a `lanPort`. The daemon then serves the card on that port of every address of the machine. Missing: no door.
-   */
-  readonly lanPort?: number;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
   /** Only the Worker adds this projection, in a leased policy: on external cards, and on a port that approvals opened. */
@@ -316,15 +302,13 @@ export function daemonGrants(
     });
   }
   const card = graph.cards.get(cardId);
-  // K-1504: Lockdown drops every Bypass. A public card and a LAN door are Bypasses too, so they close as well.
+  // K-1504: Lockdown drops every Bypass. A public card is a Bypass too, so it closes as well.
   const open = publicView && pauseMode !== "lockdown";
-  const lanPort = card === undefined || !open ? null : lanDoorPort(graph, card);
   const data = card === undefined || workloadDriver(card) !== "site" ? null : capabilityConfig(card, "data");
   return {
     cardId,
     ...(card === undefined ? {} : { capabilities: capabilityKeys(card) }),
     public: open,
-    ...(lanPort === null ? {} : { lanPort }),
     rows: [...rows.values()].sort(byLeafThenPasskey),
     ...(data === null
       ? {}
@@ -356,30 +340,21 @@ function everyoneLevel(grants: readonly Grant[]): Level | null {
 }
 
 /**
- * How traffic reaches a card. `lan` when its machine has `ingress: "lan"` (the ceiling of every card there), when its
- * own workload asks for `lan`, or when it previews an app whose workload asks for `lan`: kitshn then makes no
- * Cloudflare DNS record, Tunnel route, Access application or tunnel host for it. `tunnel` otherwise. Writes keep a
- * `lan` workload off the edge (`moveProblem`, `deploy.ensure_card`, schema triggers); if one got there, it would still
- * read `lan`, so it fails closed.
+ * How traffic reaches a card. `lan` comes from before 3.0 and nothing sets it any more: the card was on a machine that was
+ * only on its local network (`lanCardsOfMachine`), its own workload has it, or the app that it previews. An update never drops
+ * it, so kitshn makes no Cloudflare DNS record, Tunnel route, Access application or tunnel host for the card. `tunnel`
+ * otherwise. Writes keep a `lan` workload off the edge (`moveProblem`, `deploy.ensure_card`, schema triggers); if one
+ * got there, it would still read `lan`, so it fails closed.
  */
 export function workloadIngress(
   graph: Pick<Graph, "cards">,
   card: Pick<Card, "id" | "placeId" | "capabilities" | "links">,
-): PlaceIngress {
-  const placeId = machinePlace(card);
-  const place = placeId === null ? undefined : graph.cards.get(placeId);
-  if (place !== undefined && placeIngress(place) === "lan") return "lan";
-  if (ownWorkloadIngress(card) === "lan") return "lan";
-  const parentId = previewOf(card);
-  const parent = parentId === null ? undefined : graph.cards.get(parentId as CardId);
-  return parent !== undefined && ownWorkloadIngress(parent) === "lan" ? "lan" : "tunnel";
-}
-
-/** The `lanPort` of a card's workload on a machine when the card is `lan` (`workloadIngress`); null otherwise. */
-export function lanDoorPort(graph: Pick<Graph, "cards">, card: Card): number | null {
-  if (machinePlace(card) === null || workloadIngress(graph, card) !== "lan") return null;
-  const port = capabilityConfig(card, "workload")?.["lanPort"];
-  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
+): "tunnel" | "lan" {
+  const marked = (each: typeof card) =>
+    ownWorkloadIngress(each) === "lan" ||
+    lanCardsOfMachine(graph.cards.get(machinePlace(each) as CardId)).includes(each.id);
+  const parent = graph.cards.get(previewOf(card) as CardId);
+  return marked(card) || (parent !== undefined && marked(parent)) ? "lan" : "tunnel";
 }
 
 /** The grant table of one machine: every card that runs on the place, its own place card included. */

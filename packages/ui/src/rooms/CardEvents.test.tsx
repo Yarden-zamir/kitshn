@@ -215,7 +215,7 @@ describe("the events of a card", () => {
   it("offers no Replay of a delivery of someone else's subscription", async () => {
     setup("riffle");
     const rows = await deliveryRows();
-    const deadOfYours = rows.find((row) => row.getAttribute("aria-label") === "service.crashed dead")!;
+    const deadOfYours = rows.find((row) => row.getAttribute("aria-label") === "app.event dead")!;
     expect(within(deadOfYours).getByRole("button", { name: "Replay" })).toBeTruthy();
     expect(deadOfYours.textContent).toContain("depth 4");
     const danas = rows.find((row) => row.getAttribute("aria-label") === "job.ended succeeded")!;

@@ -3,10 +3,9 @@
 // `card.create` take an outside address for anything but a Site at Cloudflare, so there the answer differs (guide).
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { putCard, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { makeDefaultShares } from "../src/v3/kernel/default-shares.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { ACCOUNT, GARDEN, fakeAccount } from "./cloudflare-account.ts";
@@ -22,32 +21,6 @@ Object.assign(settings, {
 const HIDDEN = { ...GARDEN, name: "hidden.example", id: "d".repeat(32) };
 const NAMES = [HIDDEN.name, GARDEN.name, "nothing.example"];
 
-const service = (f: Fixture, name: string, more: object) => {
-  f.awake.add("box");
-  vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
-  const workload = { driver: "service", hostnames: ["app.example.com"] };
-  putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } }));
-  f.sites.plugins = [
-    {
-      plugin: "service",
-      version: "3.0.0",
-      external: false,
-      capability: { workload: ["service"] },
-      ops: [
-        { name: "service.publish", mode: "session", level: "control" },
-        { name: "service.apply", mode: "call", level: "control" },
-      ],
-    },
-  ];
-  f.restart();
-  f.changed();
-  return f.op("bot", name, { cardId: "app", command: ["./run"], ...more });
-};
-const SOURCE = (f: Fixture) => ({
-  files: { count: 1, digest: "a".repeat(64) },
-  envNames: [],
-  key: f.thumbprint,
-});
 const worker = (f: Fixture, hostnames: readonly string[]) => {
   const workload = { driver: "cf-worker", script: "worker", hostnames: ["w.example.com"] };
   putCard(f.sql, card("worker", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
@@ -106,8 +79,6 @@ const CALLS: Readonly<Record<string, (f: Fixture, host: string) => Promise<Answe
     f.changed();
     return f.deployApp("a", {}, { hostnames: [host] });
   },
-  "service.apply": (f, host) => service(f, "service.apply", { hostnames: [host] }),
-  "service.publish": (f, host) => service(f, "service.publish", { ...SOURCE(f), hostnames: [host] }),
   "deploy.preview_ensure": (f, hostname) =>
     f.op("bot", "deploy.preview_ensure", { cardId: "app", pr: 5, hostname }),
   "deploy.ensure_card": (f, host) =>
@@ -129,8 +100,6 @@ const PAIRS: Readonly<Record<string, (f: Fixture, hostnames: readonly string[]) 
     f.changed();
     return f.deployApp("a", {}, { hostnames });
   },
-  "service.apply": (f, hostnames) => service(f, "service.apply", { hostnames }),
-  "service.publish": (f, hostnames) => service(f, "service.publish", { ...SOURCE(f), hostnames }),
   "deploy.ensure_card": (f, hostnames) =>
     f.op("bot", "deploy.ensure_card", { ...ensure, driver: "cf-worker", hostnames }),
 };
@@ -246,8 +215,6 @@ describe.each([
           const manifest = await manifestOf(FILES, { hostnames });
           return f.op("bot", "release.deploy", { cardId: "site", manifest, ...extra });
         },
-        // The machine reads the input of this one itself, so kitshn passes it on as it came.
-        "service.apply": (f, hostnames) => service(f, "service.apply", { hostnames, ...extra }),
       };
       for (const [name, call] of Object.entries(calls)) {
         const all = await told(combined, "asks nobody", (f, host) => call(f, ["z.other.example", host]));
@@ -277,14 +244,14 @@ describe.each([
       });
     }));
 
-  it("names the domain that is missing, and no outside address that works", () =>
+  it("names the domain that is missing", () =>
     inside(combined, async (f) => {
       f.unshare();
       share(f, "garden", null);
       f.changed();
-      const input = { ...ensure, driver: "compose", hostnames: ["nas.corp.internal", HOST], ingress: "lan" };
+      const input = { ...ensure, driver: "compose", hostnames: ["nas.example.com", HOST] };
       const { error } = await f.op("bot", "deploy.ensure_card", input);
-      expect(JSON.stringify(error)).not.toContain("domain of nas.corp.internal");
+      expect(JSON.stringify(error)).not.toContain("domain of nas.example.com");
       const config = { driver: "compose", hostnames: ["nas.corp.internal", HOST] };
       const set = { cardId: "app", capability: "workload", config };
       expect((await f.op("bot", "card.set_capability", set)).error?.message).toContain(
@@ -317,14 +284,6 @@ describe.each([
       expect(own.oneUse).toBe(true);
     }),
   );
-
-  // On the local network a new name works, and their own request does not tell it from a domain here either.
-  it.skipIf(combined)("their request for an app on the local network", async () => {
-    const all = await told(combined, "asks owner", (f, host) =>
-      f.op("bot", "deploy.ensure_card", { ...ensure, driver: "compose", ingress: "lan", hostnames: [host] }),
-    );
-    expect([...all].slice(1), [...all][0]).toEqual([]);
-  });
 
   it("also where they asked for longer than once", async () => {
     const all = await told(combined, "asks owner", async (f, host) => {

@@ -8,7 +8,6 @@ import { OpFailure } from "./op.ts";
 import type { BroughtEvent } from "./brought-events.ts";
 import type { Actions } from "./schedules.ts";
 import type { Says } from "./version-lines.ts";
-import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 
 /** The op of the machine that deploys a Compose app, which names its Job. */
 export const COMPOSE_BUNDLE_OP = "compose.deploy_bundle";
@@ -52,8 +51,6 @@ export interface Landing {
   /** Those of them that somebody had ended by then. */
   readonly ended?: readonly string[];
   readonly says?: Says;
-  /** The buttons of this service rest on its own right (`ofService`), which can go before it is live. */
-  readonly ofApp?: true;
   /** The subscriptions that its people approved with it. */
   readonly events?: readonly BroughtEvent[];
 }
@@ -67,8 +64,6 @@ const seenBefore = (older: StartRow | undefined, approval: string | null): Parti
   const { before, ended, events = [] } = landingOf(older);
   return { ...(before === undefined ? {} : { before }), ...(ended === undefined ? {} : { ended }), events };
 };
-export const SERVICE_WORKS =
-  "Another deploy of this service works right now, so this one did not start. Start it again when that one is over.";
 export const landingOf = (start: StartRow | undefined) =>
   JSON.parse(start?.upload ?? '{"actions":null}') as Landing;
 type Same = Pick<StartRow, "card_id" | "op" | "caller"> & Partial<Pick<StartRow, "plan" | "live">>;
@@ -129,59 +124,6 @@ export function beginStart(
     .one();
 }
 
-function requireNoneWorks(sql: SqlStorage, cardId: CardId): void {
-  // It ends when the machine says so, starts again or is another computer. A Job whose end nobody heard needs a stop.
-  const works = openedDeploy(sql, cardId, SERVICE_PUBLISH_OP);
-  if (works)
-    throw new OpFailure(
-      "refused",
-      `${SERVICE_WORKS} If it hangs, stop it first: kitshn jobs stop ${cardId} ${works.job}`,
-    );
-}
-
-/**
- * A service starts on a yes for one deploy. As for a Compose app, it waits for the one that works, and takes the place of
- * one of the same caller that did not open its Session yet, so only one of them goes live.
- */
-export function startOnce(sql: SqlStorage, cardId: CardId, caller: MemberId, now: number): void {
-  requireNoneWorks(sql, cardId);
-  const older = sql
-    .exec<{ job: string }>(
-      "SELECT id AS job FROM jobs WHERE card_id=? AND caller=? AND summary=? AND state='queued'",
-      cardId,
-      caller,
-      SERVICE_PUBLISH_OP,
-    )
-    .toArray();
-  endJobs(sql, older, "A newer deploy of this app took its place.", now);
-}
-
-/**
- * The start of a service that brings Actions. The next start of the same app takes its place, but not while this one
- * works: the machine refuses a second one then, and the first would go live without its Actions.
- */
-export function beginBringing(
-  sql: SqlStorage,
-  start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">,
-  landing: Landing,
-  now: number,
-): void {
-  requireNoneWorks(sql, start.card_id);
-  const [older] = sql
-    .exec<StartRow>("DELETE FROM deploy_starts WHERE card_id=? RETURNING *", start.card_id)
-    .toArray();
-  sql.exec(
-    `INSERT INTO deploy_starts(card_id,job,op,caller,plan,live,approval,state,upload,at)
-     VALUES (?,?,?,?,'',NULL,?,'activating',?,?)`,
-    start.card_id,
-    start.job,
-    start.op,
-    start.caller,
-    start.approval,
-    JSON.stringify({ ...landing, ...seenBefore(older, start.approval) }),
-    now,
-  );
-}
 /** The requests of the deploys that did not end yet. */
 export const startedOn = (sql: SqlStorage): string[] =>
   sql

@@ -100,8 +100,8 @@ export interface MachinePlugin {
   /** Capability 3: the current exposures. The host reads them again after each op of the plugin. */
   exposures?(): readonly Exposure[];
   /**
-   * Where each card of the plugin listens on this machine, with or without a hostname: the loopback mesh and the LAN
-   * door of a `lan` place reach it there.
+   * Where each card of the plugin listens on this machine, with or without a hostname: the loopback mesh reaches it
+   * there.
    */
   services?(): readonly LocalService[];
   /** Capability 7: the backup hook of a card of this plugin, or null when the card is not one of its own. */

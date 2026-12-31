@@ -219,12 +219,6 @@ describe("a new app on a machine", () => {
     });
     expect(answer).toMatchObject(none("No machine of Deploy machines"));
     expect(await count(object)).toBe(0);
-    // A LAN app also needs a machine that finished its join.
-    await addMachine(object, "m-a", false);
-    expect(await deploy(object, run(1), { ...compose, ingress: "lan" })).toMatchObject(
-      none("finished its join"),
-    );
-    expect(await count(object)).toBe(0);
   });
 
   it("asks the owner, and runs on the machine that the page names", async () => {
@@ -261,44 +255,6 @@ describe("a new app on a machine", () => {
     const askId = await asked(object, run(1), compose);
     expect(await respond(object, askId)).toMatchObject({ ok: true });
     expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
-  });
-
-  it("asks for and uses only a machine that finished its join for a LAN app", async () => {
-    const object = await seed();
-    await addMachine(object, "m-a", false);
-    await addMachine(object, "m-b");
-    const lan = { ...compose, ingress: "lan" };
-    const askId = await asked(object, run(1), lan);
-    expect(await respond(object, askId)).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), lan)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
-  });
-
-  it("takes no machine that left its join after the request", async () => {
-    const object = await seed();
-    await addMachine(object, "m-a");
-    const lan = { ...compose, ingress: "lan" };
-    const askId = await asked(object, run(1), lan);
-    await inDb(object, (sql) => {
-      const machine = getCard(sql, "m-a")!;
-      putCard(sql, {
-        ...machine,
-        capabilities: { place: { ...machine.capabilities.place!, config: { machine: {} } } },
-      });
-    });
-    await respond(object, askId);
-    expect(await deploy(object, run(1, 2), lan)).toMatchObject({ ok: false });
-    expect(await inDb(object, (sql) => getCard(sql, CARD))).toBeNull();
-  });
-
-  it("runs a LAN app of a repository that holds every machine on the one that finished its join", async () => {
-    const object = await seed();
-    await addMachine(object, "m-a", false);
-    await addMachine(object, "m-b");
-    await wireRepo(object, "w-shop", {});
-    expect(await deploy(object, run(1), { ...compose, ingress: "lan" })).toMatchObject({
-      ok: true,
-      data: { placeId: "m-b" },
-    });
   });
 
   it("asks nobody when the named approver holds no fitting machine", async () => {
@@ -596,7 +552,7 @@ describe("one open request for each app", () => {
 });
 
 describe("what somebody without a share learns", () => {
-  it.each(["compose", "service"])("a first deploy of a %s app names no machine", async (driver) => {
+  it.each(["compose", "site"])("a first deploy of a %s app names no machine", async (driver) => {
     const object = await seed();
     await addMachine(object, "m-secret");
     const kim = { verifier: "person", externalId: "kim@example.com" };

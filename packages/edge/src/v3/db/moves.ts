@@ -32,7 +32,6 @@ export const TABLE_FATES = {
   wires: "moves",
   wire_requirements: "moves",
   trust_settings: "moves",
-  gateway_routes: "moves",
   event_subscriptions: "moves",
   ui_layout: "moves",
   // Encrypted as they are stored, with a key from KITSHN_STORES_KEY.
@@ -97,8 +96,8 @@ export const OLD_TABLE_FATES = {
   library_addresses: "moves",
 } as const satisfies Record<string, Fate>;
 
-/** The other tables of kitshn 2 that a copy can hold. Nothing reads them any more, so they do not come back. */
-export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage"];
+/** Other tables that an older copy can hold. Nothing reads them any more, so they do not come back. */
+export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage", "gateway_routes"];
 
 /** The keys of `meta`. `*` stands for the id at the end of a key. */
 export const META_FATES = {
@@ -138,6 +137,7 @@ export const META_FATES = {
 
   v3_schema_version: "again",
   v3_additions: "again",
+  "lan-marked": "never",
   graph_revision: "again",
   graph_snapshot: "again",
   policy_epoch: "again",
@@ -189,7 +189,6 @@ export const META_FATES = {
   "identity-moved": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
-  "gateway-review:*": "never",
   infrastructure_change: "never",
   storage_probe: "never",
   "event_rows:*": "never",
@@ -207,6 +206,7 @@ export const KV_FATES = {
   "plugin-state-shared": "moves",
   /** What runs where: no machine tells it again before it connects. */
   "deploy-place": "moves",
+  // Of the apps without Docker, before 3.0. Nothing reads these three.
   "service-place": "moves",
   "service-stopped": "moves",
   "service-unconfirmed": "moves",

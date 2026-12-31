@@ -100,8 +100,8 @@ const CALLS: Record<string, Call> = {
     const input = {
       cardId: "web",
       key: "app",
-      driver: a < 0.5 ? "site" : a < 0.8 ? "compose" : "service",
-      hostnames: a >= 0.8 || b < 0.3 ? [] : ["web.example.com"],
+      driver: a < 0.5 ? "site" : "compose",
+      hostnames: b < 0.3 ? [] : ["web.example.com"],
       suggest: { room: "Garden" },
     };
     return () => send("deploy.ensure_card", input);

@@ -1,6 +1,6 @@
 # React to events: `subscribe`
 
-An event is a fact about a card: a machine booted, a person logged in, a service crashed, a commit was pushed. A subscription runs something each time an event of one card, or of every card of a Room, happens. To build commits, read [Build commits on your machines](commit-builds.md) too. The rules are in [docs/internals/events.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/internals/events.md).
+An event is a fact about a card: a machine booted, a person logged in, a Job ended, a commit was pushed. A subscription runs something each time an event of one card, or of every card of a Room, happens. To build commits, read [Build commits on your machines](commit-builds.md) too. The rules are in [docs/internals/events.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/internals/events.md).
 
 ## Events
 
@@ -9,7 +9,6 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `place.boot` | a machine | `control` | once per boot of the machine |
 | `place.login` | a machine | `control` | once per desktop login on the machine |
 | `place.wake` | a machine | `control` | when the machine wakes from sleep |
-| `service.crashed` | a service card | `view` | when its process ends on its own |
 | `job.ended` | any card | `view` | when a Job of the card ends |
 | `github.pushed` | an app or a repo card | [`view`](commit-builds.md#what-a-github-event-carries) | when commits are pushed to a branch |
 | `github.tagged` | an app or a repo card | [`view`](commit-builds.md#what-a-github-event-carries) | when a tag is pushed |
@@ -31,7 +30,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
   - Exit 0 is done. **Exit 75 means "not on this machine"**, for example on battery: the next machine of `runOn` gets it. After any other exit, kitshn runs it again later.
   - A Mac does not fall asleep by itself during a run, and an update of kitshn on the machine waits for its end.
 - **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. A GitHub event [builds the commit](commit-builds.md#write-the-build-as-a-function) instead.
-  - **The code** is the one of your last deploy from the GitHub repository, not of `kitshn apply`. A push alone changes nothing. If no branch or tag of the repo holds that commit any more, the function stops.
+  - **The code** is the one of your last deploy from the GitHub repository. A push alone changes nothing. If no branch or tag of the repo holds that commit any more, the function stops.
   - **The machine** needs Bun, or Node 24 or later. kitshn finds them on the `PATH` of the daemon and in their usual install folders. For Node, use no Bun APIs and only TypeScript that Node can strip. A machine without them leaves the run to the next one of `runOn`. If none has them, the delivery stops until you install one and replay it.
   - **Return** `ack()` or nothing when it is done, `retry("1m")`, `snooze("10m")` to wait without spending an attempt, or `term("reason")`. Each attempt runs in a separate process. In long work, call `ctx.heartbeat(checkpoint)`: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop.
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not grant access, edit the map or read secrets, and one that needs an approval does not run. A text of the input may name `{event.<field>}`, which kitshn replaces at each run: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection`, `rowId` or `uploadId`. Somebody else can choose these values, so never pass `headSha` into a workflow that holds secrets.
@@ -41,11 +40,12 @@ A command or a function runs on a machine of `runOn` where you hold `events.run`
 ## In a recipe
 
 ```ts
-import { ack, defineApp, service, subscribe } from "kitshn";
+import { ack, cardActions, defineApp, subscribe } from "kitshn";
 
 export default defineApp(
-  service({
-    command: ["bun", "server.ts"],
+  cardActions({
+    card: "my-repo",
+    actions: {},
     subscriptions: {
       // Each time I log in to my Mac, also while kitshn is unreachable.
       mail: subscribe({
@@ -67,9 +67,10 @@ export default defineApp(
           return ack();
         },
       }),
-      // An op with no machine: run the restart Action of the web card when this service crashes.
+      // An op with no machine: run the restart Action of the web card when its app sends a signal.
       restart: subscribe({
-        on: "service.crashed",
+        on: "app.event",
+        where: { subject: "web", match: { name: "stuck" } },
         run: { op: "action.run", input: { cardId: "web", action: "restart", detach: true } },
       }),
     },
@@ -77,7 +78,7 @@ export default defineApp(
 );
 ```
 
-`kitshn deploy` and `kitshn apply` update all subscriptions of the recipe in one change, or none if one of them fails. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
+`kitshn deploy` updates all subscriptions of the recipe in one change, or none if one of them fails. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
 The first three can take a `key`, a field of the event: each value then counts for itself.
 
