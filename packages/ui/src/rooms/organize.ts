@@ -4,6 +4,7 @@ import {
   organizeRequirements,
   organizeGrants,
   roomTarget,
+  type AskId,
   type Card,
   type Graph,
   type GraphInput,
@@ -14,6 +15,7 @@ import {
   type RoomId,
   type WireId,
 } from "@kitshn/core/client";
+import { listenTo } from "../lib/map-requests.ts";
 import { gateOptionsOf, gateOf, type Gate, type GateOptions } from "./impact.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { FlightSlot, RoomsStore } from "./store.ts";
@@ -42,9 +44,29 @@ export function organizeGate(
   return gate;
 }
 
+/**
+ * The last approval makes the Room without this page. While the page is open it sends the same call again, which only
+ * answers what was made, for what belongs to the page: the place of the Room there and its name.
+ */
+function onceApproved(store: Pick<RoomsStore, "run">, askId: AskId, read: () => void) {
+  const stop = listenTo(askId, {
+    waits: () => {},
+    lost: () => {},
+    // It can end before `listenTo` answers.
+    ended: () =>
+      queueMicrotask(() => {
+        stop();
+        void store.run("ask.read", { askId }, { quiet: true }).then((answer) => {
+          if (answer.ok && answer.data.nextAction?.kind === "done") read();
+        });
+      }),
+    beside: true,
+  });
+}
+
 /** Allocate one id on the gesture. Retries and approval continuations keep this input. */
 export async function organize(
-  store: Pick<RoomsStore, "runBatch" | "setNotice">,
+  store: Pick<RoomsStore, "run" | "runBatch" | "setNotice">,
   input: Organization,
   options: {
     gate?: Gate;
@@ -59,10 +81,13 @@ export async function organize(
     store.setNotice(options.gate.reason);
     return null;
   }
-  const [result] = await store.runBatch(
-    [{ name: "organize.createRoomAndMove", input: { ...input, requestId: crypto.randomUUID() } }],
-    {
-      click: true,
+  const call = {
+    name: "organize.createRoomAndMove",
+    input: { ...input, requestId: crypto.randomUUID() },
+  } as const;
+  const send = (click: boolean) =>
+    store.runBatch([call], {
+      click,
       intent: options.intent,
       view: options.view,
       passkey: options.gate === undefined ? undefined : options.gate.kind === "passkey",
@@ -70,8 +95,10 @@ export async function organize(
       onCommit: ([done]) => {
         if (done?.ok && "roomId" in done.data) options.onCommit?.(done.data.roomId);
       },
-    },
-  );
+    });
+  const [result] = await send(true);
+  if (result && !result.ok && "askId" in result && options.onCommit)
+    onceApproved(store, result.askId as AskId, () => void send(false));
   options.onAnswer?.(result);
   return result?.ok && "roomId" in result.data ? result.data.roomId : null;
 }

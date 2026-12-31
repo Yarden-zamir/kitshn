@@ -1107,6 +1107,15 @@ export function gateSeveral(
     } catch (error) {
       // A call that asks nobody leaves nothing behind. Only this look stays, in a transaction of its own.
       if (ended !== undefined) adapter.promptView(ended);
+      const linked = hooks.parentId ?? command?.askId;
+      // Their own request is there, and this call does something else by now, such as leave a Folder that is not empty.
+      if (
+        error instanceof Error &&
+        error.message === UNAVAILABLE &&
+        linked !== undefined &&
+        operationReference(sql, linked)?.identity.memberId === caller.memberId
+      )
+        throw refused({ reason: "request-closed", state: "stale" });
       throw error;
     }
   });
@@ -1204,6 +1213,7 @@ export const startsLater = (message: string) =>
     ? "kitshn can't reach Cloudflare to check an approval. It starts when kitshn can, for up to an hour."
     : "Its machine is offline. It starts when the machine is back, for up to an hour.";
 /** The engine says in its own words why it cannot go on. */
+const UNAVAILABLE = "Request unavailable";
 function explained<T>(run: () => T): T {
   try {
     return run();
@@ -1213,8 +1223,7 @@ function explained<T>(run: () => T): T {
       throw WAITS.includes(error.refusal.reason)
         ? new OpFailure("offline", refusalSentence(error.refusal))
         : refused(error.refusal);
-    if (error instanceof Error && error.message === "Request unavailable")
-      throw refused({ reason: "request-gone" });
+    if (error instanceof Error && error.message === UNAVAILABLE) throw refused({ reason: "request-gone" });
     throw error;
   }
 }
@@ -1940,9 +1949,11 @@ export async function requestStatus(
             "approved",
             op === "wire.delete"
               ? "Approved. The access ended with the last approval, so do not send the call again."
-              : op === "verification.set"
-                ? "Approved. The settings changed with the last approval, so do not send the call again."
-                : "Approved. The access started with the last approval, so do not send the call again.",
+              : op === "organize.createRoomAndMove"
+                ? "Approved. The Room was made with the last approval, so do not send the call again."
+                : op === "verification.set"
+                  ? "Approved. The settings changed with the last approval, so do not send the call again."
+                  : "Approved. The access started with the last approval, so do not send the call again.",
             { kind: "done" },
           ]
         : ran?.cardId

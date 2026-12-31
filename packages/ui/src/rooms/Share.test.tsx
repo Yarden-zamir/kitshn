@@ -1549,7 +1549,7 @@ describe("while the list of shares and the map of the page do not fit", () => {
       changesTrust: true,
       partial: false,
     }));
-    const client = { snapshot: check, access: () => read, editor: (now: object) => now };
+    const client = { snapshot: check, access: (each: typeof read) => each, editor: (now: object) => now };
     const nextMap = vi.fn(async () => false);
     const signInAgain = vi.fn();
     const nothing = { openInbox: vi.fn(), nextMap, signInAgain };

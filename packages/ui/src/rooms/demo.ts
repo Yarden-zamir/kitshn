@@ -1477,31 +1477,37 @@ export function demoRoomsSource({
     }
     if (call.name === "organize.createRoomAndMove") {
       const { cards, parentRoomId, wires } = call.input;
-      return organize(
-        snapshot,
-        call,
-        options?.passkey === true,
-        (text, approver, approve) =>
-          makeAsk(
-            call.name,
-            "control",
-            text,
-            { cardId: cards[0]?.cardId, roomId: parentRoomId },
-            approver,
-            options?.intent ?? null,
-            approve,
-          ) as OpResult<typeof call.name>,
-        (next, roomId) =>
-          record(
-            next,
-            {
-              summary: `${call.name} ${roomId} ${cards.length} ${wires.length}`,
-              memberName: "you",
-              cards: cards.map((c) => c.cardId),
-            },
-            null,
-          ),
-      );
+      const make = (): ReturnType<typeof organize> =>
+        organize(
+          snapshot,
+          call,
+          options?.passkey === true,
+          (text, approver, approve) =>
+            makeAsk(
+              call.name,
+              "control",
+              text,
+              { cardId: cards[0]?.cardId, roomId: parentRoomId },
+              approver,
+              options?.intent ?? null,
+              // As the Worker: the last approval makes the Room.
+              () => {
+                approve();
+                void make();
+              },
+            ) as OpResult<typeof call.name>,
+          (next, roomId) =>
+            record(
+              next,
+              {
+                summary: `${call.name} ${roomId} ${cards.length} ${wires.length}`,
+                memberName: "you",
+                cards: cards.map((c) => c.cardId),
+              },
+              null,
+            ),
+        );
+      return make();
     }
     if (call.name === "machine.join") {
       // As the Worker: a one-time code, and no change until the machine joins.

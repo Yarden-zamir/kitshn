@@ -186,6 +186,8 @@ export function inboxShows(ctx: DurableObjectState, session: string, shown: read
       console.error("v3 an open Inbox does not know what it shows", error);
     }
 }
+/** The page joins several of these into one look. A page of an older kitshn reads each as a change of a request. */
+const MAP_CHANGED = '{"type":"changed","map":true}';
 /** What changed: the map, for everybody, or some requests, and what only some people have, such as their devices. */
 export type Changed = "map" | { readonly requests: readonly string[]; readonly members: readonly string[] };
 
@@ -206,7 +208,7 @@ export function invalidate(ctx: DurableObjectState, runtime: Transport | null, c
           (id) => shown === "all" || shown.includes(short(id)) || opens(runtime, actor, id),
         )
       )
-        socket.send('{"type":"changed"}');
+        socket.send(changed === "map" ? MAP_CHANGED : '{"type":"changed"}');
     } catch {
       socket.close(4001, "Reconnect");
     }
