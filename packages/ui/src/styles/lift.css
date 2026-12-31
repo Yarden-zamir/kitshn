@@ -1,0 +1,44 @@
+/* What rises under the pointer. It leaves a strip at its right and lower edge, where it would fall back, rise again and hear
+   no press. So the strip goes with it, behind what stands in it. Each rule that lifts something belongs here, before the
+   rules of its press. `lift.test.ts` looks for others. */
+.btn:hover:not(:disabled),
+.ask-place:hover:not(:disabled),
+.ask-entity-link:hover,
+button.entity-chip:hover,
+button.chip:hover,
+.brand:hover,
+.menu.app-menu .menu-footer [role^="menuitem"]:hover:not(:disabled),
+.who-filter:hover,
+.env-jump:hover,
+.nmw-kind:hover,
+.room-tab:hover,
+.room-hoist-star:hover,
+.room-pill:hover,
+.tier-plus:hover,
+.site-done:hover,
+.pending-ghost:not(.flight):hover,
+.new-card-kind:hover {
+  transform: translate(-1px, -1px);
+  &::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0 -3px -3px 0;
+  }
+}
+/* It hangs askew. */
+.room-hoist-star:hover {
+  transform: translate(-1px, -1px) rotate(-1deg);
+}
+@media (hover: hover) {
+  .columns:not(.dragging) .list-card:not(.coming, .picked, .open):hover {
+    transform: translate(-1px, -1px);
+    /* The row in it hears the press, so it gets the frame of the card and the gaps between the buttons too. */
+    & > .list-row::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: -2px -4px -4px -2px;
+    }
+  }
+}

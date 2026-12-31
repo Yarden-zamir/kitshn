@@ -38,8 +38,42 @@ const buttonOf = (event: Event) => {
   return button === null || button.matches(":disabled") || still ? null : button;
 };
 
+/** Farther than this between down and up, the pointer went somewhere else on purpose. */
+const STILL_PX = 4;
+
+/**
+ * A press moves what it presses, so at an edge the pointer is beside it when it goes up. The browser then clicks what holds
+ * both. Whoever kept the pointer still meant what they pressed, so that hears the click.
+ */
+export function keepClicks(root: Document = document) {
+  let down: { readonly on: Element; readonly x: number; readonly y: number } | null = null;
+  root.addEventListener(
+    "pointerdown",
+    ({ target, clientX: x, clientY: y }) => {
+      down = target instanceof Element ? { on: target, x, y } : null;
+    },
+    true,
+  );
+  root.addEventListener(
+    "click",
+    (event) => {
+      const pressed = down;
+      down = null;
+      const { target, clientX, clientY } = event;
+      if (pressed === null || !(target instanceof Node) || target === pressed.on) return;
+      if (!target.contains(pressed.on) || event.detail === 0) return;
+      if (Math.hypot(clientX - pressed.x, clientY - pressed.y) > STILL_PX) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      pressed.on.dispatchEvent(new MouseEvent("click", event));
+    },
+    true,
+  );
+}
+
 /** Once for each page. */
 export function animatePresses(root: Document = document) {
+  keepClicks(root);
   let release: (() => void) | null = null;
   const up = () => {
     release?.();
