@@ -5234,9 +5234,11 @@ describe("parity routes", () => {
   it("GET /api/notifications and POST /api/notifications/mute", async () => {
     const object = await seed();
     await inDb(object, (sql) => putJob(sql, job("j-site", "site", "failed")));
-    type Feed = { events: { kind: string; muted: boolean }[]; mutes: Record<string, unknown> };
-    const feed = async () => (await getJson<Feed>(object, "ana", "/api/notifications")).body;
-    expect((await feed()).events.map((event) => [event.kind, event.muted])).toEqual([["job", false]]);
+    const feed = async () =>
+      (await getJson<{ mutes: Record<string, unknown> }>(object, "ana", "/api/notifications")).body;
+    // Only what rings. What happened stands in the Inbox, Activity and Health.
+    expect(await feed()).toEqual({ mutes: {}, quietHours: 6 });
+    expect(await keysOf(object, "ana")).toEqual(["job:j-site"]);
     expect(
       (await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: "forever" })).body,
     ).toEqual({
@@ -5254,9 +5256,7 @@ describe("parity routes", () => {
     await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: null });
     expect((await feed()).mutes).toEqual({});
     // bob reaches `site` in lab, where the job failed.
-    expect(
-      (await getJson<Feed>(object, "bob", "/api/notifications")).body.events.map((event) => event.kind),
-    ).toEqual(["job"]);
+    expect(await keysOf(object, "bob")).toEqual(["job:j-site"]);
   });
 
   it("GET /api/push keeps a VAPID key that the install already holds", async () => {

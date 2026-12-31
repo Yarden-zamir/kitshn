@@ -123,6 +123,7 @@ const CHANGES = {
   "release.deploy": "deploys",
   "client.grant": "access",
   "client.revoke": "access",
+  "client.expire": "access",
   "domains.add": "access",
   "domains.remove": "access",
   "address.take_over": "map",

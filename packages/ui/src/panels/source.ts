@@ -78,17 +78,8 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 /** Epoch ms of the end of a snooze, or `forever` for a mute. */
 export type MuteUntil = number | "forever";
 
-export interface Notification {
-  readonly id: string;
-  readonly kind: NotificationKind;
-  /** null: a state that holds now, such as a machine that is offline. */
-  readonly at: number | null;
-  readonly title: string;
-  readonly muted: boolean;
-}
-
-export interface NotificationFeed {
-  readonly events: readonly Notification[];
+/** What rings the viewer. */
+export interface NotificationSettings {
   readonly mutes: Partial<Record<NotificationKind, MuteUntil>>;
   /** After how many hours the same thing rings again. 0: each time. */
   readonly quietHours: QuietHours;
@@ -194,7 +185,7 @@ export interface PanelsSource {
   readonly library: () => Promise<readonly LibraryItem[]>;
   /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
   readonly deleteFiles: (cardId: CardId) => Promise<void>;
-  readonly notifications: () => Promise<NotificationFeed>;
+  readonly notifications: () => Promise<NotificationSettings>;
   /** `until: null` ends a mute or snooze. */
   readonly mute: (kind: NotificationKind, until: MuteUntil | null) => Promise<void>;
   readonly quiet: (hours: QuietHours) => Promise<void>;
@@ -367,26 +358,19 @@ const isKind = (value: unknown): value is NotificationKind =>
 const isMuteUntil = (value: unknown): value is MuteUntil =>
   value === "forever" || (typeof value === "number" && Number.isFinite(value));
 
-export function decodeFeed(body: unknown): NotificationFeed {
+export function decodeNotifications(body: unknown): NotificationSettings {
   const path = "/api/notifications";
-  const events = listOf<Notification>(body, "events", path, {
-    id: str,
-    kind: isKind,
-    at: orNull(num),
-    title: str,
-    muted: bool,
-  });
   const rawMutes = isRecord(body) ? body.mutes : undefined;
   if (!isRecord(rawMutes) || !Object.values(rawMutes).every(isMuteUntil))
     throw new Error(`${path}: bad mutes`);
-  // `notify_mutes` also holds Health issue mute keys (`<kind>` or `<kind>@<cardId>`); keep only bell kinds here.
+  // `notify_mutes` also holds Health issue mute keys (`<kind>` or `<kind>@<cardId>`); keep only what rings here.
   const mutes: Partial<Record<NotificationKind, MuteUntil>> = {};
   for (const [kind, until] of Object.entries(rawMutes)) {
     if (isKind(kind) && isMuteUntil(until)) mutes[kind] = until;
   }
   const quietHours = isRecord(body) ? body.quietHours : undefined;
   if (!isQuietHours(quietHours)) throw new Error(`${path}: bad quietHours`);
-  return { events, mutes, quietHours };
+  return { mutes, quietHours };
 }
 
 export function decodePush(body: unknown): PushState {
@@ -599,7 +583,7 @@ export const httpPanelsSource: PanelsSource = {
   async deleteFiles(cardId) {
     pluginData(await callPluginOp("files.delete", { cardId, path: null }));
   },
-  notifications: async () => decodeFeed(await getJson("/api/notifications")),
+  notifications: async () => decodeNotifications(await getJson("/api/notifications")),
   async mute(kind, until) {
     await act("POST", "/api/notifications/mute", { kind, until });
   },

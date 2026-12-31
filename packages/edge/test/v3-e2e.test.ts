@@ -2529,9 +2529,9 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await send("owner", "/api/changes")).status).toBe(200);
     expect((await send("partner", "/api/changes")).status).toBe(403);
     expect((await send("partner", "/api/jobs")).status).toBe(200);
-    const feed = (await (await send("owner", "/api/notifications")).json()) as { events: { kind: string }[] };
+    const inbox = (await (await send("owner", "/api/asks/pending")).json()) as { asks: unknown[] };
     // The lockdown of the tests before ended their open Asks.
-    expect(feed.events.filter((event) => event.kind === "ask")).toEqual([]);
+    expect(inbox.asks).toEqual([]);
     expect(await (await send("partner", "/api/push")).json()).toEqual({
       vapidPublicKey: expect.any(String),
       devices: [],

@@ -5,7 +5,7 @@ import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
-// (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
+// (K-1907), what rings, with Mute and Snooze, and Pause and Sign out everywhere (K-110).
 import {
   QUIET_HOURS,
   type CardId,
@@ -27,7 +27,6 @@ import {
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
-import { Tag } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { forgetDrafts } from "../lib/drafts.ts";
 import { needsHomeScreen, useInstall } from "../lib/install.ts";
@@ -479,7 +478,7 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
     <section className="ops-group" aria-label="Notifications">
       <h3>Notifications</h3>
       <Loaded state={state} what="the notifications" onRetry={reload}>
-        {({ events, mutes, quietHours }) => (
+        {({ mutes, quietHours }) => (
           <>
             <ul className="ops-list" aria-label="Notification kinds">
               {NOTIFICATION_KINDS.map((kind) => (
@@ -522,24 +521,6 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
                 : `A machine that comes and goes, or a job that keeps failing, rings your phone once in ${quietHours} ${quietHours === 1 ? "hour" : "hours"}. The next push says how often it happened. If it is still bad then, you get one reminder.`}{" "}
               Requests that wait for you ring at once. Health and the card always show the state at once.
             </p>
-            {events.length === 0 ? (
-              <p className="muted">Nothing needs you.</p>
-            ) : (
-              <>
-                <div className="label">Feed</div>
-                <ul className="ops-list" aria-label="Feed">
-                  {events.map((event) => (
-                    <li key={event.id} className="ops-item">
-                      <div className="ops-item-main">
-                        <span className="clip">{event.title}</span>
-                        <span className="muted ops-meta">{event.at === null ? "now" : when(event.at)}</span>
-                      </div>
-                      {event.muted && <Tag tone="stone">MUTED</Tag>}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
           </>
         )}
       </Loaded>

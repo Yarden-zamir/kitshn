@@ -1,6 +1,8 @@
 import { currentProjection, type Projection } from "./external-projection.ts";
 // A proposal carries display metadata only. The app keeps OAuth, its browser binding and its credentials.
 import {
+  CONNECTION_MARK,
+  isMachineConnection,
   canonicalJson,
   cardTarget,
   daemonGrants,
@@ -38,6 +40,7 @@ import {
   NO_ASK_MESSAGE,
   OpFailure,
   pickApprover,
+  recordChange,
   severalOf,
   type Caller,
   type OpOutcome,
@@ -71,7 +74,7 @@ const missing = () => new OpFailure("not-found", "No matching connection.");
 const refused = (reason: string) => new OpFailure("refused", reason);
 const idOf = (c: Connection) => c.request.connectionId;
 // A plugin attestation subject cannot contain a slash. A client Member cannot double as a machine login.
-const identity = (c: Connection) => c.entryPlaceId + "/" + c.plugin + ":client/" + idOf(c);
+const identity = (c: Connection) => c.entryPlaceId + "/" + c.plugin + CONNECTION_MARK + idOf(c);
 const urlOf = (host: string | null | undefined, id: string) => askUrl(host ?? null, "client-" + id);
 const changed = { event: { type: "graph.changed", changeId: null }, to: "all" } as const;
 function read(sql: SqlStorage, id: string): Connection | null {
@@ -435,10 +438,40 @@ function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now
   return created.map((wire) => grantOrigin(wire));
 }
 
+/** Whether this Wire is what somebody agreed to for an app that is still connected. Nobody brings it back but the app. */
+export function connectsApp(sql: SqlStorage, graph: Graph, wireId: string): boolean {
+  const who = graph.wires.get(wireId)?.who;
+  const member = who && graph.members.get(who);
+  if (!member || !isMachineConnection(member)) return false;
+  const c = read(sql, member.externalId.split(CONNECTION_MARK)[1]!);
+  return c?.state === "approved" && c.selection?.targets.some((target) => target.wireId === wireId) === true;
+}
+/** What a page says before such a Wire goes. */
+export const connectionEnds = (name: string) =>
+  line.final(`This ends the connection of ${name} here. Only the app can make it again.`);
+
+/** Why an Undo brings no connection back. */
+export const RECONNECT = "Reconnect the app to grant access again.";
+
+/**
+ * The connections whose time is over leave with their last Wire. The names of `holders` are in the change of kitshn, so
+ * Activity still tells them.
+ */
+export function endConnections(sql: SqlStorage, holders: Iterable<string>, now: number): void {
+  for (const id of store.connectionsWithoutShare(sql, holders)) {
+    const writer = new Writer(sql);
+    writer.member(id, null);
+    recordChange(sql, writer, "kitshn" as MemberId, "client.expire", now, null, RECONNECT);
+  }
+}
+
 // A map edit can remove a consent Wire or its Member independently of client.revoke.
 // Only inspect the connections touched by this patch. Restoring a row must never restore consent.
+// Whoever deletes such a Member cannot take it back, whatever it held: the page says so before. One that only followed a
+// share that somebody gave it comes back with that share, or nobody could undo that a card was deleted.
 export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Writer) {
   const affected = new Set<string>();
+  let retired = false;
   for (const row of writer.patch) {
     const member =
       row.table === "members"
@@ -447,10 +480,11 @@ export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Write
           ? graph.members.get(row.before.who)
           : null;
     if (member?.kind !== "leaf" || member.verifier !== "place") continue;
-    const id = member.externalId.split(":client/")[1];
-    if (id) affected.add(id);
+    const id = member.externalId.split(CONNECTION_MARK)[1];
+    if (!id) continue;
+    affected.add(id);
+    retired ||= !graph.members.has(member.id) && !writer.followed.has(member.id);
   }
-  let retired = false;
   for (const id of affected) {
     const c = read(sql, id);
     if (c?.state !== "approved" || !c.selection) continue;
@@ -728,7 +762,10 @@ function disconnect(
     // Somebody else can have said no a moment before.
     const denied = stateOf(sql, graph, c, now) === "denied";
     const ask = c.askId && store.getAsk(sql, c.askId);
-    if (c.askId && !ask && closedAs(sql, c.askId) === null) plugins.combined?.()?.end(c.askId);
+    if (c.askId && !ask && closedAs(sql, c.askId) === null) {
+      const who = caller.plugin ? "The app no longer waits for it" : "Whoever asked cancelled the connection";
+      plugins.combined?.()?.end(c.askId, `${who}, so nothing happened.`);
+    }
     const events: OpOutcome["events"] =
       ask && ask.state === "pending" && store.decideAsk(sql, ask.id, "denied")
         ? [

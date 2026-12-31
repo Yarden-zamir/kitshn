@@ -565,6 +565,36 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       }),
     ),
 
+    withView(browser, { view: "list", html: "" }, async (page) => {
+      await page.setViewportSize({ width: 900, height: 800 });
+      const card = page.locator(".list-card:not(.coming)").first();
+      const box = await placeOf(card, "a card");
+      const [middle, right] = [box.y + box.height / 2, box.x + box.width - 0.6];
+      // The lift takes the card away from under the pointer here, and the press moves it on.
+      await page.mouse.move(5, 795);
+      await page.mouse.move(right, middle);
+      await page.waitForTimeout(250);
+      await page.mouse.down();
+      await page.waitForTimeout(120);
+      await page.mouse.up();
+      await page.locator(".overlay").first().waitFor();
+      await page.keyboard.press("Escape");
+      const who = await placeOf(page.getByRole("button", { name: "Who", exact: true }), "Who");
+      await page.mouse.move(who.x + who.width / 2, who.y + 0.6);
+      await page.waitForTimeout(250);
+      await page.mouse.down();
+      await page.waitForTimeout(120);
+      await page.mouse.up();
+      await page.locator(".who-overlay").waitFor();
+      await page.keyboard.press("Escape");
+      // A hand never swipes exactly sideways.
+      await page.mouse.move(box.x + box.width / 2, middle);
+      for (let i = 0; i < 4; i++) await page.mouse.wheel(60, 3);
+      await until(page, "the List moves with a swipe over a card", () =>
+        page.locator(".columns .list-rooms").evaluate((element) => element.scrollLeft > 100),
+      );
+    }),
+
     withView(browser, { view: "second-map", html: example("map") }, async (page) => {
       await page.setViewportSize({ width: 1280, height: 1100 });
       const frame = await inView(page);

@@ -2,6 +2,8 @@
 import { checkWireWrite, type WireRequirement } from "@kitshn/core";
 import { identitySnapshot, putTrust, type TrustSettings } from "../src/v3/db/identity-store.ts";
 import {
+  connectionsWithoutShare,
+  deleteMember,
   dropGuestsWithoutShare,
   identityEnabled,
   insertExtendedWire,
@@ -61,10 +63,9 @@ export function changeIdentity(
       insertExtendedWire(sql, next, rows);
     }
     if (change.trust) putTrust(sql, change.trust);
-    dropGuestsWithoutShare(
-      sql,
-      [...seen].flatMap((id) => current.get(id)?.who ?? []),
-    );
+    const losers = [...seen].flatMap((id) => current.get(id)?.who ?? []);
+    dropGuestsWithoutShare(sql, losers);
+    for (const id of connectionsWithoutShare(sql, losers)) deleteMember(sql, id);
     const after = identitySnapshot(sql);
     if (policy.authorize(before, after) !== true) throw new Error("Identity change refused");
     return after;

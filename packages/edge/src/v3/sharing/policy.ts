@@ -51,6 +51,7 @@ import { previewKeyLines } from "../plugins/stores.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
+import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
 import { impactTargets, policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
@@ -511,9 +512,7 @@ export function prepare(
         { reason: "share-gone" },
       );
       add(old);
-      if (!wire) {
-        say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
-      }
+      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
     }
     if (wire) {
       checkNames(before, map, p.viewer, wire, now);
@@ -535,6 +534,8 @@ export function prepare(
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
     }
+    // Another level or time ends it too, because nobody agreed to that for the app.
+    if (old && connectsApp(s.sql, map.display, old.id)) lines.push(connectionEnds(name(old.who)));
   }
   const remaining = snapshot.wires.filter((w) => w.id !== change?.id);
   const after = current(s, h, {

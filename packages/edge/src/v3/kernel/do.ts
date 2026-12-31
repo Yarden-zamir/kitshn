@@ -11,6 +11,7 @@ import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
 import { noRequest } from "@kitshn/core";
+import { endConnections } from "./client-grants.ts";
 import { pruneAsks } from "./ask-prune.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
@@ -3444,7 +3445,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Sends one message to each device (K-1907). A device that the push service no longer takes goes; any other failure
-   * of a device is logged, and the event still shows in the bell. No VAPID key or no admin host: no push. `event`
+   * of a device is logged, and the event still shows on the page. No VAPID key or no admin host: no push. `event`
    * names the event and becomes the topic, so a newer push of the same event replaces one that still waits. It answers
    * whose device it was, for each one whose push service took the message.
    */
@@ -3503,7 +3504,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in the bell (`jobPushes`). */
+  /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in Activity (`jobPushes`). */
   private async pushFailedJob(jobId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
@@ -3560,7 +3561,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * when it is still offline. Its work goes to the others now. A daemon that starts again is away for a moment too, so
    * this ends no run that only it could take. It never throws, because a socket close calls it.
    * Known limit: a socket that ends with no close event, such as on a deploy of the Worker, starts no episode, so a
-   * machine that never connects again after it pushes nothing; the bell still shows it.
+   * machine that never connects again after it pushes nothing; Health still shows it.
    */
   machineWentOffline(placeId: CardId, now: number): void {
     try {
@@ -8709,10 +8710,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const wire of expired)
         sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
-      store.dropGuestsWithoutShare(
-        sql,
-        expired.map((wire) => wire.who),
-      );
+      const holders = expired.map((wire) => wire.who);
+      store.dropGuestsWithoutShare(sql, holders);
+      endConnections(sql, holders, now);
     });
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return retryAt;
