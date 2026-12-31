@@ -381,6 +381,35 @@ describe("a request that waits", () => {
     const share = () => has(f, "y", "ben", "two");
     expect(await waits(f, "verification.set", { defaultAgeMs: HOUR }, share)).toBe(true);
   });
+  /** What happens while sam waits to bring the share of Team on the Garden back, and whether the request goes on. */
+  const MEANWHILE: Readonly<Record<string, readonly [goesOn: boolean, change: (f: Fixture) => unknown]>> = {
+    "somebody joins the group": [false, (f) => addMemberEdge(f.sql, "team", "cleo")],
+    "somebody of the group gets more there": [
+      false,
+      (f) => has(f, "more", "ann", "one", { level: "control" }),
+    ],
+    "their other share there gets a condition": [
+      false,
+      (f) => has(f, "beside", "ben", "garden", { asks: "owner" }),
+    ],
+    "their other share there goes": [false, (f) => own(f, "wire.delete", { wireId: "beside" })],
+    "somebody else gets a share there": [true, (f) => has(f, "other", "cleo", "one", { level: "control" })],
+    "somebody of the group gets a share elsewhere": [true, (f) => has(f, "more", "ann", "shed")],
+    "a card there gets another icon": [
+      true,
+      (f) => own(f, "card.set_data", { cardId: "one", icon: "builtin" }),
+    ],
+  };
+  for (const [what, [goesOn, change]] of Object.entries(MEANWHILE))
+    scenario(`${goesOn ? "goes on" : "ends"} when ${what}`, async (f) => {
+      start(f);
+      person(f, "cleo");
+      has(f, "beside", "ben", "garden");
+      has(f, "team", "team", "garden", { level: "use" });
+      const gone = await own(f, "wire.delete", { wireId: "team" });
+      const { data } = await gone.json<{ data: { changeId: string } }>();
+      expect(await waits(f, "change.undo", { changeId: data.changeId }, () => change(f))).toBe(goesOn);
+    });
   scenario("goes on when somebody gets a share somewhere else", async (f) => {
     start(f);
     person(f, "cleo");

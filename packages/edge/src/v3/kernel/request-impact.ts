@@ -7,12 +7,13 @@ import {
   cardHostnames,
   cardPort,
   cardTarget,
-  effectiveAudience,
   EVERYONE_MEMBER_ID,
   type Graph,
   GraphError,
   type Grant,
   inheritanceChain,
+  isActive,
+  KERNEL_SETS,
   INITIAL_VERIFICATION_AGE_MS,
   leavesOf,
   line,
@@ -21,7 +22,6 @@ import {
   normalizeWireRequirements,
   type PolicyWire,
   roomTarget,
-  signedInLevel,
   type Target,
   targetKey,
   type Wire,
@@ -223,33 +223,33 @@ export function lookedAt(
     EVERYONE_MEMBER_ID,
     ...who.flatMap((id) => (review.members.has(id) ? [...leavesOf(review, id)] : [])),
   ]);
+  // Each share once, with those of the people whom it reaches. Every place says only where it is, because all that
+  // somebody has there follows from that.
+  const shares: string[] = [];
+  const read = new Set<string>();
   let timed = follow.length > 0;
   const places = impactTargets(review, roots, null).map((target) => {
+    const chain = inheritanceChain(review, target);
+    for (const wire of chain.flatMap((each) => review.wiresOn.get(targetKey(each)) ?? [])) {
+      if (read.has(wire.id)) continue;
+      read.add(wire.id);
+      if (!isActive(wire, now)) continue;
+      const mine = who.includes(wire.who);
+      if (!mine && sees !== undefined && !sees(wire.id)) continue;
+      const reached = [...leavesOf(review, wire.who)].filter((id) => people.has(id)).sort();
+      const strangers = addresses && wire.who === KERNEL_SETS.signedIn.id;
+      if (!mine && reached.length === 0 && !strangers) continue;
+      const rows = combinedRequirements(graph, wire.id) ?? null;
+      timed ||= wire.needsPasskey || rows?.some((row) => row.kind === "verification") === true;
+      shares.push(canonicalJson([wire, rows, reached]));
+    }
     const card = target.targetKind === "card" ? review.cards.get(target.targetId) : undefined;
-    const grants = effectiveAudience(review, target, now)
-      .grants.filter(
-        ({ leafId, source }) =>
-          people.has(leafId) && (sees === undefined || sees(source.wireId) || who.includes(source.who)),
-      )
-      .map((grant) => {
-        const rows = combinedRequirements(graph, grant.source.wireId) ?? null;
-        timed ||= grant.needsPasskey || rows?.some((row) => row.kind === "verification") === true;
-        return canonicalJson([grant, rows]);
-      });
     return canonicalJson([
-      targetKey(target),
-      card && addresses
-        ? [
-            cardHostnames(card),
-            machinePlace(card),
-            cardPort(card) ?? null,
-            signedInLevel(review, card.id, now),
-          ]
-        : null,
-      grants.sort(),
+      chain.map(targetKey),
+      card && addresses ? [cardHostnames(card), machinePlace(card), cardPort(card) ?? null] : null,
     ]);
   });
-  return [places.sort(), [...people].sort(), timed ? ageMs : null];
+  return [places.sort(), shares.sort(), timed ? ageMs : null];
 }
 
 /** Without the maps of kitshn, such as in the demo: what the readers see is all there is. */
