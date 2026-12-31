@@ -174,8 +174,6 @@ export interface ReviewedWire {
   readonly expectedRequirements?: readonly WireRequirement[] | undefined;
   /** What the person read. The Worker refuses the call when it would say something else now. */
   readonly review?: Pick<IdentityReview, "proposal" | "reviewKey"> | undefined;
-  /** Missing: the page read what the change does from the Worker's own review (`IdentityReview.tsx`). */
-  readonly impactId?: string;
 }
 
 export interface RoomsSource {
