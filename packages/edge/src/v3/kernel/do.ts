@@ -1065,6 +1065,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     return {
       ...requests,
+      checkConditions: (member, wire) => runtime.requests!.checkConditions!(member, wire),
       gate: (...call) => announced(() => requests.gate(...call)),
       endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
       takeBack: (...call) => announced(() => requests.takeBack(...call)),

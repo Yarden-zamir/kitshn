@@ -19,7 +19,7 @@ import {
   type Recipient,
   type RoomId,
   type Target,
-  type WireGrant,
+  type PlainGrant,
   isAddress,
   isPlaceCard,
   isSelfReportedSet,
@@ -269,7 +269,7 @@ export const approvedWireProblem = (graph: Graph, wire: ApprovedWire): string | 
   (wire.asks !== null && !graph.members.has(wire.asks) ? `No Member ${wire.asks} to ask.` : null);
 
 /** What an approved Wire gives on `target`, for `holdsGrant`. Its end counts from `now`. */
-export const wireGrant = (target: Target, wire: ApprovedWire, now: number): WireGrant => ({
+export const wireGrant = (target: Target, wire: ApprovedWire, now: number): PlainGrant => ({
   ...target,
   level: wire.level,
   ops: wire.ops,

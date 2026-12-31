@@ -1,4 +1,4 @@
-import { wentAhead, type RequestView } from "@kitshn/core/client";
+import { operationSet, wentAhead, type RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
 import { REQUEST_CLOSED, REQUEST_DENIED, REQUEST_TAKEN_BACK, waitingChanges } from "./waiting.ts";
 
@@ -160,7 +160,14 @@ const endOf = (view: RequestView | undefined) =>
         ? "Everybody approved, and it went ahead."
         : REQUEST_CLOSED;
 const THEN = "It happens by itself after that, while this tab stays open.";
-const thenOf = ({ retry }: Pending) => (retry ? THEN : "After that, send it again here.");
+/** The last approval of a share makes it, wherever its caller is then. */
+const SHARES = operationSet("wire.set", "wire.share", "wire.delete");
+const thenOf = ({ op, retry }: Pending) =>
+  op !== undefined && SHARES.has(op)
+    ? "It happens by itself after that."
+    : retry
+      ? THEN
+      : "After that, send it again here.";
 
 /** Whom a change waits for, and what happens then. */
 function waitingText({ rows }: RequestView, operation: Pending) {

@@ -42,6 +42,7 @@ import {
   type Recipient,
   type Requirement,
   type Target,
+  type PlainGrant,
   type WireGrant,
   type Wire,
   type WireId,
@@ -87,7 +88,7 @@ export function machineLine(graph: Graph, id: MemberId, sees: Sees): AskLine | n
 }
 
 /** What each person of the share gets. The approver must hold it, as for a requested Wire. */
-export const shareGrant = (share: Share): WireGrant => ({
+export const shareGrant = (share: Share): PlainGrant => ({
   ...asTarget(share),
   level: share.level,
   ops: share.ops,

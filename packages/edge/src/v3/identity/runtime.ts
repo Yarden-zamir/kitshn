@@ -34,7 +34,8 @@ import { STORED_REQUEST } from "../requests/lifecycle.ts";
 import { pastPage, withoutLines } from "../requests/past.ts";
 import { policyMap } from "../sharing/map.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
-import type { SharingHooks } from "../sharing/policy.ts";
+import { projectionReady } from "../kernel/external-projection.ts";
+import { checkConditions, type SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
 import { shownRequest } from "../kernel/shown-members.ts";
@@ -366,6 +367,12 @@ export function runtimeRequests(
     },
     opens(actor, id) {
       return !!this.shown!(actor.member as MemberId, null)?.(id);
+    },
+    checkConditions(member, wire) {
+      const now = s.now();
+      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "switched-off" });
+      allow(projectionReady(s.sql, now), { reason: "starting" });
+      checkConditions(s, sharing, member, wire, now);
     },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {

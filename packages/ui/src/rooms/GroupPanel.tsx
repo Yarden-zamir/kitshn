@@ -1,7 +1,15 @@
 // The Group Detail panel of 2 or more selected cards (in the slot of the card panel): the list, their Rooms with the
 // Move picker and its merged matrix diff, the direct Wires they share, Hoist, a new Room from them (Extract, or Promote
 // Wires → Room), a Folder, and Public. One card has Hoist and New Room in its Access Matrix instead.
-import { askedName, cardTarget, getMember, type Card, type CardId, type Graph } from "@kitshn/core/client";
+import {
+  askedName,
+  type Card,
+  type CardId,
+  cardTarget,
+  describedConditions,
+  getMember,
+  type Graph,
+} from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -368,7 +376,9 @@ export function GroupPanel({
             memberIcon={(id) => memberIcon(getMember(graph, id))}
             onSend={(call) => {
               if (call.name !== "wire.set") throw new Error(`GroupPanel: the Wire editor sent ${call.name}`);
-              const { who, level, ops, needsPasskey, asks, endsAt } = call.input;
+              const { who, level, ops, endsAt } = call.input;
+              // Without combined approvals the editor writes only these two.
+              const { needsPasskey, asks } = describedConditions(call.input);
               void grantAll(store, graph, ids, { who, level, ops, needsPasskey, asks, endsAt });
             }}
             onClose={() => setAdding(false)}

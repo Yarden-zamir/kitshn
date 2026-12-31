@@ -515,6 +515,32 @@ export function index(source: Source, trustVersion: string) {
       return decision.reason === "missing" || decision.reason === "no-page" ? null : [];
     return whoReads(decision, caller);
   }
+  /**
+   * Whether a share that this caller may change only with approvals or a proof stays within what they hold. So it never
+   * gets easier than their own conditions: `gives` has to keep each of them that the request itself does not meet.
+   */
+  function staysWithin(
+    caller: MemberId,
+    requirements: readonly PolicyRequirement[],
+    now: number,
+    gives: PolicyGrant,
+  ) {
+    const no = () => false;
+    const signedCheck = () => "pending" as const;
+    const asked = {
+      caller,
+      requirements,
+      requestedWire: gives,
+      verified: no,
+      answerVerified: no,
+      signedCheck,
+    };
+    const decision = policy.evaluate(asked, now);
+    if (decision.verdict === "refuse") return false;
+    // Without this, a proof that only this look asks for would count.
+    const own = new Set(decision.selected.flatMap(({ rows }) => rows.map((row) => canonicalJson(row))));
+    return decision.rows.every((row) => own.has(canonicalJson(row)));
+  }
   /** Whether the caller has to verify for it too. Only a login of a person can. */
   function verifies(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
     const decision = probed(caller, requirements, now);
@@ -581,7 +607,7 @@ export function index(source: Source, trustVersion: string) {
     readers,
     givers,
   };
-  return { actor, origin, plan, readers, owners, givers, verifies, scope };
+  return { actor, origin, plan, readers, owners, givers, staysWithin, verifies, scope };
 }
 export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
 export function reservations(plan: Plan, review: Review) {

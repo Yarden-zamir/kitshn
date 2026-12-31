@@ -18,6 +18,7 @@ import {
   type ViewTilesPatch,
 } from "@kitshn/core/client";
 import type {
+  WireRequirement,
   BuiltinInput,
   BuiltinOutput,
   Wire,
@@ -165,6 +166,8 @@ export type LiveEvent =
 export interface ReviewedWire {
   readonly viewerId: MemberId;
   readonly expectedWire: Wire | null;
+  /** The conditions of that share, where `asks` and `needsPasskey` say only a part of them. */
+  readonly expectedRequirements?: readonly WireRequirement[] | undefined;
   /** Missing: the page read what the change does from the Worker's own review (`IdentityReview.tsx`). */
   readonly impactId?: string;
 }

@@ -1,5 +1,6 @@
 // Evaluate a single decoded Wire call on a fresh authority snapshot. No dispatch, approval lookup or writes.
 import {
+  type PlainWireSet,
   EVERYONE_MEMBER_ID,
   PRIVATE_ROOM_ID,
   UNSEEN_APPROVER,
@@ -41,7 +42,8 @@ import { guestApproverProblem } from "./suggest.ts";
 import { shownGraph } from "./shown-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
 
-export type WireCall = Extract<KernelCall, { op: "wire.set" | "wire.delete" }>;
+export type WireCall =
+  Extract<KernelCall, { op: "wire.delete" }> | { readonly op: "wire.set"; readonly input: PlainWireSet };
 export interface WirePreviewContext extends Pick<
   Caller,
   "memberId" | "passkey" | "preview" | "plugin" | "siteButton"

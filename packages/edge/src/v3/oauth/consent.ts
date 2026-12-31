@@ -15,7 +15,7 @@ import {
   type Graph,
   type MemberId,
   type OfferedCard,
-  type WireGrant,
+  type PlainGrant,
 } from "@kitshn/core";
 import { evaluateRule } from "../kernel/acting.ts";
 import { cardTitle } from "../kernel/graph.ts";
@@ -31,8 +31,8 @@ export interface AppChoice {
 }
 
 /** The Wires of a choice. Their recipient is the app. */
-export const appWires = ({ cardIds, mode, endsAt }: AppChoice, person: MemberId): WireGrant[] =>
-  cardIds.flatMap((cardId): WireGrant[] => {
+export const appWires = ({ cardIds, mode, endsAt }: AppChoice, person: MemberId): PlainGrant[] =>
+  cardIds.flatMap((cardId): PlainGrant[] => {
     const wire = { ...cardTarget(cardId), needsPasskey: false, endsAt };
     return [
       { ...wire, level: "view", ops: null, asks: null },
@@ -47,7 +47,7 @@ export type Giving = "yes" | "others" | "no";
 export function mayGive(
   graph: Graph,
   person: MemberId,
-  wires: readonly WireGrant[],
+  wires: readonly PlainGrant[],
   passkey: boolean,
   now: number,
 ): Giving {

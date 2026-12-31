@@ -5,6 +5,7 @@ import { operationSet } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
+  describedConditions,
   isGuest,
   type AskingApp,
   type AskNames,
@@ -1826,7 +1827,12 @@ export function proposedEffects(
   } else if (spec.run && !spec.command)
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
   if (wireChange) {
-    const wire = requestedWireEffects(graph, wireChange, sees);
+    const wire = requestedWireEffects(
+      graph,
+      { ...wireChange, ...describedConditions(wireChange) },
+      sees,
+      wireChange.requirements,
+    );
     headline = wire.headline;
     lines.push(...wire.lines);
   }

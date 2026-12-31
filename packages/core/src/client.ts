@@ -95,6 +95,7 @@ export type {
   AskDuration,
   OpError,
   OpInput,
+  PlainWireSet,
   OpName,
   OpOutput,
   OpResult,

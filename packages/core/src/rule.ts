@@ -33,6 +33,7 @@ import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import {
   INITIAL_VERIFICATION_AGE_MS,
   normalizeWireRequirements,
+  type WireConditions,
   type WireRequirement,
 } from "./wire-requirements.ts";
 import { policyOn } from "./wire-policy.ts";
@@ -328,7 +329,9 @@ export function startRequires(
 }
 
 /** What a Wire gives, without its id and its Member: what `wire.set` writes and what an approval grants. */
-export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">;
+export type WireGrant = Target & Pick<Wire, "level" | "ops" | "endsAt"> & WireConditions;
+/** A grant whose conditions `asks` and `needsPasskey` say. */
+export type PlainGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">;
 
 /** What an approval would create: a Wire that asks nobody, on a target, at a level, for some ops or the full level. */
 export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
@@ -360,7 +363,6 @@ export function holdsGrant(
   grant: WireGrant,
   now: number,
 ): boolean {
-  if ("requirements" in grant) return false;
   return policyOf(graph).holds(holder, grant, now, () => passkey);
 }
 

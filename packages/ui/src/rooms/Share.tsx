@@ -15,6 +15,8 @@ import {
   cardTarget,
   normalizeWireRequirements,
   roomTarget,
+  describedConditions,
+  writtenConditions,
 } from "@kitshn/core/client";
 import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -46,6 +48,7 @@ import {
   type ReadAccess,
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
+import { OtherMap } from "../ask/sharing-client.ts";
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
@@ -327,7 +330,8 @@ export function useSharing(props: Props) {
       );
     },
     (edit) => {
-      const call = ordinaryCall(edit, "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined);
+      const source = "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined;
+      const call = ordinaryCall(edit, source);
       if (call === null) return null;
       const { kind } = kernelGate(
         graph,
@@ -347,6 +351,7 @@ export function useSharing(props: Props) {
           reviewedWire: {
             viewerId: snapshot.viewer,
             expectedWire: before ? comparedWire(before as Wire) : null,
+            ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
           },
         },
       });
@@ -381,7 +386,7 @@ export function useSharing(props: Props) {
     };
     void load().catch((e: unknown) => {
       // The map moved on during the read, and a new read follows by itself.
-      if (e instanceof Error && e.name === "AbortError") return;
+      if (e instanceof OtherMap || (e instanceof Error && e.name === "AbortError")) return;
       if (active) setError(e instanceof Error ? e.message : "Could not check access.");
     });
     return () => {
@@ -831,7 +836,7 @@ export function useSharing(props: Props) {
                   : "Remove access"}{" "}
                 ·{" "}
                 {request.call.name === "wire.set"
-                  ? conditions(graph, request.call.input)
+                  ? conditions(graph, { ...request.call.input, ...describedConditions(request.call.input) })
                   : nameOf(graph, request.before?.who ?? "")}
               </p>
               <div className="share-line">

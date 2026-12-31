@@ -345,11 +345,20 @@ describe("evaluateWireSet", () => {
     expect(set_([runOnly], "ci", { ...full, ...onCard("box"), ops: ["exec.*"] })).toBe("refuse");
   });
 
-  it("refuses a Wire with combined requirements, which only combined approvals can compare", () => {
+  it("compares a Wire with conditions of its own by all of them", () => {
     const owner = wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" });
     expect(set_([owner], "alice", full)).toBe("run");
-    const combined = { ...full, requirements: [] };
-    expect(set_([owner], "alice", combined)).toBe("refuse");
+    const { asks: _, needsPasskey: __, ...scope } = full;
+    const approval = (id: string) => ({ kind: "approval", memberId: id as Wire["who"], self: true }) as const;
+    const two = [approval("alice"), approval("bob")];
+    expect(set_([owner], "alice", { ...scope, requirements: two })).toBe("run");
+    // Whoever has to ask Bob passes on nothing that does not ask Bob.
+    const asked = wire("asked", onRoom(KITSHN_ROOM_ID), "alice", {
+      level: "control",
+      asks: "bob" as Wire["who"],
+    });
+    expect(set_([asked], "alice", { ...scope, requirements: two })).toBe("run");
+    expect(set_([asked], "alice", { ...scope, requirements: [approval("alice")] })).toBe("refuse");
   });
 
   it("refuses a level above the caller's", () => {

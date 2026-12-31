@@ -43,7 +43,7 @@ import {
   type Requirement,
   type Target,
   type RoomId,
-  type WireGrant,
+  type PlainGrant,
   CardDeployStateSchema,
   composeOps,
   execOps,
@@ -2323,7 +2323,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               context.now,
             );
             // Preview guard: a preview gives everyone at most what its app gives them, unless an admin deploys it.
-            const withinApp = (grant: Omit<WireGrant, "targetKind" | "targetId">) =>
+            const withinApp = (grant: Omit<PlainGrant, "targetKind" | "targetId">) =>
               isAdmin ||
               holdsGrant(
                 graph,

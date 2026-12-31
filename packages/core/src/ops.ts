@@ -62,6 +62,12 @@ import {
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 import { endText, isAddress, isTimeZone, SHARE_MAX } from "./guest.ts";
+import {
+  approversIn,
+  describedConditions,
+  parseWireRequirements,
+  type WireConditions,
+} from "./wire-requirements.ts";
 
 export { OP_PATTERN } from "./card.ts";
 
@@ -130,6 +136,35 @@ const wireFields = {
 };
 /** null: create a new Wire. An id: replace that Wire. */
 const wireId = Schema.NullOr(WireId);
+const Word = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,400}$/u));
+const Words = Schema.Array(Word).check(Schema.isMinLength(1), Schema.isMaxLength(32));
+/** One condition of a share. `parseWireRequirements` has the last word on it. */
+const RequirementSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("approval"), memberId: MemberId, self: Schema.Boolean }),
+  Schema.Struct({ kind: Schema.Literal("page") }),
+  Schema.Struct({
+    kind: Schema.Literal("verification"),
+    methods: Words,
+    maxAgeMs: Schema.NullOr(Schema.Int),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("signed-check"),
+    predicate: Word,
+    subject: Word,
+    parameters: Schema.Record(Schema.String, Schema.String),
+    issuers: Words,
+  }),
+]);
+/** Conditions that `asks` and `needsPasskey` cannot say, such as two approvers. They take the place of both. */
+const conditionFields = {
+  who: wireFields.who,
+  level: wireFields.level,
+  ops: wireFields.ops,
+  endsAt: wireFields.endsAt,
+  requirements: Schema.Array(RequirementSchema).check(Schema.isMaxLength(32)),
+  asks: Schema.optionalKey(Schema.Never),
+  needsPasskey: Schema.optionalKey(Schema.Never),
+};
 
 /**
  * Whom a Wire is for: an existing Member, or a `person` or `repo` leaf that the change creates when nobody holds that
@@ -291,10 +326,16 @@ const OPENS_UPLOADS = always(
   parts(
     (
       who: string | readonly (typeof ShareRecipientSchema.Type)[],
-      { targetKind, targetId, level, ops, needsPasskey, asks }: Omit<Wire, "id" | "who" | "endsAt">,
+      {
+        targetKind,
+        targetId,
+        level,
+        ops,
+        ...more
+      }: Pick<Wire, "targetKind" | "targetId"> & Pick<Wire, "level" | "ops"> & WireConditions,
       names,
     ) =>
-      ops !== null || needsPasskey || asks !== null
+      ops !== null || more.requirements !== undefined || more.needsPasskey || more.asks !== null
         ? []
         : newStarts(
             {
@@ -837,10 +878,12 @@ export const kernelOps = {
     input: Schema.Union([
       Schema.Struct({ wireId, targetKind: Schema.Literal("room"), targetId: RoomId, ...wireFields }),
       Schema.Struct({ wireId, targetKind: Schema.Literal("card"), targetId: CardId, ...wireFields }),
+      Schema.Struct({ wireId, targetKind: Schema.Literal("room"), targetId: RoomId, ...conditionFields }),
+      Schema.Struct({ wireId, targetKind: Schema.Literal("card"), targetId: CardId, ...conditionFields }),
     ]),
     output: Schema.Struct({ wireId: WireId, changeId: ChangeId }),
     description:
-      "Give a Member a level (view, use or control) on a Room or card, optionally limited to some ops (an op name, card.* for a namespace, or * for every op), behind an approver (asks), or until endsAt. wireId null creates a Wire; an id replaces it.",
+      "Give a Member a level (view, use or control) on a Room or card, optionally limited to some ops (an op name, card.* for a namespace, or * for every op), behind an approver (asks), or until endsAt. Conditions that asks and needsPasskey cannot say, such as two approvers, go into requirements in place of both. wireId null creates a Wire; an id replaces it.",
     ask: {
       text: "give {who} {level} on the {targetKind} {targetId}: ops {ops}, asks {asks}, passkey {needsPasskey}, until {endsAt} (Wire {wireId})",
     },
@@ -854,7 +897,7 @@ export const kernelOps = {
       needsPasskey: leftOut(IN_EFFECTS),
       asks: leftOut(IN_EFFECTS),
       endsAt: leftOut("The page shows it as the time of the access."),
-      requirements: leftOut("The call refuses it."),
+      requirements: leftOut(IN_EFFECTS),
     },
     after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
@@ -1199,6 +1242,10 @@ export type OpResult<K extends OpName> =
   | { readonly ok: false; readonly error: OpError };
 
 export const opNames = Object.keys(kernelOps) as OpName[];
+/** `wire.set` with the conditions that `asks` and `needsPasskey` can say. */
+export type PlainWireSet = Exclude<OpInput<"wire.set">, { readonly requirements: readonly unknown[] }>;
+export const isPlainWireSet = (wire: OpInput<"wire.set">): wire is PlainWireSet =>
+  wire.requirements === undefined;
 
 /**
  * The names that kernel routes check on the top Room, in the shape of op names, though no op has them. No plugin may
@@ -1225,10 +1272,17 @@ function checkRecipients(input: unknown) {
       throw new Error("Name each recipient in one way: memberId, machine or create.");
 }
 
+/** The same conditions stand in one order, so that a request is for this share and not for one way to write it. */
+const inOneOrder = (wire: OpInput<"wire.set">): OpInput<"wire.set"> =>
+  wire.requirements === undefined
+    ? wire
+    : { ...wire, requirements: parseWireRequirements(wire.requirements) };
+
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
   if (name === "wire.share") checkRecipients(input);
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
-  return Schema.decodeUnknownSync(schema)(input);
+  const decoded = Schema.decodeUnknownSync(schema)(input);
+  return name === "wire.set" ? (inOneOrder(decoded as OpInput<"wire.set">) as OpInput<K>) : decoded;
 }
 
 /** What a `member.set` Ask calls the Member, with its article: the words of the Who panel. */
@@ -1247,6 +1301,14 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
     const member = input as OpInput<"member.set">;
     const [created, updated] = MEMBER_NOUNS[member.kind];
     return { change: member.memberId === null ? `create ${created}` : `update ${updated}` };
+  }
+  if (name === "wire.set") {
+    const { asks, needsPasskey } = describedConditions(input as OpInput<"wire.set">);
+    const all = approversIn(input as OpInput<"wire.set">);
+    return {
+      asks: all.length > 1 ? all.join(" and ") : showValue(asks),
+      needsPasskey: showValue(needsPasskey),
+    };
   }
   if (name === "wire.share") {
     const share = input as OpInput<"wire.share">;

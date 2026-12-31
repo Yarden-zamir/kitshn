@@ -1,7 +1,15 @@
 import { jsonBody } from "../lib/kernel-fixture.ts";
-import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
+import {
+  buildGraph,
+  type AskId,
+  type ChangeId,
+  type OpOutput,
+  type PolicyWire,
+  type WireId,
+} from "@kitshn/core/client";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { watchMapRequests } from "../lib/map-requests.ts";
+import { NO_REPLY } from "../lib/op.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -621,10 +629,10 @@ function identityFixture() {
   };
   return identity;
 }
-it("reviews combinations and reconciles a lost reply without replaying the write", async () => {
+it("reviews combinations, and sends all of them in one ordinary call", async () => {
   const identity = identityFixture();
-  vi.mocked(identity.commit).mockRejectedValueOnce(Error());
   const { click, open, runCall } = fixture();
+  runCall.mockResolvedValue({ ok: false, error: { code: "internal", message: NO_REPLY } });
   open(graph, identity);
   await click(/^bob ends/);
   expect(screen.getByText("None")).toBeTruthy();
@@ -660,10 +668,14 @@ it("reviews combinations and reconciles a lost reply without replaying the write
     ]),
   });
   await click("Confirm changes");
-  await click("Check result");
-  expect(identity.status).toHaveBeenCalledWith(proposal.requestId);
-  expect(identity.commit).toHaveBeenCalledTimes(1);
-  expect(runCall).not.toHaveBeenCalled();
+  const { id, ...share } = edit as PolicyWire;
+  expect(runCall).toHaveBeenCalledExactlyOnceWith(
+    { name: "wire.set", input: { ...share, wireId: id } },
+    expect.objectContaining({ click: true }),
+  );
+  // The change went out once, and nobody knows whether it arrived.
+  expect((await screen.findByRole("alert")).textContent).toBe(NO_REPLY);
+  expect(identity.commit).not.toHaveBeenCalled();
 });
 it("offers a person's own requests only where that can matter, and says no when unchecked", async () => {
   const identity = identityFixture();
@@ -931,7 +943,7 @@ it("reviews only public pin fields and checks independent proof refusal before s
   expect(identity.commit).not.toHaveBeenCalled();
 });
 
-/** Conditions that the ordinary call cannot say, so this share goes a way of its own. */
+/** Conditions that `asks` and `needsPasskey` cannot say. */
 const askTwo = async (click: (name: string, group: string) => Promise<void>) => {
   for (const name of ["team", "alice"]) await click(name, "Who has to approve");
 };
@@ -960,22 +972,19 @@ describe("a review while somebody else changes access", () => {
   it("reads it again by itself, and stays ready while it says the same", async () => {
     const first = (await identityFixture().review({} as never)).effects;
     const { identity, runCall } = await moved(first);
+    runCall.mockResolvedValue(DONE);
     expect(screen.queryByText("New")).toBeNull();
     await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false));
     fireEvent.click(await confirm());
-    await vi.waitFor(() => expect(identity.commit).toHaveBeenCalledOnce());
-    expect(identity.commit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reviewKey: "second",
-        proposal: expect.objectContaining({ revision: "r2" }),
-      }),
-    );
-    expect(runCall).not.toHaveBeenCalled();
+    expect(await screen.findByText(/bob has access/)).toBeTruthy();
+    expect(runCall).toHaveBeenCalledOnce();
+    expect(identity.commit).not.toHaveBeenCalled();
   });
 
   it("catches up when the map changes twice, the second time during the first read", async () => {
     const identity = identityFixture();
-    const { open, matrix, click } = fixture();
+    const { open, matrix, click, runCall } = fixture();
+    runCall.mockResolvedValue(DONE);
     const view = open(graph, identity);
     await click(/^bob ends/);
     await askTwo(click);
@@ -997,18 +1006,16 @@ describe("a review while somebody else changes access", () => {
     expect(screen.getAllByText("New")).toHaveLength(2);
     await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false), 3000);
     fireEvent.click(await confirm());
-    await vi.waitFor(() =>
-      expect(identity.commit).toHaveBeenCalledWith(expect.objectContaining({ reviewKey: "r3" })),
-    );
+    expect(await screen.findByText(/bob has access/)).toBeTruthy();
     expect(review).toHaveBeenCalledTimes(2);
   });
 
   it("marks a line that is new, and takes no press that was meant for the old ones", async () => {
-    const { identity } = await moved(["Dana gains control on work."]);
+    const { runCall } = await moved(["Dana gains control on work."]);
     expect((await screen.findByText("New")).closest("p")?.textContent).toContain("Dana gains control");
     expect(await confirm()).toHaveProperty("disabled", true);
     fireEvent.click(await confirm());
-    expect(identity.commit).not.toHaveBeenCalled();
+    expect(runCall).not.toHaveBeenCalled();
     await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false), 2000);
   });
 });
@@ -1043,9 +1050,9 @@ it("lets a gated owner address a known person without a directory", async () => 
 // The browser keeps a request that was sent, and the Inbox or the card continues it. So a tap on the notification of
 // its approval may show that in place, and only a load still waits.
 it("lets another view replace a sent change, but not one that is still a draft", async () => {
-  const { open, click } = fixture();
+  const { open, click, runCall } = fixture();
   const identity = identityFixture();
-  vi.mocked(identity.commit).mockResolvedValue("pending");
+  runCall.mockResolvedValue({ ok: false, askId: "waits" as AskId });
   open(graph, identity);
   await click(/^bob ends/);
   await askTwo(click);
@@ -1053,8 +1060,9 @@ it("lets another view replace a sent change, but not one that is still a draft",
   await screen.findByText("Confirm changes");
   expect(viewHeld()).toBe(true);
   await click("Confirm changes");
-  await screen.findByText("Check result");
-  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
+  // The last approval makes it on the server, so nothing here has to stay.
+  await screen.findByText(/^kitshn asked for an approval/);
+  expect(viewHeld()).toBe(false);
 });
 
 it("lets another view replace sent verification settings", async () => {
@@ -1388,6 +1396,7 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const view = render(page(snapshot));
     return {
       ...rest,
+      read,
       check,
       /** Something changed, and the check that follows goes wrong like this. */
       goesWrong: async (error: Error) => {
@@ -1423,6 +1432,19 @@ describe("while the list of shares and the map of the page do not fit", () => {
     expect(screen.queryByText(text)).toBeNull();
     expect(screen.getByText("Open approval")).toBe(waits);
     expect(shown()).toBe(true);
+  });
+
+  it("reads who has access again with the next map, without a word about it", async () => {
+    const { read, newMap } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    const reads = read.mock.calls.length;
+    read.mockRejectedValueOnce(new OtherMap("for the console only"));
+    await newMap();
+    expect(read.mock.calls.length).toBe(reads + 1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await newMap();
+    expect(read.mock.calls.length).toBe(reads + 2);
+    expect(screen.getByRole("button", { name: /^bob ends/ })).toBeTruthy();
   });
 
   it("says so after a while, when no map comes that fits", async () => {
