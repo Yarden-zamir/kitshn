@@ -59,7 +59,7 @@ Whoever sees a card sees its Jobs, and you always see the ones that you started.
 | Forward a loopback port or connect to a TCP card, both at the local port that the command prints | `kitshn forward box 8080` or `kitshn connect game` |
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Publish a file or folder | `kitshn publish report.pdf` |
-| Give a page another address | `kitshn address report trip.example.com` |
+| Give a page another address | `kitshn address report.pdf trip.example.com` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
 
 ## Publish a file or folder: `kitshn publish`
@@ -110,7 +110,7 @@ A folder with `index.html` becomes a site. The address of a folder without it sh
 
 ### When a page needs an approval
 
-The command prints the request link and exits 3. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval and whose access the same approver did not approve too, or when the page got another address. If the page changes while the request waits, the request ends and the command sends a new one. **Revoke now** on the request and Lockdown both end the day.
+The command prints the request link and exits 3. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). One request covers the page, its address, exactly these files and who can open it. Each new version asks again. If the page changes while the request waits, the request ends and the command sends a new one.
 
 ### When something goes wrong
 

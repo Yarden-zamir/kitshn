@@ -93,7 +93,7 @@ If a share asks for a recent passkey, an approval waits no longer than the passk
 
 ## Pause and Lockdown
 
-Whoever needs approvals can ask to pause kitshn, and sends the same call again after them. **A Pause ends every open request, every approval that nobody used yet, and everything that rests on approvals:** open terminals, ports and looks, unused codes, and what runs by itself. A Lockdown also ends each approval of new versions of a page for a day. A share that an approval gave for a time goes on.
+Whoever needs approvals can ask to pause kitshn, and sends the same call again after them. **A Pause ends every open request, every approval that nobody used yet, and everything that rests on approvals:** open terminals, ports and looks, unused codes, and what runs by itself. A share that an approval gave for a time goes on.
 
 **Nobody can ask to resume.** Only somebody who may do it without an approval can.
 
@@ -108,7 +108,7 @@ With several approvers, each of them needs a different person, whatever this cho
 
 ## Verify a request that you started
 
-If your share needs a passkey, the command line prints a link and waits. Open it on any device where you are signed in, select **Verify** and use your passkey. The command then goes on by itself. For ten minutes, this login needs no other verification, so a whole deploy takes one touch. A share that asks for more, such as a shorter time, still asks. The request names the login that it comes from. The login names itself, so take it as a hint.
+If your share needs a passkey, the command prints a link and ends with exit code 3. Nothing ran yet. Open the link on any device where you are signed in, select **Verify** and use your passkey. Then run the same command again. With [`--wait-for-approval`](local-cli.md#wait-for-an-approval) it waits, and goes on by itself. For ten minutes, this login needs no other verification, so a whole deploy takes one touch. A share that asks for more, such as a shorter time, still asks. The request names the login that it comes from. The login names itself, so take it as a hint.
 
 ## If you did not start a request
 
@@ -118,7 +118,7 @@ Select **This wasn't me** and confirm. kitshn closes the request, signs that log
 - a local port from `kitshn share`, until somebody stops it,
 - a login to an Active Site,
 - a GitHub token, for up to an hour,
-- access that lasts, such as a device that this login invited. History shows it.
+- access that lasts, such as a device that this login invited. **Activity** shows it.
 
 Every other login on the same Cloudflare sign-in ends too. If yours is one of them, kitshn says so before you confirm. A passkey login from before then counts only together with a kitshn login that goes on, so sign in again or wait ten minutes.
 
@@ -134,7 +134,7 @@ If you delete a Room, a Card or a person that has access through combined approv
 
 ## If passkey confirmation stops working
 
-After the first start, kitshn takes a passkey login only from the last ten minutes, and only if the passkey app in Cloudflare Access has the settings that kitshn gave it. This holds even while the feature is off.
+After the first start, kitshn takes a passkey login only from the last ten minutes, and only if the passkey app in Cloudflare Access has the settings that kitshn gave it.
 
 **kitshn also reads one setting of your whole Cloudflare account,** before the first start too. While **Use identity provider MFA** is on, Cloudflare can take the second step of a sign-in provider in place of the passkey. kitshn then takes no passkey, and an open request that needs one ends. **Health** says so when you open it. To repair it:
 
