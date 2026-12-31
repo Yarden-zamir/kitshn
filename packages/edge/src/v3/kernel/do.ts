@@ -137,6 +137,7 @@ import {
   REPEAT_HEADER,
   VIEW_HEADER,
   PAGE_HEADER,
+  VIEWER_HEADER,
   YES_HEADER,
   refusalSentence,
   CLIENT_HEADER,
@@ -6681,6 +6682,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
     const forwardedCaller = admission.caller;
+    const shown = request.headers.get(VIEWER_HEADER);
+    if (shown !== null && forwardedCaller.verifier === "person") {
+      const caller = store.leafIdOf(sql, "person", forwardedCaller.externalId);
+      if (shown !== caller) return error(403, "refused", refusalSentence({ reason: "another-viewer" }));
+    }
     // Before any way of a caller looks at the input: the body of an old upload is no JSON, and nobody reads it.
     if (postOp && retired !== null) return error(404, "not-found", retired);
     if (identityDispatch) {

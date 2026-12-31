@@ -22,6 +22,7 @@ import {
   type OpResult,
 } from "@kitshn/core/client";
 import { SaidNo, untilYes, PAGE_ID } from "./page-questions.ts";
+import { viewerHeader } from "./page-viewer.ts";
 import { holdPage, holdWhile } from "./reload.ts";
 import { noteSignIn } from "./sign-in-over.ts";
 
@@ -421,7 +422,9 @@ export async function fetchWithAuthRedirect(
   silent = false,
   checkSession = false,
 ): Promise<Response> {
-  const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
+  const headers = new Headers(init.headers);
+  for (const [name, value] of Object.entries(viewerHeader())) headers.set(name, value);
+  const requestInit: RequestInit = { ...init, headers, credentials: "same-origin", redirect: "manual" };
   const automatic = passkey && interactive && !silent && !init.keepalive;
   const prepared = automatic && passkeyLogin === "missing" && listeners.size > 0;
   if (prepared) await waitForLogin("passkey", init.signal, "auto");
