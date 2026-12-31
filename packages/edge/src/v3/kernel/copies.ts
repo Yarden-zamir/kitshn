@@ -467,7 +467,11 @@ export class Copies {
         );
       // Only a call that came with a passkey login has this time.
       if (caller.lately || Math.abs(now - (caller.passkeyAt ?? 0)) > ACCESS_WINDOW_MS)
-        throw new PluginError("passkey", "Confirm with your passkey first. This works only on /op/passkey/.");
+        throw new PluginError(
+          "passkey",
+          "Confirm with your passkey first. This works only on /op/passkey/.",
+          "in person",
+        );
       return caller.memberId;
     };
     /** Only an owner, on the plain login: it opens no copy. */

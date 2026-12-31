@@ -257,6 +257,14 @@ export function approvalView(sql: SqlStorage, request: string, name: string): Ap
   const dropped = projection?.stands?.find((each) => each.name === name)?.dropped;
   return { request, ...by, people: by.by.length, ended: ended ?? null, ...(dropped ? { dropped } : {}) };
 }
+/** It needs approvals and never had any: whoever set it up does not hold alone what its runs need. */
+export const NEVER_APPROVED: ApprovalView = {
+  request: "",
+  at: 0,
+  by: [],
+  people: 0,
+  ended: { at: 0, why: "share" },
+};
 /** The same for somebody who sees only these Members. */
 export function approvalSeen(view: ApprovalView, seen: ReadonlySet<string>): ApprovalView {
   const { ended } = view;

@@ -632,6 +632,24 @@ it("sends another ready change of the map again as it was", async () => {
   expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
 });
 
+it("says that somebody said no, apart from a request that only closed", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  mockFetch({ ok: false, identityRequest: true, askId: "no" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  const move = { cardId: "app" as CardId, toRoomId: "shed" as RoomId };
+  await callOp("card.move", move);
+  const view = { id: "no", op: "card.move", caller: "sam", state: "denied", expiresAt: Date.now() + 60_000 };
+  watcher.update([view as import("@kitshn/core/client").RequestView]);
+  expect(finish).toHaveBeenLastCalledWith("Somebody said no to this change, so nothing changed.");
+  await callOp("card.move", move);
+  watcher.update([]);
+  expect(finish).toHaveBeenLastCalledWith("The request closed. Check the map before trying again.");
+});
+
 it("says that another window used the approvals, and asks nobody again", async () => {
   const { watchMapRequests } = await import("./map-requests.ts");
   const fetch = mockFetch({ ok: false, identityRequest: true, askId: "used" });
@@ -675,7 +693,7 @@ it("leaves a call to its sender when its answer shows only once", async () => {
   const finish = vi.fn();
   const watcher = watchMapRequests("sam", vi.fn(), finish);
   onTestFinished(() => watcher.close());
-  const op = "proxy.issue_token";
+  const op = "github.mint_token";
   await callPluginOp(op, { cardId: "weather", name: "laptop" });
   const view = { id: "three", op, caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
   watcher.update([view as import("@kitshn/core/client").RequestView]);

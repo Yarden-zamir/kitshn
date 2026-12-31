@@ -7,14 +7,16 @@ import {
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
   VIEW_REQUESTS,
-  atLeast,
   firstViewWire,
   kernelRequirements,
   organizeRequirements,
   refusalMessage,
   refusalSentence,
+  viewCall,
   viewMay,
+  viewMayAsk,
   viewNames,
+  viewNeed,
   viewRefusal,
   cardTarget,
   roomTarget,
@@ -24,6 +26,7 @@ import {
   type Graph,
   type KernelCall,
   type MemberId,
+  type PageAsk,
   type Requirement,
   type RoomId,
   type ScreenName,
@@ -62,11 +65,17 @@ export const sameSubject = (a: ViewSubject, b: ViewSubject) =>
 export const isHere = (graph: Graph, of: ViewSubject) =>
   "cardId" in of ? graph.cards.has(of.cardId) : graph.rooms.has(of.roomId);
 
-/** The call that changes a name. */
-export const renameCall = (of: ViewSubject, name: string): Call =>
+/** The request that changes a name. */
+export const renameOf = (of: ViewSubject, name: string) =>
   "cardId" in of
-    ? { name: "card.set_data", input: { cardId: of.cardId, name } }
-    : { name: "room.rename", input: { roomId: of.roomId, name } };
+    ? ({ ask: "rename-card", cardId: of.cardId, name } as const)
+    : ({ ask: "rename-room", roomId: of.roomId, name } as const);
+
+/** The one call that this request is, or null. */
+export const callOf = (request: ViewAsk): Call | null => {
+  const call = viewCall(request);
+  return call && ({ name: call.op, input: call.input } as Call);
+};
 
 /** A new Folder in a Room out of cards. */
 export const folderPlan = (cards: readonly Card[], roomId: RoomId) => ({
@@ -88,6 +97,11 @@ export const roomPlan = (graph: Graph, card: Card, other: RoomId, now: number) =
   };
 };
 
+/** The requests that are exactly one operation, so the rule for that operation is enough. */
+type OneCall =
+  "turn-into-room" | "rename-card" | "rename-room" | "new-folder" | "delete-card" | "delete-room";
+
+const ALL_ASKS = Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[];
 const cardsOf = (graph: Graph, ids: readonly CardId[]) => ids.flatMap((id) => graph.cards.get(id) ?? []);
 
 /** Why nobody can give a Member access here, or null. */
@@ -107,24 +121,23 @@ export function accessRefusal(
 
 const isScreenName = (name: string): name is ScreenName => Object.hasOwn(SCREEN_LEVELS, name);
 const onScreen = ({ snapshot }: Rights, names: readonly string[]): Requirement[] =>
-  names
-    .filter(isScreenName)
-    .map((op) => ({ ...cardTarget(snapshot.screen?.id ?? NO_SCREEN), level: SCREEN_LEVELS[op], op }));
+  names.filter(isScreenName).map((op) => viewNeed(op, cardTarget(snapshot.screen?.id ?? NO_SCREEN)));
 
-/** What a request needs of its view: each name of `VIEW_REQUESTS`, on what it changes. The kernel looks at the same. */
+/** A Folder that is in this Room already does not move. */
+const staysThere = (
+  { roomId, toRoomId }: { readonly roomId: RoomId; readonly toRoomId: RoomId },
+  { rooms }: Graph,
+) => rooms.get(roomId)?.parentRoomId === toRoomId;
+
+/** What a request needs of its view: each name of `VIEW_ASKS`, on what it changes. The kernel looks at the same. */
 export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[] {
   const { graph } = rights;
-  const of = (call: KernelCall) => kernelRequirements(graph, call);
-  const onCard = (cardId: CardId, level: Requirement["level"], op: string) => ({
-    ...cardTarget(cardId),
-    level,
-    op,
-  });
+  const own = viewCall(request);
   switch (request.ask) {
     case "read-pages":
-      return request.cardIds.map((cardId) => onCard(cardId, "view", "state.read"));
+      return request.cardIds.map((cardId) => viewNeed("state.read", cardTarget(cardId)));
     case "show-previews":
-      return request.previews.map(({ cardId }) => onCard(cardId, "view", "state.read"));
+      return request.previews.map(({ cardId }) => viewNeed("state.read", cardTarget(cardId)));
     case "run-action": {
       const card = graph.cards.get(request.cardId);
       const { viewer } = rights.snapshot;
@@ -132,40 +145,36 @@ export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[
       const [first] = card
         ? manualActions(actionsOf(card), graph, viewer, card, Date.now(), gateOptionsOf(rights.snapshot))
         : [];
-      return first ? [onCard(request.cardId, first.action.level, actionOp(first.action.name))] : [];
+      return first
+        ? [{ ...cardTarget(request.cardId), level: first.action.level, op: actionOp(first.action.name) }]
+        : [];
     }
     case "move-cards":
       return cardsOf(graph, request.cardIds)
         .filter(({ roomId }) => roomId !== request.roomId)
-        .flatMap(({ id }) => of({ op: "card.move", input: { cardId: id, toRoomId: request.roomId } }));
+        .flatMap(({ id }) =>
+          kernelRequirements(graph, { op: "card.move", input: { cardId: id, toRoomId: request.roomId } }),
+        );
     case "move-room":
-      return graph.rooms.get(request.roomId)?.parentRoomId === request.toRoomId
-        ? []
-        : of({ op: "room.move", input: { roomId: request.roomId, toParentRoomId: request.toRoomId } });
-    case "turn-into-room":
-      return of({ op: "room.turn_into_room", input: { roomId: request.folderId } });
-    case "rename-card":
-    case "rename-room":
-      return of(kernelCall(renameCall(request, request.name)));
-    case "new-folder":
-      return of({ op: "room.create", input: { name: "New folder", parentRoomId: request.roomId } });
+      return staysThere(request, graph) ? [] : kernelRequirements(graph, own!);
     case "make-folder":
       return organizeRequirements(graph, folderPlan(cardsOf(graph, request.cardIds), request.roomId));
     case "make-room": {
       const card = graph.cards.get(request.cardId);
       return card ? organizeRequirements(graph, roomPlan(graph, card, request.wiresOf, Date.now())) : [];
     }
-    case "delete-card":
-      return of({ op: "card.delete", input: { cardId: request.cardId } });
-    case "delete-room":
-      return of({ op: "room.delete", input: { roomId: request.roomId } });
     case "give-access":
-      return of(kernelCall(newWireCall(targetOf(request.of), request.memberId, request.level)));
+      return kernelRequirements(
+        graph,
+        kernelCall(newWireCall(targetOf(request.of), request.memberId, request.level)),
+      );
     // The kernel knows what each operation needs, and the page does not.
     case "call":
       return [];
     default:
-      return onScreen(rights, VIEW_REQUESTS[request.ask]);
+      // A new request of several operations does not compile here before it says what it needs.
+      request satisfies { readonly ask: PageAsk | OneCall };
+      return own ? kernelRequirements(graph, own) : onScreen(rights, viewNames(request));
   }
 }
 
@@ -236,27 +245,15 @@ export function mayShareView(
   });
 }
 
-/** The requests that the shares of the view allow somewhere (`may` of the contract). */
-export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
-  const { graph, snapshot, view } = rights;
-  const known = Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[];
-  if (view === null || snapshot.views === undefined) return [...known, "call"];
-  const shares = Object.hasOwn(snapshot.views, view) ? snapshot.views[view]!.may : [];
-  const may = (name: string) => {
-    if (isScreenName(name)) {
-      const says = viewMay(shares, graph, onScreen(rights, [name]));
-      // What stays on the page meets nobody who could ask (`viewRefusalOf`).
-      return name === "screen.arrange" ? says !== "no" : says === "run";
-    }
-    const least = name === "state.read" ? "view" : name === "action.*" ? "use" : "control";
-    return shares.some(
-      ({ level, ops }) =>
-        (ops === null ||
-          ops.some((op) => op === name || (name === "action.*" && op.startsWith("action.")))) &&
-        atLeast(level, least),
-    );
-  };
-  return [...known.filter((ask) => VIEW_REQUESTS[ask].every(may)), "call"];
+/** The requests that the shares of the view allow somewhere (`may` of the contract). An older kitshn names no views. */
+export function mayAsk({ graph, snapshot, view }: Rights): readonly ViewAsk["ask"][] {
+  const says = snapshot.views;
+  if (view === null || says === undefined) return [...ALL_ASKS, "call"];
+  return viewMayAsk(
+    Object.hasOwn(says, view) ? says[view]!.may : [],
+    graph,
+    snapshot.screen?.id ?? NO_SCREEN,
+  );
 }
 
 /**
@@ -265,6 +262,22 @@ export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
  */
 export const leavesToPerson = (op: string, on: Target, rights: Rights): boolean =>
   ["run", "page"].includes(saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run");
+
+/**
+ * Whether the view asks the person at the page for this move and for its place too. Then one yes counts for both. Each tile
+ * that it places has to be one that they said yes to: the view can name others, and not each move of a group asks.
+ */
+export function asksForBoth(request: ViewAsk, rights: Rights): boolean {
+  const asks = (needs: readonly Requirement[]) => saysOf(rights, needs)?.may === "page";
+  const asked =
+    request.ask === "move-cards"
+      ? (request.slots ?? []).every(
+          ({ cardId }) =>
+            request.cardIds.includes(cardId) && asks(needsOf({ ...request, cardIds: [cardId] }, rights)),
+        )
+      : asks(needsOf(request, rights));
+  return asked && asks(onScreen(rights, ["screen.arrange"]));
+}
 
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
 export const refusalOf = (request: ViewAsk, rights: Rights, say = refusalSentence): string | null =>
@@ -276,29 +289,28 @@ export const viewRefusesOnly = (request: ViewAsk, rights: Rights): string | null
     ? viewRefusalOf(request, rights, refusalMessage)
     : null;
 
-/** Every Room, card and Member that a request names. */
-const NAMES = [
-  "cardId",
-  "cardIds",
-  "roomId",
-  "toRoomId",
-  "folderId",
-  "wiresOf",
-  "memberId",
-  "of",
-  "previews",
-] as const;
-function namedBy(request: object): readonly string[] {
-  return Object.entries(request).flatMap(([key, value]: [string, unknown]) => {
-    if (!NAMES.some((each) => each === key) || value === null || value === undefined) return [];
-    if (typeof value === "string") return [value];
-    return Array.isArray(value)
-      ? value.flatMap((each: unknown) =>
-          typeof each === "string" ? each : isRecord(each) ? namedBy(each) : [],
-        )
-      : namedBy(value);
+/** The fields that name a Room, a card or a Member, and what they name. null: in what they hold. */
+const NAMES = {
+  cardId: "cards",
+  cardIds: "cards",
+  roomId: "rooms",
+  toRoomId: "rooms",
+  folderId: "rooms",
+  wiresOf: "rooms",
+  memberId: "members",
+  of: null,
+  previews: null,
+} as const;
+type Named = readonly [kind: "cards" | "rooms" | "members", id: string];
+const namedBy = (request: object): readonly Named[] =>
+  Object.entries(request).flatMap(([key, value]: [string, unknown]) => {
+    if (!Object.hasOwn(NAMES, key)) return [];
+    const kind = NAMES[key as keyof typeof NAMES];
+    return [value].flat().flatMap((each: unknown): readonly Named[] => {
+      if (kind !== null) return typeof each === "string" ? [[kind, each]] : [];
+      return isRecord(each) ? namedBy(each) : [];
+    });
   });
-}
 /**
  * What the view may not read is not there for it, in the words for what is gone. Otherwise it could try the ID of a card
  * and learn from the answer whether there is one.
@@ -307,109 +319,92 @@ function unreadBy(request: ViewAsk, { snapshot, view }: Rights): string | null {
   if (view === null || snapshot.views === undefined || request.ask === "call") return null;
   const reads = Object.hasOwn(snapshot.views, view) ? snapshot.views[view]!.reads : null;
   if (reads === "all" || reads === null) return null;
-  const known = new Set<string>([...reads.rooms, ...reads.cards, ...reads.members, snapshot.viewer]);
-  return namedBy(request).every((id) => known.has(id)) ? null : GONE;
+  const known = { ...reads, members: [...reads.members, snapshot.viewer] };
+  return namedBy(request).every(([kind, id]) => (known[kind] as readonly string[]).includes(id))
+    ? null
+    : GONE;
 }
 
+/** These leave out what is not there. */
+const GOES_ON: ReadonlySet<ViewAsk["ask"]> = new Set(["select", "read-pages", "show-previews"]);
+
 function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
+  if (GOES_ON.has(request.ask)) return null;
   const { graph, snapshot } = rights;
   const now = Date.now();
   const options = gateOptionsOf(snapshot);
-  const card = (id: CardId) => (graph.cards.has(id) ? null : GONE);
-  const room = (id: RoomId) => (graph.rooms.has(id) ? null : GONE);
-  const rename = (of: ViewSubject, name: string) => {
-    if (!isHere(graph, of)) return GONE;
-    if ("roomId" in of && of.roomId === PRIVATE_ROOM_ID) return "The Private room keeps its name.";
-    return rule(kernelCall(renameCall(of, name)));
-  };
-  const rule = (call: KernelCall) => {
-    const gate = kernelGate(graph, snapshot.viewer, call, now, options);
-    return gate.kind === "deny" ? gate.reason : null;
+  const rule = (call: KernelCall | null) => {
+    const gate = call && kernelGate(graph, snapshot.viewer, call, now, options);
+    return gate?.kind === "deny" ? gate.reason : null;
   };
   const plan = (input: ReturnType<typeof folderPlan> | ReturnType<typeof roomPlan>) => {
     const gate = organizeGate(graph, snapshot, input, now, options);
     return gate.kind === "deny" ? gate.reason : null;
   };
+  const gone = namedBy(request).filter(
+    ([kind, id]) => !(graph[kind] as ReadonlyMap<string, unknown>).has(id),
+  );
+  const parentOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId;
   switch (request.ask) {
-    case "open-card":
-    case "open-icons":
-    case "what-to-do":
-    case "visit":
-    case "run-action":
-      return card(request.cardId);
-    case "open-member":
-    case "highlight":
-      return request.memberId === null || graph.members.has(request.memberId) ? null : GONE;
-    case "open-history":
-      return isHere(graph, request.of) ? null : GONE;
-    case "share":
-      return request.of === null || isHere(graph, request.of) ? null : GONE;
-    case "menu": {
-      const { of } = request;
-      if ("title" in of) return null;
-      return ("cardIds" in of ? cardsOf(graph, of.cardIds).length > 0 : isHere(graph, of)) ? null : GONE;
+    // One of several cards is enough.
+    case "menu":
+    case "choose-room": {
+      const { cardIds = null } = request.ask === "menu" ? { cardIds: null, ...request.of } : request;
+      if (cardIds !== null) return cardsOf(graph, cardIds).length > 0 ? null : GONE;
+      break;
     }
-    case "choose-room":
-      return cardsOf(graph, request.cardIds).length > 0 ? null : GONE;
-    case "new":
-      return request.roomId === null ? null : room(request.roomId);
+    case "make-folder":
+      if (request.cardIds.length === 0 || gone.some(([kind]) => kind === "cards")) return GONE;
+      if (parentOf(request.roomId) !== null) return ROOM_GONE;
+      return plan(folderPlan(cardsOf(graph, request.cardIds), request.roomId));
+    case "make-room":
+      if (gone.some(([kind]) => kind === "cards")) return GONE;
+      if (gone.length > 0) return ROOM_GONE;
+      return plan(roomPlan(graph, graph.cards.get(request.cardId)!, request.wiresOf, now));
+    default:
+  }
+  if (gone.length > 0) return GONE;
+  switch (request.ask) {
     case "edit-name":
-      return request.of === null ? null : rename(request.of, "");
-    case "rename-card":
+      return request.of && personRefusalOf(renameOf(request.of, ""), rights);
     case "rename-room":
-      return rename(request, request.name);
+      if (request.roomId === PRIVATE_ROOM_ID) return "The Private room keeps its name.";
+      break;
     case "move-cards": {
-      const cards = cardsOf(graph, request.cardIds);
-      if (cards.length !== request.cardIds.length || !graph.rooms.has(request.roomId)) return GONE;
-      const gate = moveGate(graph, snapshot.viewer, cards, request.roomId, now, options);
+      const gate = moveGate(
+        graph,
+        snapshot.viewer,
+        cardsOf(graph, request.cardIds),
+        request.roomId,
+        now,
+        options,
+      );
       return gate.kind === "deny" ? gate.reason : null;
     }
-    case "move-room": {
-      const { roomId, toRoomId } = request;
-      if (graph.rooms.get(roomId)?.parentRoomId === toRoomId) return null;
-      return (
-        room(roomId) ??
-        room(toRoomId) ??
-        rule({ op: "room.move", input: { roomId, toParentRoomId: toRoomId } })
-      );
-    }
+    case "move-room":
+      if (staysThere(request, graph)) return null;
+      break;
     case "turn-into-room":
-      return graph.rooms.get(request.folderId)?.parentRoomId == null
-        ? GONE
-        : rule({ op: "room.turn_into_room", input: { roomId: request.folderId } });
+      if (parentOf(request.folderId) === null) return GONE;
+      break;
     case "new-folder":
-      return graph.rooms.get(request.roomId)?.parentRoomId === null
-        ? rule({ op: "room.create", input: { name: "New folder", parentRoomId: request.roomId } })
-        : GONE;
-    case "make-folder": {
-      const cards = cardsOf(graph, request.cardIds);
-      if (cards.length === 0 || cards.length !== request.cardIds.length) return GONE;
-      if (graph.rooms.get(request.roomId)?.parentRoomId !== null) return ROOM_GONE;
-      return plan(folderPlan(cards, request.roomId));
-    }
-    case "make-room": {
-      const from = graph.cards.get(request.cardId);
-      if (!from) return GONE;
-      if (!graph.rooms.has(request.wiresOf)) return ROOM_GONE;
-      return plan(roomPlan(graph, from, request.wiresOf, now));
-    }
-    case "delete-card":
-      return card(request.cardId) ?? rule({ op: "card.delete", input: { cardId: request.cardId } });
-    case "delete-room":
-      return room(request.roomId) ?? rule({ op: "room.delete", input: { roomId: request.roomId } });
+      if (parentOf(request.roomId) !== null) return GONE;
+      break;
     case "give-access":
       return accessRefusal(rights, request.of, request.memberId, request.level);
-    // These name nothing that somebody could lose, or leave out what is not there.
-    case "knows":
-    case "select":
-    case "lens":
-    case "open-request":
-    case "search":
-    case "place-tiles":
-    case "read-pages":
-    case "show-previews":
-    // The kernel looks at what it names.
-    case "call":
-      return null;
+    default:
+      // What it names is there, and that is enough for these. A new request that changes something says here what it needs.
+      request satisfies {
+        readonly ask:
+          | PageAsk
+          | OneCall
+          | "run-action"
+          | "make-folder"
+          | "make-room"
+          | "read-pages"
+          | "show-previews"
+          | "call";
+      };
   }
+  return rule(viewCall(request));
 }

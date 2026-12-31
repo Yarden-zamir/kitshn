@@ -44,11 +44,18 @@ export class Unchanged extends Error {
 /** An expected op failure with the code of the `/op` answer. Anything else that a handler throws is a bug. */
 export class PluginError extends Error {
   readonly code: OpError["code"];
-  /** `verify`: what a passkey would open, when the input of the call names no card (`verifyFirst` in op.ts). */
+  /** `verify`: as for `OpFailure` in op.ts. */
   constructor(
     code: OpError["code"],
     message: string,
-    readonly verify?: readonly Requirement[],
+    verify: readonly Requirement[] | "in person" | undefined,
+    needs?: NextStep,
+  );
+  constructor(code: Exclude<OpError["code"], "passkey">, message: string);
+  constructor(
+    code: OpError["code"],
+    message: string,
+    readonly verify?: readonly Requirement[] | "in person",
     /** What a person has to do first (`OpError.needs`). */
     readonly needs?: NextStep,
   ) {

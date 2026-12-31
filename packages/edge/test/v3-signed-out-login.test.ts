@@ -2,8 +2,6 @@
 // Cloudflare still accepts its token. One check in the kernel (`admit`) decides that for every route. Other logins of the
 // same person go on, and so do connected apps and the logins of Sites.
 import { afterEach, expect, vi } from "vitest";
-import { putCard } from "../src/v3/db/store.ts";
-import { card } from "../src/v3/db/testkit.ts";
 import { digest } from "../src/v3/identity/session.ts";
 import { controlKey } from "../src/v3/page-control.ts";
 import worker from "../src/v3/worker.ts";
@@ -17,29 +15,6 @@ const logins = async (f: Fixture, browser = false) => ({
   phone: await f.login("owner", browser, 5, Date.now() - 60_000),
   laptop: await f.login("owner", browser, 5, Date.now() - 30_000),
 });
-
-scenario(
-  "a login that signed out spends no key of a proxy, and another one of the person does",
-  async (f) => {
-    putCard(f.sql, card("api", { capabilities: { proxy: { baseUrl: "https://api.anthropic.com" } } }));
-    const { phone, laptop } = await logins(f);
-    const outside = vi.mocked(globalThis.fetch);
-    const others = outside.getMockImplementation()!;
-    const seen: string[] = [];
-    outside.mockImplementation(async (input, init) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (!url.startsWith("https://api.anthropic.com")) return others(input, init);
-      seen.push(url);
-      return new Response("answer");
-    });
-    expect((await phone.post("/proxy/api/v1/things")).status).toBe(200);
-    expect((await phone.post("logout")).status).toBe(200);
-    expect((await phone.post("/proxy/api/v1/things")).status).toBe(401);
-    expect(seen).toHaveLength(1);
-    expect((await laptop.post("/proxy/api/v1/things")).status).toBe(200);
-    expect(seen).toHaveLength(2);
-  },
-);
 
 scenario("a login that signed out reaches no Session", async (f) => {
   const { phone, laptop } = await logins(f);
@@ -90,14 +65,6 @@ scenario(
 );
 
 scenario("a login has one spelling of its token", async (f) => {
-  putCard(f.sql, card("api", { capabilities: { proxy: { baseUrl: "https://api.anthropic.com" } } }));
-  const outside = vi.mocked(globalThis.fetch);
-  const others = outside.getMockImplementation()!;
-  outside.mockImplementation(async (input, init) =>
-    (input instanceof Request ? input.url : String(input)).startsWith("https://api.anthropic.com")
-      ? new Response("answer")
-      : others(input, init),
-  );
   const at = Math.floor(Date.now() / 1000);
   const token = await accessToken(
     "admin",
@@ -119,10 +86,9 @@ scenario("a login has one spelling of its token", async (f) => {
       )
     ).status;
   const spelled = { same: token, last: token.slice(0, -1) + last, padded: token + "==" };
-  const seen: Record<string, number[]> = {};
-  for (const [name, each] of Object.entries(spelled))
-    seen[name] = [await call("/proxy/api/v1/things", each), await call("/op/state.read", each)];
-  expect(seen).toEqual({ same: [401, 401], last: [401, 401], padded: [401, 401] });
+  const seen: Record<string, number> = {};
+  for (const [name, each] of Object.entries(spelled)) seen[name] = await call("/op/state.read", each);
+  expect(seen).toEqual({ same: 401, last: 401, padded: 401 });
 });
 
 scenario("a sign-out closes the open maps of the person, and another login connects again", async (f) => {

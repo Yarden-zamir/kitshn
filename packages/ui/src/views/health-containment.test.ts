@@ -1,16 +1,12 @@
 // @vitest-environment node
-// The containment and proxy checks of the Health view, the issues that card managers report, and ignoring by kind,
+// The containment checks of the Health view, the issues that card managers report, and ignoring by kind,
 // against the demo map: attic runs a 4.6 daemon with no OS user check beside an external plugin, studio an old one.
 import {
   BUILT_IN_ISSUE_KINDS,
-  EVERYONE_MEMBER_ID,
   ISSUE_KIND_PATTERN,
   buildGraph,
-  type CardId,
   type GraphInput,
   type PlaceLive,
-  type Wire,
-  type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { decodeFeed } from "../panels/source.ts";
@@ -28,7 +24,6 @@ import {
 } from "./health.ts";
 
 const NOW = Date.UTC(2026, 11, 16, 12);
-const C = (id: string) => id as CardId;
 
 const input = (
   over: Partial<HealthInput> = {},
@@ -60,19 +55,6 @@ const live = (over: Partial<PlaceLive> = {}): PlaceLive => ({
   composeGuard: true,
   ...over,
 });
-
-const addWire =
-  (
-    wire: Pick<Wire, "targetKind" | "targetId" | "who" | "level"> &
-      Partial<Omit<Wire, "targetKind" | "targetId">>,
-  ) =>
-  (graph: GraphInput): GraphInput => ({
-    ...graph,
-    wires: [
-      ...graph.wires,
-      { id: "w-test" as WireId, ops: null, needsPasskey: false, asks: null, endsAt: null, ...wire } as Wire,
-    ],
-  });
 
 describe("issue kinds", () => {
   it("gives every issue a kind that a mute key can name", () => {
@@ -205,108 +187,6 @@ describe("containment checks", () => {
     const issues = healthIssues(input());
     for (const kind of ["mixed_host_loopback", "server_mesh_unchecked", "machine_unguarded"])
       expect(kinds(issues)).not.toContain(kind);
-  });
-});
-
-describe("proxy checks", () => {
-  it("finds no proxy risk on the demo map", () => {
-    const issues = healthIssues(input());
-    expect(kinds(issues)).not.toContain("public_proxy_spend");
-    expect(kinds(issues)).not.toContain("proxy_backend_bypass");
-  });
-
-  it("flags a public use Wire on a proxy as a spend risk to fix now, also through its Room", () => {
-    const card = healthIssues(
-      input(
-        {},
-        addWire({
-          targetKind: "card",
-          targetId: C("anthropic-7f3a1b"),
-          who: EVERYONE_MEMBER_ID,
-          level: "use",
-        }),
-      ),
-    ).find((issue) => issue.kind === "public_proxy_spend");
-    expect(card).toMatchObject({ when: "now", cardId: "anthropic-7f3a1b" });
-    const room = healthIssues(
-      input(
-        {},
-        addWire({
-          targetKind: "room",
-          targetId: "ai" as never,
-          who: EVERYONE_MEMBER_ID,
-          level: "use",
-          ops: ["proxy.*"],
-        }),
-      ),
-    ).find((issue) => issue.kind === "public_proxy_spend");
-    expect(room?.cardId).toBe("openai-2c9d41");
-    expect(room?.text).toContain("through its Room");
-  });
-
-  it("does not flag a public Wire that cannot call the proxy", () => {
-    const cases: Partial<Pick<Wire, "level" | "ops" | "asks" | "endsAt">>[] = [
-      { level: "view" },
-      { level: "use", ops: ["compose.logs"] },
-      { level: "use", asks: "you" as never },
-      { level: "use", endsAt: NOW - 1 },
-    ];
-    for (const over of cases) {
-      const issues = healthIssues(
-        input(
-          {},
-          addWire({
-            targetKind: "card",
-            targetId: C("anthropic-7f3a1b"),
-            who: EVERYONE_MEMBER_ID,
-            level: "use",
-            ...over,
-          }),
-        ),
-      );
-      expect(kinds(issues), JSON.stringify(over)).not.toContain("public_proxy_spend");
-    }
-  });
-
-  it("flags a proxy whose key a machine reads directly", () => {
-    const issues = healthIssues(
-      input(
-        {},
-        addWire({ targetKind: "card", targetId: C("secrets"), who: "t3-studio" as never, level: "control" }),
-      ),
-    );
-    const bypass = issues.filter((issue) => issue.kind === "proxy_backend_bypass");
-    // Both demo proxies read their keys on the vault `secrets`.
-    expect(bypass.map((issue) => issue.cardId!).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
-      "anthropic-7f3a1b",
-      "openai-2c9d41",
-    ]);
-    expect(bypass[0]?.text).toContain("t3 on studio can read its key");
-  });
-
-  it("flags a proxy whose upstream is an app that callers reach directly", () => {
-    const issues = healthIssues(
-      input({}, (graph) => ({
-        ...graph,
-        cards: graph.cards.map((card) =>
-          card.id === "anthropic-7f3a1b"
-            ? {
-                ...card,
-                capabilities: {
-                  ...card.capabilities,
-                  proxy: {
-                    version: 2,
-                    config: { baseUrl: "https://riffle.example.com/api" },
-                    grantedBy: null,
-                  },
-                },
-              }
-            : card,
-        ),
-      })),
-    );
-    const bypass = issues.find((issue) => issue.id === "proxy_backend_bypass:anthropic-7f3a1b");
-    expect(bypass?.text).toContain("People also reach riffle directly");
   });
 });
 

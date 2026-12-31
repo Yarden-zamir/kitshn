@@ -25,7 +25,9 @@ import {
   type Gift,
   type Giver,
   approversOfGifts,
+  giftsNeed,
   moreThanHeld,
+  wireNeeds,
   OWN_RULES,
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
@@ -205,7 +207,6 @@ import {
   type Level,
   looksIntoData,
   type LookOp,
-  isRestrictedVerifier,
   roomTarget,
   targetKey,
   holdsGrant,
@@ -341,6 +342,7 @@ import {
   keepRepoLine,
   recordAnswer,
   requirementsText,
+  rightWords,
   repoRunOf,
   ranOnApproval,
   unusedApproval,
@@ -910,6 +912,8 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** Only a passkey of the caller is missing, so nobody else can answer. */
+        readonly onlyCaller?: true;
         /** The last approval starts the call, so nobody has to send it again. */
         readonly startsItself?: true;
         /** The client offered input only because it always does, and the command will get none. */
@@ -1028,7 +1032,12 @@ type AnyCall =
 /** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
 export class OpFailure extends Error {
   readonly code: OpError["code"];
-  /** `verify`: what a passkey would open, or that only a person on the spot may do it. */
+  /**
+   * `verify`: what a passkey would open, or that only a person on the spot may do it. Whoever asks for a passkey says
+   * it, because `verifyFirst` makes the link from it.
+   */
+  constructor(code: OpError["code"], message: string, verify: Verifying | undefined, needs?: NextStep);
+  constructor(code: Exclude<OpError["code"], "passkey">, message: string);
   constructor(
     code: OpError["code"],
     message: string,
@@ -1052,7 +1061,12 @@ export class MoreThanHeld extends OpFailure {
     super("refused", refusalSentence({ reason: "gives-more-than-held" }));
   }
 }
-type Verifying = SeveralCall | readonly Requirement[] | "in person";
+/** Without a `text`, the page behind the link says which rights the call needs. */
+type Verifying =
+  | SeveralCall
+  | readonly Requirement[]
+  | { readonly text: string; readonly requirements: readonly Requirement[] }
+  | "in person";
 
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
@@ -1262,17 +1276,12 @@ async function runUnshown(
 }
 
 /**
- * Whether this caller can ask for a look. A proxy token has what its owner gave, and a run of a repository asks for
- * each read by itself, so that no other run reads on its approvals.
+ * Whether this caller can ask for a look. A run of a repository asks for each read by itself, so that no other run
+ * reads on its approvals.
  */
 const mayLook = (graph: Graph, id: MemberId) => {
   const leaf = graph.members.get(id);
-  return (
-    id !== EVERYONE_MEMBER_ID &&
-    leaf?.kind === "leaf" &&
-    leaf.verifier !== "repo" &&
-    !isRestrictedVerifier(leaf.verifier)
-  );
+  return id !== EVERYONE_MEMBER_ID && leaf?.kind === "leaf" && leaf.verifier !== "repo";
 };
 
 /** Whether somebody has to approve before this caller gets what `need` asks for. */
@@ -1520,21 +1529,22 @@ async function verifyFirst(
   const inMap = `${name} needs you in person, with your passkey. Do it in the map.`;
   const refusal = { result: { ok: false, error: { code: "refused", message: inMap } }, events: [] } as const;
   const { op } = plugins.registry.ops.get(name) ?? {};
-  const cardId = isRecord(rawInput) ? rawInput["cardId"] : undefined;
-  const onCard =
-    op && typeof cardId === "string"
-      ? [{ ...cardTarget(cardId as CardId), level: op.level, op: gateOf(name) }]
-      : null;
-  const needs = failed.verify ?? onCard;
+  const needs = failed.verify;
   if (!needs || needs === "in person" || decides(name)) return refusal;
-  const describe = async (requirements: readonly Requirement[]): Promise<SeveralCall> => {
-    const text = op
-      ? pluginAskText(loadGraph(storage.sql), { name, op, requirements }, rawInput).text
-      : requirementsText(name, requirements);
+  const describe = async (requirements: readonly Requirement[], said?: string): Promise<SeveralCall> => {
+    const graph = loadGraph(storage.sql);
+    const text =
+      said ??
+      (op?.ask
+        ? pluginAskText(graph, { name, op, requirements }, rawInput).text
+        : [...new Set(requirements.map((need) => rightWords(graph, need)))].join(", "));
     const hash = await askBinding(plugins.askKey, text, rawInput);
     return { op: name, text, hash, requirements, after: UNSTATED };
   };
-  const call = "op" in needs ? needs : await describe(needs);
+  const call =
+    "op" in needs
+      ? needs
+      : await ("text" in needs ? describe(needs.requirements, needs.text) : describe(needs));
   const now = Date.now();
   const proved = { caller: caller.memberId, passkey: true };
   // Somebody else would have to approve it after that, and the map asks both at once.
@@ -1797,7 +1807,7 @@ async function run(
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
-  // `card.set_capability` never write the Actions, Active Site, proxy, place or zone of a card.
+  // `card.set_capability` never write the Actions, Active Site, place or zone of a card.
   const owned = writtenCapabilities(call).find((key) => !opWritesCapability(key, call.op));
   if (owned !== undefined)
     throw invalid(
@@ -2016,7 +2026,8 @@ async function run(
     await several?.prepare();
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
-      if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
+      if (taken !== null && taken !== true && "requirements" in taken)
+        throw new OpFailure("passkey", "Confirm with your passkey.", taken);
       if (taken !== null && taken !== true) throw takeBackRefused(sql, taken, askId);
       const outcome: OpOutcome =
         taken === true
@@ -2087,7 +2098,10 @@ async function run(
       now,
     );
     if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
-      throw new OpFailure("passkey", "Confirm with your passkey.");
+      throw new OpFailure("passkey", "Confirm with your passkey.", {
+        text: `publish the page ${JSON.stringify(draft.name)}${address.map((host) => ` at ${host}`).join("")}`,
+        requirements,
+      });
     if (verdict.verdict === "refuse" && !pageShare?.requirements) {
       const limit =
         verdict.reason === "missing"
@@ -2792,7 +2806,9 @@ function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, n
   if (sees(caller.passkey ?? false)) return;
   const member = graph.members.get(caller.memberId);
   if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
-    throw new OpFailure("passkey", "Confirm with your passkey.");
+    throw new OpFailure("passkey", "Confirm with your passkey.", [
+      { ...cardTarget(card.id), level: "control", op: "secrets.list" },
+    ]);
   throw new OpFailure(
     "refused",
     `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
@@ -3515,7 +3531,7 @@ function decideCall(
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
     // Direct value reads (`secrets.read`, `values.read`, `secrets.inject`) need `control` only to name the key: the
     // secrets plugin applies the preview rules of each key itself (`allowInPreviews`, preview values), so a preview
-    // may read where its Wires reach without letting `site.configure` / `proxy.configure` bind blocked keys.
+    // may read where its Wires reach without letting `site.configure` bind blocked keys.
     const isDirectValueReadCall =
       call.op === "secrets.read" || call.op === "values.read" || call.op === "secrets.inject";
     const controlNeeds = call.requirements.filter(
@@ -3684,12 +3700,6 @@ function decideCall(
     if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
-  const wire = call.wireChange;
-  if (
-    wire &&
-    !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
-  )
-    throw invalid(PROXY_TOKEN_REFUSAL);
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
@@ -4102,7 +4112,7 @@ function capWire(
   const request = { caller: caller.memberId, passkey: caller.passkey, wire };
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
   if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
-    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`);
+    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`, wireNeeds(wire));
   throw refused({ reason: "more-than-you-hold" });
 }
 
@@ -5003,7 +5013,8 @@ function targetLabel(
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : (target.unnamed ?? targetKey(target));
+    if (card && isZoneCard(card)) return "a domain that you do not see";
+    return target.unnamed ?? (target.targetId === KITSHN_ROOM_ID ? "the whole map" : targetKey(target));
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
@@ -5144,7 +5155,12 @@ export function refusal(
     asksPage ??
     limitedShare(sql, graph, viewer, missing, now, name, share) ??
     passkeyShare(graph, viewer, missing, now);
-  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
+  // Nothing else names somebody to go to.
+  const owner = missing.some(
+    (need) => need.targetId === KITSHN_ROOM_ID && !seesTarget(graph, viewer, need, now),
+  );
+  const next = limit ?? (owner ? "Ask an owner to do this." : null);
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${next === null ? "" : ` ${next}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
@@ -6586,7 +6602,7 @@ function revokeApproval(
     const wire = wires.get(id)!;
     if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
       if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
-        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");
+        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.", wireNeeds(wire));
       throw refused({ reason: "revoke-lacks-level" });
     }
   }
@@ -6687,7 +6703,11 @@ async function answer(
   if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
     throw refused({ reason: "person-only" });
   if ((spec.personPasskey || spec.provers?.includes(caller.memberId)) && !caller.passkey)
-    throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+    throw new OpFailure(
+      "passkey",
+      "This answer needs a passkey: retry on /op/passkey/ask.answer.",
+      "in person",
+    );
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
@@ -6848,7 +6868,11 @@ async function answer(
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
-      throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+      throw new OpFailure(
+        "passkey",
+        "This answer needs a passkey: retry on /op/passkey/ask.answer.",
+        "in person",
+      );
     throw refusal(storage.sql, graph, caller.memberId, verdict, "ask.answer", now);
   }
   // After the rule, so nobody else learns from these messages which Members are guests.
@@ -6872,6 +6896,7 @@ async function answer(
         throw new OpFailure(
           "passkey",
           "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
+          "in person",
         );
       const share = "memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId;
       throw refused({ reason: "grant-above-approver", share });
@@ -7353,8 +7378,6 @@ function undoRequirements(
         add(cardTarget(entry.id as CardId));
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
-        // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
-        // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
           // K-2006: a port that comes back to a machine needs there what a new one needs.
@@ -7379,19 +7402,6 @@ function undoRequirements(
               level: "control",
               op: "card.set_place",
             });
-          const linkKey = (link: { toCardId: string; config: JsonObject }) =>
-            `${link.toCardId} ${canonicalJson(link.config)}`;
-          const currentUses = new Set(
-            currentCard === undefined
-              ? []
-              : currentCard.links.filter((link) => link.relation === "uses").map(linkKey),
-          );
-          for (const link of entry.before.links) {
-            if (link.relation !== "uses" || currentUses.has(linkKey(link))) continue;
-            const target = graph.cards.get(link.toCardId as CardId);
-            if (target !== undefined && target.capabilities.proxy !== undefined)
-              again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
-          }
         }
         break;
       }
@@ -7557,7 +7567,7 @@ function giveNoMore(before: Graph, after: Graph, givers: readonly Giver[], back:
   if (gifts.length === 0) return;
   const proved = givers.map((giver) => ({ ...giver, passkey: true }));
   if (moreThanHeld(before, after, proved, back, now).length === 0)
-    throw new OpFailure("passkey", "Confirm with your passkey.");
+    throw new OpFailure("passkey", "Confirm with your passkey.", giftsNeed(gifts));
   throw new MoreThanHeld(gifts);
 }
 /** The changes that can give somebody access. `commit` checks every change, so this only finds the right approver sooner. */
@@ -8104,13 +8114,6 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
-      // Only `proxy.configure` writes a real proxy config: it records who reads the key (`grantedBy`) and checks the
-      // upstream, which `card.create` does not.
-      const proxyConfig = capabilities["proxy"];
-      if (proxyConfig !== undefined && Object.keys(proxyConfig).length > 0)
-        throw invalid(
-          "card.create makes a proxy card only with an empty proxy config ({}). Configure it with proxy.configure.",
-        );
       // K-818: hostAccess is approved only through deploy with full machine control, never through card.create.
       if (
         Array.isArray(capabilities["workload"]?.["hostAccess"]) &&
@@ -8426,11 +8429,6 @@ function memberSet(
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
   if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
-  if (existing?.kind === "leaf" && existing.verifier === "proxy_token")
-    throw new OpFailure(
-      "refused",
-      "A proxy token Member cannot be edited here: revoke it with proxy.revoke_token and issue a new one.",
-    );
   if (isView(existing))
     throw invalid("A view is neither a person nor a login, so member.set does not change it.");
   if (existing !== undefined && existing.kind !== input.kind)
@@ -8654,39 +8652,4 @@ function tokenBody(
     ...(kept === null ? {} : { serviceTokenId: kept }),
     ...(stored !== null && madeByInvite(stored) ? { device: true as const } : {}),
   };
-}
-
-const PROXY_TOKEN_REFUSAL =
-  "A proxy token's Wire can only be shortened or removed here: issue a new token with proxy.issue_token.";
-
-const isProxyToken = (graph: Graph, id: string | null) => {
-  if (id === null) return false;
-  const member = graph.members.get(id as MemberId);
-  return member?.kind === "leaf" && member.verifier === "proxy_token";
-};
-
-/**
- * Whether `wire.set` may write `next` over `before`: a Wire of a `proxy_token` Member only ends sooner, and no Wire
- * names one as its approver. Only `proxy.issue_token` gives a token its Wire, so no edit outlives its lifetime cap.
- */
-function allowsProxyTokenWireEdit(
-  graph: Graph,
-  before: Omit<Wire, "id"> | null | undefined,
-  next: Omit<Wire, "id">,
-): boolean {
-  if (isProxyToken(graph, next.asks)) return false;
-  if (!isProxyToken(graph, next.who)) return !before || !isProxyToken(graph, before.who);
-  return (
-    !!before &&
-    before.who === next.who &&
-    before.targetKind === next.targetKind &&
-    before.targetId === next.targetId &&
-    next.level === before.level &&
-    JSON.stringify(next.ops) === JSON.stringify(before.ops) &&
-    next.needsPasskey === before.needsPasskey &&
-    next.asks === before.asks &&
-    next.endsAt !== null &&
-    before.endsAt !== null &&
-    next.endsAt <= before.endsAt
-  );
 }

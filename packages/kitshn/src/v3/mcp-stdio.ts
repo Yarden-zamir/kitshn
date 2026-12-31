@@ -18,6 +18,7 @@ import { errorText } from "../cli-error.ts";
 import { machineDataDir } from "./cloudflared.ts";
 import { EXIT, isRecord, usage, type CliIo } from "./common.ts";
 import type { Fetch } from "./client.ts";
+import { AnotherPerson } from "./identity.ts";
 import { postMcp, type McpTarget } from "./tool.ts";
 
 type Id = string | number | null;
@@ -338,7 +339,13 @@ const localCall = (message: unknown): { readonly name: string; readonly args: un
 };
 
 /** Sends one line to kitshn, or to a local tool, and prints its answer. Never throws: a failure becomes a JSON-RPC error. */
-async function forward(target: McpTarget, io: CliIo, line: string, signal: AbortSignal): Promise<void> {
+async function forward(
+  target: McpTarget,
+  io: CliIo,
+  line: string,
+  signal: AbortSignal,
+  stop: () => void,
+): Promise<void> {
   let message: unknown;
   try {
     message = JSON.parse(line);
@@ -379,11 +386,13 @@ async function forward(target: McpTarget, io: CliIo, line: string, signal: Abort
     const text = errorText(error);
     if (notification) io.err(`kitshn mcp: a notification failed: ${text}`);
     else io.out(failure(id, SERVER_ERROR, `kitshn: ${text}`));
+    if (error instanceof AnotherPerson) stop();
   }
 }
 
 /**
- * Runs the bridge until stdin ends (after the answers in flight) or a local signal (which drops them). Requests run
+ * Runs the bridge until stdin ends or somebody else signs in here (after the answers in flight), or until a local signal
+ * (which drops them). Requests run
  * at the same time, so a long tool call does not hold a ping; JSON-RPC matches answers by id.
  */
 export async function mcpStdio(target: McpTarget, io: CliIo): Promise<number> {
@@ -398,20 +407,24 @@ export async function mcpStdio(target: McpTarget, io: CliIo): Promise<number> {
       }) ?? (() => {});
   });
   const inFlight = new Set<Promise<void>>();
+  let stop = () => {};
+  const another = new Promise<void>((done) => (stop = done)).then(async () => {
+    await Promise.all(inFlight);
+    return EXIT.failed;
+  });
   const read = (async () => {
     for await (const line of linesOf(input)) {
       if (abort.signal.aborted) return;
       if (line.trim() === "") continue;
-      const sent = forward(target, io, line, abort.signal);
+      const sent = forward(target, io, line, abort.signal, stop);
       inFlight.add(sent);
       void sent.finally(() => inFlight.delete(sent));
     }
     await Promise.all(inFlight);
   })();
   try {
-    await Promise.race([read, signalled]);
+    return (await Promise.race([read, signalled, another])) ?? EXIT.ok;
   } finally {
     stopSignal();
   }
-  return EXIT.ok;
 }

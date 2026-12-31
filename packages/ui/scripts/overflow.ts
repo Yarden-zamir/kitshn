@@ -150,7 +150,6 @@ const CALLS = [
   "ask-all-keys",
   "ask-open-door",
   "ask-remove-app",
-  "ask-proxy-token",
   "ask-site-rollback",
   "ask-dispatch",
   "ask-files",
@@ -858,12 +857,6 @@ const CHECKS: readonly Check[] = [
     const panel = await openCard(page, "riffle");
     await panel.getByRole("button", { name: "+ Add capability" }).click();
     await page.getByRole("dialog", { name: "Add capability" }).waitFor();
-  }),
-  map("capability-proxy", async (page) => {
-    const panel = await openCard(page, "secrets");
-    await panel.getByRole("button", { name: "+ Add capability" }).click();
-    await page.getByRole("button", { name: /^API proxy / }).click();
-    await panel.getByLabel("Base URL", { exact: true }).waitFor();
   }),
   map("card-riffle-add", async (page) => {
     const panel = await openCard(page, "riffle");

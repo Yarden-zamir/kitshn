@@ -680,10 +680,6 @@ export function WireEditor(props: WireEditorProps) {
       <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
         {props.currentAccess}
         {!props.review && <strong>{memberName(wire.who)}</strong>}
-        {holder?.kind === "leaf" && holder.verifier === "proxy_token" && (
-          <p className="matrix-note">Remove this Wire to revoke the proxy token.</p>
-        )}
-
         <div className="matrix-actions">{dismiss}</div>
       </div>
     );

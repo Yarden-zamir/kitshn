@@ -12,8 +12,7 @@
 //
 // K-818: every rollout (deploy, bundle deploy and rollback) runs the Compose guard (compose-guard.ts) before anything
 // starts, and refuses every risk that the owner did not approve exactly (`hostAccess` of the signed grant table; a
-// preview gets none, K-830). A card with proxies gets its proxy bridge (mesh.ts) in its env: the `kitshn-mesh` sidecar
-// on Linux, the card's loopback port on Docker Desktop. Neither lands in the kept settings of the release.
+// preview gets none, K-830).
 import { createSecretScrubber } from "@kitshn/core";
 import { listen, stream } from "../../kept.ts";
 import {
@@ -32,7 +31,6 @@ import {
   type CardId,
   type DeploySlot,
   type DeployStrategy,
-  type MeshProxyTarget,
   isRecord,
 } from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
@@ -54,7 +52,6 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { inPath } from "../backup.ts";
 import { holdPorts, withLastingPort } from "../lasting-port.ts";
-import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import {
   CARD_BUSY,
@@ -67,7 +64,6 @@ import {
 import { type Runner, errorText, must } from "../run.ts";
 import { readJson, writeJson } from "./common.ts";
 import {
-  MESH_SIDECAR,
   type Roots,
   composeRisks,
   envFileRisks,
@@ -275,29 +271,23 @@ export function withMeshMount(settings: string, folder: string): string {
 
 // ── K-818: containment ───────────────────────────────────────────────────────
 
-/** What the daemon tells the rollouts of a data folder: the signed approvals and the proxy bridge of each card. */
+/** What the daemon tells the rollouts of a data folder: the signed approvals of each card. */
 export interface ComposeContainment {
   /** The exact risk strings that the owner approved for the card (`grants.get(cardId)?.hostAccess ?? []`). */
   readonly hostAccess: (cardId: CardId) => readonly string[];
-  /** The proxies of the card (`meshProxies` of its grant table), for `KITSHN_MESH_PROXY_<ALIAS>`. */
-  readonly meshProxies: (cardId: CardId) => readonly MeshProxyTarget[];
-  /** How the containers of the card reach its proxies (`CardMeshSockets.bridgeInfo`). */
-  readonly bridge: (cardId: CardId) => BridgeInfo | null;
   /** Another card that has this port of the machine, or null. */
   readonly portHolder: (port: number, cardId: CardId) => CardId | null;
   /** Whether this caller may know of the card. */
   readonly sees: (cardId: CardId, caller: Caller) => boolean;
   /** Whether kitshn places a card with this id on this machine, also one with no record here (`projectHolder`). */
   readonly places: (cardId: CardId) => boolean;
-  /** The OS of the Docker host; `process.platform` when missing (tests). */
-  readonly platform?: NodeJS.Platform;
 }
 
 const containments = new Map<string, ComposeContainment>();
 
 /**
- * Gives the rollouts of `data` the approvals and bridges of the daemon (daemon.ts). Without it a rollout approves no
- * risk and injects no bridge (fail closed). Returns the function that takes it back.
+ * Gives the rollouts of `data` the approvals of the daemon (daemon.ts). Without it a rollout approves no risk (fail
+ * closed). Returns the function that takes it back.
  */
 export function setComposeContainment(data: string, containment: ComposeContainment): () => void {
   containments.set(data, containment);
@@ -306,94 +296,8 @@ export function setComposeContainment(data: string, containment: ComposeContainm
   };
 }
 
-/** The pinned image of the `kitshn-mesh` sidecar: the socat of `kitshn try` (`SOCAT_IMAGE` of packages/kitshn). */
-export const SOCAT_IMAGE =
-  "alpine/socat:1.8.1.1@sha256:7f9a06753033f2b7de18edc2353f2c15153413d95a039163c6db270fc7a6c3b0";
-/** The port of the sidecar on the networks of the app: `http://kitshn-mesh:4783`. */
-export const MESH_SIDECAR_PORT = 4783;
-
-/** The name of a proxy in `KITSHN_MESH_PROXY_<ALIAS>`: its slug, else its card id, in capitals, `_` for the rest. */
-export const proxyAlias = (slugOrId: string) => slugOrId.toUpperCase().replace(/[^A-Z0-9]/g, "_");
-
-/**
- * The env of a card's proxy bridge: `KITSHN_MESH_URL` and one `KITSHN_MESH_PROXY_<ALIAS>` per proxy, below `base`. Two
- * proxies whose alias collides get their card ids in place of their slugs; one that still collides gets none.
- */
-export function meshProxyEnv(base: string, proxies: readonly MeshProxyTarget[]): Record<string, string> {
-  const env: Record<string, string> = { KITSHN_MESH_URL: base };
-  const byName = new Map<string, number>();
-  for (const { cardId, slug, alias } of proxies) {
-    const preferred = proxyAlias(alias ?? slug ?? cardId);
-    byName.set(preferred, (byName.get(preferred) ?? 0) + 1);
-  }
-  for (const { cardId, slug, alias } of proxies) {
-    const preferred = proxyAlias(alias ?? slug ?? cardId);
-    const resolved = (byName.get(preferred) ?? 0) > 1 ? proxyAlias(cardId) : preferred;
-    const name = `KITSHN_MESH_PROXY_${resolved}`;
-    if (name in env) continue;
-    env[name] = `${base}/${cardId}`;
-  }
-  return env;
-}
-
 type Json = Record<string, unknown>;
 const recordOf = (value: unknown): Json => (isRecord(value) ? value : {});
-
-/**
- * The networks of a config that are the app's own (never `external`), and that its services use: the sidecar joins each,
- * so every service can reach `kitshn-mesh`.
- */
-export function internalNetworks(config: unknown): string[] {
-  const top = recordOf(config);
-  const declared = recordOf(top["networks"]);
-  const used = new Set<string>();
-  for (const [name, service] of Object.entries(recordOf(top["services"]))) {
-    if (name === MESH_SIDECAR) continue;
-    const s = recordOf(service);
-    if (s["network_mode"] !== undefined) continue;
-    const networks = Array.isArray(s["networks"]) ? s["networks"] : Object.keys(recordOf(s["networks"]));
-    if (networks.length === 0) used.add("default");
-    for (const network of networks) if (typeof network === "string") used.add(network);
-  }
-  const own = [...used].filter((name) => recordOf(declared[name])["external"] !== true).sort();
-  return own.length > 0 || used.size > 0 ? own : ["default"];
-}
-
-/**
- * The settings of `up` (JSON) with the env of the card's proxy bridge in every service, and on Linux the `kitshn-mesh`
- * sidecar: the pinned socat, on every own network of the app, that forwards HTTP to `/run/kitshn/proxy.sock`. It
- * mounts only the card's mesh folder, read-only, and runs with no capability. Never on disk: `up` reads it on stdin.
- */
-export function withMeshBridge(
-  settings: string,
-  bridge: {
-    readonly env: Readonly<Record<string, string>>;
-    readonly sidecar: { readonly folder: string } | null;
-  },
-): string {
-  const config = JSON.parse(settings) as Json;
-  const services = recordOf(config["services"]);
-  for (const [name, service] of Object.entries(services)) {
-    const s = recordOf(service);
-    services[name] = { ...s, environment: { ...recordOf(s["environment"]), ...bridge.env } };
-  }
-  if (bridge.sidecar !== null)
-    services[MESH_SIDECAR] = {
-      image: SOCAT_IMAGE,
-      pull_policy: "missing",
-      command: [
-        `TCP-LISTEN:${MESH_SIDECAR_PORT},fork,reuseaddr`,
-        `UNIX-CONNECT:${MESH_CONTAINER_DIR}/${PROXY_SOCKET}`,
-      ],
-      restart: "unless-stopped",
-      read_only: true,
-      cap_drop: ["ALL"],
-      security_opt: ["no-new-privileges:true"],
-      networks: Object.fromEntries(internalNetworks(config).map((network) => [network, null])),
-      volumes: [{ type: "bind", source: bridge.sidecar.folder, target: MESH_CONTAINER_DIR, read_only: true }],
-    };
-  return JSON.stringify({ ...config, services });
-}
 
 /** Why a rollout may not start, with the exact risks that no approval lets through. */
 export class ContainmentRefused extends Error {
@@ -501,7 +405,7 @@ export interface GuardInput {
   readonly rawText: string;
   /** `docker compose config --no-interpolate`. */
   readonly uninterpolated: unknown;
-  /** `docker compose config`, interpolated, before kitshn adds its own mounts and sidecar. */
+  /** `docker compose config`, interpolated, before kitshn adds its own mounts. */
   readonly interpolated: unknown;
   readonly roots: Roots;
   /** The folder of the Compose file, where its relative paths start. */
@@ -1103,8 +1007,7 @@ async function imagesOf(runner: Runner, project: string): Promise<Map<string, st
   const images = new Map<string, string>();
   for (const line of listed.split("\n")) {
     const [service, image] = line.trim().split(" ");
-    // The sidecar is kitshn's own: no release tag, no digest of the app.
-    if (service && image && service !== MESH_SIDECAR) images.set(service, image);
+    if (service && image) images.set(service, image);
   }
   return images;
 }
@@ -1220,11 +1123,9 @@ async function rolloutIn(
   const { cardId, sockets, strategy } = plan;
   const previous = readRecord(data, cardId);
   const containment = containments.get(data);
-  const platform = containment?.platform ?? process.platform;
   // Docker prints the name of each image that it builds, and whoever reads that name could build on the image (K-825).
-  // The secret of a loopback bridge is in the env of every service. Neither shows in the output of a Job.
   const hidden = imageKey(data, cardId);
-  let scrubber = createSecretScrubber([hidden]);
+  const scrubber = createSecretScrubber([hidden]);
   const tell = (text: string) => void (text !== "" && deps.emit(text));
   /** Docker sends pieces of its output, which can end within a name. */
   const piece = (text: string) => tell(scrubber.push(text));
@@ -1253,7 +1154,7 @@ async function rolloutIn(
   const stopsFrom = claims.take(fromProject) === null;
 
   // K-818: check raw Compose YAML (tags, directives, Unicode line breaks, unapproved `include`/`extends`, and
-  // forbidden `kitshn-mesh`) BEFORE creating/chmodding slot directories or executing `docker compose config`.
+  // forbidden `/run/kitshn`) BEFORE creating/chmodding slot directories or executing `docker compose config`.
   const previewGroup =
     source.release === null
       ? (plan.previewGroup ?? plan.record.preview?.group ?? null)
@@ -1364,27 +1265,8 @@ async function rolloutIn(
     throw new ContainmentRefused(cardId, taken, previewGroup !== null, known ? holder : null);
   }
 
-  // The proxy bridge of the card (mesh.ts), in memory only.
-  const proxies = containment?.meshProxies(cardId) ?? [];
-  const bridge = proxies.length === 0 ? null : (containment?.bridge(cardId) ?? null);
-  let bridged = settings;
-  if (proxies.length > 0 && platform === "linux" && meshFolder !== null) {
-    bridged = withMeshBridge(settings, {
-      env: meshProxyEnv(`http://${MESH_SIDECAR}:${MESH_SIDECAR_PORT}`, proxies),
-      sidecar: { folder: meshFolder },
-    });
-  } else if (bridge?.mode === "loopback") {
-    scrubber = createSecretScrubber([hidden, bridge.secret]);
-    bridged = withMeshBridge(settings, {
-      env: meshProxyEnv(`http://host.docker.internal:${bridge.port}/${bridge.secret}`, proxies),
-      sidecar: null,
-    });
-  } else if (proxies.length > 0)
-    emit(
-      `kitshn: warning: the proxies of ${cardId} have no bridge on this machine yet; deploy again once it serves.\n`,
-    );
   const own = withOwnImages(
-    meshFolder === null ? bridged : withMeshMount(bridged, meshFolder),
+    meshFolder === null ? settings : withMeshMount(settings, meshFolder),
     project,
     (service) => imageOf(data, cardId, `build-${slot ?? "app"}-${service}`),
   );
@@ -1399,8 +1281,8 @@ async function rolloutIn(
     built.length === own.images.length
       ? own.settings
       : meshFolder === null
-        ? bridged
-        : withMeshMount(bridged, meshFolder);
+        ? settings
+        : withMeshMount(settings, meshFolder);
   if (source.build && own.first.length > 0) await checkSharedBase(runner, own.first);
   const pendingFile = pendingFileOf(data, cardId);
   if (blueGreen) writeJson(pendingFile, { slot: slot!, fromSlot, release, port: slotPort } satisfies Pending);

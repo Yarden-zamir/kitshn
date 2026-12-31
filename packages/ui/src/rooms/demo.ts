@@ -105,8 +105,6 @@ import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { demoOrganizer } from "./organize-demo.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
-import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
-import { configureInput } from "../viewers/endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import { DEMO_KEY_ACTIONS, DEMO_KEY_VALUES, demoAlerts, demoKeyMeta } from "./demo-keys.ts";
@@ -118,7 +116,6 @@ import {
   type RoomsSource,
   type ScreenShown,
 } from "./source.ts";
-import type { IssuedToken, ProxyToken, ProxyTokensSource } from "../viewers/endpoint.ts";
 import { registerIssueMutes, type IssueMutes, type IssueMutesSource } from "../views/health.ts";
 
 const MINUTE = 60_000;
@@ -214,23 +211,6 @@ export function demoViews(input: GraphInput, now: number): NonNullable<RoomsSnap
   );
 }
 
-/** A proxy of v2: route rules, two secret headers from the vault `secrets`, and one more response header. */
-export const DEMO_RULED_PROXY = {
-  baseUrl: "https://api.openai.com",
-  auth: [
-    { key: "OPENAI_API_KEY", header: "authorization", prefix: "Bearer " },
-    { key: "OPENAI_ORG_ID", header: "openai-organization" },
-  ],
-  rules: [
-    { methods: ["POST"], path: "/v1/responses" },
-    { methods: ["GET"], path: "/v1/models/*" },
-  ],
-  exposeHeaders: ["x-ratelimit-remaining-requests"],
-} as const;
-
-/** The `proxy_token` Member of the token that CI calls the OpenAI proxy with. Only the tokens list holds it. */
-export const DEMO_PROXY_TOKEN = "ptok-ci";
-
 /** What the plugins of a card report (`card-issue`), and the disk of studio. */
 export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]> => ({
   "model-sync": [{ kind: "model-sync.no_space", severity: "warning", since: now - 3 * HOUR }],
@@ -298,7 +278,7 @@ export function demoGraph(now: number): GraphInput {
       // An office network: a machine with LAN ingress, the wiki it serves on the LAN, and a site a machine serves.
       room("office", "Office"),
       ...DEMO_ENV_ROOMS,
-      // The models and the proxy of the agents on attic (protocol 4.5), inside Office so the map keeps its layout.
+      // The models of the agents on attic, inside Office so the map keeps its layout.
       room("ai", "AI", "office"),
     ],
     cards: [
@@ -361,20 +341,6 @@ export function demoGraph(now: number): GraphInput {
           values_meta: demoKeyMeta(now),
           actions: DEMO_KEY_ACTIONS as unknown as JsonObject,
         },
-      }),
-      // An outside API that kitshn calls with the key of `secrets`: callers never see the key (demo-endpoint.ts).
-      card("anthropic-7f3a1b", "home-lab", {
-        name: "Anthropic API",
-        capabilities: { proxy: DEMO_PROXY as unknown as JsonObject },
-        links: [{ relation: "uses", toCardId: "secrets", config: {} }],
-        grantedBy: { proxy: "you" },
-      }),
-      // A proxy of v2 with route rules and two secret headers; CI calls it with an issued token (demoProxyTokens).
-      card("openai-2c9d41", "ai", {
-        name: "OpenAI API",
-        capabilities: { proxy: DEMO_RULED_PROXY as unknown as JsonObject },
-        links: [{ relation: "uses", toCardId: "secrets", config: {} }],
-        grantedBy: { proxy: "you" },
       }),
       // The external plugin model-sync serves it on attic.
       card("model-sync", "ai", {
@@ -565,8 +531,6 @@ export function demoGraph(now: number): GraphInput {
       wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
       // The machine studio uses photos on pi: a peer link that the Links lens draws.
       wire("w-photos-studio", "card:photos", "t3-studio", "use"),
-      // The agent on studio calls the Anthropic API through its loopback mesh, and can do nothing else with the card.
-      wire("w-anthropic-t3", "card:anthropic-7f3a1b", "t3-studio", "use", { ops: ["proxy.call"] }),
       // The machine pi uses the apps of Home lab on studio through one Room Wire: one peer link to the Room.
       wire("w-home-pi", "room:home-lab", "pi-agent", "use"),
       // A public site: anyone, signed in or not, views it.
@@ -1784,38 +1748,6 @@ export function demoRoomsSource({
         null,
       );
     },
-    endpoints: withTokens(
-      demoProxyTokens(wait, paused),
-      demoEndpoints({
-        wait,
-        graph: () => snapshot.graph,
-        paused,
-        configure(cardId, endpoint) {
-          // As the Worker stores it: the input of `proxy.configure`, with the card of the key as a `uses` link.
-          const { grantedBy: _, ...input } = endpoint;
-          const sent = configureInput(cardId, input);
-          const vault = "vaultId" in sent ? sent.vaultId : null;
-          const config = sent.proxy as unknown as JsonObject;
-          const cards = snapshot.graph.cards.map((each) =>
-            each.id === cardId
-              ? {
-                  ...each,
-                  links: [
-                    ...each.links.filter((link) => link.relation !== "uses"),
-                    ...(vault === null ? [] : [{ relation: "uses" as const, toCardId: vault, config: {} }]),
-                  ],
-                  capabilities: {
-                    ...each.capabilities,
-                    proxy: { version: (each.capabilities.proxy?.version ?? 0) + 1, config, grantedBy: "you" },
-                  },
-                }
-              : each,
-          );
-          const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
-          record(next, { summary: `proxy.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
-        },
-      }),
-    ),
     siteMeta: createSiteMetaStore(
       demoFetchMeta((cardId) => {
         const found = snapshot.graph.cards.find((each) => each.id === cardId);
@@ -1852,73 +1784,6 @@ export function demoIssueMutes(
       const key = cardId === null ? kind : `${kind}@${cardId}`;
       const { [key]: _old, ...rest } = mutes;
       mutes = until === null ? rest : { ...rest, [key]: until };
-    },
-  };
-}
-
-/** The endpoints of the demo, with the issued tokens of its proxies. */
-const withTokens = <T extends object>(
-  tokens: ProxyTokensSource,
-  endpoints: T,
-): T & { tokens: ProxyTokensSource } => ({
-  ...endpoints,
-  tokens,
-});
-
-/** The issued tokens of the demo proxies, kept in memory: the demo map draws no `proxy_token` Member. */
-export function demoProxyTokens(wait: () => Promise<unknown>, paused: () => boolean): ProxyTokensSource {
-  const now = Date.now();
-  let tokens: (ProxyToken & { readonly cardId: string })[] = [
-    {
-      cardId: "openai-2c9d41",
-      memberId: DEMO_PROXY_TOKEN,
-      name: "CI on GitHub",
-      endsAt: now + 60 * DAY,
-      createdAt: now - 30 * DAY,
-      rules: [{ methods: ["POST"], path: "/v1/responses" }],
-    },
-    {
-      cardId: "openai-2c9d41",
-      memberId: "ptok-old",
-      name: "Laptop script",
-      endsAt: now - 2 * DAY,
-      createdAt: now - 32 * DAY,
-      rules: null,
-    },
-  ];
-  let issued = 0;
-  return {
-    async list(cardId) {
-      await wait();
-      return tokens.filter((token) => token.cardId === cardId);
-    },
-    async issue(cardId, input): Promise<IssuedToken> {
-      await wait();
-      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to issue a token.");
-      issued += 1;
-      const memberId = `ptok-demo-${issued}`;
-      const endsAt = Date.now() + input.expiresInDays * DAY;
-      tokens = [
-        ...tokens,
-        {
-          cardId,
-          memberId,
-          name: input.name,
-          endsAt,
-          createdAt: Date.now(),
-          rules: input.rules ?? null,
-        },
-      ];
-      return {
-        token: `kitshn_proxy_grant_${memberId}.d3m0n0nce${issued}.${"x".repeat(43)}`,
-        memberId,
-        endsAt,
-      };
-    },
-    async revoke(_cardId, memberId) {
-      await wait();
-      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to revoke a token.");
-      tokens = tokens.filter((token) => token.memberId !== memberId);
     },
   };
 }

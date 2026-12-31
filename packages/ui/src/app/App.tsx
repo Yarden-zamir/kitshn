@@ -163,7 +163,6 @@ import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
-import { EndpointEditor } from "../viewers/EndpointEditor.tsx";
 import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
 import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
 import { CardStats } from "../viewers/CardStats.tsx";
@@ -1006,7 +1005,10 @@ export function App({
     if (cardOpGate(ready, snapshot.viewer, linked, "control", "secrets.set", now, options).kind !== "deny") {
       setOpenCard(linked.id);
       setToAdd({ cardId: linked.id, keys: route.add });
-    }
+    } else
+      store.setNotice(
+        `This link asks for keys on ${cardFace(linked).title}. Only somebody with control there can add them.`,
+      );
     // The address names the card alone from here, so a reload or Back does not ask again.
     const plain = { view: route.view, cardId: route.cardId };
     setRoute(plain);
@@ -1320,7 +1322,7 @@ export function App({
       id: "new-card",
       label: "Something else",
       icon: "plus",
-      keywords: "new add card secret value vault store proxy file",
+      keywords: "new add card secret value vault store file",
       run: () => startCard(null),
     },
   ] as const satisfies readonly {
@@ -2142,7 +2144,6 @@ export function App({
             source={source}
             graph={ready}
             snapshot={snapshot}
-            layout={layout}
             onShow={showScreen}
             onSettings={openCardPanel}
             onClose={() => setNewScreen(false)}
@@ -2729,7 +2730,7 @@ interface CardPanelProps {
 /**
  * One card: its address and site preview, its job, its capabilities, its Room line and Access Matrix, its Display
  * settings, its Problems and jobs, the Remove of its app, its secrets and values, its live logs and, by capability, the
- * machine, proxy and upload sections.
+ * machine and upload sections.
  */
 function CardPanel({
   roomViews,
@@ -2794,7 +2795,6 @@ function CardPanel({
     ? !release.page
     : empty && Object.hasOwn(card.capabilities.workload?.config ?? {}, "appKey");
   const routing = site && checksAddress(release);
-  const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
@@ -2804,7 +2804,6 @@ function CardPanel({
   useEffect(() => {
     if (toAdd) setAddRequest(toAdd);
   }, [toAdd]);
-  const [proxyRequest, setProxyRequest] = useState(0);
 
   const [editingName, editName] = useState(false);
   useHold(editingName);
@@ -2868,7 +2867,7 @@ function CardPanel({
         )
       }
       onClose={onClose}
-      wide={app || vault || endpoint || (site && siteTab === "active")}
+      wide={app || vault || (site && siteTab === "active")}
     >
       {site && <CardTabBar id={siteTabs} tabs={SITE_TABS} tab={siteTab} onTab={setSiteTab} />}
       {site && siteTab === "active" && (
@@ -3072,9 +3071,6 @@ function CardPanel({
                 case "value":
                   setAddRequest({ secret: target === "secret" });
                   break;
-                case "proxy":
-                  setProxyRequest((n) => n + 1);
-                  break;
                 default:
                   onIntegrate(target);
               }
@@ -3140,17 +3136,6 @@ function CardPanel({
             runAction={source.runAction}
           />
         </CardValues>
-        {(endpoint || proxyRequest > 0) && (
-          <EndpointEditor
-            focusRequest={proxyRequest}
-            card={card}
-            graph={graph}
-            viewer={snapshot.viewer}
-            now={now}
-            endpoints={source.endpoints}
-            gateOptions={gateOpts}
-          />
-        )}
         {logs && !logOps(card).some((op) => shut.has(op)) && (
           <SessionViewer
             source={logs}

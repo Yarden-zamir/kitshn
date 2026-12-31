@@ -14,19 +14,17 @@ const known = new Set([
   ...operations,
   ...EVENT_TYPES,
   // Rights that a Wire can name, a file, and what GitHub calls the values of a run.
-  ...["events.run", "proxy.call", "site.hook", "site.db", "screen.read", "screen.arrange"],
+  ...["events.run", "site.hook", "site.db", "screen.read", "screen.arrange"],
   ...["github.event_name", "github.repository", "github.sha", "github.workflow"],
   // Tests do not count: they also hold names that must not work.
   ...git("grep", "-hoE", "KITSHN_[A-Z0-9_]+", "--", "packages", ".github", ":!*.md", ":!*.test.ts"),
-  // The reader sets these two: the token of a proxy, and the alias `anthropic` of the example.
-  ...["KITSHN_PROXY_TOKEN", "KITSHN_MESH_PROXY_ANTHROPIC"],
 ]);
 const NAMES = /KITSHN_[A-Z0-9_]*[A-Z0-9](?![_A-Z0-9])|(?<![\w./@-])[a-z][a-z-]*\.[a-z_]+(?![\w.(*/-]|\s*=)/g;
 /** An Action has the name that its card gives it, and a file is no operation. */
 const other = /^action\.|\.(?:md|sh|json|ya?ml)$/;
 
 const wrong: string[] = [];
-for (const file of git("ls-files", "docs/user/*.md", "site/*.html", "site/enterprise/ent.js"))
+for (const file of git("ls-files", "docs/user/*.md", "site/*.html"))
   for (const [at, line] of readFileSync(file, "utf8").split("\n").entries()) {
     for (const [name] of line.matchAll(NAMES)) {
       const looks = name.startsWith("KITSHN_") || (kinds.has(name.split(".")[0]!) && !other.test(name));

@@ -10,7 +10,7 @@ import { Blocked, useLoad } from "./load.tsx";
 const row = (label: string, answered: boolean) => ({ kind: "approval", label, answered });
 const view = (state: string, ...rows: object[]) =>
   [
-    { id: "one", op: "proxy.list_tokens", caller: "kim", state, expiresAt: Date.now() + 60_000, rows },
+    { id: "one", op: "secrets.list", caller: "kim", state, expiresAt: Date.now() + 60_000, rows },
   ] as unknown as RequestView[];
 
 function List({ read }: { readonly read: (call: ReadCall) => Promise<string> }) {

@@ -127,8 +127,6 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
       } as never);
   for (const wire of wires) {
     if (wire.targetId === PRIVATE_ROOM_ID) continue;
-    const holder = input.members.find(({ id }) => id === wire.who);
-    if (holder?.kind === "leaf" && holder.verifier === "proxy_token") continue;
     const approver = input.members.find(({ id }) => id === wire.asks);
     const bad = approver?.kind === "leaf" && approver.verifier !== "person";
     const row = {
