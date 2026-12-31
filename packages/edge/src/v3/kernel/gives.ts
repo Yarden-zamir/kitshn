@@ -58,6 +58,31 @@ export const wireNeeds = ({
 }: Target & Pick<Wire, "level" | "ops">): readonly Requirement[] =>
   (ops ?? [null]).map((op) => ({ ...asTarget(wire), level, op }));
 
+export const ALL_OF_KITSHN: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null };
+/**
+ * Whether one of them holds all of kitshn for good, by a share whose conditions they met. Easier conditions reach every
+ * share that has them, also the later ones, so whoever makes them easier holds no less than that.
+ */
+export const holdsKitshn = (ordinary: Graph, givers: readonly Giver[], now: number): boolean => {
+  const graph = reviewGraph(ordinary);
+  const all = { ...ALL_OF_KITSHN, ops: null, endsAt: null };
+  return givers.some(
+    ({ memberId, passkey, said }) =>
+      graph.members.has(memberId) &&
+      coversGrant(graph, memberId, all, now, ({ source }) =>
+        preservesRequirements(
+          {
+            requirements: rowsOf(graph, graph.wires.get(source.wireId)!).requirements.filter(
+              ({ kind }) => !said || kind !== "page",
+            ),
+          },
+          { requirements: [] },
+          () => passkey,
+        ),
+      ),
+  );
+};
+
 /** What gives access by a rule of its own, with the reason. Anything else goes through `moreThanHeld`. */
 export const OWN_RULES = {
   "wire.set": "compares the share itself with what its caller or its approver holds (`capWire`)",

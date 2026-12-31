@@ -154,6 +154,8 @@ export async function fixture(
   /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
   const flags = {
     passkeys: true,
+    /** Whether a provider for the issuers of signed checks is installed. */
+    issuers: true,
     late: false,
     get enabled() {
       return on;
@@ -177,7 +179,7 @@ export async function fixture(
       return undefined;
     },
     sharing: { extendedWrites: () => true },
-    allowed: () => true,
+    allowed: () => flags.issuers,
     // A provider that is there for the first look at the shares, and gone for the request itself.
     providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),
   };

@@ -31,7 +31,9 @@ import {
   type Gift,
   type Giver,
   approversOfGifts,
+  ALL_OF_KITSHN,
   giftsNeed,
+  holdsKitshn,
   moreThanHeld,
   wireNeeds,
   OWN_RULES,
@@ -417,6 +419,7 @@ import {
   type ViewNeeds,
   noNeeds,
   viewGivesNoMore,
+  viewHoldsKitshn,
   viewHolds,
   viewStillMay,
   waitsForPerson,
@@ -473,10 +476,16 @@ import { previewWire, type WireCall } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "../shared/sha256.ts";
-import { identitySnapshot, putTrust, trustSettings, type TrustSettings } from "../db/identity-store.ts";
+import {
+  identitySnapshot,
+  MOST_ISSUERS,
+  putTrust,
+  trustSettings,
+  type TrustSettings,
+} from "../db/identity-store.ts";
 import { explainTo, policyMap } from "../sharing/map.ts";
 import { checkKeys } from "../sharing/proposal.ts";
-import { sameTrust, trustAfter, trustLines } from "../sharing/trust.ts";
+import { easesTrust, sameTrust, trustAfter, trustLines } from "../sharing/trust.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   checkNewCard,
@@ -1975,7 +1984,7 @@ async function run(
       throw invalid("Access changed. Review the Wire again.");
     if (
       Object.hasOwn(guard, "review") &&
-      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey)
+      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey, call)
     )
       throw invalid(CHANGED_SINCE_READ);
     if (Object.hasOwn(guard, "impactId")) {
@@ -1992,7 +2001,7 @@ async function run(
     if (
       !isRecord(guard) ||
       guard["viewerId"] !== caller.memberId ||
-      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey)
+      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey, call)
     )
       throw invalid(CHANGED_SINCE_READ);
   }
@@ -2372,7 +2381,10 @@ async function run(
       ? { oneUse: true }
       : {}),
     ...(call.op === "verification.set"
-      ? { beforeAsk: () => void checkTrustOf(sql, caller, call.input, now, plugins) }
+      ? {
+          beforeAsk: () => void checkTrustOf(sql, caller, call.input, now, plugins),
+          eases: easesTrust(trustSettings(sql), trustAfter(trustSettings(sql), call.input)),
+        }
       : {}),
     ...(requestedWire ? { requestedWire } : {}),
     givesTooMuch: () => capShares({ ...caller, passkey: true }),
@@ -3497,6 +3509,8 @@ function decideCall(
     joins?: () => readonly MemberId[];
     /** Who gets more by it, so they do not approve it. */
     gains?: () => readonly MemberId[];
+    /** It makes the conditions of shares easier. */
+    eases?: boolean;
     /**
      * The map as this call leaves it, or makes it later. `written`: `commit` checks it too, so a call that runs at once
      * tries nothing out before.
@@ -3650,6 +3664,7 @@ function decideCall(
   const { makes } = call;
   const giver = { memberId: caller.memberId, passkey: caller.passkey, said: saidYesNow() };
   const back = makes?.back === true;
+  if (call.eases && !caller.over && bare.verdict === "run") holdAll(graph, [giver], now);
   if (makes && !caller.over && bare.verdict === "run" && (!makes.written || command?.asked)) {
     const next = makes.map();
     if (next) giveNoMore(graph, next, [giver], back, now);
@@ -4214,7 +4229,10 @@ function checkTrustOf(
 ): TrustSettings {
   const combined = plugins.combined?.();
   if (!combined?.checkTrust) throw refused({ reason: "verification-off" });
-  return inWords(sql, caller, now, () => combined.checkTrust!(change));
+  const trust = inWords(sql, caller, now, () => combined.checkTrust!(change));
+  if (trust.providers.length > MOST_ISSUERS)
+    throw invalid(`kitshn trusts at most ${MOST_ISSUERS} issuers of signed checks. Remove one first.`);
+  return trust;
 }
 /** The keys of issuers, before anything of the change is written. */
 async function checkIssuers({ trust = [] }: OpInput<"verification.set">): Promise<void> {
@@ -7713,6 +7731,14 @@ export const behindCode = (sql: SqlStorage, caller: Giver, request: string | und
 };
 const behind = (sql: SqlStorage, { memberId, passkey }: Caller, request: string | null) =>
   behindCode(sql, { memberId, passkey }, request ?? undefined);
+/** Throws where nobody behind easier conditions holds all of kitshn (`holdsKitshn`). An owner can say yes to them (`dispatch`). */
+function holdAll(graph: Graph, givers: readonly Giver[], now: number): void {
+  if (holdsKitshn(graph, givers, now)) return;
+  const proved = givers.map((giver) => ({ ...giver, passkey: true }));
+  if (holdsKitshn(graph, proved, now))
+    throw new OpFailure("passkey", "Confirm with your passkey.", [ALL_OF_KITSHN]);
+  throw new MoreThanHeld([]);
+}
 /** Throws where a change gives more than anybody behind it holds. */
 function giveNoMore(before: Graph, after: Graph, givers: readonly Giver[], back: boolean, now: number): void {
   const gifts = moreThanHeld(before, after, givers, back, now);
@@ -8524,7 +8550,14 @@ function execute(
       return { paused };
     }
     case "verification.set": {
-      putTrust(sql, trustAfter(trustSettings(sql), call.input));
+      const before = trustSettings(sql);
+      const after = trustAfter(before, call.input);
+      if (givers && easesTrust(before, after)) {
+        const through = actingView();
+        if (through !== null) viewHoldsKitshn(graph, through, now);
+        holdAll(graph, givers, now);
+      }
+      putTrust(sql, after);
       const again = "Change the settings for verification again instead.";
       return { changeId: recordChange(sql, writer, caller, "verification.set", now, null, again) };
     }

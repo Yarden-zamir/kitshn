@@ -1,6 +1,14 @@
 // The settings for verification: how long one counts, and whose signed checks do. `verification.set` changes them, and the
 // review in Settings says the same before it.
-import { ageLabel, canonicalJson, line, type AskLine, type OpInput, showValue } from "@kitshn/core";
+import {
+  ACCESS_WINDOW_MS,
+  ageLabel,
+  canonicalJson,
+  line,
+  type AskLine,
+  type OpInput,
+  showValue,
+} from "@kitshn/core";
 import type { TrustSettings } from "../db/identity-store.ts";
 
 /** The settings after this change. What it leaves out stays. */
@@ -24,6 +32,13 @@ export function trustLines(before: TrustSettings, after: TrustSettings): AskLine
   const counts = `Each share that names no time of its own: a verification counts for ${ageLabel(is)}, and until now for ${ageLabel(was)}.`;
   if (is > was) lines.push(line.decides(counts));
   else if (is < was) lines.push(line.change(counts));
+  // Whoever approves this sees no list of the shares that end by it.
+  if (is !== was && is < ACCESS_WINDOW_MS)
+    lines.push(
+      line.change(
+        "This default is too short for a passkey login. Whoever verifies only with that cannot use these shares.",
+      ),
+    );
   const had = new Map(before.providers.map((each) => [each.id, canonicalJson(each)]));
   for (const each of after.providers) {
     if (had.get(each.id) === canonicalJson(each)) continue;
@@ -49,3 +64,6 @@ export function trustLines(before: TrustSettings, after: TrustSettings): AskLine
   );
   return lines;
 }
+/** Whether a share with conditions can be easier to use after this than before. */
+export const easesTrust = (before: TrustSettings, after: TrustSettings) =>
+  trustLines(before, after).some(({ kind }) => kind === "decides");

@@ -1568,7 +1568,12 @@ export type DeployRequests = ReturnType<typeof deployRequests> & {
   /** `RequestTransport.checkTrust` */
   checkTrust?(change: OpInput<"verification.set">): TrustSettings;
   /** `RequestTransport.readsSame` */
-  readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
+  readsSame?(
+    member: MemberId,
+    review: unknown,
+    askKey: Uint8Array,
+    call: { readonly op: string; readonly input: unknown },
+  ): boolean;
 };
 
 /** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */

@@ -1,5 +1,5 @@
 // How people verify is a setting that `verification.set` changes, by the same rules as every other change.
-import { CHANGED_SINCE_READ, KITSHN_ROOM_ID } from "@kitshn/core";
+import { CHANGED_SINCE_READ, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { expect } from "vitest";
 import { trustSettings } from "../src/v3/db/identity-store.ts";
 import { accessToken } from "./access.ts";
@@ -182,4 +182,145 @@ withLogins("a passkey from before the change does not count for the login after 
   const next = await f.login("sam", true);
   expect(await rename(next, "Three")).toMatchObject({ ok: false, askId: expect.any(String) });
   expect(f.room()).toBe("Two");
+});
+/** The same settings, shorter and longer than now. */
+const [SHORTER, LONGER] = [{ defaultAgeMs: 60_000 }, { defaultAgeMs: 48 * HOUR }];
+for (const [name, share] of [
+  ["for a while", () => ({ endsAt: Date.now() + HOUR })],
+  ["only for this operation", () => ({ ops: ["verification.set"] })],
+] as const)
+  scenario(`whoever controls kitshn ${name} makes nothing easier alone, and an owner decides`, async (f) => {
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "kims", ...share() });
+    // Their own share would follow it.
+    f.shareAll([{ id: "own", targetId: "shed", who: "kim", requirements: [verification] }]);
+    const before = age(f);
+    const asked = await set(f, "kim", LONGER);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(age(f)).toBe(before);
+    const lines = (await f.view("owner", asked.askId!))!.decision!.lines.map(({ text }) => text);
+    expect(lines).toContain("An owner decides, because kim holds less than this changes.");
+    expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
+    await f.settle();
+    expect(age(f)).toBe(LONGER.defaultAgeMs);
+    f.newLogin("kim");
+    expect(await set(f, "kim", SHORTER)).toMatchObject({ ok: true });
+  });
+scenario("nobody replaces the key of an issuer whose checks they need themselves", async (f) => {
+  f.trust([CI]);
+  f.grant(KITSHN_ROOM_ID, "bot", { id: "bots", ops: ["verification.set"] });
+  const mine = { ...CI, publicKey: { ...CI.publicKey, x: "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw" } };
+  expect(await f.op("bot", "verification.set", { trust: [mine] })).toMatchObject({
+    askId: expect.any(String),
+  });
+  expect(trustSettings(f.sql).providers).toEqual([CI]);
+});
+scenario("a share for all of kitshn that needs a passkey asks for it first", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "kim", { id: "all", needsPasskey: true });
+  f.grant(KITSHN_ROOM_ID, "kim", { id: "this", ops: ["verification.set"] });
+  const before = age(f);
+  expect((await set(f, "kim", LONGER)).ok).toBe(false);
+  expect(age(f)).toBe(before);
+});
+plainScenario("a request says that a time is too short for a passkey login", async (f) => {
+  kimAsksTwo(f);
+  expect(await says(f, (await set(f, "kim", SHORTER)).askId!)).toContainEqual([
+    "change",
+    expect.stringMatching(/too short for a passkey login/),
+  ]);
+});
+scenario("more issuers than kitshn can keep are refused in words", async (f) => {
+  const some = (from: number) => Array.from({ length: 100 }, (_, i) => ({ ...CI, id: `ci${from + i}` }));
+  expect(await set(f, "owner", { trust: some(0) })).toMatchObject({ ok: true });
+  f.newLogin("owner");
+  expect(await set(f, "owner", { trust: some(100) })).toMatchObject({
+    ok: false,
+    error: { code: "invalid", message: expect.stringContaining("at most 128 issuers") },
+  });
+});
+scenario("a call that does something else than its review is refused", async (f) => {
+  const send = async (edit: object, op: string, input: object) => {
+    const { viewer, revision } = await f.identity<Record<string, string>>("owner", "sharing/snapshot", {});
+    const proposal = { viewer, revision, requestId: crypto.randomUUID(), ...edit };
+    const { reviewKey } = await f.identity<{ reviewKey: string }>("owner", "sharing/review", proposal);
+    expect(reviewKey).toEqual(expect.any(String));
+    const { ok, error } = await f.own("owner", op, {
+      input,
+      reviewedWire: { viewerId: "owner", review: { proposal, reviewKey } },
+    });
+    return ok || error!.message;
+  };
+  const share = { targetKind: "card", targetId: "app", level: "use", ops: null, endsAt: null } as const;
+  f.shareAll([
+    { ...share, id: "one", who: "kim", requirements: TWO },
+    { ...share, id: "two", who: "jo", requirements: TWO },
+  ]);
+  const remove = { wires: [{ id: "one", delete: true }] };
+  expect(await send(remove, "wire.delete", { wireId: "two" })).toBe(CHANGED_SINCE_READ);
+  const wire = { ...share, targetId: "site", who: "kim", requirements: [] };
+  const add = { wires: [{ ...wire, id: crypto.randomUUID() }] };
+  for (const other of [
+    { level: "control" },
+    { who: "jo" },
+    { targetId: "api" },
+    { endsAt: Date.now() + HOUR },
+  ])
+    expect(await send(add, "wire.set", { ...wire, ...other, wireId: null })).toBe(CHANGED_SINCE_READ);
+  const trust = { trust: { ...SHORTER, providers: [] } };
+  expect(await send(trust, "verification.set", LONGER)).toBe(CHANGED_SINCE_READ);
+  // And each of them as its person read it. The page writes the conditions in the plain way where it can.
+  expect(await send(remove, "wire.delete", { wireId: "one" })).toBe(true);
+  const { requirements: _, ...plain } = wire;
+  expect(await send(add, "wire.set", { ...plain, asks: null, needsPasskey: false, wireId: null })).toBe(true);
+  expect(await send(trust, "verification.set", SHORTER)).toBe(true);
+});
+scenario("nobody is asked for a change that cannot work", async (f) => {
+  kimAsksTwo(f);
+  for (const input of [{ defaultAgeMs: age(f) }, { remove: ["none"] }])
+    expect(await set(f, "kim", input)).toMatchObject({ ok: false, error: { code: "refused" } });
+  f.flags.issuers = false;
+  for (const who of ["kim", "owner"]) {
+    const answer = await set(f, who, { trust: [CI] });
+    expect(answer.askId).toBeUndefined();
+    expect(answer).toMatchObject({ ok: false, error: { code: "refused" } });
+  }
+  expect(trustSettings(f.sql).providers).toEqual([]);
+});
+scenario("while nobody knows whether the passkey login works, the settings stay", async (f) => {
+  f.flags.passkeys = false;
+  expect(await set(f, "owner", LONGER)).toMatchObject({ ok: false, error: { code: "refused" } });
+  f.flags.passkeys = true;
+  expect(await set(f, "owner", LONGER)).toMatchObject({ ok: true });
+});
+scenario("what one person read is no review for another", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "jos" });
+  const { viewer, revision } = await f.identity<Record<string, string>>("owner", "sharing/snapshot", {});
+  const proposal = { viewer, revision, requestId: crypto.randomUUID(), trust: { ...LONGER, providers: [] } };
+  const { reviewKey } = await f.identity<{ reviewKey: string }>("owner", "sharing/review", proposal);
+  for (const viewerId of ["owner", "jo"])
+    expect(
+      await set(f, "jo", { input: LONGER, reviewedWire: { viewerId, review: { proposal, reviewKey } } }),
+    ).toMatchObject({ ok: false, error: { message: CHANGED_SINCE_READ } });
+});
+scenario("a view that may only do this makes nothing easier, whoever uses it", async (f) => {
+  const view = "view:map" as MemberId;
+  const through = (input: object) => f.own("owner", "verification.set", input, { view });
+  f.shareAll([
+    { id: view, targetId: KITSHN_ROOM_ID, who: view, ops: ["verification.set"], requirements: [] },
+  ]);
+  const before = age(f);
+  expect(await through(LONGER)).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("may not") },
+  });
+  expect(age(f)).toBe(before);
+  expect(await through(SHORTER)).toMatchObject({ ok: true });
+});
+scenario("a guard that names neither the old share nor a review is none", async (f) => {
+  f.grant("garden", "kim", { id: "kims" });
+  const reviewedWire = { viewerId: "owner" };
+  expect(await f.own("owner", "wire.delete", { input: { wireId: "kims" }, reviewedWire })).toMatchObject({
+    ok: false,
+    error: { code: "invalid" },
+  });
+  expect(await set(f, "owner", { input: SHORTER, reviewedWire })).toMatchObject({ ok: false });
 });

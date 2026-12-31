@@ -406,7 +406,7 @@ export const NO_ACCESS: ReadonlySet<string> = new Set([
   "place.set_local_network",
   "place.set_build_cache",
   "pause.set",
-  // How long a verification counts says nothing about who may do what.
+  // It changes no share. Easier conditions have a rule of their own (`holdsKitshn`).
   "verification.set",
 ]);
 

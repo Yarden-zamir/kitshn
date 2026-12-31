@@ -1,8 +1,17 @@
 // The review of the map: what a share or the settings for verification change, before the person sends the ordinary call.
 // It writes nothing. The call names the review, and `readsSame` compares it once more.
 import { createHmac } from "node:crypto";
-import { ASK_BINDING_KEY_BYTES, canonicalJson, isRecord, type MemberId } from "@kitshn/core";
-import { identitySnapshot } from "../db/identity-store.ts";
+import {
+  ASK_BINDING_KEY_BYTES,
+  canonicalJson,
+  isRecord,
+  normalizeWireRequirements,
+  targetKey,
+  type MemberId,
+  type OpInput,
+  type PolicyWire,
+} from "@kitshn/core";
+import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { allow, decoded, type Sessions, Refused, wellFormed } from "../identity/session.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
@@ -12,6 +21,7 @@ import { live } from "../requests/evidence.ts";
 import { decisionReasons, index } from "../requests/planning.ts";
 import { policyMap } from "./map.ts";
 import { current, prepare, viewer, type SharingHooks } from "./policy.ts";
+import { sameTrust, trustAfter } from "./trust.ts";
 import { checkKeys, decodeProposal, type Proposal } from "./proposal.ts";
 
 function enabled(s: Sessions, h: SharingHooks) {
@@ -22,6 +32,33 @@ function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "s
   if (!enabled(s, h) || h.extendedWrites() !== true) return "switched-off";
   if (!projectionReady(s.sql, now)) return "starting";
   return pauseModeOf(s.sql) === "off" ? null : "paused";
+}
+
+export type Reviewed = { readonly op: string; readonly input: unknown };
+/** Whether the call does what the review says, and not something else. */
+function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, input }: Reviewed) {
+  if (proposal.trust)
+    return (
+      op === "verification.set" &&
+      sameTrust(after.trust, trustAfter(before.trust, input as OpInput<"verification.set">))
+    );
+  const [wire] = proposal.wires ?? [];
+  if (!wire) return false;
+  if ("delete" in wire) return op === "wire.delete" && (input as OpInput<"wire.delete">).wireId === wire.id;
+  if (op !== "wire.set") return false;
+  const { wireId, ...sent } = input as OpInput<"wire.set">;
+  // A new share gets its ID from the call, so the review has one of its own.
+  const there = before.wires.some(({ id }) => id === wire.id) ? wire.id : null;
+  const terms = (each: PolicyWire) =>
+    canonicalJson([
+      each.who,
+      targetKey(each),
+      each.level,
+      each.endsAt,
+      each.ops && [...each.ops].sort(),
+      normalizeWireRequirements(each),
+    ]);
+  return wireId === there && terms(toPolicyWire(wire)) === terms({ ...sent, id: wire.id } as PolicyWire);
 }
 
 /** What `proposal` changes, for the person who reads it. `session`: their login, whose passkey can show them more. */
@@ -37,7 +74,7 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
     createHmac("sha256", h.askKey).update(canonicalJson(parts)).digest("hex");
   const { installation, origin: address } = s.auth;
   const subject = digest("sharing", installation, address, proposal.viewer, authority);
-  const { operation } = prepare(s, h, before, proposal, now, subject, session);
+  const { operation, after } = prepare(s, h, before, proposal, now, subject, session);
   // K-1714. The global revision is a separate precondition.
   const { revision: _, ...input } = proposal;
   const { op, text } = operation.spec;
@@ -54,8 +91,13 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
     ...decision.ask.effects,
     ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label),
   ];
-  // Only a page or a command line from before 3.1 looks at `revisionProof`. It needs one to get to its clear refusal.
-  return { proposal, reviewKey: decision.ask.scopeDigest, effects, revisionProof: "none" };
+  return {
+    proposal,
+    reviewKey: decision.ask.scopeDigest,
+    effects,
+    before: before.snapshot,
+    after: after.snapshot,
+  };
 }
 
 /**
@@ -68,12 +110,13 @@ export function readsSame(
   member: MemberId,
   read: unknown,
   session: string | null,
+  call: Reviewed,
 ): boolean {
   if (!isRecord(read)) return false;
   try {
     const { revision } = identitySnapshot(s.sql);
     const now = plan(s, h, { ...decodeProposal(read["proposal"]), revision }, session);
-    return now.proposal.viewer === member && now.reviewKey === read["reviewKey"];
+    return now.proposal.viewer === member && now.reviewKey === read["reviewKey"] && sameChange(now, call);
   } catch (error) {
     if (error instanceof Refused) return false;
     throw error;
@@ -103,7 +146,9 @@ export async function sharingRoute(
   allow(proposal.viewer === member, { reason: "another-account" });
   await checkKeys(proposal.trust?.providers);
   authenticate();
-  return plan(s, h, proposal, login!.sessionRef);
+  const { reviewKey, effects } = plan(s, h, proposal, login!.sessionRef);
+  // Only a page or a command line from before 3.1 looks at `revisionProof`. It needs one to get to its clear refusal.
+  return { proposal, reviewKey, effects, revisionProof: "none" };
 }
 export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const now = s.now();

@@ -18,13 +18,15 @@ export interface TrustSettings {
   readonly providers: readonly Provider[];
 }
 
+/** So many issuers of signed checks can be trusted. */
+export const MOST_ISSUERS = 128;
 function validate(settings: TrustSettings) {
   const { defaultAgeMs, providers } = settings;
   if (
     !Number.isSafeInteger(defaultAgeMs) ||
     defaultAgeMs < 0 ||
     !Array.isArray(providers) ||
-    providers.length > 128
+    providers.length > MOST_ISSUERS
   )
     throw new Error("Invalid trust settings");
   const ids = new Set<string>();

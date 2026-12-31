@@ -118,7 +118,8 @@ function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
         reviewKey: string;
         effects: string[];
       },
-    same: (review: unknown) => readsSame(s, hooks, memberId, review, auth.login!.sessionRef),
+    same: (review: unknown) =>
+      readsSame(s, hooks, memberId, review, auth.login!.sessionRef, callOf(s, review)),
     save({ proposal }: { proposal: Proposal }) {
       const { requestId: _, viewer: __, revision: ___, ...edit } = proposal;
       const { revision } = identitySnapshot(s.sql);
@@ -126,6 +127,16 @@ function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
       changeIdentity(s.store, { ...edit, revision }, policy);
     },
   };
+}
+/** The call that a page sends for what it read. */
+function callOf(s: Sessions, review: unknown) {
+  const { trust, wires } = (review as { proposal: Proposal }).proposal;
+  if (trust) return { op: "verification.set", input: { defaultAgeMs: trust.defaultAgeMs } };
+  const [wire] = wires!;
+  if (wire && "delete" in wire) return { op: "wire.delete", input: { wireId: wire.id } };
+  const { id, ...share } = wire!;
+  const there = identitySnapshot(s.sql).wires.some((each) => each.id === id);
+  return { op: "wire.set", input: { ...share, wireId: there ? id : null } };
 }
 const because = (reason: string, facts: object = {}) => ({ refusal: { reason, ...facts } });
 function test(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
@@ -385,7 +396,7 @@ for (const drift of ["target", "old Wire", "authority", "generation"] as const)
     if (drift === "authority") putWire(sql, { ...share, asks: null });
     const person = (email: string) => ({ member: email.split("@")[0]!, generation: "2" });
     const now = drift === "generation" ? new Sessions(s.store, { ...s.auth, person }, s.now) : s;
-    expect(readsSame(now, hooks, "carol" as MemberId, review, null)).toBe(false);
+    expect(readsSame(now, hooks, "carol" as MemberId, review, null, callOf(now, review))).toBe(false);
   });
 
 test("keeps an owner whom the ordinary rules let in, so Pause and turning identity off still work", async ({

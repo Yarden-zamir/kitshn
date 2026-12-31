@@ -332,9 +332,9 @@ export function runtimeRequests(
       allow(kernel.enabled() && sharing.extendedWrites(), { reason: "verification-off" });
       return checkTrust(s, sharing, change, s.now());
     },
-    readsSame(member, review, key, session) {
+    readsSame(member, review, key, call, session) {
       askKey ??= key;
-      return readsSame(s, sharing, member, review, session);
+      return readsSame(s, sharing, member, review, session, call);
     },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {

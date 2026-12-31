@@ -494,10 +494,7 @@ export function prepare(
     lines.push(...trustLines(prior, trust));
     // Only the rows that name no window follow the default, as a plain passkey share does.
     if (ordinaryConditions({ asks: null, needsPasskey: true }, trust.defaultAgeMs) === null)
-      say(
-        "This default is too short for a passkey login. It limits each share that follows it. " +
-          COMBINED_LIMIT,
-      );
+      say("It limits each share that follows it. " + COMBINED_LIMIT);
     for (const w of input.wires)
       if (
         normalizeWireRequirements(w).some(
