@@ -400,6 +400,7 @@ function Connected({
               revision,
               extendedWrites: true,
               manageTrust: false,
+              changesTrust: false,
             },
             signal,
           ),

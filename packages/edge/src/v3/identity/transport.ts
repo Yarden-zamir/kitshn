@@ -6,7 +6,7 @@ import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { MemberId, OpInput, PolicyWire } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
-import type { Reviewed } from "../sharing/adapter.ts";
+import type { Looks, Reviewed, ReviewedCall } from "../sharing/adapter.ts";
 import type { PastPage } from "../requests/past.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
@@ -66,7 +66,7 @@ export interface RequestTransport {
   /** `ahead`: starts the look at the passkey login, and does not wait for it. */
   prepare?(ahead?: boolean): Promise<void>;
   deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
-  sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
+  sharing?(actor: Session, path: string, body: unknown, looks?: Looks): Promise<unknown>;
   /** Refuses a share whose conditions nobody could meet, or that names what this Member does not see. */
   checkConditions?(
     member: MemberId,
@@ -108,6 +108,8 @@ export interface IdentityBindings extends Omit<Authority, "person" | "trustVersi
   generation?(member: string): string | null;
   requests?(sessions: Sessions): RequestTransport;
   authorizeKey?(actor: Session, action: "register" | "revoke", keyId: string): boolean;
+  /** Whom a call of this person would ask (`whomAsked`). It writes nothing. */
+  looks?(sessions: Sessions, actor: Session, call: ReviewedCall): ReturnType<Looks>;
   dispatch?(
     sessions: Sessions,
     actor: Session,
@@ -120,7 +122,10 @@ export interface IdentityBindings extends Omit<Authority, "person" | "trustVersi
   ): Promise<OpOutcome>;
 }
 
-export function transport(storage: DurableObjectStorage, bindings: IdentityBindings) {
+export function transport(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  bindings: IdentityBindings,
+) {
   const sql = storage.sql;
   const sessions = new Sessions(storage, {
     ...bindings,

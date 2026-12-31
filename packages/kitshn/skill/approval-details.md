@@ -132,7 +132,7 @@ A command that a machine also starts while it is offline, and an event that star
 ```
 
 - You see the person who gets the share and each approver on your map. Otherwise kitshn refuses it.
-- A new share can be easier than your own. Then everybody who approves for you decides, and the request says that not all of them approve later.
+- A new share can be easier than your own. Then everybody who approves for you decides, and the request says that not all of them approve later. The map and `kitshn access` name before you confirm who decides.
 - A share that is there keeps every condition that you are under yourself, or an owner changes it.
 - A change with `asks` and `needsPasskey` alone is refused if the share has more conditions, so none goes away unseen.
 - `wire.share` and a new Room with shares take no `requirements`.

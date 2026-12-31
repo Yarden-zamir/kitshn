@@ -338,7 +338,7 @@ scenario(
   },
 );
 
-scenario("a limited owner may still change the default verification time", async (f) => {
+scenario("a limited owner may still change the default verification time, or ask for it", async (f) => {
   const browser = await f.login("jo", true);
   // Any enrolled browser passkey lets an owner plan this change. Nothing signs with it here.
   f.sql.exec(
@@ -373,7 +373,7 @@ scenario("a limited owner may still change the default verification time", async
   };
   const recent = { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 60_000 };
   expect(await change([recent])).toBe(200);
-  expect(await change([approval, recent])).toBe(409);
+  expect(await change([approval, recent])).toBe(200);
 });
 
 scenario("a review of the default says when it limits the shares that follow it", async (f) => {

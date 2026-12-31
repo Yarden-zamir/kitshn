@@ -27,6 +27,7 @@ type Snapshot = Pick<
   | "trust"
   | "extendedWrites"
   | "manageTrust"
+  | "changesTrust"
   | "partial"
   | "signedChecks"
   | "wires"
@@ -39,13 +40,14 @@ export class OtherMap extends Error {}
 export class AccessAnswer extends Error {}
 
 function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
-  const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust } = data;
+  const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust, changesTrust } = data;
   check(
     viewer === map.viewer &&
       nonempty(revision) &&
       Array.isArray(wires) &&
       typeof extendedWrites === "boolean" &&
       typeof manageTrust === "boolean" &&
+      typeof changesTrust === "boolean" &&
       isRecord(trust) &&
       Number.isSafeInteger(trust.defaultAgeMs) &&
       Number(trust.defaultAgeMs) >= 0 &&
@@ -89,6 +91,7 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
     trust: trust as unknown as Snapshot["trust"],
     extendedWrites,
     manageTrust,
+    changesTrust,
     partial: !map.admin,
     signedChecks: data.signedChecks !== false,
   };
@@ -144,7 +147,7 @@ export class SharingClient {
     };
   }
 
-  editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "manageTrust">>(
+  editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "changesTrust">>(
     snapshot: S,
     signal: AbortSignal,
   ): S & Pick<IdentitySharing, "review" | "showAll"> {
@@ -154,7 +157,7 @@ export class SharingClient {
           p.viewer === snapshot.viewer &&
           p.viewer === this.client.account.member &&
           p.revision === snapshot.revision &&
-          (!("trust" in p) || snapshot.manageTrust),
+          (!("trust" in p) || snapshot.changesTrust),
       );
     return {
       ...snapshot,

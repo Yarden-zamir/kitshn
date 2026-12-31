@@ -346,7 +346,8 @@ export function runtimeRequests(
       askKey ??= key;
       return readsSame(s, sharing, member, review, session, call);
     },
-    sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
+    sharing: (actor, path, body, looks) =>
+      sharingRoute(s, sharing, authenticated(s, actor), path, body, looks),
     nextDue() {
       if (!kernel.enabled()) return null;
       const next = maintenance.nextDue();

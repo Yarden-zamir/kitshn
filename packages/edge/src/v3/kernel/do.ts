@@ -57,7 +57,7 @@ import {
   pageSession,
   readingSession,
 } from "../identity/http.ts";
-import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
+import { invalidate, transport, type IdentityBindings, type Transport } from "../identity/transport.ts";
 import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
@@ -195,7 +195,7 @@ import {
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
 import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
-import { meterStorageSql, sampleSql } from "../db/cost.ts";
+import { meterStorageSql, readsOnly, sampleSql } from "../db/cost.ts";
 import {
   USAGE_META_KEY,
   addSample,
@@ -562,6 +562,7 @@ import {
   requestsPassive,
   runOp,
   refusalOf,
+  whomAsked,
   type MapLimits,
   askAtPage,
   refused,
@@ -1046,15 +1047,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private release: ReturnType<typeof releasePlugin> | undefined;
 
   /** null while combined approvals are off. */
-  private combined() {
+  private combined(): { runtime: Transport; hooks: ReturnType<typeof operations> } | null {
     // Where they never ran, nothing else is read.
     const runtime = store.identityEnabled(this.ctx.storage.sql) ? this.identityRuntime() : null;
     const policy = runtime?.bindings.runtime;
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
-  private deployRequests(login?: OperationRequest["login"]): DeployRequests | null {
-    const combined = this.combined();
+  private deployRequests(
+    login?: OperationRequest["login"],
+    combined = this.combined(),
+  ): DeployRequests | null {
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks, login);
@@ -1177,7 +1180,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             .catch((error: unknown) => console.error("v3 live logs of a Worker not ended", error)),
         );
   }
-  private identityRuntime() {
+  private identityRuntime(): Transport | null {
     const bindings = this.identityBindings();
     if (!bindings || !store.identityEnabled(this.ctx.storage.sql)) return null;
     const { runtime } = bindings;
@@ -1189,10 +1192,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return runtime.stage(change);
       },
     };
-    return transport(this.ctx.storage, {
+    const whole = {
       ...bindings,
       runtime: policy,
       requests: (s) => runtimeRequests(s, policy, () => this.askKey()),
+    } satisfies IdentityBindings;
+    return transport(this.ctx.storage, {
+      ...whole,
+      looks: async (s, actor, call) => {
+        const only = readsOnly(this.ctx.storage);
+        const runtime = transport(only, whole);
+        const identityRequest = operationRequest(runtime.sessions, policy, actor);
+        const combined = { runtime, hooks: operations(runtime.sessions, policy) };
+        const memberId = actor.member as MemberId;
+        const caller = { memberId, preview: false, passkey: false, plugin: null, ask: NO_ASK_HINT };
+        return whomAsked(only, caller, call, s.now(), {
+          ...(await this.mapLimits(this.registry())),
+          identityRequest,
+          combined: () => this.deployRequests(identityRequest.login, combined),
+        });
+      },
       dispatch: async (s, actor, caller, name, input, body, requestId, parentId) => {
         const identity = operationRequest(s, policy, actor, parentId);
         if (

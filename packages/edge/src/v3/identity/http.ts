@@ -8,7 +8,16 @@ import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
 import { hasProof } from "./proof.ts";
-import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
+import {
+  allow,
+  CallRefused,
+  decoded,
+  digest,
+  Refused,
+  wellFormed,
+  type Session,
+  type Sessions,
+} from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import { CLIENT_HEADER, refusalText, type MemberId, type Refusal, wentAhead } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
@@ -19,6 +28,7 @@ import { howItEnded, movesTo, requestCommand } from "../kernel/operation-request
 import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
+import type { ReviewedCall } from "../sharing/adapter.ts";
 import { explainTo, policyMap } from "../sharing/map.ts";
 import { proveShares, provedTarget, waitsForPasskey } from "../sharing/proved.ts";
 import {
@@ -508,7 +518,8 @@ export async function identityHttp(
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
       // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
       allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
-      const answer = (await requests.sharing(actor, path, body)) as object;
+      const looks = (call: ReviewedCall) => runtime.bindings.looks!(s, actor, call);
+      const answer = (await requests.sharing(actor, path, body, looks)) as object;
       // The page checks with each answer that it is still for the person who opened it.
       return json({ ...answer, person: person(s, actor), expiresAt: actor.expires });
     }
@@ -606,6 +617,7 @@ export async function identityHttp(
     return reply;
   } catch (error) {
     if (dailyLimit(error)) throw error;
+    if (error instanceof CallRefused) return json({ error: error.error }, status);
     if (error instanceof Refused)
       return json({ error: { code: "refused", ...explain(s, reader, error.refusal) } }, status);
     // Nobody knows how far it came, so this is no refusal and clients keep the change for a later check.

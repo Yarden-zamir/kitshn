@@ -602,6 +602,7 @@ function identityFixture() {
     revision: "r1",
     extendedWrites: true,
     manageTrust: true,
+    changesTrust: true,
     partial: false,
     wires: graph.wires,
     methods: [
@@ -973,7 +974,7 @@ it("reviews installation-wide changes, blocks stale consent and hides settings w
   view.rerender(<IdentitySettings identity={{ ...identity, revision: "next" }} onCommitted={onCommitted} />);
   expect(screen.queryByText("Confirm changes")).toBeNull();
   view.rerender(
-    <IdentitySettings identity={{ ...identity, manageTrust: false }} onCommitted={onCommitted} />,
+    <IdentitySettings identity={{ ...identity, changesTrust: false }} onCommitted={onCommitted} />,
   );
   expect(screen.queryByText("Trusted methods")).toBeNull();
 });
@@ -1541,7 +1542,13 @@ describe("while the list of shares and the map of the page do not fit", () => {
     );
     const { trust, wires, methods } = identityFixture();
     const source = { viewer: snapshot.viewer, revision: "r1", wires, methods, trust };
-    const check = vi.fn(async () => ({ ...source, extendedWrites: true, manageTrust: true, partial: false }));
+    const check = vi.fn(async () => ({
+      ...source,
+      extendedWrites: true,
+      manageTrust: true,
+      changesTrust: true,
+      partial: false,
+    }));
     const client = { snapshot: check, access: (each: typeof read) => each, editor: (now: object) => now };
     const nextMap = vi.fn(async () => false);
     const signInAgain = vi.fn();
@@ -1728,6 +1735,30 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const saved = await save({ ok: true, data: { changeId: "1" } });
     expect(await screen.findByText("Settings saved. Everybody else signs in again.")).toBeTruthy();
     expect(saved.signInAgain).toHaveBeenCalledOnce();
+  });
+
+  it("offers the settings to whoever may ask for them, and says that the request waits", async () => {
+    const call = vi
+      .spyOn(op, "callOp")
+      .mockResolvedValue({ ok: false, askId: "ask", identityRequest: true } as never);
+    onTestFinished(() => call.mockRestore());
+    const page = sharing(() => <MapIdentitySettings />);
+    const seen = { ...(await page.check()), review: identityFixture().review, manageTrust: false };
+    page.check.mockResolvedValue(seen as never);
+    await page.newMap();
+    // Only an owner reads whose signed checks count, so nobody else edits that list.
+    expect(await screen.findByText("Trusted providers are hidden and will stay unchanged.")).toBeTruthy();
+    expect(screen.queryByText("+ Add trusted provider")).toBeNull();
+    await page.click("9 hours");
+    await page.click("Review settings");
+    await page.click("Confirm changes");
+    await screen.findByText(/Nothing changes before it\. Your Inbox shows the request\./);
+    expect(page.signInAgain).not.toHaveBeenCalled();
+    page.check.mockResolvedValue({ ...seen, changesTrust: false } as never);
+    await page.newMap();
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Verification settings" })).toBeNull(),
+    );
   });
 
   it("signs in again to read the settings when no answer came", async () => {

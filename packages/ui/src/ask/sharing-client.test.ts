@@ -32,6 +32,7 @@ const source = {
   wires: [original],
   extendedWrites: true,
   manageTrust: true,
+  changesTrust: true,
 };
 const proposal = {
   viewer: map.viewer,
@@ -98,7 +99,7 @@ it("rejects a list of another map or person, and never edits with a disabled rea
     await expect(list(other)).rejects.toBeInstanceOf(OtherMap);
   for (const patch of [
     { extendedWrites: false },
-    { manageTrust: false },
+    { changesTrust: false },
     { viewer: M("bob") },
     { revision: "r2" },
   ]) {
