@@ -1,6 +1,6 @@
 // An agent or a program shares by a call, under a share that needs several approvals. The last approval makes the share,
 // exactly as its approvers read it.
-import { approvalDecision, requestEnd, type MemberId } from "@kitshn/core";
+import { approvalDecision, KITSHN_ROOM_ID, type MemberId, REQUEST_HEADER, requestEnd } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
@@ -92,6 +92,38 @@ describe("a share by a call", () => {
       expect(wiresOf(f)).toEqual([]);
       // Then the same call is a new question.
       expect(asked(await f.op("bot", op, call))).not.toBe(id);
+    });
+
+  for (const [op, input, who] of [
+    ["wire.share", SHARE({ create: { verifier: "person", externalId: "aunt@example.com" } }), "aunt"],
+    ["wire.set", SET(), "kim"],
+  ] as const)
+    scenario(`${op}: a page that sends its own request again gets what the approval made`, async (f) => {
+      setUp(f);
+      f.shareAll([
+        { id: "bots", targetId: KITSHN_ROOM_ID, targetKind: "room", who: "bot", requirements: TWO },
+      ]);
+      f.grant("kitshn", "jo", { id: "jos" });
+      f.changed();
+      const send = async () =>
+        (
+          await f.post("bot", `/op/${op}`, JSON.stringify(input), { [REQUEST_HEADER]: "own-request" })
+        ).json<Answer>();
+      const id = asked(await send());
+      await bothSay(f, id);
+      const made = await send();
+      expect(made, JSON.stringify(made)).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+      if (op === "wire.share")
+        expect(made.data.wires).toMatchObject([{ created: true, invitation: expect.stringContaining(who) }]);
+      // Once more, and nothing is made twice.
+      expect(await send()).toEqual(made);
+      expect(changes(f).filter((each) => each.startsWith(op))).toHaveLength(1);
+      // Somebody took it away since. The same request brings nothing back.
+      await f.op("owner", "change.undo", { changeId: made.data.changeId });
+      f.changed();
+      const before = changes(f).length;
+      await send();
+      expect(changes(f)).toHaveLength(before);
     });
 
   scenario("wire.delete: the last approval takes the share away", async (f) => {

@@ -14,6 +14,8 @@ import {
   deployOperations,
   canonicalJson,
   cardTarget,
+  KITSHN_ROOM_ID,
+  roomTarget,
   DEFAULT_VERIFICATION_METHODS,
   evaluateRule,
   leavesOf,
@@ -26,6 +28,7 @@ import {
   type OpenLook,
   type Graph,
   type MemberId,
+  type WireId,
   type VerificationMethod,
   refusalSentence,
   type OpOutput,
@@ -125,7 +128,6 @@ import {
   type Caller,
   type Gated,
   PAUSED_ASK_MESSAGE,
-  PROVERS_SAY,
   pageOf,
   peopleOf,
   pickApprover,
@@ -793,10 +795,14 @@ export function gateSeveral(
   let people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
   const weak =
     !!people.readers?.length && call.approvers?.enough(people.readers, call.requirements) === false;
-  if (weak && call.approvers) {
+  const { approvers } = call;
+  if (weak && approvers) {
     // Whoever of a group says yes has to hold it, so only those who do are asked.
-    call = { ...call, gaining: [...(call.gaining ?? []), ...call.approvers.tooLittle] };
+    call = { ...call, gaining: [...(call.gaining ?? []), ...approvers.tooLittle] };
     people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
+    // Only the caller is left, whose passkey does not give it. An owner decides, before they verify for nothing.
+    if (people.readers?.length && !approvers.enough(people.readers, call.requirements))
+      throw new MoreThanHeld(approvers.gifts);
   }
   let { readers } = people;
   let instead: Instead | undefined = deploys?.instead;
@@ -915,7 +921,6 @@ export function gateSeveral(
         readsOf(sql, graph, { op, readers, caller: caller.memberId }, s.now()),
       ),
       ...recipeLine(op, asks),
-      ...(provers.length > 0 ? [PROVERS_SAY] : []),
     ],
     ...(call.share ? { subjects: peopleOf(call.share) } : {}),
     ...(call.wireChange
@@ -1241,9 +1246,30 @@ type Stands = NonNullable<Projection["stands"]>[number];
 /** The needs of each, as the request asked for them. What it did not ask for, whoever set it up holds alone. */
 const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
   all.map((each) => {
-    const own = new Set(each.needs);
+    const own = new Set(each.needs?.map((need) => each.askedAs?.[need] ?? need));
     return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
   });
+
+/** What a change of shares is about that this person confirmed in its review (sharing/adapter.ts), or null for any other request. */
+function sharedIn(sql: SqlStorage, id: string, by: MemberId): Target | null {
+  const [row] = sql
+    .exec<{ proposal: string | null }>(
+      `SELECT proposal FROM sharing_receipts JOIN request_parents ON request_parents.id=parent
+        WHERE parent=? AND caller=?`,
+      id,
+      by,
+    )
+    .toArray();
+  if (!row) return null;
+  const { proposal } = JSON.parse(row.proposal ?? "{}") as {
+    proposal?: { wires?: readonly ({ readonly id: WireId } & Partial<Target>)[] };
+  };
+  const wire = proposal?.wires?.[0];
+  const place = wire?.targetId === undefined && wire ? reviewGraph(loadGraph(sql)).wires.get(wire.id) : wire;
+  return place?.targetId === undefined
+    ? roomTarget(KITSHN_ROOM_ID)
+    : ({ targetKind: place.targetKind, targetId: place.targetId } as Target);
+}
 
 /** The approvals of several people. `login`: the one of the call, if it brings one. Its gate takes that of the caller. */
 export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
@@ -1465,10 +1491,34 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       id: string,
     ): true | Refusal | { readonly text: string; readonly requirements: readonly Requirement[] } | null {
       const { sql } = sessions;
-      const asked = hooks.enabled() ? operationReference(sql, id) : null;
-      if (!asked) return null;
+      if (!hooks.enabled()) return null;
       const { memberId, passkey } = caller;
       const now = sessions.now();
+      // A pull request and a plugin act with less than their Member.
+      const whole = caller.plugin === null && !caller.preview;
+      const identity = { memberId, plugin: null, preview: false };
+      const end = <No>(refuse: (mine: boolean) => No | null) =>
+        requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).takeBack(id, refuse);
+      const noted = (by: MemberId, target: Target) =>
+        addChange(sql, {
+          at: now,
+          member: memberId,
+          summary: `request.cancel ${by} ${targetKey(target)} ${id}`,
+          patch: encodePatch([]),
+          undoes: null,
+          undoBlocked: "The request is closed. Send it again instead.",
+        });
+      const asked = operationReference(sql, id);
+      if (!asked) {
+        // A share that its person confirmed in the review of the map. The page sends it by itself once everybody approved.
+        const place = sharedIn(sql, id, memberId);
+        if (place === null) return null;
+        const result = end((mine): Refusal | null =>
+          whole && mine ? null : { reason: "not-yours-to-take-back" },
+        );
+        if (result === true) noted(memberId, place);
+        return result;
+      }
       const graph = loadGraph(sql);
       const { app, spec } = asked.review;
       const { targetKind, targetId } =
@@ -1477,13 +1527,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       // All of the control, alone. A share that needs an approval is not in this map.
       const all: Requirement = { ...target, level: "control", op: null };
       const owns = (proved: boolean) => runs(graph, memberId, proved, all, now);
-      // A pull request and a plugin act with less than their Member.
-      const whole = caller.plugin === null && !caller.preview;
-      const identity = { memberId, plugin: null, preview: false };
-      const result = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).takeBack(
-        id,
-        (mine): Refusal | null =>
-          whole && (mine || owns(passkey)) ? null : { reason: "not-yours-to-take-back" },
+      const result = end((mine): Refusal | null =>
+        whole && (mine || owns(passkey)) ? null : { reason: "not-yours-to-take-back" },
       );
       if (result !== true) {
         // It ran when it gave its join code. Until a computer uses that, taking it back still stops everything. Only
@@ -1502,14 +1547,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       }
       endRestart(sql, id);
       changeReference(sql, id, "json_set(projection,'$.takenBackBy',?)", memberId);
-      addChange(sql, {
-        at: now,
-        member: memberId,
-        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)} ${id}`,
-        patch: encodePatch([]),
-        undoes: null,
-        undoBlocked: "The request is closed. Send it again instead.",
-      });
+      noted(asked.identity.memberId, target);
       return true;
     },
     confirm: (id: string) => requests().confirm(id),

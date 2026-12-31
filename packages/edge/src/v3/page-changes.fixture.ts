@@ -16,19 +16,23 @@ export interface Things {
   readonly card: Named;
   /** Another card of the Room, which moves and gets a share. */
   readonly tile: Named;
+  /** A card of the Room with the Action "Ring the bell", which goes and comes back. */
+  readonly bell: Named;
   readonly machine: Named;
   /** The name of the page that somebody drops on the Room. */
   readonly page: string;
+  /** The address of somebody who is not here yet. */
+  readonly stranger: string;
   /** Who gets the share, and who has to approve each change of theirs. */
   readonly guest: string;
   readonly approvers: readonly string[];
 }
 interface Change {
   readonly press: (page: Page, things: Things) => Promise<unknown>;
-  /** What the person still does after the others said yes. Most changes then go on by themselves. */
-  readonly afterYes?: (page: Page) => Promise<unknown>;
   /** Whether the page shows it: no before, yes after, and yes after a reload. */
   readonly there: (page: Page, things: Things) => Promise<boolean>;
+  /** The page shows it once, so nobody looks for it after a reload. */
+  readonly once?: true;
   /** The share of one Room is not enough for it. */
   readonly owner?: true;
 }
@@ -126,20 +130,32 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       await page.getByRole("button", { name: /Review access/ }).click();
       await page.getByRole("button", { name: "Confirm changes" }).click();
     },
-    // A share with several approvers goes by a way of its own, whose last step stands in the Inbox.
-    async afterYes(page) {
-      await page.getByRole("button", { name: "Continue in Inbox" }).click();
-      const changes = page.getByRole("region", { name: "Sharing changes" });
-      await changes.getByRole("button", { name: "Check result" }).click();
-      await changes.getByRole("button", { name: "Retry reviewed change" }).click();
-      await changes.waitFor({ state: "detached" });
-    },
     async there(page, { tile, guest }) {
       await open(page, tile);
       return (await texts(page, ".tier button")).some(
         (text) => text.startsWith(guest) && !text.includes("via"),
       );
     },
+  },
+  "share with a new address": {
+    once: true,
+    async press(page, { tile, stranger }) {
+      await open(page, tile);
+      await page.getByRole("button", { name: "Share", exact: true }).last().click();
+      const who = page.getByRole("group", { name: "Who", exact: true });
+      await who.getByRole("searchbox").fill(stranger);
+      await who.getByRole("button").filter({ hasText: stranger }).first().click();
+      await page.getByRole("button", { name: /^VIEW/ }).last().click();
+      await page.getByRole("button", { name: /Review access/ }).click();
+      await page
+        .getByRole("button", { name: /^(Share|Request approval)$/ })
+        .last()
+        .click();
+    },
+    // The text to send to them, without another press.
+    there: async (page, { stranger }) =>
+      (await page.getByRole("button", { name: "Copy message" }).isVisible()) &&
+      (await texts(page, ".share-message")).some((text) => text.includes(stranger)),
   },
   "drop a page": {
     async press(page, things) {
@@ -156,6 +172,27 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       await page.getByRole("button", { name: "Deploy Site" }).click();
     },
     there: async (page, things) => (await texts(page, "[data-card]")).includes(things.page),
+  },
+  "delete a card with an Action, and Undo": {
+    owner: true,
+    async press(page, { bell }) {
+      await tileOf(page, bell).click({ button: "right" });
+      await page.getByRole("menuitem", { name: /^Delete card/ }).click();
+      await tileOf(page, bell).waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Undo", exact: true }).last().click();
+    },
+    async there(page, { bell }) {
+      if ((await tileOf(page, bell).count()) === 0) return false;
+      const undone = await page.evaluate(async (cardId) => {
+        const answer = await fetch(`/api/history?cardId=${cardId}`);
+        const { items } = await answer.json<{ items: { undoneBy?: string | null }[] }>();
+        return items.some(({ undoneBy }) => !!undoneBy);
+      }, bell.id);
+      if (!undone) return false;
+      await open(page, bell);
+      const actions = page.getByRole("region", { name: "Actions" });
+      return (await actions.getByText("Ring the bell").count()) > 0;
+    },
   },
   "set a schedule": {
     owner: true,
@@ -249,7 +286,7 @@ export async function lost(
     await page.goto(url);
     await gridOf(page, things).waitFor();
   };
-  for (const [name, { press, afterYes, there, owner }] of Object.entries(CHANGES)) {
+  for (const [name, { press, there, once, owner }] of Object.entries(CHANGES)) {
     if ((approve && owner) || (only && !name.includes(only))) continue;
     const shows = async () => {
       for (const end = Date.now() + 10_000; Date.now() < end; await page.waitForTimeout(100))
@@ -269,12 +306,13 @@ export async function lost(
         await page.waitForTimeout(500);
         said = await says();
         await approve();
-        await afterYes?.(page);
       }
       if (!(await shows())) throw new Error("the page does not show it");
-      await page.waitForTimeout(700);
-      await load();
-      if (!(await shows())) throw new Error("it is gone after a reload");
+      if (!once) {
+        await page.waitForTimeout(700);
+        await load();
+        if (!(await shows())) throw new Error("it is gone after a reload");
+      }
       console.log(`${name}: ${Date.now() - at} ms`);
     } catch (error) {
       said = [...new Set([...said, ...(await says())])];

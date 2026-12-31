@@ -175,7 +175,7 @@ export KITSHN_WAIT_FOR_APPROVAL=300                         # every command of t
 
 - **The link still comes first.** After the approval, the command sends exactly the same call once more. If nobody answers in time, it ends with exit 3 and the request stays open.
 - **The number is optional.** The next word counts as the number only if it is one. The maximum is 86400 seconds, for each approval. A flag wins over the variable, and `KITSHN_WAIT_FOR_APPROVAL=0` does not wait.
-- **An approval is for this one call, or for good.** For access for a time, propose a share with an end, such as `kitshn access grant <card> <member> --until 1h`.
+- **An approval is for this one call, or for good.** For access for a time, propose a share with an end, such as `kitshn access grant <card> <member> --level view --until 1h`.
 - **Without the exit code.** The last line on stderr says `Waits for approval. Nothing ran yet.` With `--json`, stdout has one document with `state: "waiting"`, `askId` and `askUrl`.
 - **A command that asks more than once,** such as a copy from one machine to another, says so. Let it wait, because a one-time approval of the first step is used up when you start it again.
 - **A Job that starts by itself.** An approval can start a command with `--detach`. The command then never sends it again. With a wait it prints the Job.

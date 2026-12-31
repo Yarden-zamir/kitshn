@@ -14,7 +14,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, approval, type Fixture, HOUR, plainScenario } from "./two-approvals.ts";
+import { type Answer, approval, type Fixture, HOUR, plainScenario, approvesAsPage } from "./two-approvals.ts";
 
 const NO = "You can't give more access than you have. An owner can make this change.";
 const full = {
@@ -271,7 +271,12 @@ for (const on of [false, true])
       expect((await answers(f, "jo", askId)).ok).toBe(false);
       expect(await f.op("bot", "member.set", input)).toMatchObject({ ok: false, askId });
       expect(membersOf(f.sql, "crew")).toEqual([]);
-      if (on) return;
+      if (on) {
+        await approvesAsPage(f, "jo", askId!);
+        const added = await f.op("bot", "member.set", input);
+        expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+        return expect(membersOf(f.sql, "crew")).toEqual(["kim"]);
+      }
       const jo = {
         verifier: "person",
         externalId: "jo@example.com",

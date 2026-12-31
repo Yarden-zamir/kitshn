@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Identity } from "../ask/identity.ts";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -12,6 +12,8 @@ const none = () => empty;
 const noop = () => () => {};
 export const MapSharing = createContext<ReturnType<typeof useMapSharing>>(null);
 
+/** After this long the page looks again at a change that it could not read. */
+export const LOOK_AGAIN_MS = 3_000;
 export function useMapSharing(
   connection: IdentityState | null,
   map: RoomsSnapshot | null,
@@ -25,6 +27,25 @@ export function useMapSharing(
     [login],
   );
   const receipts = useSyncExternalStore(client?.subscribe ?? noop, client?.list ?? none);
+  // Its person confirmed the change already, and kitshn takes it only if it still does exactly what they read. So it goes
+  // on by itself once nothing is missing, one time. If a read fails before it goes out, the page looks again once soon and
+  // later with each event. The Inbox always has its button.
+  const sent = useRef(new Set<string>());
+  const looked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!client || !map) return;
+    for (const { id, state } of receipts)
+      if (state === "ready" && !sent.current.has(id)) {
+        sent.current.add(id);
+        void client.retry(id, map).then((went) => {
+          if (went) return;
+          sent.current.delete(id);
+          if (looked.current.has(id)) return;
+          looked.current.add(id);
+          setTimeout(() => void client.status(id), LOOK_AGAIN_MS);
+        });
+      }
+  }, [client, map, receipts]);
   // A verification may also be listed in the authenticated request inbox.
   const count = receipts.filter(
     (item) =>

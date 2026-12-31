@@ -13,11 +13,13 @@ import {
   type OpOutput,
   type OpResult,
 } from "@kitshn/core/client";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { listenTo, mapRequestWatcher, waitsNoMore } from "../lib/map-requests.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 import { Address, AddressCheck } from "../primitives/Address.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import type { PluginOpResult } from "../lib/op.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { kernelCall } from "./apply.ts";
@@ -35,6 +37,7 @@ interface Request {
   readonly lost?: boolean;
 }
 type Stage = Request & { readonly error: string | null };
+const CHANGED = "This share was made, and somebody changed it since. Look at who has access.";
 const LOST = "The reply was lost. Try again: it is the same request, so nobody gets access twice.";
 
 /** The one address of a share that this editor makes. */
@@ -77,6 +80,8 @@ export function useGuestShare(props: {
   const [requests, setRequests] = useState(() => saved(storageKey));
   const [kept, setKept] = useState(true);
   const [busy, setBusy] = useState(false);
+  /** Whom the request waits for, while this page hears of its answer. null: it does not. */
+  const [waitsFor, setWaitsFor] = useState<string | null>(null);
   const lock = useRef(false);
   useHold(stage !== null, ASK_HOLD_MS);
   /** This tab keeps the request on screen, so that another view loses nothing. */
@@ -117,13 +122,14 @@ export function useGuestShare(props: {
     const passkey = [kind, gateOf(graph, snapshot.viewer, own, now, options).kind].includes("passkey");
     return { waits: kind === "ask" || kind === "deny", passkey };
   };
-  const send = async ({ requestId, input, askId }: Request) => {
-    const { passkey } = gateFor(input);
+  /** `made`: the approval made the share already, so the same call only reads it, and needs no passkey. */
+  const send = async ({ requestId, input, askId }: Request, made = false) => {
+    const passkey = !made && gateFor(input).passkey;
     // The page can reload before the answer. A new request would then have another end and share a second time.
     remember(requestId, { requestId, input, askId, lost: true });
     const answer = (await runCall(
       { name: "wire.share", input },
-      { click: true, quiet: true, ...(passkey && { passkey }), sharing: { requestId } },
+      { click: !made, quiet: true, ...(passkey && { passkey }), sharing: { requestId } },
     ).catch(() => null)) as OpResult<"wire.share"> | null;
     if (answer?.ok) {
       remember(requestId);
@@ -137,6 +143,9 @@ export function useGuestShare(props: {
       const request = { requestId, input, askId, lost: true };
       remember(requestId, request);
       setStage({ ...request, error: LOST });
+    } else if (made) {
+      remember(requestId);
+      setStage({ requestId: crypto.randomUUID(), input, askId: null, error: CHANGED });
     } else {
       // A refusal ends the request, unless an approval still waits for it.
       const request = { requestId: askId ? requestId : crypto.randomUUID(), input, askId };
@@ -159,11 +168,42 @@ export function useGuestShare(props: {
       return;
     }
     const { state, next, nextAction } = answer.data as OpOutput<"ask.read">;
-    if (nextAction?.kind === "retryExact" || nextAction?.kind === "done") return send(now);
+    if (nextAction?.kind === "retryExact" || nextAction?.kind === "done")
+      return send(now, nextAction.kind === "done");
     const waits = state === "pending" || (nextAction?.kind === "verify" && nextAction.reason === "paused");
     if (!waits) remember(now.requestId);
     setStage({ ...now, ...(!waits && ended), error: next });
   };
+  const asked = stage?.lost ? null : (stage?.askId ?? null);
+  const answered = useEffectEvent(() => void (stage && asked && locked(() => finish(stage, asked))));
+  /** A tab that loaded anew does not follow the request yet. One that does stays as it is. */
+  const follow = useEffectEvent((askId: AskId) => {
+    if (!stage) return;
+    const { input, requestId } = stage;
+    const again = () =>
+      runCall(
+        { name: "wire.share", input },
+        { quiet: true, sharing: { requestId } },
+      ) as Promise<PluginOpResult>;
+    mapRequestWatcher()?.(askId, { op: "wire.share", retry: again });
+  });
+  // Nobody has to press: the text to send shows here as soon as the approval made the share.
+  useEffect(() => {
+    if (asked === null) return;
+    const stop = listenTo(asked, {
+      waits: setWaitsFor,
+      ended: () => {
+        setWaitsFor(null);
+        answered();
+      },
+      lost: () => setWaitsFor(null),
+    });
+    follow(asked);
+    return () => {
+      stop();
+      setWaitsFor(null);
+    };
+  }, [asked]);
   const cancel = ({ requestId, askId, lost }: Request) =>
     locked(async () => {
       if (!askId || lost) {
@@ -176,6 +216,7 @@ export function useGuestShare(props: {
         setStage((now) => now && { ...now, error: answer.error.message });
         return;
       }
+      waitsNoMore(askId);
       remember(requestId);
       setStage(null);
     });
@@ -217,7 +258,9 @@ export function useGuestShare(props: {
         {passkey && <p>Your passkey is required.</p>}
         {askId && !lost && (
           <p role="status">
-            The access starts by itself with the approval. Finish sharing then shows the text to send.
+            {waitsFor === null
+              ? "The access starts by itself with the approval. Finish sharing then shows the text to send."
+              : `${waitsFor} The access then starts by itself, and the text to send shows here.`}
           </p>
         )}
         {error && (
@@ -241,21 +284,23 @@ export function useGuestShare(props: {
               )}
             </>
           )}
-          <Button
-            variant="primary"
-            disabled={busy}
-            onClick={() => void locked(() => (askId && !lost ? finish(now, askId) : send(now)))}
-          >
-            {busy
-              ? "Updating…"
-              : lost
-                ? "Try again"
-                : askId
-                  ? "Finish sharing"
-                  : waits
-                    ? "Request approval"
-                    : "Share"}
-          </Button>
+          {waitsFor === null && (
+            <Button
+              variant="primary"
+              disabled={busy}
+              onClick={() => void locked(() => (askId && !lost ? finish(now, askId) : send(now)))}
+            >
+              {busy
+                ? "Updating…"
+                : lost
+                  ? "Try again"
+                  : askId
+                    ? "Finish sharing"
+                    : waits
+                      ? "Request approval"
+                      : "Share"}
+            </Button>
+          )}
         </div>
       </>
     );

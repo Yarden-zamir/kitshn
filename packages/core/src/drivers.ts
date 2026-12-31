@@ -55,6 +55,17 @@ const LEFT = {
   },
 } as const;
 
+/**
+ * Why nobody can bring this card back once it is deleted, or null. Whoever deletes it hears this before, and nothing
+ * offers Undo. Its access to the machine was approved for this one deploy (`hostAccess`).
+ */
+export const neverComesBack = ({ capabilities }: Pick<Card, "capabilities">): string | null => {
+  const access = capabilities.workload?.config["hostAccess"];
+  return Array.isArray(access) && access.length > 0
+    ? "Undo cannot bring this card back, because its app reaches more of its machine than other apps. Deploy it again instead."
+    : null;
+};
+
 /** The app of a card on a machine, which stays there when somebody deletes the card, or null. */
 export function leftOnMachine(card: Pick<Card, "id" | "placeId" | "capabilities">) {
   const driver = workloadDriver(card);

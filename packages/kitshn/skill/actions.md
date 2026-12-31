@@ -141,7 +141,7 @@ kitshn op actions.configure '{
 
 An Action that runs by itself on the approvals of several people can stop, for example with **End**. The same set once more does not start it again, and neither does a deploy. Send `{"cardId":"nas","again":"backup"}` for that, or press **Ask again** on its card. A call that changes nothing asks nobody.
 
-kitshn records the change in History. Undo does not bring back earlier Actions: run `actions.configure` again. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
+kitshn records the change in History. Undo of a change of the Actions does not work: run `actions.configure` again. Undo of a deleted card brings its Actions back, set up by whoever presses it. So that person needs what `actions.configure` needs, or asks for it. A webhook then has a new token if somebody else set it up before, and the token of before if they did. If that token got out, make a new one after the Undo, with `rotate` as below. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
 
 ## Run an Action
 
@@ -182,7 +182,7 @@ An Action parameter supplies an enum, an integer range or a text pattern and len
 
 - kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it. A later write that leaves an Action as it was keeps its `grantedBy` and webhook token, unless that Member lost access.
 - Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped, and the card offers **Ask again**.
-- If your share needs your passkey, kitshn asks you for it once when you set the Action up, and each run rests on that. The card says `Runs by itself, with the passkey given on …`. It stops when you lose the share, when somebody changes the Action or presses **End**, and with a Pause. This needs [combined approvals](combined-approvals.md). While they are off, kitshn refuses such an Action, because it would never run.
+- If your share needs your passkey, kitshn asks you for it once when you set the Action up, and each run rests on that. The card says `Runs by itself, with the passkey given on …`. It stops when you lose the share, when somebody changes the Action or presses **End**, and with a Pause.
 - An Action that was set up with a passkey before kitshn could keep it never ran by itself. Its card says `Stopped`. Press **Ask again** and give your passkey once.
 - kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time. An `http` call cannot be stopped, so `replace` skips it too. A run counts as active from the moment kitshn makes its Job, before the machine confirms the start, so two triggers at once (a tick and a webhook) start one run; `replace` also skips a run while the previous one is already stopping.
 - A `login` Action runs when the daemon of its machine reports a new boot id: a boot, or a login of the user that runs the daemon. A `wake` Action runs each time the machine connects to kitshn again.

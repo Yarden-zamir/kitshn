@@ -211,6 +211,8 @@ export async function passkeyLogin(signal: AbortSignal) {
 type Queue = Awaited<ReturnType<Identity["inbox"]>>;
 /** The next read waits this long for the one before it. A phone that wakes up can hold a read that never ends. */
 const READ_WAIT_MS = 3_000;
+/** More reads than a person and their requests can cause. From then on each one waits, and those that come meanwhile share it. */
+export const MANY_READS = { within: 10_000, most: 12, gap: 2_000 };
 /** kitshn takes no more of them in one read. */
 const OPENED_MAX = 50;
 /** What the answer of this person to a request has to prove first. */
@@ -337,6 +339,15 @@ export class Identity {
     this.expires = login.expiresAt;
     this.schedule();
   }
+  /** When the last reads began. */
+  private began: number[] = [];
+  /** No fault of the page may read without end: each read costs the plan of whoever owns this kitshn. */
+  private calm(): Promise<void> | undefined {
+    this.began = this.began.filter((at) => at > Date.now() - MANY_READS.within);
+    const wait = this.began.length < MANY_READS.most ? 0 : this.began.at(-1)! + MANY_READS.gap - Date.now();
+    this.began.push(Date.now() + Math.max(0, wait));
+    return wait > 0 ? new Promise((done) => setTimeout(done, wait)) : undefined;
+  }
   private reading: Promise<unknown> = Promise.resolve();
   private next: { readonly opened: Set<string>; readonly result: Promise<Queue> } | undefined;
   /**
@@ -346,7 +357,9 @@ export class Identity {
   load = (...opened: readonly (string | undefined)[]): Promise<Queue> => {
     if (!this.next) {
       const wanted = new Set<string>();
-      const result = this.reading.then(() => {
+      const result = this.reading.then(async () => {
+        const wait = this.calm();
+        if (wait) await wait;
         this.next = undefined;
         return this.inbox([...wanted]);
       });

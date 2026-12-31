@@ -1,8 +1,11 @@
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { M, onCard, wire, world } from "../../../core/src/testkit.ts";
 import { Identity, Refusal, SignedOut } from "./identity.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import { SharingClient, RecoveryUnavailable } from "./sharing-client.ts";
+import { LOOK_AGAIN_MS, useMapSharing } from "../rooms/MapSharing.tsx";
+import type { IdentityState } from "./use-identity.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import type { ReadAccess } from "../rooms/sharing.ts";
 
@@ -193,6 +196,58 @@ it.each(["changed effects", "new revision", "wrong request", "lost status", "den
     );
   },
 );
+
+it.each([
+  // The first of these reads says that everybody approved. The next one belongs to the change that goes out.
+  ["sharing/status", 2, "committed"],
+  ["sharing/snapshot", 1, "committed"],
+  // This one may have arrived, so only its person sends it again.
+  ["sharing/commit", 1, "unknown"],
+])("goes on by itself after its approval, also when %s fails", async (path, turn, end) => {
+  const real = setTimeout;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { identity, send, load } = setup();
+    const queue = await identity.load();
+    const says = (state: "pending" | "ready") =>
+      load.mockResolvedValue({ ...queue, requests: queue.requests.map((each) => ({ ...each, state })) });
+    let calls: string[] | null = null;
+    send.mockImplementation(async (now) => {
+      calls?.push(now);
+      if (now === path && calls?.filter((each) => each === path).length === turn) throw Error("offline");
+      if (now === "sharing/snapshot") return source;
+      if (now === "sharing/review") return review;
+      return now === "sharing/commit" && calls
+        ? { state: "committed" }
+        : { state: "pending", parent: "parent" };
+    });
+    // A digest and the page take turns of their own.
+    const settle = async (ms: number) => {
+      await act(() => vi.advanceTimersByTimeAsync(ms));
+      for (let step = 0; step < 10; step += 1) await act(() => new Promise((done) => real(done, 5)));
+    };
+    const connection = { state: identity, pending: [] } as unknown as IdentityState;
+    const { result, unmount } = renderHook(() => useMapSharing(connection, map, vi.fn(), vi.fn()));
+    const client = result.current!.client!;
+    says("pending");
+    const ui = client.editor(await client.snapshot(map, signal), signal);
+    await act(() => ui.commit(review));
+    await settle(0);
+    expect(client.list()[0]?.state).toBe("waiting");
+    says("ready");
+    calls = [];
+    await act(async () => identity.invalidate());
+    await settle(0);
+    expect(client.list()[0]?.state).toBe("unknown");
+    await settle(LOOK_AGAIN_MS);
+    expect(client.list()[0]?.state).toBe(end);
+    await settle(60_000);
+    expect(calls.filter((each) => each === "sharing/commit")).toHaveLength(1);
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("says why kitshn did not save a change, and forgets it", async () => {
   const { editor, send, client } = setup();

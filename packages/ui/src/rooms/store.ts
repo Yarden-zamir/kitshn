@@ -30,6 +30,7 @@ import {
   PlanLimitError,
   type PluginOpName,
   type PluginOpResult,
+  NO_REPLY,
 } from "../lib/op.ts";
 import { SAID_NO } from "../lib/page-questions.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
@@ -136,7 +137,12 @@ const unreached = (error: unknown): OpResult<OpName> =>
     ? { ok: false, error: { code: "refused", message: error.message } }
     : {
         ok: false,
-        error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
+        error: {
+          code: "internal",
+          // Without an answer, nobody knows whether it got there.
+          message:
+            message(error) === NO_REPLY ? NO_REPLY : `The change did not reach kitshn: ${message(error)}`,
+        },
       };
 
 export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-actions.ts";

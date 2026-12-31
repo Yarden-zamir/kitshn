@@ -2,7 +2,7 @@ import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/cl
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
-import { OpTransportError } from "../lib/op.ts";
+import { NO_REPLY, OpTransportError } from "../lib/op.ts";
 import { SaidNo } from "../lib/page-questions.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
@@ -1088,6 +1088,18 @@ describe("a new Room that waits for an approval", () => {
     await act(async () => answer.release(APPROVED));
     expect(tab.read).toHaveBeenCalledTimes(2);
     expect(tab.sent).toHaveBeenCalledTimes(2);
+  });
+
+  it("says only that it does not know, when kitshn did not answer", async () => {
+    const tab = await ask();
+    tab.sent.mockReset().mockRejectedValue(new OpTransportError(0, NO_REPLY));
+    const save = () =>
+      tab.hook.result.current.run("card.set_data", { cardId: "docs" as CardId, notes: "New" });
+    expect(await act(save)).toMatchObject({ ok: false, error: { message: NO_REPLY } });
+    tab.sent.mockRejectedValue(new OpTransportError(0, "Offline."));
+    expect(await act(save)).toMatchObject({
+      error: { message: "The change did not reach kitshn: Offline." },
+    });
   });
 
   it("is sent when the approval came before the answer that names the Ask", async () => {
