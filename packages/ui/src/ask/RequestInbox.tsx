@@ -412,7 +412,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
             <Gone
               text={
                 selected !== undefined && had.current.has(selected)
-                  ? "This request is over. Somebody answered it, or it was taken back."
+                  ? "This request is over. Somebody answered it, somebody took it back, or something that it needs changed."
                   : "Nothing here waits for you. The request is over, or other people decide it."
               }
               actions={
