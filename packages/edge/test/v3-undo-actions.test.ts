@@ -167,6 +167,8 @@ scenario("whoever approves reads the command of an Action that somebody starts b
   const asked = await f.op("bot", "change.undo", await deleted(f, "bot", ["owner"]));
   const page = JSON.stringify(await f.view("owner", asked.askId!));
   expect(page).toContain("rm -rf /srv/all");
+  expect(page).toContain("Starts by itself with the access of: bot");
+  expect(page).not.toContain("with the access of: owner");
   expect(page).toContain("restic backup");
 });
 

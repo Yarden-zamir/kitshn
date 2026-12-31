@@ -158,13 +158,17 @@ export const returnLines =
   (names: AskNames, titled: boolean): readonly AskLine[] =>
     cards.flatMap((card) => {
       const actions = actionsOf(card);
+      // They come back in the name of whoever presses Undo (`setUpAgain`), and the page says so.
+      const ofCaller = Object.fromEntries(
+        Object.entries(actions).map(([name, action]) => [name, { ...action, grantedBy: names.caller() }]),
+      );
       const active = capabilityConfig(card, "data") ? activeConfigOf(card) : null;
       const entries = active ? siteEntries(active) : new Map<string, never>();
       return [
         ...(Object.keys(actions).length > 0
           ? [
               // Each of them with its command, as `actions.configure` says it. The lines below say only what runs by itself.
-              ...inputsOf({ shows: ACTIONS }, { cardId: card.id, actions })(names, titled),
+              ...inputsOf({ shows: ACTIONS }, { cardId: card.id, actions: ofCaller })(names, titled),
               ...standingLines(sql, card, machinePlace(card), actions, who)(names),
             ]
           : []),
