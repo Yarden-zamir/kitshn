@@ -28,7 +28,6 @@ import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { Writer } from "../src/v3/kernel/changes.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
@@ -214,7 +213,6 @@ it.each([
       const sql = state.storage.sql;
       if (identity) {
         migrateV3(state.storage, "activate-identity");
-        beginProjectionDrain(sql, 0, true);
       }
       let now = Date.now();
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now);

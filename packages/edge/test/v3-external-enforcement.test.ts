@@ -22,7 +22,7 @@ import { putCard, putMember, putMeta, putCfObject, putWire } from "../src/v3/db/
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, EDGE_SITE } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
+import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { resolveActiveSite, resolveContent, SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { block } from "../src/v3/kernel/visitors.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
@@ -433,7 +433,6 @@ it("opens a Site to a machine only through a share that asks for nothing", async
       retryAt: null,
     });
     const now = Date.now();
-    beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
     migrateV3(storage, "activate-identity");
     const peers = async () => {
       let attachment = { phase: "v3", placeId: place, protocol: "4.8.0", plugins: [], version: "dev" };

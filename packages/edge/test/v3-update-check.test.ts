@@ -1,11 +1,11 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CHANGED_OVER } from "../src/v3/db/identity-migration.ts";
 import { NEEDS_READER, READS_DATA, V3_VERSION_KEY } from "../src/v3/db/schema.ts";
 import { getMeta, putCard, putMeta, totalChanges } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
-import { identitySwitchedOn } from "../src/v3/kernel/identity-on.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { control, replaceControl } from "../src/v3/page-control.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -313,7 +313,9 @@ describe("over a kitshn that 3.0 has not changed over", () => {
     await found(stub, changedOver!);
     await evictDurableObject(stub);
     expect(await check()).toMatchObject({ map: true, kernel: version, refused: null });
-    expect(await runInDurableObject(stub, (_, { storage }) => identitySwitchedOn(storage.sql))).toBe(true);
+    expect(
+      await runInDurableObject(stub, (_, { storage }) => storage.sql.exec(CHANGED_OVER).toArray().length),
+    ).toBe(1);
   });
   it("tells an owner, a program and a visitor what to do", async () => {
     const { stub, visit } = kitshn();

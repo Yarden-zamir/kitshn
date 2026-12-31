@@ -2,12 +2,7 @@ import { forgetShare, NO_END, noteOutside, openerOf, type Opener } from "./opene
 import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
 import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
-import {
-  currentProjection,
-  externalFacts,
-  machineProjectionMode,
-  type Projection,
-} from "./external-projection.ts";
+import { currentProjection, externalFacts, type Projection } from "./external-projection.ts";
 import { awaitsResume } from "./closed.ts";
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
@@ -1278,7 +1273,7 @@ export class ConnectBridge {
   report(placeId: CardId): MachineReport {
     const attachment = this.present(placeId);
     if (attachment !== null)
-      return attachment.phase === "v3" && !this.withheld(attachment)
+      return attachment.phase === "v3"
         ? {
             protocol: "v3",
             connection: evidence(attachment),
@@ -1302,7 +1297,7 @@ export class ConnectBridge {
     const reports: PluginReport[] = [];
     for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
       const attachment = attachmentOf(socket);
-      if (attachment?.phase === "v3" && !this.withheld(attachment)) reports.push(...attachment.plugins);
+      if (attachment?.phase === "v3") reports.push(...attachment.plugins);
     }
     return reports;
   }
@@ -1453,11 +1448,10 @@ export class ConnectBridge {
   ): Promise<void> {
     const attachment = accepted;
     const handshake = { type: "accepted", fingerprint, protocol: V3_PROTOCOL } as const;
-    if (accepted.phase !== "v3" || this.withheld(accepted)) {
+    if (accepted.phase !== "v3") {
       send(socket, handshake);
       this.publishConnection(accepted);
-      // A v3 daemon counts once it reported itself (`usable`).
-      if (accepted.phase !== "v3") this.cameOnline(attachment.placeId, true);
+      this.cameOnline(attachment.placeId, true);
       return;
     }
     const current = graph();
@@ -1473,7 +1467,6 @@ export class ConnectBridge {
     await this.pushTo(socket, current, Date.now());
     // The daemon can go during the push. `message` never throws, so a closed socket ends the answer here.
     if (socket.readyState !== WebSocket.OPEN) return;
-    if (this.withheld(accepted)) return;
     try {
       for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
     } catch (sendError) {
@@ -1514,7 +1507,7 @@ export class ConnectBridge {
   private heardBy = () => (this.config.kernel === undefined ? {} : { kernel: this.config.kernel });
 
   private withheld(attachment: Attachment) {
-    return machineProjectionMode(this.ctx.storage.sql, attachment.protocol ?? "", Date.now()) === "withhold";
+    return !speaksIdentityProjection(attachment.protocol ?? "");
   }
 
   private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
@@ -1760,18 +1753,13 @@ export class ConnectBridge {
         if (pending?.revision === message.revision) {
           const sql = this.ctx.storage.sql;
           // A trust or graph change can alter the lease without changing a capability version.
-          const projection =
-            machineProjectionMode(sql, attachment.protocol ?? "", Date.now()) === "identity"
-              ? currentProjection(sql, true)
-              : undefined;
-          if (pending.projectionRevision !== projection?.revision) return;
+          const projection = currentProjection(sql);
+          if (pending.projectionRevision !== projection.revision) return;
           settleCapabilitySync(sql, pending.dispatch);
-          if (pending.revoked.length > 0) {
-            const drop = (index: Graph) =>
-              dropRevokedGates(sql, index, Date.now(), pending.revoked, this.holds);
-            if (projection) projection.compileOffline(drop);
-            else drop(graph());
-          }
+          if (pending.revoked.length > 0)
+            projection.compileOffline((index) =>
+              dropRevokedGates(sql, index, Date.now(), pending.revoked, this.holds),
+            );
           this.pending.delete(socket);
         }
         socket.serializeAttachment({
@@ -2487,9 +2475,8 @@ export class ConnectBridge {
   /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
   private buildPolicy(sql: SqlStorage, socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
     const { placeId } = attachment;
-    const delivery = machineProjectionMode(sql, attachment.protocol ?? "", now);
-    if (delivery === "withhold") return;
-    const projection = delivery === "identity" ? currentProjection(sql, true) : undefined;
+    if (this.withheld(attachment)) return;
+    const projection = currentProjection(sql);
     const revokedAt = (at: number) =>
       projection
         ? projection.compileOffline((index) => revokedJobs(sql, index, at, this.holds))
@@ -2821,10 +2808,7 @@ export class ConnectBridge {
     const current = attachmentOf(socket);
     if (current === null || current.eventsHash === hash || socket.readyState !== WebSocket.OPEN) return;
     const sql = this.ctx.storage.sql;
-    if (
-      machineProjectionMode(sql, current.protocol ?? "", Date.now()) !== (projection ? "identity" : "legacy")
-    )
-      return;
+    if (this.withheld(current)) return;
     const frame = message(hash);
     if (
       projection &&

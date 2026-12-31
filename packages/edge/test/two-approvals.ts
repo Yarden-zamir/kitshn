@@ -26,12 +26,12 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";
-import { migrateV3, olderKitshn } from "../src/v3/db/schema.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import { getMeta, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
-import { beginProjectionDrain, externalFacts } from "../src/v3/kernel/external-projection.ts";
+import { externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, readingGraph } from "../src/v3/kernel/graph.ts";
 import { linkedFor } from "../src/v3/kernel/state.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
@@ -118,9 +118,7 @@ export async function fixture(
   migrateV3(state.storage, "activate-identity");
   const { sql } = state.storage;
   const background = new Background(state);
-  beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
-  olderKitshn.starts = false;
   for (const id of ["owner", "jo", "kim"])
     putMember(sql, {
       kind: "leaf",
@@ -165,8 +163,6 @@ export async function fixture(
       const state = next ? "on" : "off";
       const stored = JSON.parse(getMeta(sql, IDENTITY_SWITCH_KEY) ?? "{}") as { state?: string };
       if (stored.state !== state) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
-      // One that is off starts again as a kitshn before 3.0 did.
-      olderKitshn.starts = !next;
       on = next;
     },
   };

@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { FIRST_TILES, screenTiles, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
+import { CHANGED_OVER } from "../src/v3/db/identity-migration.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
-import { identityEnabled } from "../src/v3/db/store.ts";
 import {
   COPY_FORM,
   COPY_MAX_BYTES,
@@ -18,7 +18,6 @@ import {
 } from "../src/v3/kernel/copy.ts";
 import { signedOutAt } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { identitySwitchedOn } from "../src/v3/kernel/identity-on.ts";
 import { block, blockedVisitors, isBlocked } from "../src/v3/kernel/visitors.ts";
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
@@ -80,7 +79,7 @@ it("brings back what everybody may do, and nobody gains anything", async () => {
       trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
     });
     expect(own(rows)).toEqual(own(before.rows));
-    expect(identitySwitchedOn(sql)).toBe(true);
+    expect(sql.exec(CHANGED_OVER).toArray()).toHaveLength(1);
   });
 });
 
@@ -490,7 +489,7 @@ describe("a stored copy", () => {
       const { value } = store.getValue(sql, "vault", "TOKEN")!;
       expect(await open(await storeKey(RECOVERY_KEY), "vault", "TOKEN", value)).toBe(SECRET);
       // An approval from before "may approve their own requests" allowed it. A later one says what it says.
-      const asks = identityEnabled(sql) ? sql.exec("SELECT * FROM wire_requirements").toArray() : [];
+      const asks = sql.exec("SELECT * FROM wire_requirements").toArray();
       expect(asks.length > 0).toBe(file.includes("schema-21"));
       if (asks.length > 0) {
         const both = store.extendedWires(sql).find(({ id }) => id === "w-both");

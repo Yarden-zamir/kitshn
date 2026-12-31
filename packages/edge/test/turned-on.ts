@@ -3,7 +3,6 @@ import { createLocalJWKSet, type JSONWebKeySet } from "jose";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { getMeta, putMeta } from "../src/v3/db/store.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 
 /** Does nothing where kitshn has said already whether they are on. */
 export function turnOn(storage: DurableObjectStorage): void {
@@ -12,7 +11,6 @@ export function turnOn(storage: DurableObjectStorage): void {
   sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (getMeta(sql, IDENTITY_SWITCH_KEY) !== null) return;
   migrateV3(storage, "activate-identity");
-  beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
 }
 /** The login of `https://kit.example.com`, and a passkey login that Cloudflare always confirms. */

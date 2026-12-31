@@ -13,7 +13,6 @@ import { accessToken, stubAccessCerts } from "./access.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { getRoom, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 
@@ -45,7 +44,6 @@ export async function fixture(state: DurableObjectState) {
   stubAccessCerts();
   migrateV3(state.storage, "activate-identity");
   const sql = state.storage.sql;
-  beginProjectionDrain(sql, 0, true);
   for (const id of ["owner", "sam", "jo"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });

@@ -320,12 +320,7 @@ export default defineApps({
     mkdirSync(tools);
     writeFileSync(join(tools, "only-in-my-shell"), '#!/bin/sh\necho "found by $1"\n', { mode: 0o755 });
     for (const file of [".profile", ".zprofile"]) writeFileSync(join(home, file), `PATH="$PATH:${tools}"\n`);
-    // Combined approvals start after the rules of every older machine ran out. No machine here has older ones.
-    buildRelease(release, (worker) => {
-      const waits = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
-      expect(worker.match(waits)).toHaveLength(1);
-      return worker.replace(waits, (text) => `${text.split("=")[0]}= 5000`);
-    });
+    buildRelease(release);
     execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
     cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST, PAGES).start();
     const { status, text } = await cloudflare.install({});

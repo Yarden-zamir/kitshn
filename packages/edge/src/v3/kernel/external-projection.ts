@@ -9,20 +9,11 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core/client";
-import { speaksIdentityProjection } from "../../../../daemon/src/v3/protocol.ts";
-import { DRAIN_MS, PROJECTION_DRAIN_KEY as DRAIN } from "../db/identity-migration.ts";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
-import {
-  expiredWires,
-  getMeta,
-  identityEnabled,
-  putMetaIfAbsent,
-  type Wire,
-  type StoredPolicyWire,
-} from "../db/store.ts";
+import { getMeta, type Wire, type StoredPolicyWire } from "../db/store.ts";
 export { projectedSessionDuration } from "../reconcile/plan.ts";
 import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
-import { graphEntities, loadGraph, wholeGraph } from "./graph.ts";
+import { graphEntities, wholeGraph } from "./graph.ts";
 
 /** Use the same snapshot for preview and compilation, including inside changeIdentity's review. */
 export function projectIdentity(
@@ -106,8 +97,7 @@ export function projectIdentity(
 export type Projection = ReturnType<typeof projectIdentity>;
 // SQLite rotates graph_revision on graph and trust changes, including inside review transactions.
 const projections = new WeakMap<SqlStorage, Projection>();
-export function currentProjection(sql: SqlStorage, draining = false) {
-  if (!draining && !identityEnabled(sql)) return;
+export function currentProjection(sql: SqlStorage): Projection {
   const prior = projections.get(storageKey(sql));
   if (prior && prior.revision === getMeta(sql, "graph_revision")) return prior;
   const snapshot = identitySnapshot(sql);
@@ -122,56 +112,10 @@ export function currentProjection(sql: SqlStorage, draining = false) {
 
 /** Only for external compilation. Kernel authorization needs the original policy. */
 export function externalFacts(sql: SqlStorage) {
-  return currentProjection(sql)?.facts ?? loadGraph(sql);
+  return currentProjection(sql).facts;
 }
 
 export type TimedWire = Wire | StoredPolicyWire;
 export function expiredForReconcile(sql: SqlStorage, now: number): readonly TimedWire[] {
-  return currentProjection(sql)?.expired(now) ?? expiredWires(sql, now);
-}
-
-function activationTime(value: string) {
-  const at = Number(value);
-  if (!Number.isSafeInteger(at) || at < DRAIN_MS || String(at) !== value)
-    throw new Error("Invalid projection drain");
-  return at;
-}
-
-/** Start only after deploying the send gate to every writer and retiring unleased
- * installations. Keep this local fence out of backups. A retry preserves its deadline. `waits`: 0 where no machine ever
- * had rules. */
-export function beginProjectionDrain(
-  sql: SqlStorage,
-  now: number,
-  unleasedRetired: boolean,
-  waits = DRAIN_MS,
-) {
-  if (
-    unleasedRetired !== true ||
-    !Number.isSafeInteger(now) ||
-    now < 0 ||
-    !Number.isSafeInteger(now + DRAIN_MS)
-  )
-    throw new Error("Cannot drain machine policies");
-  return activationTime(putMetaIfAbsent(sql, DRAIN, String(now + waits)));
-}
-
-/** Require this inside the activation transaction and before accepting extended writes. */
-export function projectionReady(sql: SqlStorage, now: number) {
-  const at = getMeta(sql, DRAIN);
-  return at !== null && Number.isSafeInteger(now) && now >= activationTime(at);
-}
-
-/** Consult synchronously on every send, including resumed sockets and refresh replies.
- * Withhold never falls through to legacy grants. Upgrade messages remain available. */
-export function machineProjectionMode(sql: SqlStorage, protocol: string, now: number) {
-  const at = getMeta(sql, DRAIN);
-  if (at === null) return identityEnabled(sql) ? "withhold" : "legacy";
-  if (
-    !speaksIdentityProjection(protocol) ||
-    !Number.isSafeInteger(now) ||
-    (now < activationTime(at) && identityEnabled(sql))
-  )
-    return "withhold";
-  return "identity";
+  return currentProjection(sql).expired(now);
 }

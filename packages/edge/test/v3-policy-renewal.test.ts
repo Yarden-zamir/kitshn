@@ -7,7 +7,6 @@ import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { lookEnds, lookOpens } from "../src/v3/kernel/looks.ts";
 import { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -58,7 +57,6 @@ beforeAll(async () => {
   await runInDurableObject(kernel(), (_, { storage }) => {
     migrateV3(storage, "activate-identity");
     const { sql } = storage;
-    beginProjectionDrain(sql, 0, true);
     store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
     storage.transactionSync(() => seed(sql));
   });

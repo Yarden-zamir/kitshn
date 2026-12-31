@@ -1,4 +1,3 @@
-import { startsOlder } from "./older-start.ts";
 import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
@@ -689,13 +688,6 @@ describe("migrateV3", () => {
       expect(wake(sql, storage).cost.rowsWritten).toBe(0);
       sql.exec("DROP TABLE request_prompts");
       expect(() => wake(sql, storage)).toThrow("incomplete");
-    }));
-
-  it("asks for the tables of the approvals at the start and never again", () =>
-    withDb((sql, storage) => {
-      const meter = trackSql(wake(sql, storage).handle);
-      expect(store.identityEnabled(meter.sql)).toBe(true);
-      expect(meter.cost().rowsRead).toBe(0);
     }));
 
   it("moves the KV namespaces that kitshn 2 kept for the cards that exist, once", () =>
@@ -1724,7 +1716,6 @@ it.each([
 );
 
 it("requires a sole passkey policy and grant set for audience-wide machine proof", () => {
-  startsOlder();
   return withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
@@ -1841,7 +1832,6 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
 });
 
 it("scopes machine passkey proof to the verified people on a shared host", () => {
-  startsOlder();
   return withDb(async (sql) => {
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
     putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));

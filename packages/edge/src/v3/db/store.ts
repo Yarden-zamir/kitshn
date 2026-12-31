@@ -47,13 +47,11 @@ import {
   type JobState,
   LEVELS,
   type Level,
-  IDENTITY_SCHEMA_VERSION,
   V3_VERSION_KEY,
   wakeGraphSchema,
   TARGET_KINDS,
   type TargetKind,
   sqlList,
-  startedActivated,
 } from "./schema.ts";
 
 /**
@@ -407,21 +405,17 @@ const GRAPH_READS = {
   cards: { of: ["cards"], rows: (sql) => sql.exec<CardRow>("SELECT * FROM cards ORDER BY id").toArray() },
   wires: {
     of: ["wires", "wire_requirements"],
-    rows: (sql, combined) =>
-      sql
-        .exec<PolicyRow>(
-          (combined ? EXTENDED_WIRES : "SELECT * FROM wires") + " ORDER BY target_kind DESC, target_id, id",
-        )
-        .toArray(),
+    rows: (sql) =>
+      sql.exec<PolicyRow>(EXTENDED_WIRES + " ORDER BY target_kind DESC, target_id, id").toArray(),
   },
   /** The inherited verification window; null while the schema has no requirements. */
   defaultAge: {
     of: ["trust_settings"],
-    rows: (sql, combined) => (combined ? verificationAge(sql) : null),
+    rows: (sql) => verificationAge(sql),
   },
 } as const satisfies Record<
   string,
-  { readonly of: readonly GraphTable[]; readonly rows: (sql: SqlStorage, combined: boolean) => unknown }
+  { readonly of: readonly GraphTable[]; readonly rows: (sql: SqlStorage) => unknown }
 >;
 type GraphReads = typeof GRAPH_READS;
 /** What a snapshot stores. */
@@ -433,12 +427,12 @@ interface GraphMoment {
 }
 
 /** The rows of the map now. What `prior` read from a table that did not change since then is not read again. */
-function rawGraphRows(sql: SqlStorage, combined: boolean, revision?: string, prior?: GraphMoment) {
+function rawGraphRows(sql: SqlStorage, revision?: string, prior?: GraphMoment) {
   const read = ([key, { of, rows }]: [string, GraphReads[keyof GraphReads]]) => [
     key,
     prior && revision !== undefined && of.every((table) => sameRows(table, prior.revision, revision))
       ? prior.raw[key as keyof GraphReads]
-      : rows(sql, combined),
+      : rows(sql),
   ];
   return Object.fromEntries(
     (Object.entries(GRAPH_READS) as [string, GraphReads[keyof GraphReads]][]).map(read),
@@ -483,7 +477,7 @@ const readAt = new WeakMap<SqlStorage, GraphMoment>();
  * that is taken back gives the old revision again. Nobody may change these rows.
  */
 export function graphRowsAt(sql: SqlStorage, revision: string | null): RawGraphRows {
-  if (revision === null) return rawGraphRows(sql, identityEnabled(sql));
+  if (revision === null) return rawGraphRows(sql);
   const prior = readAt.get(storageKey(sql));
   if (prior?.revision === revision) return prior.raw;
   const raw = storedGraphRows(sql, revision, prior);
@@ -498,7 +492,7 @@ function storedGraphRows(sql: SqlStorage, revision: string, prior?: GraphMoment)
   // What is in memory is newer than an old snapshot, and reading that costs time.
   const kept = prior && !stored?.startsWith(prefix) ? prior : snapshotOf(stored, schema);
   if (kept?.revision === revision) return kept.raw;
-  const raw = rawGraphRows(sql, version === String(IDENTITY_SCHEMA_VERSION), revision, kept);
+  const raw = rawGraphRows(sql, revision, kept);
   const snapshot = prefix + JSON.stringify(raw);
   if (snapshot.length <= SNAPSHOT_MAX_CHARS) {
     try {
@@ -978,7 +972,6 @@ export function describedWire(wire: StoredPolicyWire): RecordedWire {
 }
 
 export const recordedWire = (sql: SqlStorage, id: string): RecordedWire | null => {
-  if (!identityEnabled(sql)) return getWire(sql, id);
   const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
   return row === null ? null : recorded(row);
 };
@@ -1053,11 +1046,6 @@ export type StoredPolicyWire = Omit<Wire, "needsPasskey" | "asks"> & WireConditi
 export const renewPolicyEpoch = (sql: SqlStorage): void =>
   void sql.exec("UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'");
 
-/** Whether the tables of approvals are there. In a database that a test made in an older form they are not. */
-export function identityEnabled(sql: SqlStorage) {
-  return startedActivated(sql) || getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);
-}
-
 type PolicyRow = WireRow & { conditions?: string | null; scoped_ops?: string | null };
 const EXTENDED_WIRES =
   "SELECT w.*, r.conditions,r.scoped_ops FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.id";
@@ -1110,12 +1098,8 @@ export const putWire = (sql: SqlStorage, value: Wire): void => {
 };
 
 export const getWire = (sql: SqlStorage, id: string): Wire | null => {
-  if (identityEnabled(sql)) {
-    const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
-    return row === null ? null : (ordinaryWire(verificationAge(sql))(policyWire(row))[0] ?? null);
-  }
-  const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
-  return row === null ? null : wire(row);
+  const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
+  return row === null ? null : (ordinaryWire(verificationAge(sql))(policyWire(row))[0] ?? null);
 };
 
 /** Every Wire on a target, those with combined requirements too. */
