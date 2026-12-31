@@ -248,34 +248,6 @@ describe("a Wire to Anyone who signs in", () => {
     expect((await deploy(object, "use", "site")).ok).toBe(true);
     expect(await wiresTo(object)).toBe(1);
 
-    // An approver cannot add it by hand to a request that says nothing of it.
-    const plain = await seed();
-    const silent = await op(plain, shop, "deploy.ensure_card", {
-      key: "app",
-      driver: "site",
-      hostnames: [],
-      suggest: { room: "Work", wires: [] },
-    });
-    const added = await approve(plain, silent.askId, {
-      targetScope: "room",
-      opScope: "level",
-      wires: [
-        {
-          who: { memberId: ANYONE },
-          level: "use",
-          ops: null,
-          needsPasskey: false,
-          asks: null,
-          expiresIn: null,
-        },
-      ],
-    });
-    expect(added.error).toMatchObject({
-      code: "invalid",
-      message: expect.stringContaining("after the deploy"),
-    });
-    expect(JSON.stringify(await request(plain, ana, `/api/asks/${silent.askId}`))).not.toContain(ANYONE);
-
     // A suggestion that no Site can hold gives nothing, and the request says no word of it.
     for (const [level, driver] of [
       ["control", "site"],

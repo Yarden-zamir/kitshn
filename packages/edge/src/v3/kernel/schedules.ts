@@ -222,6 +222,9 @@ export function checkActions(
   /** Collects what the caller lacks and several people can give, instead of refusing it. */
   lacks?: Requirement[],
 ): void {
+  const { passkey } = caller;
+  // Nobody is at a page when it runs, so a yes to this change is none for the caller's own share.
+  const page = undefined;
   const entries = Object.entries(actions);
   if (entries.length === 0) return;
   if (caller.memberId === EVERYONE_MEMBER_ID)
@@ -251,7 +254,7 @@ export function checkActions(
   for (const [name, action] of entries) {
     if (!isHttpAction(action)) continue;
     for (const requirement of httpActionGrants(card.id as CardId, action)) {
-      const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
+      const request = { caller: caller.memberId, passkey, page, requirements: [requirement] };
       if (evaluateRule(graph, request, now).verdict === "run") continue;
       if (lacks) lacks.push(requirement);
       else
@@ -273,7 +276,7 @@ export function checkActions(
   if (usesPreview(graph, caller, card.id, grants, now))
     throw new PluginError("refused", "An Action cannot inject the values of a preview into another card.");
   for (const requirement of grants) {
-    const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
+    const request = { caller: caller.memberId, passkey, page, requirements: [requirement] };
     if (evaluateRule(graph, request, now).verdict === "run") continue;
     if (lacks) {
       lacks.push(requirement);

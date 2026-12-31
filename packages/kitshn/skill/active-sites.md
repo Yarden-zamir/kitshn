@@ -140,7 +140,7 @@ pnpm add https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.
 pnpm exec kitshn types --sites
 ```
 
-pnpm does not check who made this package. To check it, download it and ask GitHub with [`gh`](https://cli.github.com/). Then run `pnpm add ./kitshn.tgz`:
+A newer kitshn has [its own](local-cli.md). pnpm does not check who made it. To check, ask GitHub with [`gh`](https://cli.github.com/), then run `pnpm add ./kitshn.tgz`:
 
 ```sh
 curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz
@@ -195,28 +195,6 @@ Prepare and save the handle before the first submission, as in [the recovery exa
 
 `useRelease(preserve)` returns `offer`, `error` and `check()`. Show a button for `offer.update()` when `offer` is present. The hook stops watching on unmount. [Confirm the draft is safe](active-sites.md#offer-an-update-to-a-stale-tab) in `preserve`.
 
-## TanStack Query
-
-With an existing React Query v5 client, install `@tanstack/react-query` 5.108.7 or later in v5. Use the same `site` instance and connect once for the lifetime of the app's `queryClient`.
-
-```tsx
-import { createQueries } from "kitshn/tanstack";
-import { useMutation, useQuery } from "@tanstack/react-query";
-
-const api = createQueries(site);
-const disconnect = api.connect(queryClient);
-
-function useNotes() {
-  const page = useQuery(api.collection("notes", { limit: 10 }));
-  const add = useMutation(api.add("notes"));
-  return { page, add };
-}
-```
-
-Call `disconnect()` when disposing of that client. Query factories also cover `me`, `row`, `kv`, `state` and `query`. Use `api.hook(name)` and `api.op(name)` with `useMutation`. Live events invalidate matching reads. Each adapter uses a fresh key namespace so a restored cache cannot supply another visitor's results during startup. Account changes reset Site queries and remove Site mutations from the cache. Keep the `["kitshn", "site"]` key prefix out of persistence and use a principal key for forms that hold mutation results.
-
-Pass `api.status(handle)` or `api.deliveryStatus(id)` to `useQuery`. The `submitPatch`, `submitDelete`, `submitUpload`, `cleanupUpload`, `submitHook` and `submitOp` mutation factories take the same names and mutation arguments as their React hooks. Automatic mutation retries are off. Save handles separately from the query cache. Use `site.watchRelease(offer, preserve)` for updates and call `stop()` on the returned watcher after awaiting it.
-
 ## The client: `/_kitshn/sdk.js`
 
 ```js
@@ -242,7 +220,8 @@ kitshn.onEvent((message) => {});
 
 - A key that does not exist reads as `{ value: null, version: 0 }`. `patch` is a JSON Merge Patch (RFC 7396): `null` removes a field.
 - Use `{ ifRevision: entry.revision }` for edits and deletes. Read the opaque revision from a stored key, state document, row or live update. It changes after every write, including a restore or recreation with the same ID and numeric version. HTTP callers send the quoted revision in `If-Match`. A stale write returns 409. Only authorized readers receive the current value. Read it again before deciding whether the edit still applies.
-- For CLI and MCP operations, pass the revision string in **`ifVersion`**. Older servers reject the string before writing. This works with `site.rows_mutate` for patch and delete, and with `site.kv_set`, `site.kv_patch` and `site.kv_delete`. Snapshot exports omit revisions. Imports generate fresh ones. Named SQL that selects `*` from `kv` or `rows` now includes a storage column named `revision`. Select explicit columns and get edit tokens from the row or key API.
+- For CLI and MCP operations, pass the revision string in **`ifVersion`**. Older servers reject the string before writing. This works with `site.rows_mutate` for patch and delete, and with `site.kv_set`, `site.kv_patch` and `site.kv_delete`. Exports omit revisions, and imports make new ones. Named SQL that selects `*` from `kv` or `rows` now includes a storage column named `revision`. Select explicit columns and get edit tokens from the row or key API.
+- If the rule of a row wants `control`, your share may ask somebody. Their yes holds for that revision.
 - Older clients can use `{ ifVersion: n }` with `If-Match: "v<n>"`. Numeric versions can repeat after replacement. Use `ifVersion: 0` to create a missing key. Supply only one condition.
 - `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
 - A failed call throws `KitshnError` with `status`, `code` and `body`.
@@ -342,13 +321,13 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 
 ## Try it locally
 
-Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account.
+Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account. The first run downloads wrangler, and pages wait for it.
 
 ```sh
 kitshn try --port 8787
 ```
 
-For hot updates, run `pnpm exec vite --host 127.0.0.1 --strictPort` in the app folder. In a second terminal run the following command and open `http://127.0.0.1:8787`.
+For hot updates, run `pnpm exec vite --host 127.0.0.1 --strictPort` in the app folder. In a second terminal run this and open `http://127.0.0.1:8787`.
 
 ```sh
 pnpm exec kitshn try --upstream http://127.0.0.1:5173 --port 8787
@@ -356,7 +335,7 @@ pnpm exec kitshn try --upstream http://127.0.0.1:5173 --port 8787
 
 Kitshn skips the Site build, serves `/_kitshn/*` locally and forwards other HTTP requests and WebSocket upgrades to Vite. The upstream must be a local HTTP origin on a separate port. Restart the preview after changing the recipe. Stop Vite separately.
 
-The default test Member has `use`. To check another permission, stop the preview and set `KITSHN_TRY_AS` when you start it again.
+The default test Member has `use`. To check another permission, start the preview with `KITSHN_TRY_AS`.
 
 ```sh
 KITSHN_TRY_AS=view kitshn try --port 8787

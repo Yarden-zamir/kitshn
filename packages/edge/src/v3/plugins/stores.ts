@@ -12,10 +12,6 @@ import {
   ValuesMetaConfig,
   capabilityConfig,
   cardTarget,
-  callerLeaves,
-  covers,
-  effectiveAudience,
-  offlineCacheTtlMs,
   roomTarget,
   secretReadOp,
   valueReadOp,
@@ -797,11 +793,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     });
 
   // Keep the list and completion under the same policy without loading any value to classify a key.
-  function visibleKeys(
-    context: Pick<OpContext, "caller"> & { readonly now?: number },
-    cardId: CardId,
-    passive = false,
-  ) {
+  function visibleKeys(context: Pick<OpContext, "caller"> & { readonly now?: number }, cardId: CardId) {
     if (context.caller.memberId === EVERYONE_MEMBER_ID)
       throw new PluginError("refused", "Sign in to list the keys of a card.");
     const target = cardTarget(cardId);
@@ -820,8 +812,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     };
     const keys = keysFor(context.caller.passkey ?? false);
     if (keys !== null) return keys;
-    // `secrets.names` completes a command line, where nobody can answer a passkey prompt.
-    if (!passive && keysFor(true) !== null) throw new PluginError("passkey", "Confirm with your passkey.");
+    if (keysFor(true) !== null) throw new PluginError("passkey", "Confirm with your passkey.");
     // The same answer for a card that does not exist, so a caller cannot probe card ids.
     throw new PluginError("refused", `You may not list the keys of ${cardId}.`);
   }
@@ -840,7 +831,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         passive: true,
         requires: () => [],
         async run(context, input) {
-          return { keys: visibleKeys(context, input.cardId, true).shown.map(({ key }) => key) };
+          return { keys: visibleKeys(context, input.cardId).shown.map(({ key }) => key) };
         },
       }),
       /**
@@ -921,9 +912,6 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           values: Schema.Record(Schema.String, Schema.String),
           /** The keys of `values` that are secrets (encrypted): only their values are masked in output (K-1834). */
           secretKeys: Schema.Array(Schema.String),
-          /** How long `kitshn vault` may keep the values in a keychain (`values_meta`); null keeps none. */
-          offlineCacheTtlMs: Schema.NullOr(Schema.Number),
-          offlineCacheUntil: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
         }),
         level: "control",
         requirementOps: ["secrets.read", "values.read"],
@@ -965,50 +953,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
               "refused",
               `Not for previews and with no preview value: ${blocked.join(", ")} of ${input.cardId}.`,
             );
-          const meta = metaOf(input.cardId);
-          const ttl = offlineCacheTtlMs(meta);
-          const uncached = { values, secretKeys, offlineCacheTtlMs: null };
-          if (!ttl || context.caller.preview || !Object.keys(values).length) return uncached;
-          const graph = config.graph();
-          const leaves = callerLeaves(graph, context.caller.memberId);
-          const grants = effectiveAudience(graph, cardTarget(input.cardId), context.now).grants.filter(
-            (grant) => leaves.has(grant.leafId) && grant.asks === null,
-          );
-          const deadline = context.now + ttl;
-          // An offline read cannot answer an Ask or prove a passkey. Each independent Wire can sustain a key.
-          const until = (op: string) => {
-            const need = { ...cardTarget(input.cardId), level: "control" as const, op };
-            let end = context.now;
-            for (const grant of grants)
-              if (covers(grant, need, false)) end = Math.max(end, grant.endsAt ?? deadline);
-            return Math.min(end, deadline);
-          };
-          const all = until(SECRETS_READ_ALL);
-          if (input.keys === null && all <= context.now) return uncached;
-          const offlineCacheUntil = Object.fromEntries(
-            Object.keys(values).map((key) => [
-              key,
-              Math.min(
-                meta.keys?.[key]?.expiresAt ?? deadline,
-                Math.max(
-                  input.keys === null ? all : context.now,
-                  until(readOp(secretKeys.includes(key), key)),
-                ),
-              ),
-            ]),
-          );
-          const earliest = Math.min(
-            input.keys === null ? all : deadline,
-            ...Object.values(offlineCacheUntil),
-          );
-          // Older clients apply one TTL to the whole answer, so give them the shortest safe lifetime.
-          if (earliest <= context.now) return uncached;
-          return {
-            values,
-            secretKeys,
-            offlineCacheTtlMs: earliest - context.now,
-            ...(earliest === deadline ? {} : { offlineCacheUntil }),
-          };
+          return { values, secretKeys };
         },
       }),
       set: write(true),

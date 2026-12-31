@@ -1,7 +1,7 @@
 import { isRecord, refusalIn } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { mapRequestsWait } from "../lib/map-requests.ts";
-import { checkPlan, identityLogin } from "../lib/op.ts";
+import { checkPlan, identityLogin, isRedirectResponse } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";
 
 import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
@@ -146,6 +146,19 @@ export function refusedIn(body: unknown) {
 }
 /** The login itself no longer counts, so whether an earlier send arrived stays open. */
 export class SignedOut extends Refusal {}
+/** The answer never left this page, such as when somebody closes the window of the passkey. */
+export class NotSent extends Error {
+  constructor(cause?: unknown) {
+    super("Nothing was sent. Press again to answer.", { cause });
+  }
+}
+/** Cloudflare asks for a login before it lets the call through, so kitshn never got it. */
+class LoginNeeded extends NotSent {}
+/** Whether only a new passkey login helps, and the call with the old one recorded nothing. */
+export const needsPasskey = (error: unknown) =>
+  error instanceof LoginNeeded ||
+  (error instanceof Refusal &&
+    (error.reason === "passkey-too-old" || error.reason === "passkey-from-before"));
 /** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
 export function reasonFor(error: unknown, unknown: string) {
   // The native side of Kitshn Desktop throws its text for a person as it is.
@@ -153,7 +166,7 @@ export function reasonFor(error: unknown, unknown: string) {
   return text === "" ? unknown : text;
 }
 
-// Mutations never go through a redirect or automatic retry, even after Access renewal.
+// Mutations never go through a redirect. A caller sends one again only after `needsPasskey`.
 async function post(path: string, body: unknown, signal: AbortSignal) {
   signal.throwIfAborted();
   signal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
@@ -164,14 +177,15 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     mode: "same-origin",
     credentials: "same-origin",
     cache: "no-store",
-    redirect: "error",
+    redirect: "manual",
     signal,
   });
+  if (isRedirectResponse(result)) throw new LoginNeeded();
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"), result.ok);
   if ([401, 403, 409].includes(result.status)) {
     const refused = refusedIn(await result.json().catch(() => null));
-    if (result.status !== 409) throw new SignedOut(refused?.message ?? "");
+    if (result.status !== 409) throw new SignedOut(refused?.message ?? "", refused?.reason);
     if (refused) throw refused;
   }
   check(result.ok && !result.redirected);
@@ -197,9 +211,31 @@ export async function passkeyLogin(signal: AbortSignal) {
 type Queue = Awaited<ReturnType<Identity["inbox"]>>;
 /** The next read waits this long for the one before it. A phone that wakes up can hold a read that never ends. */
 const READ_WAIT_MS = 3_000;
+/** kitshn takes no more of them in one read. */
+const OPENED_MAX = 50;
+/** What the answer of this person to a request has to prove first. */
+interface Need {
+  readonly requestId: string;
+  readonly rowId: string;
+  readonly action: string;
+  readonly requirements: readonly unknown[];
+}
+const needs = (value: unknown): readonly Need[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (need: unknown): need is Need =>
+          isRecord(need) &&
+          string(need.requestId) &&
+          string(need.rowId) &&
+          string(need.action) &&
+          Array.isArray(need.requirements),
+      )
+    : [];
 
 export class Identity {
   readonly account: Person;
+  /** When this page last saw a passkey login of Cloudflare, which counts for ten minutes. */
+  passkeyAt = 0;
   private expires: number;
   private readonly lifetime = new AbortController();
   private listeners = new Set<() => void>();
@@ -312,7 +348,7 @@ export class Identity {
       const wanted = new Set<string>();
       const result = this.reading.then(() => {
         this.next = undefined;
-        return this.read(wanted);
+        return this.inbox([...wanted]);
       });
       // Whoever asks drops the answer of an older read that comes after a newer one.
       this.reading = this.reading.then(() =>
@@ -323,32 +359,9 @@ export class Identity {
     if (opened) this.next.opened.add(opened);
     return this.next.result;
   };
-  /** Nothing about these changes any more, so no message of kitshn reads them again. */
-  private ended = new Map<string, RequestView>();
-  /** The requests of the last read that were over, so the next one names them at once. */
-  private closed = new Set<string>();
-  private async read(wanted: ReadonlySet<string>): Promise<Queue> {
-    const ended = [...wanted].flatMap((id) => this.ended.get(id) ?? []);
-    const opened = new Set([...wanted].filter((id) => !this.ended.has(id)));
-    // A read names one that may be over. Only several of them need more than one read.
-    const named = [...opened].find((id) => this.closed.has(id)) ?? [...opened][0];
-    let queue = await this.inbox(named);
-    for (const id of opened) {
-      if (id === named || queue.requests.some((item) => item.id === id)) continue;
-      const { requests } = await this.inbox(id);
-      const over = requests.filter((item) => item.id === id);
-      queue = { ...queue, requests: [...queue.requests, ...over] };
-    }
-    const waits = new Set(queue.requests.flatMap(({ id, state }) => (state === "pending" ? [id] : [])));
-    this.closed = new Set([...opened].filter((id) => !waits.has(id)));
-    // One that went ahead can still run, so it is read again.
-    for (const item of queue.requests)
-      if (opened.has(item.id) && ["denied", "cancelled", "expired"].includes(item.state))
-        this.ended.set(item.id, item);
-    return ended.length > 0 ? { ...queue, requests: [...queue.requests, ...ended] } : queue;
-  }
-  private async inbox(opened: string | undefined) {
-    const data = await this.send("inbox", opened ? { opened } : {}, this.lifetime.signal);
+  private async inbox(opened: readonly string[]) {
+    const body = opened.length > 0 ? { opened: opened.slice(-OPENED_MAX) } : {};
+    const data = await this.send("inbox", body, this.lifetime.signal);
     this.assertAccount(data);
     const { origin, installation, member } = this.account;
     check(data.origin === origin && data.installation === installation && data.member === member);
@@ -367,6 +380,7 @@ export class Identity {
       devices: list,
       /** Where the card or Folder of a request goes, by the request. An older kitshn sends none. */
       moves: isRecord(moves) ? moves : {},
+      needs: needs(data.needs),
     };
   }
   async challenge(purpose: string, response: RequestResponse | null, extra: object, signal: AbortSignal) {

@@ -18,8 +18,8 @@ kitshn is free and open source ([MIT](LICENSE)). It is made for the free plan of
 
 You need a Cloudflare account, a passkey or security key, and a terminal on macOS, Linux or Windows 11.
 
-1. Follow [the install guide](https://kitshn.com/install/). It leads you through each step, up to your first page online.
-2. [Add a computer](docs/user/machines.md) if you want to run apps at home.
+1. Follow [the install guide](https://kitshn.com/install/). It installs the newest [supported version](#update) and leads you through each step, up to your first page online.
+2. [Add a computer](docs/user/machines.md) if you want to run apps at home. They run there with Docker Compose.
 3. [Deploy an app from GitHub](docs/user/deploy-app.md), or [use kitshn from your terminal](docs/user/local-cli.md).
 
 Want to look first? [Try the small map](https://kitshn.com), or [run kitshn on your computer](docs/README.md#run-kitshn-on-your-computer) with example data and no account.
@@ -37,7 +37,7 @@ Want to look first? [Try the small map](https://kitshn.com), or [run kitshn on y
 
 **Settings → This installation** says whether you have the newest version. To update, [run setup again](https://kitshn.com/install/#update). Your computers update themselves.
 
-**Take a supported version.** That is a build that was tested as a whole and has a name, such as 3.0. There are two days a week for a new one, Monday and Thursday. If a build does not pass, that day has none. [The changelog](CHANGELOG.md) says what is new, what to do when you update, and which limits are known.
+**Setup always installs the newest supported version.** That is a build that was tested as a whole and has a name, such as 3.0. There are two days a week for a new one, Monday and Thursday. If a build does not pass, that day has none. [The changelog](CHANGELOG.md) says what is new, what to do when you update, and which limits are known.
 
 Every change in between is a pre-release. Our own kitshn runs it first, and yours does not get it by an update.
 

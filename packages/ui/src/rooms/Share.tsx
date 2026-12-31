@@ -1,3 +1,4 @@
+import { ASKED } from "../lib/op.ts";
 import {
   canonicalJson,
   describeRequirements,
@@ -19,15 +20,18 @@ import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import { cardFace } from "./face.ts";
+import { cardFace, cardLink } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { WireEditor, type NewShare } from "./WireEditor.tsx";
+import { kernelCall } from "./apply.ts";
+import { gateOptionsOf, kernelGate } from "./impact.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import {
   InvalidShare,
   approverTrouble,
+  comparedWire,
   conditions,
   nameOf,
   reviewDiff,
@@ -43,7 +47,7 @@ import {
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
-import { matchesSource, type IdentitySharing } from "../ask/identity-sharing.ts";
+import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -86,7 +90,15 @@ function Address({ graph, target, committed }: { graph: Graph; target: Target; c
   const address = card && cardFace(card).address;
   const url = address && addressUrl(address);
   if (!address)
-    return <p className="share-note">No web address. Members can still use this Card in kitshn.</p>;
+    return (
+      <div className="share-address">
+        <div className="share-line">
+          <span className="mono">{cardLink(target.targetId)}</span>
+          <CopyButton text={cardLink(target.targetId)} idle="Copy link" label="Copy link" />
+        </div>
+        <p>This link opens the Card in kitshn, for whoever has access. It has no web address.</p>
+      </div>
+    );
   const label = committed && url ? "Copy link" : "Copy address";
   return (
     <div className="share-address">
@@ -248,6 +260,8 @@ export function useSharing(props: Props) {
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
   const [committed, setCommitted] = useState<MemberId | null>(null);
+  /** The text for the person who got access just now. */
+  const [invitation, setInvitation] = useState<string | null>(null);
   const installation = target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
   const privateRoom = target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID;
   const refresh = () => {
@@ -265,8 +279,9 @@ export function useSharing(props: Props) {
     snapshot,
     now,
     runCall,
-    onShared: ({ existing }) => {
+    onShared: ({ existing, invitation }) => {
       setCommitted(null);
+      setInvitation(invitation);
       setStatus(existing ? "Nothing changed. This share is already there." : "Shared.");
       refresh();
     },
@@ -274,11 +289,18 @@ export function useSharing(props: Props) {
   const identity = props.identity;
   const changes = useIdentityReview(
     identity,
-    (proposal) => {
+    (proposal, asked) => {
       const edited = "wires" in proposal ? proposal.wires[0] : null;
       const given = edited && !("delete" in edited) ? edited.who : null;
-      setCommitted(given);
-      setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
+      setInvitation(null);
+      setCommitted(asked ? null : given);
+      setStatus(
+        asked
+          ? `${ASKED} Nothing changes before it. Your Inbox shows the request.`
+          : given
+            ? `Done. ${nameOf(graph, given)} has access.`
+            : "Done. That share is gone.",
+      );
       refresh();
     },
     (proposal) => {
@@ -303,6 +325,31 @@ export function useSharing(props: Props) {
           (identity.manageTrust && typeof editor === "string" && !graph.members.has(next.who))) &&
         (next.endsAt === null || next.endsAt > Date.now())
       );
+    },
+    (edit) => {
+      const call = ordinaryCall(edit, "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined);
+      if (call === null) return null;
+      const { kind } = kernelGate(
+        graph,
+        snapshot.viewer,
+        kernelCall(call),
+        Date.now(),
+        gateOptionsOf(snapshot),
+      );
+      const before = "wires" in edit && lookup?.wires.find((wire) => wire.id === edit.wires[0].id);
+      return runCall(call, {
+        click: true,
+        passkey: kind === "passkey",
+        // The window of the passkey can stand open for a while, and somebody else can change this share meanwhile. Then the
+        // Worker refuses the call, because the person read something else.
+        sharing: {
+          requestId: crypto.randomUUID(),
+          reviewedWire: {
+            viewerId: snapshot.viewer,
+            expectedWire: before ? comparedWire(before as Wire) : null,
+          },
+        },
+      });
     },
   );
   useEffect(() => {
@@ -512,7 +559,7 @@ export function useSharing(props: Props) {
       });
       if (!answer.ok && "askId" in answer) {
         remember({ ...intent, askId: answer.askId, impactId: review.impactId });
-        setStatus("Waiting for approval. Return here to finish sharing.");
+        setStatus(`${ASKED} Return here to finish sharing.`);
         return;
       }
       if (!answer.ok) {
@@ -625,6 +672,15 @@ export function useSharing(props: Props) {
         <p role="status" className="share-note">
           {status}
         </p>
+      )}
+      {status && invitation !== null && (
+        <div className="share-address">
+          <div className="share-line">
+            <span>kitshn sends no email. Send them this yourself:</span>
+            <CopyButton text={invitation} idle="Copy message" label="Copy message" />
+          </div>
+          <p className="share-message">{invitation}</p>
+        </div>
       )}
       {guests.active ? (
         guests.controls

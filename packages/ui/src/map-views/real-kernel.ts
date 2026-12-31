@@ -119,13 +119,18 @@ export async function realKernel(): Promise<RealKernel> {
   const { putCard, putRoom } = await import("../../../edge/src/v3/db/store.ts");
   const { card } = await import("../../../edge/src/v3/db/testkit.ts");
   const { KITSHN_ROOM_ID } = await import("@kitshn/core");
-  const { sql, browser, shareAll } = await fixture(durableState(), "");
+  const { sql, browser, share, shareAll } = await fixture(durableState(), "");
   putRoom(sql, { id: "folder", name: "Folder", parentRoomId: "garden" });
   putCard(sql, card("note", { roomId: "garden" }));
   const ring = { title: "Ring", level: "use", run: ["true"] };
   putCard(sql, card("bell", { roomId: "garden", placeId: "box", capabilities: { actions: { ring } } }));
   return {
     owner: await browser("owner"),
+    kimHolds: async (targetId, more) => {
+      const { requirements = [], ...grant } = more;
+      share(requirements as never, { who: "kim", targetId, targetKind: "room", ...grant });
+      return browser("kim");
+    },
     asksFirst: (view) =>
       void shareAll([{ id: view, targetId: KITSHN_ROOM_ID, who: view, requirements: [{ kind: "page" }] }]),
   };

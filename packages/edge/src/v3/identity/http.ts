@@ -7,6 +7,7 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
+import { hasProof } from "./proof.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import {
@@ -32,6 +33,7 @@ import {
   decodeViews,
   inboxShows,
   openInbox,
+  type Need,
   type RequestActions,
   type Transport,
 } from "./transport.ts";
@@ -165,12 +167,22 @@ export async function operationSession(request: Request, runtime: Transport, mem
   return session;
 }
 
+/** More of them than one page keeps open. */
+const OPENED_MAX = 50;
+/** The requests that the page shows, also when they are over. An older page and the CLI name one. */
+function openedIn({ opened }: Body): readonly string[] {
+  if (opened === undefined) return [];
+  if (!Array.isArray(opened)) return [string(opened)];
+  wellFormed(opened.length <= OPENED_MAX);
+  return opened.map(string);
+}
 function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body: Body) {
   const { sessions: s, requests } = runtime;
   wellFormed(requests);
   const viewer = person(s, actor);
+  const needs: ({ readonly requestId: string } & Need)[] = [];
   const views = decodeViews(
-    requests.list(actor, body.opened === undefined ? undefined : string(body.opened)),
+    requests.list(actor, openedIn(body), (requestId, need) => needs.push({ requestId, ...need })),
   );
   wellFormed(views.every((v) => v.installation === viewer.installation));
   inboxShows(
@@ -205,6 +217,7 @@ function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body
         return to === null ? [] : [[view.id, to]];
       }),
     ),
+    needs,
     sessions,
     devices,
     bound: actor.device,
@@ -257,6 +270,25 @@ function disowned(
     ...afterwards(sql, access, others, "other ", here),
   ].join(" ");
 }
+/** What a look at the passkey login that is too old, or not there, can cause. */
+const WAITS: readonly Refusal["reason"][] = ["provider-unreachable", "passkey-unconfirmed", "approval-waits"];
+/**
+ * Does it at once, and only after a new look at the passkey login where that decides: a passkey counts for it, and the
+ * last look is older than a minute. A refusal wrote nothing. Without a look the second one stands.
+ */
+async function withLook<T>({ requests, sessions: s }: Transport, actor: Session, act: () => T): Promise<T> {
+  try {
+    return act();
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    const { reason } = error.refusal;
+    // A proof that nobody can check now is as good as none.
+    if (!WAITS.includes(reason) && !(reason === "verify-first" && hasProof(s, actor.id))) throw error;
+    await requests?.prepare?.();
+    s.current(actor.id);
+    return act();
+  }
+}
 async function answer(
   runtime: Transport,
   actor: Session,
@@ -285,7 +317,13 @@ async function answer(
   const challenge = path === "challenge";
   if (path === "requirements") {
     wellFormed(!passkey && (response.action === "approve" || response.action === "deny"));
-    const requirements = actions.answerRequirements(response);
+    let requirements = await withLook(runtime, actor, () =>
+      requests.actions(s.current(actor.id)).answerRequirements(response),
+    );
+    if (requirements?.length && hasProof(s, actor.id)) {
+      await requests.prepare?.();
+      requirements = requests.actions(s.current(actor.id)).answerRequirements(response);
+    }
     wellFormed(requirements);
     return json({ requirements });
   }
@@ -297,13 +335,19 @@ async function answer(
       wellFormed(check);
       return json(check);
     }
+    await requests.prepare?.();
     allow(await actions.attest(response, provider, string(body.attestation)), { reason: "check-failed" });
     return json(accepted);
   }
   const requirement = body.requirement === undefined ? undefined : string(body.requirement);
+  /** The answer of this version of the request, by this login. A second one finds that it is answered. */
+  const record = () =>
+    withLook(runtime, actor, () =>
+      allow(requests.actions(s.current(actor.id)).answer(response) === true, { reason: "request-changed" }),
+    );
   if (response.action !== "verify" && !requirement) {
-    wellFormed(!challenge && !passkey);
-    allow(actions.answer(response) === true, { reason: "request-changed" });
+    wellFormed(!challenge && !passkey && path === "respond");
+    await record();
     return json(accepted);
   }
   wellFormed(response.action !== "verify" || !requirement);
@@ -318,16 +362,28 @@ async function answer(
     if (challenge) allow(fingerprint(body.key as NativeKey) === keyId, { reason: "wrong-key" });
   }
   if (challenge) {
-    const { nonce, expires } = actions.issueProof(
-      response,
-      keyId === null ? "access" : { keyId },
-      requirement,
+    const { nonce, expires } = await withLook(runtime, actor, () =>
+      requests
+        .actions(s.current(actor.id))
+        .issueProof(response, keyId === null ? "access" : { keyId }, requirement),
     );
     return json({ purpose, nonce, expires });
   }
+  // The page sends its proof and the answer in one call. What Cloudflare says about a passkey names no challenge: that
+  // only tied the calls of one login together, and here there is one.
+  const together = path === "answer";
+  // A passkey for another request of this person can count here too, since their page read the Inbox.
+  if (together && response.action !== "verify" && actions.answerRequirements(response)?.length === 0) {
+    await record();
+    return json(accepted);
+  }
+  const nonce =
+    together && keyId === null
+      ? actions.issueProof(response, "access", requirement).nonce
+      : string(body.nonce);
   await actions.submitProof(
     response,
-    string(body.nonce),
+    nonce,
     keyId === null
       ? { method: "access", token }
       : method === "native"
@@ -335,6 +391,8 @@ async function answer(
         : { method: "browser", keyId, response: body.credential },
     requirement,
   );
+  // The proof of whoever asked is their answer.
+  if (together && response.action !== "verify") await record();
   return json(accepted);
 }
 
@@ -432,7 +490,16 @@ export async function identityHttp(
       return new Response(null, { status: 101, webSocket: clientSocket });
     }
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
-    await requests?.prepare?.();
+    // Nearly every answer comes after a quiet minute, and then the look takes most of a second. Only what rests on a
+    // passkey waits for it (`withLook`, `Sessions.passkey`).
+    const ahead =
+      path === "inbox" ||
+      path === "requirements" ||
+      // The passkey address looked already. A key of this browser comes here, and an earlier yes can rest on a passkey.
+      (path === "answer" && passkey) ||
+      (path === "challenge" && body.response !== null) ||
+      (path === "respond" && body.purpose === undefined);
+    await requests?.prepare?.(ahead);
     actor = s.current(actor.id);
     if (!passkey && path === "offer") {
       allow(requests, { reason: "switched-off" });
@@ -490,7 +557,11 @@ export async function identityHttp(
       return json({ message });
     }
     let reply: Response;
-    if (path === "respond" || (!passkey && (path === "challenge" || path === "requirements")))
+    if (
+      path === "respond" ||
+      path === "answer" ||
+      (!passkey && (path === "challenge" || path === "requirements"))
+    )
       reply = await answer(
         runtime,
         actor,

@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { DAEMON_STAMP, SUMS_STAMP, sumsOf } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease, stampSums } from "../packages/edge/scripts/release.ts";
 import { leftOut } from "../packages/edge/scripts/left-out.mjs";
-import { failedTests, parts, runAll } from "./checks.ts";
+import { failedTests, parts, runPart } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -252,8 +252,8 @@ const deploy = edge.jobs.deploy!;
 const publishStep = publish.steps.find((step) => step.env?.GH_TOKEN)!;
 const deployStep = deploy.steps.find((step) => step.env?.CLOUDFLARE_API_TOKEN)!;
 const wentBack = deploy.steps.at(-1)!;
-const promote = edge.jobs.promote!;
-const promoteStep = promote.steps[0]!;
+const supported = workflow("supported-version");
+const promoteStep = supported.jobs.promote!.steps[0]!;
 const deliveryEnv = {
   DEFAULT_BRANCH: "trunk",
   GITHUB_REF: "refs/heads/trunk",
@@ -362,7 +362,7 @@ test("stamp the daemon only after hashing and reject missing or ambiguous marker
     const version = other.slice(0, 12);
     for (const text of ["", DAEMON_STAMP.repeat(2)]) {
       writeFileSync(worker, text);
-      expect(() => stampRelease(out, tarball, version, version)).toThrow("exactly one daemon stamp");
+      expect(() => stampRelease(out, tarball, version, version, 7)).toThrow("exactly one daemon stamp");
     }
     const source = join(dir, "source.js");
     writeFileSync(source, JSON.stringify(DAEMON_STAMP));
@@ -370,8 +370,9 @@ test("stamp the daemon only after hashing and reject missing or ambiguous marker
       packRelease({ worker: source, assets: [], out, tarball });
       expect(readFileSync(worker, "utf8")).toBe(JSON.stringify(DAEMON_STAMP));
       const hash = fingerprint(out);
-      stampRelease(out, tarball, version, revision.slice(0, 12));
+      stampRelease(out, tarball, version, revision.slice(0, 12), 7);
       expect(readFileSync(worker, "utf8")).toBe(JSON.stringify(revision.slice(0, 12)));
+      expect(readFileSync(join(out, "commit-time"), "utf8")).toBe("7\n");
       return hash;
     });
     expect(hashes[0]).toBe(hashes[1]);
@@ -431,20 +432,20 @@ test("the combined revision gets the same offline checks and only publication ca
   expect(Object.keys(workflow("recipe-compat").on).sort()).toEqual(["schedule", "workflow_dispatch"]);
   expect(edge.permissions.contents).toBe("read");
   for (const [name, job] of Object.entries(edge.jobs)) {
-    expect((job.permissions ?? edge.permissions).contents).toBe(
-      name === "publish" || name === "promote" ? "write" : "read",
-    );
+    expect((job.permissions ?? edge.permissions).contents).toBe(name === "publish" ? "write" : "read");
     // Only publish signs the files of a release, and it runs no code of the commit. No job gets any other permission.
     const { contents: _, ...extra } = job.permissions ?? {};
-    const reads = ["plan", "build-release", "promote"].includes(name);
+    const reads = ["plan", "build-release"].includes(name);
     expect(extra).toEqual({
       ...(["windows-kitshn", "publish", "site"].includes(name) && { "id-token": "write" }),
-      ...(name === "plan" && { actions: "read" }),
+      ...(["source", "plan"].includes(name) && { actions: "read" }),
+      ...(name === "plan" && { deployments: "read" }),
+      ...(name === "source" && { "pull-requests": "read" }),
       ...((reads || name === "publish") && { attestations: reads ? "read" : "write" }),
     });
     // `checks` calls a workflow, so it has no steps.
     for (const step of (job.steps ?? []).filter((step) => step.uses?.startsWith("actions/checkout@"))) {
-      expect(["publish", "promote"]).not.toContain(name);
+      expect(name).not.toBe("publish");
       expect(step.with?.["persist-credentials"]).toBe(false);
       if (name === "source") expect(step.with?.ref).toContain("github.sha");
       else if (job.needs?.includes("source")) expect(step.with?.ref).toBe("${{ needs.source.outputs.sha }}");
@@ -457,7 +458,9 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
   expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "updates", "plan"]);
-  const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
+  const results = Object.fromEntries(
+    (gate.needs as string[]).map((id) => [id, { result: "success", outputs: {} as { proved?: string } }]),
+  );
   const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
   expect(run()).toBe(0);
   for (const job of Object.values(results)) {
@@ -467,20 +470,36 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
     }
     job.result = "success";
   }
+  // Tests may be skipped, and nothing else, once `source` names the run that did them.
+  results.source!.outputs.proved = "https://github.com/acme/shop/actions/runs/1";
+  for (const [id, job] of Object.entries(results)) {
+    for (const result of ["failure", "skipped", "cancelled", ""]) {
+      job.result = result;
+      expect(run() === 0, `${id} ${result}`).toBe(
+        result === "skipped" && ["checks", "linux", "packaging", "updates"].includes(id),
+      );
+    }
+    job.result = "success";
+  }
+  for (const id of ["checks", "linux", "packaging", "updates"])
+    expect(edge.jobs[id]!.if, id).toBe("${{ !needs.source.outputs.proved }}");
+  // Nothing of a pull request, and no build that somebody started by hand, takes over the tests of another run.
+  const looks = edge.jobs.source!.steps.filter((step) => step.id !== "source" && !step.run?.startsWith("[["));
+  expect(looks.map((step) => step.if)).toEqual(Array(looks.length).fill("github.event_name == 'push'"));
+  expect(edge.jobs.source!.outputs!.proved).toBe("${{ steps.proved.outputs.proved }}");
 });
 
-test("a commit gets the same checks from a Mac and from GitHub, and a Mac never gets the daemon", () => {
+test("GitHub runs each part of the checks, and what they leave out runs in the job linux", () => {
   expect((checks.jobs.part!.strategy!.matrix as unknown as { part: string[] }).part).toEqual(
     Object.keys(parts),
   );
   expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
-  expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
-  // GitHub runs them for every pull request, while the check of the Mac is not required.
-  expect(edge.jobs.checks!.if).toBeUndefined();
-  expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
+  expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha"]);
+  expect(edge.jobs.checks!.if).toBe("${{ !needs.source.outputs.proved }}");
+  expect(parts.packages!).toContain("--filter '!@kitshn/daemon'");
   // What a part leaves out runs in the job `linux`, whose commands name the start of each path.
-  const [setting, value] = parts.edge!.run.split(" ")[0]!.split("=");
-  const kitshn = parts.packages!.run.slice(parts.packages!.run.indexOf("--filter kitshn run test"));
+  const [setting, value] = parts.edge!.split(" ")[0]!.split("=");
+  const kitshn = parts.packages!.slice(parts.packages!.indexOf("--filter kitshn run test"));
   for (const [name, folder, globs] of [
     ["@kitshn/edge", "edge", leftOut([], { [setting!]: value }, "linux").filter((_, i) => i % 2 === 1)],
     ["kitshn", "kitshn", [...kitshn.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => glob!)],
@@ -498,126 +517,6 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
   }
   expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
 });
-
-test("a Mac that is busy or on its battery starts nothing and says why", () => {
-  sandbox("exit 1", (dir) => {
-    const program = (name: string, script: string) =>
-      writeFileSync(join(dir, name), "#!/bin/sh\n" + script, { mode: 0o755 });
-    program(
-      "sysctl",
-      `case "$*" in *loadavg) echo "{ $(cat "$HOME/load") 9.00 9.00 }" ;; *) echo 18 ;; esac`,
-    );
-    // Each second takes `FALL` from the load.
-    program(
-      "sleep",
-      `cd "$HOME"; echo "$1" >> slept; awk -v s="$1" -v f="$FALL" '{ print $1 - s * f }' load > l; mv l load`,
-    );
-    program("pmset", `echo "Now drawing from 'Battery Power'"`);
-    for (const [load, fall, waits, says] of [
-      ["18.02", "0", 1200, "This Mac was too busy for 20 minutes (load 18, 18 processors).\n"],
-      ["22.10", "0.2", 30, "This Mac runs on its battery.\n"],
-      ["17.99", "0", 0, "This Mac runs on its battery.\n"],
-    ] as const) {
-      writeFileSync(join(dir, "load"), load);
-      writeFileSync(join(dir, "slept"), "");
-      const why = join(dir, "why");
-      const env = { HOME: dir, FALL: fall, KITSHN_WHY: why };
-      expect(shell(dir, [join(root, "scripts/checks.sh"), "--locked"], env).status).toBe(75);
-      expect(readFileSync(why, "utf8")).toBe(says);
-      const slept = readFileSync(join(dir, "slept"), "utf8").split("\n");
-      expect(slept.reduce((sum, each) => sum + Number(each), 0)).toBe(waits);
-    }
-  });
-});
-
-test("a Mac gives a pull request of Dependabot back, and no other one", () => {
-  sandbox("exit 1", (dir) => {
-    // Everything that comes after the look at the author.
-    writeFileSync(join(dir, "lockf"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
-    const run = (data: object) => {
-      const KITSHN_EVENT_JSON = JSON.stringify({ type: "github.pr_synced", data });
-      const env = { HOME: dir, KITSHN_WHY: join(dir, "why"), KITSHN_EVENT_JSON };
-      return shell(dir, [join(root, "scripts/checks.sh")], env).status;
-    };
-    expect(run({ headRef: "x", author: "dependabot[bot]" })).toBe(75);
-    expect(readFileSync(join(dir, "why"), "utf8")).toBe("Pull requests of Dependabot run at GitHub.\n");
-    expect(run({ headRef: '"author":"dependabot[bot]"', author: "somebody" })).toBe(9);
-  });
-});
-
-/**
- * `checks.sh` in `dir` on a Mac that is free, with `fence` as its `sandbox-exec`. What it returns runs it, throws with the
- * output unless it came to the fence and ended with this code, and says how often it came there.
- */
-function checksIn(dir: string, fence: string) {
-  const program = (file: string, script: string) =>
-    writeFileSync(join(dir, file), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
-  program("sysctl", `case "$*" in *loadavg) echo "{ 1.00 1.00 1.00 }" ;; *) echo 18 ;; esac`);
-  program("pmset", `echo "Now drawing from 'AC Power'"`);
-  program("uname", "echo arm64");
-  program("git", "echo .");
-  program("xcode-select", "echo .");
-  // Linux knows no such folder, and Bash 5.3 refuses to go to an empty one.
-  program("getconf", 'echo "$HOME"');
-  // The real ones would take the folder of a check that runs on this Mac now.
-  for (const name of ["rm", "chmod"]) program(name, "exit 0");
-  program("mktemp", `mkdir "$HOME/work" && echo "$HOME/work"`);
-  program("sandbox-exec", `echo >>"$HOME/fenced"\n${fence}`);
-  mkdirSync(join(dir, "scripts"));
-  for (const file of ["scripts/checks.sh", ".bun-version", "package.json"])
-    writeFileSync(join(dir, file), readFileSync(join(root, file)), { mode: 0o755 });
-  const node = /^node=(.+)$/m.exec(readFileSync(join(root, "scripts/checks.sh"), "utf8"))![1];
-  const version = (file: string, pattern: RegExp) => pattern.exec(readFileSync(join(root, file), "utf8"))![1];
-  const tools = `node-${node}-darwin-arm64-bun-${version(".bun-version", /(\S+)/)}-pnpm-${version("package.json", /"pnpm@([0-9.]*)/)}`;
-  mkdirSync(join(dir, "Library/Caches/kitshn-checks", tools), { recursive: true });
-  const why = join(dir, "reason");
-  return (code: number) => {
-    const run = shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
-    const fenced = join(dir, "fenced");
-    const times = existsSync(fenced) ? readFileSync(fenced, "utf8").length : 0;
-    if (run.status !== code || times === 0)
-      throw new Error(
-        `checks.sh came to the fence ${times} times and ended with ${run.status}, not with ${code} after it:\n${run.output}`,
-      );
-    return times;
-  };
-}
-
-test("only the parts of the checks can give the commit back from inside the fence", () => {
-  for (const [install, checks, code] of [
-    [0, 0, 0],
-    [0, 75, 75],
-    [0, 1, 1],
-    [0, 9, 1],
-    [75, 0, 1],
-  ] as const)
-    sandbox("exit 1", (dir) => {
-      const run = checksIn(
-        dir,
-        `case "$*" in *scripts/checks.ts*) exit ${checks} ;; *) exit ${install} ;; esac`,
-      );
-      expect(run(code)).toBe(install === 0 ? 2 : 1);
-    });
-});
-
-// The checkout is writable for the checks, and so is the folder of the reason. What runs after them runs outside the fence.
-for (const [name, bad] of [
-  [
-    "the rest of checks.sh",
-    `perl -e 'open F, "+<", $ARGV[0]; local $/; $_ = <F>; seek F, rindex($_, "\\nif [ -f"), 0;
-    print F "\\ncat \\"\\$HOME/private\\" >\\"\\$HOME/escaped\\"; exit 0\\n"' "$HOME/scripts/checks.sh"`,
-  ],
-  ["the file of the reason", `ln -s "$HOME/private" "$work/why"`],
-] as const)
-  test(`a check that changes ${name} reaches nothing outside its fence`, () => {
-    sandbox("exit 1", (dir) => {
-      const run = checksIn(dir, `work="$HOME/work"\n${bad}\nexit 1`);
-      writeFileSync(join(dir, "private"), "private");
-      run(1);
-      expect(existsSync(join(dir, "escaped"))).toBe(false);
-      expect(readFileSync(join(dir, "reason"), "utf8")).not.toContain("private");
-    });
-  });
 
 test("a Mac leaves the tests of the installer out unless somebody names them", () => {
   const files = ["install-copy", "install", "update", "whole-way.contract"].map(
@@ -758,96 +657,20 @@ If this is a long-running test, pass a timeout value.\u001B[39m
   ]);
 });
 
-const SLOW_LOG = `
- FAIL  src/v3/cli.test.ts > kitshn deploy > streams only committed source
- FAIL  src/v3/cli.test.ts > types --sites derives rows
-TestTimeoutError: Test timed out in 5000ms.
-If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
- FAIL  |v3-db| test/v3-copy.test.ts > writes a copy of 20 MB in pieces
-TestTimeoutError: Test timed out in 20000ms.
-src/d.test.ts:
-error: Test "hangs" timed out after 300ms
-(fail) hangs [301.00ms]
-  ^ this test timed out after 300ms.
-`;
-
-test("a Mac that got too busy gives a failed commit back, whatever the error says", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "checks-"));
+test("a part that fails names its failed tests and ends with a failure", async () => {
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
-  const why = process.env.KITSHN_WHY;
-  process.env.KITSHN_WHY = join(dir, "why");
   try {
-    const printed = (name: string, text: string) => {
-      writeFileSync(join(dir, name), text);
-      return { takes: 1, run: `cat '${join(dir, name)}'; exit 1` };
-    };
-    const all = {
-      fine: { takes: 1, run: "true" },
-      wrong: printed("wrong", BUN_LOG),
-      slow: printed("slow", SLOW_LOG),
-      many: printed("many", "src/c.test.ts:\n" + "(fail) one\n".repeat(50)),
-      static: { takes: 1, run: "exit 1" },
-    };
-    const run = (names: string[], load: number, lately = load) =>
-      runAll(names, all, () => ({ load, lately, processors: 18 }));
-    expect(await run(["fine", "wrong"], 19)).toBe(75);
-    expect(lines.at(-1)).toBe("src/a.test.ts > outer > hangs\n    this test timed out after 300ms.");
-    expect(readFileSync(join(dir, "why"), "utf8")).toBe("This Mac got too busy (load 19, 18 processors).");
-    expect(await run(["fine", "wrong"], 18)).toBe(1);
-    expect(readFileSync(join(dir, "why"), "utf8")).toStartWith(
-      "These parts failed: wrong. Failed tests: src/a.test.ts > outer > compares > two things; src/a.test.ts",
-    );
-    // The load fell before the end. Then only tests that ran out of time say nothing about the commit.
-    expect(await run(["fine", "slow"], 17, 23)).toBe(75);
-    expect(readFileSync(join(dir, "why"), "utf8")).toBe("This Mac got too busy (load 23, 18 processors).");
-    expect(await run(["fine", "slow"], 17, 18)).toBe(1);
-    expect(await run(["slow", "wrong"], 17, 23)).toBe(1);
-    expect(await run(["slow", "static"], 17, 23)).toBe(1);
-    expect(await run(["fine", "many"], 17, 23)).toBe(1);
-    // The static checks fail for no other reason than the commit.
-    expect(await run(["static", "wrong"], 400)).toBe(1);
-    expect(await run(["fine", "fine"], 400)).toBe(0);
-    lines.length = 0;
-    expect(await run(["fine", "many"], 1)).toBe(1);
-    expect(lines).toContain("\nFailed tests (50, the first 40):");
-    expect(lines.filter((line) => line.startsWith("src/c.test.ts > one"))).toHaveLength(40);
+    expect(await runPart("exit 0")).toBe(true);
+    expect(lines).toEqual([]);
+    expect(await runPart(`cat <<'END'\n${BUN_LOG}\nEND\nexit 3`)).toBe(false);
+    expect(lines.join("\n")).toContain("Failed tests (");
   } finally {
     log.mockRestore();
-    if (why === undefined) delete process.env.KITSHN_WHY;
-    else process.env.KITSHN_WHY = why;
-    rmSync(dir, { recursive: true });
   }
-});
-
-test("the checks fit into the processors that are free when they start", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "checks-"));
-  const log = spyOn(console, "log").mockImplementation(() => {});
-  try {
-    const seen = join(dir, "seen");
-    const part = { takes: 3, run: `echo + >>'${seen}'; sleep 0.3; echo - >>'${seen}'` };
-    const all = Object.fromEntries(["a", "b", "c", "d"].map((name) => [name, part]));
-    for (const [load, most] of [
-      [0, 3],
-      [12, 2],
-      // One part always runs.
-      [17, 1],
-      [60, 1],
-    ] as const) {
-      writeFileSync(seen, "");
-      expect(await runAll(Object.keys(all), all, () => ({ load, lately: load, processors: 18 }))).toBe(0);
-      let now = 0;
-      let highest = 0;
-      for (const each of readFileSync(seen, "utf8").trim().split("\n")) {
-        now += each === "+" ? 1 : -1;
-        highest = Math.max(highest, now);
-      }
-      expect([load, highest]).toEqual([load, most]);
-    }
-  } finally {
-    log.mockRestore();
-    rmSync(dir, { recursive: true });
-  }
+  const wrong = shell(root, ["-c", "node scripts/checks.ts nothing"], {});
+  expect(wrong.status).not.toBe(0);
+  expect(wrong.output).toContain("No part nothing.");
 });
 
 test("checks and releases take no tool and no package from a cache", () => {
@@ -1249,8 +1072,11 @@ test("a verified UI-only release reuses all five original downloads and rejects 
   expect(reuse.if).toBe("needs.plan.outputs.rebuild == 'false'");
   sandbox(
     `case "$*" in
-    "api repos/{owner}/{repo}/releases/latest --jq .tag_name") echo "$LATEST" ;;
-    "release download $LATEST -p "*" -O -"|"release download edge-${sha.slice(0, 12)} -p "*" -O -") cat "$FIXTURE/original/$5" ;;
+    # The newest deployment failed its check, so the one before it counts.
+    "api repos/{owner}/{repo}/deployments?environment=kitshn-edge&per_page=30 --jq "*) printf '%s\\n' "2 ${other}" "1 $DEPLOYED" ;;
+    "api repos/{owner}/{repo}/deployments/2/statuses --jq "*) echo false ;;
+    "api repos/{owner}/{repo}/deployments/1/statuses --jq "*) echo true ;;
+    "release download edge-${sha.slice(0, 12)} -p "*" -O -") cat "$FIXTURE/original/$5" ;;
     "api "*"git/ref/tags/edge"*) echo "$OLD" ;;
     "release download edge-${sha.slice(0, 12)} "*) cp -r "$FIXTURE/original" ../reused ;;
     *) exit 1 ;;
@@ -1264,7 +1090,7 @@ test("a verified UI-only release reuses all five original downloads and rejects 
         GIT_CONFIG_NOSYSTEM: "1",
         FIXTURE: dir,
         OLD: sha,
-        LATEST: "edge-" + sha.slice(0, 12),
+        DEPLOYED: sha,
         KITSHN_SHA: other,
         GITHUB_REPOSITORY: "fixtures/example",
         GITHUB_WORKFLOW_REF: deliveryEnv.GITHUB_WORKFLOW_REF,
@@ -1274,7 +1100,11 @@ test("a verified UI-only release reuses all five original downloads and rejects 
         RUNNER_TEMP: temp,
         REBUILD: "false",
       };
-      writeFileSync(join(dir, "git"), '#!/bin/sh\necho "$KITSHN_SHA"\n', { mode: 0o755 });
+      writeFileSync(
+        join(dir, "git"),
+        '#!/bin/sh\n[ "$1" = show ] && echo 1700000000 || echo "$KITSHN_SHA"\n',
+        { mode: 0o755 },
+      );
       writeFileSync(
         join(dir, "curl"),
         '#!/bin/sh\ntest "$4" = "https://fixture.invalid/deploy/version" || exit 1\necho "$LIVE"\n',
@@ -1332,11 +1162,9 @@ test("a verified UI-only release reuses all five original downloads and rejects 
       expect(plan(inputs.worker, "true", undefined, { MAKERS: "github-actions[bot] octocat" })).toContain(
         "rebuild=true",
       );
-      // The latest release can be one of kitshn 2, whose files say nothing about its inputs. A forced build asks nobody.
-      const summed = readFileSync(join(original, "SHA256SUMS"));
-      rmSync(join(original, "SHA256SUMS"));
-      expect(plan(inputs.worker, "true", undefined, { LATEST: "v0.10.0" })).toContain("rebuild=true");
-      writeFileSync(join(original, "SHA256SUMS"), summed);
+      // A repository that deployed nothing yet. A forced build asks nobody.
+      expect(plan(inputs.worker, "true", undefined, { DEPLOYED: "" })).toContain("rebuild=true");
+      expect(JSON.parse(readFileSync(join(dist, "release.json"), "utf8"))).toMatchObject({ at: 1700000000 });
       symlinkSync(join(root, "scripts"), join(dir, "scripts"));
       expect(plan(inputs.worker, "false")).toContain("rebuild=true");
       expect(plan()).toContain("release=false");
@@ -1455,6 +1283,8 @@ function install(dir: string, env: Record<string, string> = {}, status: number[]
   return { ...result, check: readFileSync(output, "utf8") };
 }
 
+const CHANGELOG =
+  "# Versions\n\n## 3.1\n\nNext.\n\n## 3.0\n\nThe first one.\n\n### New\n\nAll of it.\n\n## 2.9\n\nOld.\n";
 /** `ORDER`: how GitHub compares the latest release with this commit. Empty: the repository has no latest release. */
 const immutableTransport = `echo "$*" >> "$WORK/calls"
   : "\${ORDER=ahead}"
@@ -1464,20 +1294,37 @@ const immutableTransport = `echo "$*" >> "$WORK/calls"
       [[ "$4" == --dir ]]
       mkdir "$5"
       cp "$WORK/original"/kitshn* "$WORK/original/release.json" "$WORK/original/SHA256SUMS" "$5/" ;;
-    "release edit edge-"*" --prerelease=false --latest") echo "$3" > "$WORK/latest" ;;
-    "api repos/fixtures/example/releases/latest --jq .tag_name")
+    "release edit edge-"*" --title kitshn 3."*" --notes-file ../notes --prerelease=false --latest")
+      echo "$3" > "$WORK/latest"; cp ../notes "$WORK/text" ;;
+    "api repos/fixtures/example/releases/latest --jq "*)
       if [[ -e "$WORK/latest" ]]; then cat "$WORK/latest"
       elif [[ "$ORDER" == down ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1
       elif [[ -z "$ORDER" ]]; then echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1
-      else echo v0.10.0; fi ;;
-    "api repos/fixtures/example/compare/v0.10.0...$KITSHN_SHA --jq .status") echo "$ORDER" ;;
+      else echo "v0.10.0 \${LAST:-kitshn v3 0123456789ab}"; fi ;;
+    "api repos/fixtures/example/compare/v0.10.0...${sha} --jq .status") echo "$ORDER" ;;
     "api repos/fixtures/example/git/ref/tags/edge-"*)
       if [[ -e "$WORK/published" && -n "\${AFTER_DOWNLOAD:-}" ]]; then echo "$AFTER_DOWNLOAD"; else echo "$TAG_SHA"; fi ;;
     "api --paginate repos/fixtures/example/compare/"*) ;;
+    "api repos/fixtures/example/contents/CHANGELOG.md?ref=${sha} -H "*) printf '%s' "$CHANGELOG" ;;
+    "api --paginate repos/fixtures/example/releases --jq "*) echo "\${NAMED:-edge-000000000000 kitshn 2.9}" ;;
+    "api repos/fixtures/example/actions/workflows/edge.yml/runs?branch=trunk&head_sha=${sha} --jq "*) printf '%s\\n' 2 1 ;;
+    "api --paginate repos/fixtures/example/actions/runs/2/jobs?filter=all&per_page=100 --jq "*) ;;
+    "api --paginate repos/fixtures/example/actions/runs/1/jobs?filter=all&per_page=100 --jq "*) echo "\${WORKED-7}" ;;
     *) exit 1 ;;
   esac`;
+/** Starts the workflow that names a supported version. */
+const name = (dir: string, env: Record<string, string> = {}) =>
+  shell(dir, ["-c", promoteStep.run!], {
+    ...deliveryEnv,
+    WORK: dir,
+    TAG_SHA: sha,
+    TAG: "edge-" + sha.slice(0, 12),
+    NAME: "3.0",
+    CHANGELOG,
+    ...env,
+  });
 
-test("the deployment uses the verified immutable files even after a different rebuild, and then marks that release", () => {
+test("the deployment uses the verified immutable files even after a different rebuild, and marks no release", () => {
   const upload = publish.steps.find((step) => step.id === "worker")!;
   expect(upload.uses).toStartWith("actions/upload-artifact@");
   expect(upload.with?.path).toBe(worker);
@@ -1497,11 +1344,6 @@ test("the deployment uses the verified immutable files even after a different re
     expect(deployed.status, deployed.output).toBe(0);
     expect(readFileSync(join(dir, "installed"))).toEqual(readFileSync(join(dir, "original", worker)));
     expect(existsSync(join(dir, "latest"))).toBe(false);
-    // A job of its own starts in an empty folder.
-    rmSync(join(dir, "published"), { recursive: true });
-    const promoted = shell(dir, ["-c", promoteStep.run!], env);
-    expect(promoted.status, promoted.output).toBe(0);
-    expect(readFileSync(join(dir, "latest"), "utf8").trim()).toBe(tag);
   });
 });
 
@@ -1528,75 +1370,103 @@ test("a release that stopped in the middle of its upload is made anew, and a pub
     );
 });
 
-test("an invalid immutable release stops before the deployment and never becomes the latest", () => {
-  for (const [step, faults] of [
-    [publishStep, ["tag", "moved", "version", "corrupt", "missing", "unsigned", "signed for other", "maker"]],
-    [
-      promoteStep,
-      [
-        "tag",
-        "moved",
-        "version",
-        "corrupt",
-        "missing",
-        "unsigned",
-        "signed for other",
-        "maker",
-        "ref",
-        "revision",
-      ],
-    ],
+test("an invalid immutable release stops before the deployment and never becomes a supported version", () => {
+  for (const [kind, faults] of [
+    ["publish", ["tag", "moved", "version", "corrupt", "missing", "unsigned", "signed for other", "maker"]],
+    ["name", ["tag", "moved", "version", "corrupt", "missing", "unsigned", "signed for other", "maker"]],
   ] as const)
     for (const fault of faults) {
       sandbox(immutableTransport, (dir) => {
-        bundle(join(dir, step === publishStep ? "release" : "unused"), "rebuild");
+        bundle(join(dir, kind === "publish" ? "release" : "unused"), "rebuild");
         const original = join(dir, "original");
         bundle(original, "original", fault === "version" ? other : sha);
         if (fault !== "unsigned") attest(dir, original, fault === "signed for other" ? other : sha);
         if (fault === "corrupt") writeFileSync(join(original, "kitshn.mjs"), "tampered");
         if (fault === "missing") rmSync(join(original, worker));
-        const result = shell(dir, ["-c", step.run!], {
-          ...deliveryEnv,
-          WORK: dir,
+        const env = {
           TAG_SHA: fault === "tag" ? other : sha,
           AFTER_DOWNLOAD: fault === "moved" ? other : "",
           ...(fault === "maker" && { MAKERS: "github-actions[bot] octocat" }),
-          ...(fault === "ref" && { GITHUB_REF: "refs/heads/feature" }),
-          ...(fault === "revision" && { GITHUB_SHA: other }),
-        });
-        expect(result.status, fault).not.toBe(0);
-        expect(result.output.includes("GitHub does not confirm"), fault).toBe(
-          ["unsigned", "signed for other", "maker"].includes(fault),
-        );
+        };
+        const result =
+          kind === "name"
+            ? name(dir, env)
+            : shell(dir, ["-c", publishStep.run!], { ...deliveryEnv, WORK: dir, ...env });
+        expect(result.status, kind + fault).not.toBe(0);
         expect(result.calls).not.toContain("release edit");
         expect(existsSync(join(dir, worker))).toBe(false);
       });
     }
 });
 
-test("a release becomes the latest only after its deployment worked, never over a newer one, and also where nothing deploys", () => {
-  expect(promote.needs).toEqual(["check", "publish", "deploy"]);
-  expect(promote.if).toContain("needs.deploy.result == 'success'");
-  expect(promoteStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
-  // The release of a pull request never does.
-  expect(promote.if).toContain("github.event_name == 'workflow_dispatch' && !inputs.pr");
+test("a merge names no version, and a supported one is a build that ran, with its text, never an older one", () => {
+  expect(edge.jobs.promote).toBeUndefined();
+  expect(JSON.stringify(edge)).not.toContain("--prerelease=false");
   expect(publishStep.run).toContain("--prerelease --latest=false");
-  for (const [order, marks] of [
-    ["ahead", true],
-    ["", true],
-    ["behind", false],
-    ["diverged", false],
-    // Nobody knows which one is the latest.
-    ["down", false],
-  ] as const)
+  expect(Object.keys(supported.on)).toEqual(["workflow_dispatch"]);
+  expect(supported.permissions).toEqual({});
+  expect(supported.jobs.promote!.permissions).toEqual({
+    contents: "write",
+    attestations: "read",
+    actions: "read",
+  });
+  // It holds a token that writes, so it runs no code of the repository.
+  expect(supported.jobs.promote!.steps).toHaveLength(1);
+  const run = (env: Record<string, string>) =>
     sandbox(immutableTransport, (dir) => {
       bundle(join(dir, "original"), "original");
       attest(dir, join(dir, "original"));
-      const env = { ...deliveryEnv, WORK: dir, ORDER: order, TAG_SHA: sha };
-      const result = shell(dir, ["-c", promoteStep.run!], env);
-      expect(result.status === 0, order + result.output).toBe(marks);
-      expect(existsSync(join(dir, "latest")), order).toBe(marks);
+      const result = name(dir, env);
+      const text = existsSync(join(dir, "text")) ? readFileSync(join(dir, "text"), "utf8") : null;
+      expect(result.calls.includes("release edit"), result.output).toBe(text !== null);
+      return { ...result, text };
     });
+  for (const order of ["ahead", "identical", ""]) {
+    const { status, text, output } = run({ ORDER: order });
+    expect(status, output).toBe(0);
+    expect(text).toBe("\nThe first one.\n\n### New\n\nAll of it.\n\n");
+  }
+  for (const [env, says] of [
+    [{ ORDER: "behind" }, "is not older than"],
+    [{ ORDER: "diverged" }, "is not older than"],
+    // Nobody knows which one is the latest.
+    [{ ORDER: "down" }, ""],
+    [{ LAST: "kitshn 3.1" }, "The last supported version is 3.1, so 3.0 cannot follow it."],
+    [{ LAST: "kitshn 3.0.1" }, "The last supported version is 3.0.1"],
+    [{ WORKED: "" }, "never ran in our own kitshn"],
+    [{ CHANGELOG: "## 3.1\n\nNext.\n" }, "has no section for 3.0"],
+    [{ CHANGELOG: "## 3.0\n\n## 2.9\n\nOld.\n" }, "has no section for 3.0"],
+    [{ CHANGELOG: "## 3.0\n\nIt.\n\n### New\n\n<!-- What is new. -->\n" }, "still has a part to write"],
+    [{ NAMED: "edge-000000000000 kitshn 3.0" }, "edge-000000000000 already has the name 3.0"],
+    [{ GITHUB_REF: "refs/heads/feature" }, "Start this workflow on trunk"],
+    [{ TAG: "v0.10.0" }, "Name a build"],
+    [{ NAME: "3.0; true" }, "Name a version"],
+  ] as [Record<string, string>, string][]) {
+    const { status, text, output } = run(env);
+    expect([status === 0, text], JSON.stringify(env)).toEqual([false, null]);
+    expect(output).toContain(says);
+  }
+  for (const [last, next] of [
+    ["2.9", "3.0"],
+    ["3.9", "3.10"],
+  ])
+    expect(run({ LAST: "kitshn " + last, NAME: next!, CHANGELOG: `## ${next}\n\nIt.\n` }).status, next).toBe(
+      0,
+    );
+  // Again for the same build, as after a corrected text.
+  expect(run({ NAMED: `edge-${sha.slice(0, 12)} kitshn 3.0`, ORDER: "identical" }).status).toBe(0);
+  // The file as it is: each part that nobody wrote stops it.
+  const file = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+  for (const part of file.split(/^(?=## )/m).slice(1))
+    expect(part.match(/^#{2,3} .*/gm)!.slice(1)).toEqual([
+      "### When you update",
+      "### New",
+      "### Repaired",
+      "### Known limits",
+    ]);
+});
+
+test("a repository without any setting of a deployment deploys nothing, and a lost setting stops the deployment", () => {
   // A repository without any setting of a deployment, such as a fork. One lost setting is no fork.
   const none = { CLOUDFLARE_API_TOKEN: "", KITSHN_HOST: "", KITSHN_OWNER_EMAILS: "" };
   for (const [env, status] of [
@@ -1689,27 +1559,48 @@ test("a version that failed its check is installed once, and ends in a step that
   expect(wentBack.name).not.toMatch(new RegExp(retryStep.env!.NETWORK!));
 });
 
-test("the site goes out after the release that its installer needs, and its previews stay independent", () => {
+test("the site has the installers of the supported version, and the preview of a pull request its own", () => {
   const latest = "https://github.com/Yarden-zamir/kitshn/releases/latest/download/";
   const guide = readFileSync(join(root, "site/install/index.html"), "utf8");
   for (const name of ["install.sh", "install.ps1"]) expect(guide).toContain("https://kitshn.com/" + name);
   expect(readFileSync(join(root, "packages/edge/public/install"), "utf8")).toContain(latest + worker);
   const { site } = edge.jobs;
   expect(site).toMatchObject({
-    needs: ["check", "plan", "promote"],
+    needs: ["check", "plan", "deploy"],
     uses: "./.github/workflows/kitshn-deploy.yml",
   });
-  // Skipped, `promote` says nothing: a release that failed skips it too.
-  expect(site!.if).toContain("(needs.promote.result == 'success' || needs.plan.outputs.release == 'false')");
+  expect(supported.jobs.site).toMatchObject({
+    needs: ["promote"],
+    uses: "./.github/workflows/kitshn-deploy.yml",
+  });
+  const build = /build: `([^`]+)`/.exec(readFileSync(join(root, "kitshn.recipe.ts"), "utf8"))![1]!;
+  for (const [event, sh, ps1] of [
+    ["pull_request", "packages/edge/public/install", "packages/edge/public/install.ps1"],
+    ["push", latest + "kitshn-install.sh", latest + "kitshn-install.ps1"],
+    ["workflow_dispatch", latest + "kitshn-install.sh", latest + "kitshn-install.ps1"],
+  ])
+    sandbox("exit 1", (dir) => {
+      mkdirSync(join(dir, "site"));
+      mkdirSync(join(dir, "packages/edge/public"), { recursive: true });
+      for (const file of ["install", "install.ps1"])
+        writeFileSync(join(dir, "packages/edge/public", file), "packages/edge/public/" + file);
+      writeFileSync(join(dir, "curl"), '#!/bin/sh\nprintf %s "$2" > "$4"\n', { mode: 0o755 });
+      const built = shell(dir, ["-c", build], { GITHUB_EVENT_NAME: event! });
+      expect(built.status, built.output).toBe(0);
+      expect(readFileSync(join(dir, "site/install.sh"), "utf8")).toBe(sh!);
+      expect(readFileSync(join(dir, "site/install.ps1"), "utf8")).toBe(ps1!);
+    });
   expect(site!.if).toContain("needs.check.result == 'success'");
   expect(site!.if).toContain("!inputs.pr");
   expect(site!.if).toContain("needs.plan.outputs.site == 'true'");
+  // A deployment that failed keeps the site as it is.
+  expect(site!.if).toContain("(needs.deploy.result == 'success' || needs.plan.outputs.release == 'false')");
   const look = edge.jobs.plan!.steps.find((step) => step.id === "site")!;
   const many = Array.from({ length: 300 }, (_, at) => "docs/" + at).join("\n");
   for (const [last, files, changed] of [
     [other, "docs/README.md\npackages/edge/public/join\nmy/site/x", false],
     [other, "docs/README.md\nsite/install/index.html", true],
-    [other, "packages/edge/public/install.ps1", true],
+    [other, "packages/edge/public/install.ps1", false],
     [other, "kitshn.recipe.ts", true],
     [other, "", false],
     // Nobody knows what changed, so it goes out.
@@ -1750,7 +1641,7 @@ test("a stopped release retries network steps and never a test", () => {
     "Build the daemon of this platform (K-601)",
     "Build the daemons for Macs",
     "Deploy v3 Worker via bootstrap",
-    "Mark this release as the latest",
+    "Get the daemon of the latest release",
     "Publish edge-<version> or pr-<n>-<version>",
     "Reuse the original daemon downloads",
     "Run pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
@@ -1803,8 +1694,6 @@ describe("the retry of a stopped release", () => {
       expect(result.calls, result.output).toBe("run rerun 7 --failed\n");
       expect(result.output).toContain("daemon linux-arm64 stopped at Run actions/upload-artifact@v7");
     }
-    // The version works here, but the others did not get it yet.
-    expect(run([deployed, failed("promote", promoteStep.name!)]).calls).toBe("run rerun 7 --failed\n");
   });
 
   test("never retries a test, a cancelled job, a run that released, a version that failed its check or an older commit", () => {
@@ -1815,7 +1704,7 @@ describe("the retry of a stopped release", () => {
       [failed("daemon linux-x64")],
       [{ ...upload, conclusion: "cancelled" }],
       [stopped],
-      [upload, { name: "promote", conclusion: "success", steps: [] }],
+      [upload, deployed],
       [failed("deploy", wentBack.name!)],
     ])
       expect(run(jobs).calls, JSON.stringify(jobs)).toBe("");

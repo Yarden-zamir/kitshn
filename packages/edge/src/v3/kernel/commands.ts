@@ -130,7 +130,6 @@ const ASKED_READS = operationSet(
   "values.read",
   "secrets.read",
   "secrets.inject",
-  "clipboard.read",
   "cf-app.logs",
   "cf-app.logs_live",
   // These read too. History keeps who did it.

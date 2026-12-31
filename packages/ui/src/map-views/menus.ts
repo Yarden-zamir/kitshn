@@ -13,7 +13,7 @@ import {
 } from "@kitshn/core/client";
 import type { MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, gateSentence } from "../rooms/ActionGate.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { cardFace, cardLink } from "../rooms/face.ts";
 import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
 import { cardDeleteBlock, topRooms } from "../rooms/model.ts";
 import { checksAddress } from "../rooms/site-face.ts";
@@ -29,7 +29,7 @@ export interface MenuFacts {
   readonly history: boolean;
   readonly icons: boolean;
   readonly ask: (request: ViewAsk) => void;
-  /** Why the view that opened the menu may not do this, or null (`viewRefusalOf`). */
+  /** Why this person or the view that opened the menu may not do this, or null (`refusalOf`). */
   readonly stops: (request: ViewAsk) => string | null;
   readonly copy: (text: string) => void;
 }
@@ -49,8 +49,8 @@ const movesOf = ({ graph }: MenuFacts, cardIds: readonly CardId[]): ViewAsk[] =>
     .map((roomId) => ({ ask: "move-cards", cardIds, roomId }));
 
 /**
- * An entry that asks for something. It looks off, with the reason, where the view may not do it. `then`: what the person
- * can go on to there. The entry is off too when the view may do none of that.
+ * An entry that asks for something. It looks off, with the reason, where the person or the view may not do it. `then`:
+ * what the person can go on to there. The entry is off too when none of that is allowed.
  */
 function entry(
   facts: MenuFacts,
@@ -75,7 +75,9 @@ export function cardItems(facts: MenuFacts, card: Card): MenuItem[] {
   return [
     entry(facts, { id: "open", label: "Open" }, { ask: "open-card", cardId }),
     // The card panel holds the name and notes (`CardAbout`).
-    entry(facts, { id: "rename", label: "Rename or edit notes" }, { ask: "open-card", cardId }),
+    entry(facts, { id: "rename", label: "Rename or edit notes" }, { ask: "open-card", cardId }, [
+      { ask: "rename-card", cardId, name: card.name },
+    ]),
     ...(facts.icons && kernelGate(graph, snapshot.viewer, edit, now, gateOptionsOf(snapshot)).kind !== "deny"
       ? [entry(facts, { id: "icon", label: "Change icon…" }, { ask: "open-icons", cardId })]
       : []),
@@ -88,14 +90,9 @@ export function cardItems(facts: MenuFacts, card: Card): MenuItem[] {
     ),
     ...historyItem(facts, { cardId }),
     { id: "copy-id", label: "Copy card ID", onSelect: () => copy(cardId) },
-    {
-      id: "copy",
-      label: "Copy address",
-      disabled: address === null,
-      onSelect: () => {
-        if (address !== null) copy(addressUrl(address) ?? address);
-      },
-    },
+    address === null
+      ? { id: "copy", label: "Copy link", onSelect: () => copy(cardLink(cardId)) }
+      : { id: "copy", label: "Copy address", onSelect: () => copy(addressUrl(address) ?? address) },
     entry(
       facts,
       { id: "delete", label: "Delete card", danger: true, ...cardDeleteBlock(graph, card) },

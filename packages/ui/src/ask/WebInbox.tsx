@@ -7,13 +7,13 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { identityLogin, OpTransportError } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
-import { NotSent, RequestInbox, type RequestSource } from "./RequestInbox.tsx";
+import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
 import { readOf, titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 import { takeBack } from "./TakeBack.tsx";
-import { Identity, Refusal, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
-import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
+import { Identity, NotSent, Refusal, check, needsPasskey, type Device, reasonFor } from "./identity.ts";
+import { answerProved, type Challenge, enroll, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
 
 export default function MobileInbox({ opened, onEmpty }: { opened: string; onEmpty?: () => void }) {
@@ -64,8 +64,13 @@ function lastWay() {
   }
 }
 
+/** A passkey login of Cloudflare counts for ten minutes, and the call needs a moment to get there. */
+const COUNTS_MS = 9 * 60_000;
+
 interface Choice {
   purpose: string;
+  /** No window opened: the last login of this page may still count. */
+  earlier?: true;
   providerId: string;
   attestation: string;
 }
@@ -79,9 +84,12 @@ interface Prompt {
   reject: () => void;
 }
 
+const idOf = (requirement: unknown) =>
+  isRecord(requirement) && typeof requirement.id === "string" ? requirement.id : "";
+
 /** The passkey login of Cloudflare is a window of its own. A key of this browser asks as part of the answer. */
 async function verifyBy(purpose: string, signal: AbortSignal): Promise<Choice> {
-  if (purpose === "access") await passkeyLogin(signal);
+  if (purpose === "access") await identityLogin("passkey", signal);
   return { purpose, providerId: "", attestation: "" };
 }
 
@@ -188,8 +196,45 @@ function Connected({
     /** For each request with a proof on its way: ends it if the request changed. */
     const proving = new Map<string, () => void>();
     const cancelChanged = () => proving.forEach((check) => check());
-    /** The last answer here needed a passkey, so the next one likely does too. */
-    let proves = lastWay() !== null;
+    /** What the queue says that an answer has to prove first. */
+    const needsOf = ({ requestId, rowId, action }: Pick<RequestResponse, "requestId" | "rowId" | "action">) =>
+      snapshot?.needs.find(
+        (need) => need.requestId === requestId && need.rowId === rowId && need.action === action,
+      )?.requirements ?? [];
+    /** The ways that this browser has to prove a requirement, the one that worked the last time first. */
+    const waysOf = (devices: readonly Device[], requirement: unknown) => {
+      const methods =
+        isRecord(requirement) && Array.isArray(requirement.methods) ? requirement.methods : null;
+      const access = !methods || methods.includes("access-passkey");
+      const keys =
+        supportsBrowserKey() && (!methods || methods.includes("browser-webauthn"))
+          ? devices.filter((d) => (d.expiresAt === null || d.expiresAt > Date.now()) && d.label === "browser")
+          : [];
+      const all = [...(access ? ["access"] : []), ...keys.map((d) => "key:" + d.id)];
+      // A key of this browser needs no window. Only what worked here before says that the key is in this one.
+      const known = all.find((way) => way === lastWay());
+      return { access, keys, count: all.length, first: known ?? all[0] };
+    };
+    const shown = new Set<string>();
+    /** A key signs a challenge of kitshn, so a request on screen fetches its own once. Without a key there is none. */
+    const early = new Map<string, Promise<Challenge | null>>();
+    const earlyOf = (response: RequestResponse, purpose: string, requirement: unknown) =>
+      JSON.stringify([response.requestId, response.rowId, response.nonce, purpose, idOf(requirement)]);
+    function fetchEarly() {
+      for (const request of snapshot?.requests ?? [])
+        for (const { id: rowId, nonce, actions } of shown.has(request.id) ? request.rows : []) {
+          if (nonce === null || !actions.includes("approve")) continue;
+          const response = { requestId: request.id, rowId, nonce, action: "approve" as const };
+          const [requirement] = needsOf(response);
+          const purpose = waysOf(snapshot!.devices, requirement).first;
+          const key = earlyOf(response, purpose ?? "", requirement);
+          if (requirement === undefined || !purpose?.startsWith("key:") || early.has(key)) continue;
+          early.set(
+            key,
+            client.challenge(purpose, response, { requirement: idOf(requirement) }, signal).catch(() => null),
+          );
+        }
+    }
     const requirements = async (response: RequestResponse) => {
       const { requirements } = await client.send("requirements", { response }, signal);
       check(Array.isArray(requirements));
@@ -206,7 +251,10 @@ function Connected({
         throw error;
       }
     }
-    async function proof(response: RequestResponse, requirement?: unknown) {
+    async function choose(
+      response: RequestResponse,
+      requirement?: unknown,
+    ): Promise<{ choice: Choice; active: AbortSignal }> {
       const { devices, requests } = snapshot ?? (await client.load(response.requestId));
       const request = requests.find((item) => item.id === response.requestId);
       check(request && Date.now() < validThrough(request));
@@ -224,27 +272,18 @@ function Connected({
       ]);
       active.throwIfAborted();
       if (requirement !== undefined)
-        check(
-          isRecord(requirement) && typeof requirement.id === "string" && Array.isArray(requirement.methods),
-        );
-      const methods =
-        isRecord(requirement) && Array.isArray(requirement.methods) ? requirement.methods : null;
-      const access = !methods || methods.includes("access-passkey");
-      const keys =
-        supportsBrowserKey() && (!methods || methods.includes("browser-webauthn"))
-          ? devices.filter((d) => (d.expiresAt === null || d.expiresAt > Date.now()) && d.label === "browser")
-          : [];
-      const ways = [...(access ? ["access"] : []), ...keys.map((d) => "key:" + d.id)];
-      // A key of this browser needs no window. Only what worked here before says that the key is in this one.
-      const known = ways.find((way) => way === lastWay());
+        check(idOf(requirement) && isRecord(requirement) && Array.isArray(requirement.methods));
+      const { access, keys, count, first } = waysOf(devices, requirement);
       // The press chose already. Only a browser that blocks the window, or a way that is not here, wants another one.
-      const direct =
-        response.action !== "attest" && (ways.length === 1 || (ways.length > 1 && !failed))
-          ? await verifyBy(known ?? ways[0]!, active).catch((error: unknown) => {
-              if (error instanceof OpTransportError && error.popupBlocked) return null;
-              throw error;
-            })
-          : null;
+      const known = response.action !== "attest" && (count === 1 || !failed) ? first : undefined;
+      if (known === "access" && Date.now() - client.passkeyAt < COUNTS_MS)
+        return { choice: { purpose: known, providerId: "", attestation: "", earlier: true }, active };
+      const direct = known
+        ? await verifyBy(known, active).catch((error: unknown) => {
+            if (error instanceof OpTransportError && error.popupBlocked) return null;
+            throw error;
+          })
+        : null;
       const ask = () =>
         new Promise<Choice>((resolve, reject) => {
           const cancel = () => reject(new Error("Cancelled"));
@@ -262,16 +301,40 @@ function Connected({
       const choice = direct ?? (await ask());
       active.throwIfAborted();
       check(Date.now() < validThrough(request));
+      if (choice.purpose === "access") client.passkeyAt = Date.now();
+      return { choice, active };
+    }
+    async function proof(response: RequestResponse, requirement?: unknown): Promise<void> {
+      const { choice, active } = await choose(response, requirement).catch((error: unknown) => {
+        throw new NotSent(error);
+      });
       if (response.action === "attest") {
         const { providerId, attestation } = choice;
         check(
           (await client.send("respond", { response, providerId, attestation }, active)).accepted === true,
         );
       } else {
-        await prove(client, response, active, {
-          purpose: choice.purpose,
-          ...(isRecord(requirement) && typeof requirement.id === "string" && { requirement: requirement.id }),
-        });
+        const { purpose } = choice;
+        const id = idOf(requirement);
+        const key = earlyOf(response, purpose, requirement);
+        const challenge = await early.get(key);
+        // It signs once.
+        early.delete(key);
+        try {
+          await answerProved(
+            client,
+            response,
+            active,
+            { purpose, ...(id && { requirement: id }) },
+            challenge,
+          );
+        } catch (error) {
+          if (!needsPasskey(error)) throw error;
+          client.passkeyAt = 0;
+          // Nothing was recorded, so the same answer goes out once more, after the window.
+          if (choice.earlier) return proof(response, requirement);
+          throw error;
+        }
         try {
           localStorage.setItem(WAY_KEY, choice.purpose);
         } catch {
@@ -285,7 +348,10 @@ function Connected({
         const token = ++version;
         try {
           const result = await client.load(opened);
-          if (token === version) snapshot = result;
+          if (token === version) {
+            snapshot = result;
+            fetchEarly();
+          }
           return result;
         } catch (error) {
           if (token === version) snapshot = undefined;
@@ -306,6 +372,10 @@ function Connected({
           window.removeEventListener("offline", offline);
           unsubscribe();
         };
+      },
+      shows: (id) => {
+        shown.add(id);
+        fetchEarly();
       },
       reconnect: async () => {
         await identityLogin("session", signal);
@@ -349,25 +419,21 @@ function Connected({
         try {
           if (response.action === "attest") return await collect(response);
           // The answer names the version that the person read, and kitshn refuses it for another one, or without its proof.
-          // So it goes out first, and nothing is asked before it. What it needs comes beside it, where that is likely.
-          let needs = proves ? requirements(response).catch(() => null) : null;
+          // So nothing is asked before it. A passkey and its answer are one call.
+          let [next] = needsOf(response);
           const proved = new Set<string>();
           for (;;) {
             try {
-              check((await client.send("respond", { response, viewer }, signal)).accepted === true);
-              proves = proved.size > 0;
+              if (next !== undefined) await collect(response, next);
+              else check((await client.send("respond", { response, viewer }, signal)).accepted === true);
               return;
             } catch (error) {
               if (!(error instanceof Refusal) || error.reason !== "verify-first") throw error;
             }
             try {
-              const [next] = (await needs) ?? (await requirements(response));
-              needs = null;
-              check(next !== undefined);
-              const id = JSON.stringify(next);
-              check(!proved.has(id));
-              proved.add(id);
-              await collect(response, next);
+              if (next !== undefined) proved.add(JSON.stringify(next));
+              [next] = await requirements(response);
+              check(next !== undefined && !proved.has(JSON.stringify(next)));
             } catch (error) {
               throw new NotSent(error);
             }

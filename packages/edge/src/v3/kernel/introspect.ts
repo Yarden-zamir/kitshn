@@ -114,6 +114,8 @@ export interface Deployment {
   readonly version: string;
   /** The id that Cloudflare gave this version of the Worker. Each upload and each changed secret makes a new one. */
   readonly id?: string;
+  /** When somebody made the commit of this version, in seconds. 0: a build that does not say so. */
+  readonly at?: number;
   readonly host: string;
   readonly zone: string | null;
 }

@@ -1,7 +1,7 @@
-import type { AskId } from "@kitshn/core/client";
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
-import MobileInbox from "./WebInbox.tsx";
+import { type AskId, base64url } from "@kitshn/core/client";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import MobileInbox, { WebInbox } from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
 import { useIdentity } from "./use-identity.ts";
 import { Identity } from "./identity.ts";
@@ -52,13 +52,14 @@ function routes(overrides: Record<string, () => unknown> = {}) {
     expect(init).toMatchObject({
       cache: "no-store",
       credentials: "same-origin",
-      redirect: "error",
+      redirect: path.endsWith("/ready") ? "error" : "manual",
       mode: "same-origin",
     });
     const custom = overrides[path];
     if (custom) {
       const value = await custom();
-      if (value instanceof Response) return value;
+      if (value instanceof Response || (value as Response).type === "opaqueredirect")
+        return value as Response;
       return Response.json(value);
     }
     if (path === "/api/identity/refresh") return Response.json(login);
@@ -169,65 +170,57 @@ it("rejects a different map viewer and duplicate request IDs", async () => {
   expect(screen.queryByText("Approve")).toBeNull();
 });
 
-it("sends the answer right after its passkey, once, and only for the version that the person read", async () => {
+/** What kitshn says beside the queue: these answers have to prove a passkey first. */
+const need = (action: string, methods = ["access-passkey"]) => ({
+  requestId: "one",
+  rowId: "review",
+  action,
+  requirements: [{ id: "extra", methods, maxAgeMs: 600000 }],
+});
+
+it("sends a passkey and its answer in one call, once, and only for the version that the person read", async () => {
   for (const changes of [false, true]) {
-    let verified = false;
+    let changed = false;
     const calls = routes({
-      "/api/identity/requirements": () => ({
-        requirements: [{ id: "extra", methods: ["access-passkey"], maxAgeMs: 600000 }],
+      "/api/identity/inbox": () => ({
+        ...inbox,
+        needs: [need("approve")],
+        ...(changed && { requests: [{ ...request, text: "deploy something else" }] }),
       }),
-      "/op/passkey/identity/ready": () => ({}),
-      "/api/identity/challenge": () => ({
-        purpose: "access",
-        nonce: "a".repeat(43),
-        expires: Date.now() + 60000,
-      }),
-      "/api/identity/inbox": () =>
-        verified && changes ? { ...inbox, requests: [{ ...request, text: "deploy something else" }] } : inbox,
-      "/op/passkey/identity/respond": () => {
-        verified = true;
-        return { accepted: true };
-      },
-      "/api/identity/respond": () => {
-        if (!verified) return refusal("verify-first");
+      "/op/passkey/identity/answer": () => {
         throw Error("lost reply");
       },
     });
     const sent = (path: string) =>
       calls.mock.calls.filter(([url]) => path === url).map(([, init]) => jsonBody(init.body));
-    const response = { action: "approve", requestId: "one", rowId: "review", nonce: "private" };
     if (changes)
-      // The page hears of the change while the proof is on its way back.
+      // The page hears of the change while the window is open.
       vi.mocked(op.identityLogin).mockImplementationOnce(async () => {
-        verified = true;
+        changed = true;
         window.dispatchEvent(new Event("focus"));
         await new Promise((done) => setTimeout(done, 20));
-        verified = false;
       });
     const view = render(<MobileInbox opened="one" />);
     await press("Approve");
     if (changes) {
-      await waitFor(() => expect(sent("/api/identity/inbox").length).toBeGreaterThan(2));
+      await screen.findByText(/request changed/i);
       await act(() => new Promise((done) => setTimeout(done, 50)));
-      expect(sent("/op/passkey/identity/respond")).toHaveLength(0);
-      // kitshn refused the first one, because it needs a proof.
-      expect(sent("/api/identity/respond")).toHaveLength(1);
+      expect(sent("/op/passkey/identity/answer")).toHaveLength(0);
     } else {
       await screen.findByText(/Response unconfirmed/);
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
-      const proof = { purpose: "access", nonce: "a".repeat(43), requirement: "extra", response };
-      expect(sent("/op/passkey/identity/respond")).toEqual([proof]);
       await act(async () => {
         window.dispatchEvent(new Event("focus"));
       });
       await screen.findByText("Approve");
       // A lost reply is no reason to send it again.
-      expect(sent("/api/identity/respond")).toEqual([
-        { response, viewer: "sam" },
-        { response, viewer: "sam" },
+      const response = { action: "approve", requestId: "one", rowId: "review", nonce: "private" };
+      expect(sent("/op/passkey/identity/answer")).toEqual([
+        { response, viewer: "sam", purpose: "access", requirement: "extra" },
       ]);
     }
+    expect(sent("/api/identity/respond")).toEqual([]);
     view.unmount();
   }
 });
@@ -245,40 +238,190 @@ it("drops a disconnected session and never replays a delayed answer after closin
   expect(sent()).toBe(1);
 });
 
-it("sends an answer with nothing before it, and asks for what it needs beside it once a passkey was needed", async () => {
-  let proved = true;
+/** The calls of one press on Approve, up to the answer that kitshn took, and what was open before the first one. */
+async function pressed(
+  overrides: Record<string, () => unknown>,
+  needs: readonly object[] = [],
+  says?: RegExp,
+) {
   const calls = routes({
-    "/api/identity/requirements": () => ({ requirements: [{ id: "extra", methods: ["access-passkey"] }] }),
-    "/op/passkey/identity/ready": () => ({}),
-    "/api/identity/challenge": () => ({
-      purpose: "access",
-      nonce: "a".repeat(43),
-      expires: Date.now() + 60000,
-    }),
-    "/op/passkey/identity/respond": () => {
-      proved = true;
-      return { accepted: true };
-    },
-    "/api/identity/respond": () => (proved ? { accepted: true } : refusal("verify-first")),
+    "/api/identity/inbox": () => ({ ...inbox, needs, devices }),
+    ...overrides,
   });
-  const answer = async () => {
-    const view = render(<MobileInbox opened="one" />);
-    await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("offer"))).toBe(true));
-    calls.mockClear();
+  const view = render(<MobileInbox opened="one" />);
+  await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("offer"))).toBe(true));
+  const before = calls.mock.calls.map(([path]) => path.replace(/^.*identity\//, ""));
+  calls.mockClear();
+  await press("Approve");
+  await waitFor(() => expect(calls.mock.calls.map(([path]) => path)).toContain("/api/identity/inbox"));
+  if (says) await screen.findByText(says);
+  view.unmount();
+  const paths = calls.mock.calls.map(([path]) => path.replace(/^.*identity\//, ""));
+  return { before, after: paths.slice(0, paths.indexOf("inbox")) };
+}
+let devices: readonly object[] = [];
+const accepts = () => ({ accepted: true });
+
+it("sends one call for a press, also with a passkey", async () => {
+  devices = [];
+  expect((await pressed({ "/api/identity/respond": accepts })).after).toEqual(["respond"]);
+  expect(op.identityLogin).not.toHaveBeenCalled();
+  expect((await pressed({ "/op/passkey/identity/answer": accepts }, [need("approve")])).after).toEqual([
+    "answer",
+  ]);
+  expect(op.identityLogin).toHaveBeenCalledOnce();
+  // The queue did not say it yet, such as after a change of the share.
+  let first = true;
+  const late = await pressed({
+    "/api/identity/respond": () => refusal("verify-first"),
+    "/api/identity/requirements": () => ({ requirements: need("approve").requirements }),
+    "/op/passkey/identity/answer": accepts,
+  });
+  expect(late.after).toEqual(["respond", "requirements", "answer"]);
+  // Two different passkeys, one after the other.
+  const two = await pressed(
+    {
+      "/api/identity/requirements": () => ({ requirements: [{ id: "other", methods: ["access-passkey"] }] }),
+      "/op/passkey/identity/answer": () => (first ? ((first = false), refusal("verify-first")) : accepts()),
+    },
+    [need("approve")],
+  );
+  expect(two.after).toEqual(["answer", "requirements", "answer"]);
+});
+
+describe("a passkey login that this page saw in the last ten minutes", () => {
+  const redirect = () => ({ type: "opaqueredirect", status: 0 }) as Response;
+  const signedOut = (reason: string) =>
+    Response.json({ error: { code: "refused", reason, message: "Too old.", next: null } }, { status: 403 });
+  /** One request, answered with the window. Then a second one, whose calls get these answers. */
+  async function second(answers: (() => unknown)[], after = 0) {
+    devices = [];
+    let id = "one";
+    const replies: (() => unknown)[] = [accepts];
+    const calls = vi.fn(async (path: string) => {
+      if (path === "/api/identity/refresh") return Response.json(loginOf());
+      if (path === "/api/identity/inbox") {
+        const requests = [{ ...request, id }];
+        return Response.json({ ...inbox, requests, needs: [{ ...need("approve"), requestId: id }] });
+      }
+      if (path !== "/op/passkey/identity/answer") return Response.json({}, { status: 500 });
+      const value = await replies.shift()!();
+      return "type" in (value as object) ? (value as Response) : Response.json(value);
+    });
+    vi.stubGlobal("fetch", calls);
+    const sent = () => calls.mock.calls.filter(([path]) => path.endsWith("/answer")).length;
+    const client = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(client.result.current?.state).toBeInstanceOf(Identity));
+    const show = () =>
+      render(<WebInbox connection={client.result.current!} standing={[{ ...request, id } as never]} />);
+    const first = show();
     await press("Approve");
-    await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toBe("/api/identity/inbox"));
-    view.unmount();
-    const paths = calls.mock.calls.map(([path]) => path.replace(/^.*identity\//, ""));
+    await waitFor(() => expect(sent()).toBe(1));
+    await screen.findByText(/You approved/);
+    first.unmount();
+    expect(vi.mocked(op.identityLogin)).toHaveBeenCalledTimes(1);
+    vi.mocked(op.identityLogin).mockClear();
     calls.mockClear();
-    return paths.slice(0, paths.lastIndexOf("respond") + 1);
+    id = "two";
+    replies.push(...answers);
+    if (after) (client.result.current!.state as Identity).passkeyAt -= after;
+    show();
+    await press("Approve");
+    return { sent };
+  }
+  const loginOf = () => ({ person, expiresAt: Date.now() + 600000 });
+
+  it("sends the answer without a window", async () => {
+    const { sent } = await second([accepts]);
+    await screen.findByText(/You approved/);
+    expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([1, 0]);
+  });
+  it("opens the window first once it is nearly over", async () => {
+    const { sent } = await second([accepts], 9 * 60_000);
+    await screen.findByText(/You approved/);
+    expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([1, 1]);
+  });
+  it.each([
+    ["Cloudflare asks for a login", redirect],
+    ["kitshn finds it too old", () => signedOut("passkey-too-old")],
+    ["it is from before a sign-out", () => signedOut("passkey-from-before")],
+  ])("opens the window late and sends it once more where %s", async (_, answer) => {
+    const { sent } = await second([answer, accepts]);
+    await screen.findByText(/You approved/);
+    expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([2, 1]);
+  });
+  it("shows the button at once where the browser blocks the late window", async () => {
+    vi.mocked(op.identityLogin)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new op.OpTransportError(401, "blocked", true));
+    const { sent } = await second([redirect, accepts]);
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.queryByText(/unconfirmed|Nothing was sent/)).toBeNull();
+    expect(sent()).toBe(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: /passkey/i }));
+    await screen.findByText(/You approved/);
+    expect(sent()).toBe(2);
+  });
+  it.each([
+    ["a lost reply", () => Promise.reject(new TypeError("lost")), /Response unconfirmed/],
+    ["an error of the server", () => Response.json({}, { status: 500 }), /Response unconfirmed/],
+    ["another refusal", () => refusal("request-changed"), /Verify first\./],
+  ])("sends nothing again after %s", async (_, answer, words) => {
+    const { sent } = await second([answer]);
+    await screen.findByText(words);
+    await act(() => new Promise((done) => setTimeout(done, 30)));
+    expect([sent(), vi.mocked(op.identityLogin).mock.calls.length]).toEqual([1, 0]);
+  });
+  it("says that nothing was sent where Cloudflare still asks after the window", async () => {
+    const { sent } = await second([redirect, redirect]);
+    await screen.findByText(/Nothing was sent/);
+    expect(sent()).toBe(2);
+  });
+});
+
+it("says that nothing was sent where the login at Cloudflare ended", async () => {
+  devices = [];
+  const stopped = () => ({ type: "opaqueredirect", status: 0 }) as Response;
+  const { after } = await pressed({ "/api/identity/respond": stopped }, [], /^Nothing was sent/);
+  expect(after).toEqual(["respond"]);
+});
+
+it("fetches the challenge of a key as the request comes on screen, and none for anybody without a key", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  class Key {
+    id = "key";
+    toJSON() {
+      return { id: this.id };
+    }
+  }
+  vi.stubGlobal("PublicKeyCredential", Key);
+  const get = vi.fn(async () => new Key());
+  vi.stubGlobal("navigator", { credentials: { get } });
+  const text = new TextEncoder().encode(JSON.stringify(["browser", "key"]));
+  const id = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", text)));
+  const purpose = "key:" + id;
+  let left = 110_000;
+  const answers = {
+    "/api/identity/challenge": () => ({ purpose, nonce: "a".repeat(43), expires: Date.now() + left }),
+    "/api/identity/answer": accepts,
   };
-  expect(await answer()).toEqual(["respond"]);
-  proved = false;
-  const steps = ["ready", "challenge", "respond", "respond"];
-  expect(await answer()).toEqual(["respond", "requirements", ...steps]);
-  proved = false;
-  // This browser proved a passkey before.
-  expect(await answer()).toEqual(["requirements", "respond", ...steps]);
+  const needs = [need("approve", ["browser-webauthn"]), need("deny", ["browser-webauthn"])];
+  devices = [{ id, label: "browser", expiresAt: null }];
+  const early = await pressed(answers, needs);
+  expect(early.before.filter((path) => path === "challenge")).toHaveLength(1);
+  expect(early.after).toEqual(["answer"]);
+  expect(get).toHaveBeenCalledOnce();
+  // One that is about to end is no use, so the press fetches another one.
+  left = 5_000;
+  expect((await pressed(answers, needs)).after).toEqual(["challenge", "answer"]);
+  // Nothing to prove, and no key.
+  left = 110_000;
+  const nothing = await pressed({ ...answers, "/api/identity/respond": accepts });
+  expect([nothing.before.includes("challenge"), nothing.after]).toEqual([false, ["respond"]]);
+  devices = [];
+  const both = [need("approve", ["access-passkey", "browser-webauthn"])];
+  const without = await pressed({ "/op/passkey/identity/answer": accepts }, both);
+  expect([without.before.includes("challenge"), without.after]).toEqual([false, ["answer"]]);
 });
 
 it("never reads the queue twice at the same moment, whoever asks, and names the ones that are over", async () => {
@@ -295,8 +438,8 @@ it("never reads the queue twice at the same moment, whoever asks, and names the 
     most = Math.max(most, ++running);
     await gate.open;
     running--;
-    const { opened } = jsonBody(init.body) as { opened?: string };
-    return Response.json(opened === "one" ? { ...queue, requests: [over, ...queue.requests] } : queue);
+    const { opened = [] } = jsonBody(init.body) as { opened?: string[] };
+    return Response.json(opened.includes("one") ? { ...queue, requests: [over, ...queue.requests] } : queue);
   });
   vi.stubGlobal("fetch", calls);
   const client = new Identity(
@@ -305,8 +448,7 @@ it("never reads the queue twice at the same moment, whoever asks, and names the 
     () => {},
   );
   const all = await Promise.all([client.load(), client.load("two"), client.load("one")]);
-  // The first look for one that is over does not know that yet.
-  expect(calls).toHaveBeenCalledTimes(2);
+  expect(calls).toHaveBeenCalledTimes(1);
   expect(new Set(all).size).toBe(1);
   expect(all[0]!.requests.map(({ id }) => id).sort()).toEqual(["one", "two"]);
   calls.mockClear();
@@ -496,41 +638,6 @@ it.each([
   enabled.remove();
   expect(await keptAsRequest("r1" as AskId)).toBe(false);
   expect(fetch).toHaveBeenCalledOnce();
-});
-
-it("reads a request that is over no more, and one that went ahead again", async () => {
-  const states: Record<string, string> = {
-    one: "denied",
-    two: "cancelled",
-    three: "expired",
-    four: "consumed",
-  };
-  const named: (string | undefined)[] = [];
-  vi.stubGlobal("fetch", async (_: string, init: RequestInit) => {
-    const { opened } = jsonBody(init.body) as { opened?: string };
-    named.push(opened);
-    const requests = opened ? [{ ...request, id: opened, state: states[opened] }] : [];
-    return Response.json({ ...inbox, requests });
-  });
-  const client = new Identity(
-    { origin, installation: "home", member: "sam", email: person.email },
-    Date.now() + 60000,
-    () => {},
-  );
-  const ids = Object.keys(states);
-  // Each part of the page asks for its own, at the same moment.
-  const message = async () => {
-    named.length = 0;
-    const [queue] = await Promise.all(ids.map((id) => client.load(id)));
-    return Object.fromEntries(queue!.requests.map(({ id, state }) => [id, state]));
-  };
-  expect(await message()).toEqual(states);
-  expect(named).toHaveLength(4);
-  for (let again = 0; again < 2; again += 1) {
-    expect(await message()).toEqual(states);
-    expect(named).toEqual(["four"]);
-  }
-  client.close();
 });
 
 it("answers in a browser that keeps nothing for a page", async () => {

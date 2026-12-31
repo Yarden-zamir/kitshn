@@ -241,6 +241,15 @@ export class Sessions {
       if (!(error instanceof Refused) || !this.auth.passkeyPolicyPossible) throw error;
     }
   }
+  /**
+   * Starts the look at the passkey login of Cloudflare, and nobody waits for it. A proof counts only with a look of the
+   * last minute, so whoever needs one waits for `preparePlanning`.
+   */
+  lookAhead() {
+    void this.preparePlanning().catch((error: unknown) =>
+      console.error("v3 no look at the passkey login", error),
+    );
+  }
   canPlanPasskey() {
     return this.auth.passkeyPolicyPossible?.() ?? this.auth.passkeyPolicyConfirmed();
   }
@@ -377,6 +386,15 @@ export class Sessions {
       .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", login)
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
+  }
+  /** Whether this device still proves the person of this login. */
+  keeps(login: string, device: string): boolean {
+    const live = this.liveLogin(login);
+    try {
+      return live !== null && !!this.key(live, device);
+    } catch {
+      return false;
+    }
   }
   /**
    * The login that a call comes from, for a call that does not count on one: the one that it names, or else the only one

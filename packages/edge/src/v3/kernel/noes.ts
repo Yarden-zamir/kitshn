@@ -26,6 +26,10 @@ import { loadGraph } from "./graph.ts";
 import { publicName } from "./shown-members.ts";
 import { holdsTopRoom, onTopRoom, READ_MAP } from "./top-room.ts";
 
+/** In place of a question: "Approve once" is a no to the shares of a new app only, until people approve shares for it. */
+const SHARES = "shares";
+const A_NO = `asked<>'${SHARES}'`;
+
 export interface No {
   readonly caller: string;
   /** Its request, for as long as kitshn keeps that. */
@@ -64,7 +68,7 @@ export const noOf = (
 /** `asked`: only for this question. A yes ends every no to the app. */
 export const endNo = (sql: SqlStorage, app: string, asked?: string) =>
   asked === undefined
-    ? sql.exec("DELETE FROM app_noes WHERE app=?", app)
+    ? sql.exec(`DELETE FROM app_noes WHERE app=? AND ${A_NO}`, app)
     : sql.exec("DELETE FROM app_noes WHERE app=? AND asked=?", app, asked);
 
 /** A request of several people closed: a no stays, and a yes ends one. */
@@ -85,7 +89,21 @@ export function noteNo(sql: SqlStorage, request: string): void {
   else keepNo(sql, app, { caller: row.caller, request, by: row.by, at: row.at });
 }
 export const isNo = (sql: SqlStorage, request: string) =>
-  sql.exec("SELECT 1 FROM app_noes WHERE request=?", request).toArray().length > 0;
+  sql.exec(`SELECT 1 FROM app_noes WHERE request=? AND ${A_NO}`, request).toArray().length > 0;
+
+/** Everybody approved a new app whose page names shares: as it says, or one of them without the shares. */
+export function noteShares(
+  sql: SqlStorage,
+  app: string,
+  request: string,
+  no: Pick<No, "caller" | "at">,
+): void {
+  const once = "SELECT 1 FROM request_answers WHERE parent=? AND json_extract(decision,'$.without')='shares'";
+  if (sql.exec(once, request).toArray().length === 0) endNo(sql, app, SHARES);
+  else keepNo(sql, { key: app, asked: SHARES }, { ...no, request, by: null });
+}
+export const sharesLeftOut = (sql: SqlStorage, app: string): boolean =>
+  sql.exec("SELECT 1 FROM app_noes WHERE app=? AND asked=?", app, SHARES).toArray().length > 0;
 
 const ASK_AGAIN = "deploy.ask_again";
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -101,13 +119,17 @@ type Kept = {
   at: number;
   text: string;
 };
-/** The Member that a repository has now. The one that asked can be gone, and its name can belong to another repository. */
-function holders(sql: SqlStorage): (no: Pick<Kept, "app" | "caller">) => string | undefined {
-  const repos = sql
+const reposOf = (sql: SqlStorage) =>
+  sql
     .exec<{ id: string; repo: string | null }>(
       "SELECT id, json_extract(body,'$.repoId') AS repo FROM members WHERE verifier='repo'",
     )
     .toArray();
+/** The Member that a repository has now. The one that asked can be gone, and its name can belong to another repository. */
+function holders(
+  sql: SqlStorage,
+  repos = reposOf(sql),
+): (no: Pick<Kept, "app" | "caller">) => string | undefined {
   return ({ app, caller }) => {
     const own = repos.filter(({ repo }) => repo === app.slice(0, app.indexOf(":")));
     const asked = repos.find(({ id }) => id === caller);
@@ -122,16 +144,27 @@ export function noesFor(
   members: readonly Member[],
   now: number,
 ): readonly OwnerNo[] {
-  const rows = sql
-    .exec<Kept>("SELECT app, request, caller, by_member, at, text FROM app_noes ORDER BY at DESC")
-    .toArray();
-  if (rows.length === 0) return [];
+  if (sql.exec("SELECT 1 FROM app_noes LIMIT 1").toArray().length === 0) return [];
   const seen = new Set<string>(members.map(({ id }) => id));
+  const repos = reposOf(sql);
+  const mine = repos.filter(({ id }) => seen.has(id));
+  // A no stays when its repository goes, so this reads only those of the repositories that the viewer sees. The second
+  // part is for a repository from before kitshn kept its number.
+  const rows = sql
+    .exec<Kept>(
+      `SELECT app, request, caller, by_member, at, text FROM json_each(?1) r CROSS JOIN app_noes
+         WHERE app >= r.value||':' AND app < r.value||';' AND ${A_NO}
+       UNION SELECT app, request, caller, by_member, at, text FROM app_noes
+         WHERE ?2 != '[]' AND caller IN (SELECT value FROM json_each(?2)) AND ${A_NO} ORDER BY at DESC`,
+      JSON.stringify(mine.flatMap(({ repo }) => repo ?? [])),
+      JSON.stringify(mine.flatMap(({ id, repo }) => (repo === null ? [id] : []))),
+    )
+    .toArray();
   const call = { caller: viewer, passkey: true, requirements: [onTopRoom(ASK_AGAIN)] };
   const decides = evaluateRule(graph, call, now).verdict !== "refuse";
   // The words name apps, machines and addresses. A share for this operation alone does not show those.
   const reads = holdsTopRoom(graph, viewer, READ_MAP, now);
-  const holder = holders(sql);
+  const holder = holders(sql, repos);
   return rows.flatMap((no) => {
     const { request, by_member: by, at, text } = no;
     const memberId = holder(no);
@@ -155,7 +188,9 @@ export const askAgain = (
 ) => {
   const { sql } = storage;
   const kept = (request: string) =>
-    sql.exec<Kept & { asked: string }>("SELECT * FROM app_noes WHERE request=?", request).toArray()[0];
+    sql
+      .exec<Kept & { asked: string }>(`SELECT * FROM app_noes WHERE request=? AND ${A_NO}`, request)
+      .toArray()[0];
   const found = (request: string) => {
     const no = kept(request);
     if (!no) throw new PluginError("not-found", "There is no such no any more. The repository can ask.");

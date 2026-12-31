@@ -8,7 +8,9 @@ import {
   type PolicyWire,
   type Wire,
   refusalSentence,
+  writtenConditions,
 } from "@kitshn/core/client";
+import type { Call } from "../rooms/source.ts";
 
 export { ageLabel, methodLabel, methodLimit } from "@kitshn/core/client";
 
@@ -73,6 +75,20 @@ export function matchesSource(wire: Wire, source?: PolicyWire) {
     JSON.stringify(source.ops) === JSON.stringify(wire.ops) &&
     ("requirements" in source || (source.asks === wire.asks && source.needsPasskey === wire.needsPasskey))
   );
+}
+
+/**
+ * The ordinary call for this edit, which asks for a passkey or an approval by itself like every other change. null:
+ * `wire.set` cannot say its conditions, or those that `before` has.
+ */
+export function ordinaryCall(edit: IdentityEdit, before: PolicyWire | undefined): Call | null {
+  if ("trust" in edit) return null;
+  const [wire] = edit.wires;
+  if ("delete" in wire) return { name: "wire.delete", input: { wireId: wire.id } };
+  const conditions = writtenConditions({ requirements: wire.requirements });
+  if (!conditions || (before && !writtenConditions(before))) return null;
+  const { id, requirements: _, ...scope } = wire;
+  return { name: "wire.set", input: { ...scope, ...conditions, wireId: before ? id : null } };
 }
 
 export function requirementError(rows: readonly WireRequirement[], identity: IdentitySharing) {

@@ -86,6 +86,40 @@ describe("History lists the requests that several people decide", () => {
     expect((await asks(sam)).find((row) => row.askId === own)).not.toHaveProperty("from");
   });
 
+  scenario(
+    "beside a share that names who, what and which level, as Everyone gets it and loses it",
+    async (f) => {
+      const browser = await f.login("owner", true);
+      const change = async (wire: object) => {
+        const { revision } = await f.snapshot();
+        const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires: [wire] };
+        const review = await (await browser.post("sharing/review", proposal)).json();
+        const done = await browser.post("sharing/commit", review);
+        expect(await done.json()).toEqual({ state: "committed" });
+        return (await browser.history()).items[0];
+      };
+      const id = crypto.randomUUID();
+      const on = { targetKind: "card", targetId: "app" } as const;
+      const everyone = {
+        ...on,
+        id,
+        who: "everyone",
+        level: "view",
+        endsAt: null,
+        ops: null,
+        requirements: [],
+      };
+      expect(await change(everyone)).toMatchObject({
+        op: "wire.set",
+        share: { ...on, whoName: "Everyone", before: null, after: "view" },
+      });
+      expect(await change({ id, delete: true })).toMatchObject({
+        op: "wire.delete",
+        share: { ...on, whoName: "Everyone", before: "view", after: null },
+      });
+    },
+  );
+
   scenario("with how each ended, under the same filters and counts", async (f) => {
     const { terminal, sam, jo, ask, answer } = await start(f);
     const denied = await ask();

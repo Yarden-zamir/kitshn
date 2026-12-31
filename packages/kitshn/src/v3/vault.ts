@@ -1,9 +1,6 @@
 // `kitshn vault`: the secrets and values of any card from a shell, through the `secrets` ops. `run` puts them into the
 // environment of one local command, and masks them in its output unless that goes straight to a terminal (K-1834);
-// `set` takes its value from stdin only, so a secret never shows in the argument list of a process. A card that opts in
-// to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is unreachable; `set` and `delete`
-// drop that copy.
-import { isUnreachable } from "./client.ts";
+// `set` takes its value from stdin only, so a secret never shows in the argument list of a process.
 import { createSecretByteScrubber, secretValuesOf, steeringKeyNote, steersPrograms } from "@kitshn/core";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
@@ -21,7 +18,6 @@ import {
 } from "./common.ts";
 import { findStore, githubMask, isVault, readState, stderrOf, type Remote } from "./remote.ts";
 import type { Sink } from "./session.ts";
-import { readThrough, vaultCacheFor, type StoreValues, type VaultCache } from "./vault-cache.ts";
 
 /** The cards that the caller sees, with the name of their Room. Any card holds secrets and values. */
 async function visibleStores(remote: Remote) {
@@ -76,46 +72,34 @@ async function list(remote: Remote, name: string | undefined): Promise<number> {
   return EXIT.ok;
 }
 
-/**
- * `keys` (null: every key) of a store, online first. Only when kitshn cannot be reached does it read the offline cache,
- * and only a live entry that holds every key asked for; it says so on stderr.
- */
-async function readStore(
-  remote: Remote,
-  cache: VaultCache | null,
-  name: string,
-  keys: readonly string[] | null,
-): Promise<StoreValues> {
-  try {
-    return await readThrough(remote.client, cache, await storeRef(remote, name), keys, Date.now());
-  } catch (error) {
-    if (cache === null || !isUnreachable(error)) throw error;
-    const found = await cache.lookup(name, keys, Date.now());
-    const origin = new URL(remote.client.server).origin;
-    if (found === null)
-      return fail(
-        `cannot reach ${origin} (${errorText(error)}), and the offline cache holds no live copy of ${name}.`,
-      );
-    remote.io.err(
-      `kitshn: cannot reach ${origin}, so ${name} comes from the offline cache, which keeps it until ${new Date(found.expiresAt).toISOString()}.`,
-    );
-    return found;
-  }
+/** The values of a store and the keys among them that are secrets, as `secrets.inject` answers them. */
+interface StoreValues {
+  readonly values: Record<string, string>;
+  readonly secretKeys: ReadonlySet<string>;
+}
+
+/** `keys` (null: every key) of a store. */
+async function readStore(remote: Remote, name: string, keys: readonly string[] | null): Promise<StoreValues> {
+  const { id: cardId } = await storeRef(remote, name);
+  const data = await callData(remote.client, "secrets.inject", { cardId, keys });
+  if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
+  const values = Object.fromEntries(
+    Object.entries(data["values"]).map(([key, value]) => [key, String(value)]),
+  );
+  const named = data["secretKeys"];
+  // Fail closed: an answer that names no secret keys masks every value.
+  return { values, secretKeys: new Set(Array.isArray(named) ? named.map(String) : Object.keys(values)) };
 }
 
 /**
  * Every key of the stores, in order: a later store wins a key that two give, as a later dotenv file does, and with it
  * whether the key is a secret.
  */
-async function injected(
-  remote: Remote,
-  cache: VaultCache | null,
-  names: readonly string[],
-): Promise<StoreValues> {
+async function injected(remote: Remote, names: readonly string[]): Promise<StoreValues> {
   const values: Record<string, string> = {};
   const secretKeys = new Set<string>();
   for (const name of names) {
-    const read = await readStore(remote, cache, name, null);
+    const read = await readStore(remote, name, null);
     for (const [key, value] of Object.entries(read.values)) {
       values[key] = value;
       if (read.secretKeys.has(key)) secretKeys.add(key);
@@ -182,7 +166,6 @@ async function maskedCopy(
 
 async function runWith(
   remote: Remote,
-  cache: VaultCache | null,
   stores: string,
   argv: readonly string[],
   allowed: readonly string[],
@@ -192,7 +175,7 @@ async function runWith(
   if (names.length === 0) return usage("vault run needs a store, such as vault run personal -- <command>.");
   const [command, ...args] = argv;
   if (command === undefined) return usage("vault run needs a command after --.");
-  const read = await injected(remote, cache, names);
+  const read = await injected(remote, names);
   const steering = Object.keys(read.values).filter((key) => steersPrograms(key) && !allowed.includes(key));
   if (steering.length > 0)
     return fail(
@@ -202,7 +185,7 @@ async function runWith(
   // Only the secrets (encrypted keys) are masked, so a plain value such as `8080` cuts nothing out of the output. A
   // terminal gets the output as it is, so a person keeps colors and prompts; a pipe, a file or a GitHub Actions log
   // gets it masked. In GitHub Actions the client registered the masks already (`githubMasked`); `githubMask` skips
-  // a mask that this run wrote, and covers values of the offline cache.
+  // a mask that this run wrote.
   const secrets = secretValuesOf(read.values, read.secretKeys);
   const ci = io.env["GITHUB_ACTIONS"] === "true";
   const masks = ci || io.stdoutTTY !== true ? secrets : [];
@@ -268,12 +251,11 @@ async function runWith(
   }
 }
 
-async function get(remote: Remote, cache: VaultCache | null, name: string, key: string): Promise<number> {
+async function get(remote: Remote, name: string, key: string): Promise<number> {
   // `secrets.inject` of one key reads a secret or a plain value alike, under the read op of that key.
-  const read = await readStore(remote, cache, name, [key]);
+  const read = await readStore(remote, name, [key]);
   const value = read.values[key];
   if (typeof value !== "string") return fail("secrets.inject answered with no value.");
-  // Also a value of the offline cache, which no op answer registered (K-1835).
   if (read.secretKeys.has(key)) githubMask(remote.io, [value]);
   // The exact bytes, with no newline, so `kitshn vault get personal TOKEN | tool` passes the value as it is.
   await remote.io.write(new TextEncoder().encode(value));
@@ -303,21 +285,19 @@ export async function vault(
 ): Promise<number> {
   const [sub, store, key, extra] = args;
   const needs = (what: string) => usage(`vault ${sub} needs ${what}.`);
-  const cache = () => vaultCacheFor(remote.client, remote.io, remote.login);
   switch (sub) {
     case "list":
       return list(remote, store);
     case "run":
-      return runWith(remote, await cache(), store ?? needs("a store"), [...args.slice(2), ...tail], allow);
+      return runWith(remote, store ?? needs("a store"), [...args.slice(2), ...tail], allow);
     case "get":
-      return get(remote, await cache(), store ?? needs("a store"), key ?? needs("a key"));
+      return get(remote, store ?? needs("a store"), key ?? needs("a key"));
     case "set": {
       if (extra !== undefined)
         return usage(`vault set takes no value argument, which ps would show: ${STDIN_HINT}.`);
       const { id: cardId, title } = await storeRef(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
       const value = await stdinValue(remote, raw);
-      await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.set", { cardId, key: name, value, preview: false });
       remote.io.err(`kitshn: set ${name} in ${nameWithId(title, cardId)}.`);
       if (steersPrograms(name)) remote.io.err(steeringKeyNote(name));
@@ -326,7 +306,6 @@ export async function vault(
     case "delete": {
       const { id: cardId, title } = await storeRef(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
-      await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.delete", { cardId, key: name, preview: false });
       remote.io.err(`kitshn: deleted ${name} from ${nameWithId(title, cardId)}.`);
       return EXIT.ok;

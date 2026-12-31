@@ -22,10 +22,7 @@ describe("the page of a release", () => {
       "Uploads: whoever may open the app can now read a file (before: whoever controls the app)",
     ]);
     // The title names the app and its address. The IDs of the release stand in Details.
-    expect(view.text).toBe(`release a new version of Report (${site.cardId}) at https://${HOST}`);
-    expect(view.text.slice(view.spots![0]!.at, view.spots![0]!.at + view.spots![0]!.length)).toBe(
-      `Report (${site.cardId})`,
-    );
+    expect(view.text).toBe(`release a new version of Report at https://${HOST}`);
     expect(view.decision.headline).toBeNull();
   });
 
@@ -106,7 +103,7 @@ describe("the page of a release", () => {
   it("says everything once for a first version", async () => {
     const site = await seed();
     const { view, first } = await asks(site, PAGE, { active: { collections: { notes: {} } }, spa: true });
-    expect(view.text).toBe(`publish Report (${site.cardId}) at https://${HOST}`);
+    expect(view.text).toBe(`publish Report at https://${HOST}`);
     expect(first).toEqual([
       "Publishes 3 files.",
       `Address: ${HOST}`,

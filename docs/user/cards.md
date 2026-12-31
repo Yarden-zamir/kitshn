@@ -35,7 +35,7 @@ Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it
 
 Choose **Share** and type a name or an email address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** without an end. Choose an end under **Expiry**, or **Until…** for a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
-**Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email: send the person the link of the Card or of your kitshn yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
+**Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email. After you share with a new address, **Copy message** has the text to send. For anybody else, **Copy link** or **Copy address** in Share has the link of the Card. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
 For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. A private page opens to a Wire that needs a passkey after one passkey login, which lasts 24 hours. Choose **Review access** to check the effects. **Back** returns to your draft.
 
@@ -43,7 +43,7 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 - [Guests](#share-with-someone-who-has-never-signed-in) get only what is shared with them, and leave with their last share.
 - Sharing a Card does not share its machine. Somebody who may not see the machine reads that the app runs **on a machine that you can't see**.
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
-- **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
+- **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without one has **Copy link**, which opens it on the map.
 - To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
@@ -127,7 +127,7 @@ kitshn access grant models machine:attic machine:cellar --level use --permanent
 
 Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.
 
-If you may only ask, one request covers exactly these files. Select **Check approval** after somebody approves it. To go back to an earlier version, publish its files again.
+If you may only ask, one request covers exactly these files. After the approval it goes online by itself while the card stays open. Later, choose the same files again. To go back to an earlier version, publish its files again.
 
 ## Continue an interrupted Site drop
 
@@ -161,7 +161,7 @@ Click the Kitshn logo to return to the map. Double-click a card name on its tile
 
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
 
-The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
+The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only. If somebody else saves the same field while you type, the panel shows their text, with **Save mine** and **Keep theirs**.
 
 ## The Screen and the views
 
@@ -194,7 +194,7 @@ kitshn op screen.open '{"cardId":"<screen card>","open":{"cardId":"<card>"}}'
 
 The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
 
-A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. It also asks before the view gets a secret, the clipboard of a machine, an uploaded file or a copy of all data of a Site. What kitshn itself shows of a card comes without a question, such as its state, its logs, the output of its Jobs, and the rows and keys of a Site. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. A view that only looks never asks, so a share that lets it do no more offers no **Ask me first**.
+A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. It also asks before the view gets a secret, an uploaded file or a copy of all data of a Site. What kitshn itself shows of a card comes without a question, such as its state, its logs, the output of its Jobs, and the rows and keys of a Site. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. A view that only looks never asks, so a share that lets it do no more offers no **Ask me first**.
 
 A view can also ask for something while you do nothing, such as every minute. Then no dialog comes over your work. A line at the bottom says "Machines wants to change something", and **Look at it** shows the question. Until then nothing changes. **Pause it** stops that view in this tab.
 
@@ -302,7 +302,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` and `offlineCacheTtl` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
+A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
 
 ### Keys of an app card in its deploy
 

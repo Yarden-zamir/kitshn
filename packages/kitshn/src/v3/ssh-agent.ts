@@ -98,7 +98,14 @@ export async function sshAgentCommand(
   const { values, positionals } = parsed;
   const sub = positionals[1];
   const data = () =>
-    resolve(io.cwd, values.data ?? io.daemonData ?? usage("Name the data folder of the daemon with --data."));
+    resolve(
+      io.cwd,
+      values.data ??
+        io.daemonData ??
+        usage(
+          "Name the data folder of the daemon with --data, or run the kitshn of the joined machine, which knows it.",
+        ),
+    );
   if (positionals.length > 2) return usage(`ssh-agent takes no ${positionals.slice(2).join(" ")}.`);
   if (sub === "init" || (sub === "list" && values.target === undefined)) {
     if (tail.length > 0) return usage(`ssh-agent ${sub} runs no command.`);
