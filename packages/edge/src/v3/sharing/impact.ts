@@ -246,11 +246,11 @@ export function impactOf(
       const levels = RANKS.slice(1)
         .filter((level) => covers(was, level) && covers(is, level))
         .reverse()
-        .map((level) => ({ level, then: limitsOf(had, level)!, next: limitsOf(has, level)! }));
+        .map((level) => ({ level, old: limitsOf(had, level)!, now: limitsOf(has, level)! }));
       const harder =
         moves &&
         levels.some(
-          ({ then, next: after }) =>
+          ({ old: then, now: after }) =>
             (after.asks && !then.asks) || (after.passkey && !then.passkey) || after.endsAt < then.endsAt,
         );
       const elsewhere = has.filter((grant) => affected.has(grant.source.wireId) && !held);
@@ -270,7 +270,7 @@ export function impactOf(
       );
       // Of the share that somebody edits, the line about it says this.
       if (covers(was, is) && (held === null || moves))
-        for (const { level, then, next: after } of levels) {
+        for (const { level, old: then, now: after } of levels) {
           const limit = limitText(
             {
               asks: then.asks && !after.asks,
