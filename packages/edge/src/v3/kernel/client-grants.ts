@@ -600,7 +600,7 @@ function decide(
     throw refused("The request or approval rules changed. Review your choices again.");
   // A login verifies in the request, together with the approval.
   const verifies = verdict.verdict === "ask" && !!plugins.identityRequest;
-  if (needsPasskey && !caller.passkey && !verifies) throw new OpFailure("passkey", reason);
+  if (needsPasskey && !caller.passkey && !verifies) throw new OpFailure("passkey", reason, "in person");
   if (verdict.verdict === "ask") {
     if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
     const headline =

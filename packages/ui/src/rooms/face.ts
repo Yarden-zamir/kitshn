@@ -45,7 +45,6 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   site: { icon: "globe", label: "Static site" },
   zone: { icon: "globe", label: "DNS zone" },
   vault: { icon: "lock", label: "Vault" },
-  proxy: { icon: "plug", label: "API proxy" },
   "local-port": { icon: "plug", label: "Local port" },
   port: { icon: "game", label: "Port" },
   repo: { icon: "branch", label: "Repository" },
@@ -116,6 +115,9 @@ export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null):
   const place = graph.cards.get(placeId as CardId);
   return place === undefined ? (unseenPlace(placeId) ?? HIDDEN_PLACE) : cardFace(place).title;
 }
+
+/** Where a card opens on the map of this kitshn, for whoever has access to it. */
+export const cardLink = (cardId: CardId) => `${location.origin}/#card/${encodeURIComponent(cardId)}`;
 
 /** The face of a card (title, icon, status, address): its name, and the config of its look. */
 export function cardFace(card: Card): CardFace {

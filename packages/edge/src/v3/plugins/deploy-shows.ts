@@ -6,7 +6,6 @@ import {
   addresses,
   decides,
   deciding,
-  detail,
   details,
   hostAccessText,
   inside,
@@ -53,8 +52,6 @@ export const hostAccessIn = (
 interface DeployExtras {
   readonly actions?: typeof RecipeActions.Type;
   readonly previewLimits?: RecipePreviewLimits;
-  readonly proxies?: readonly string[];
-  readonly proxyAliases?: Readonly<Record<string, string>>;
   readonly hostAccess?: readonly string[];
 }
 
@@ -105,26 +102,6 @@ export const deployExtras: {
         none: said`nothing more than usual`,
       },
     ),
-  ),
-  proxies: parts((ids: readonly string[] | undefined, input: unknown, names) => {
-    // It runs the code of a pull request, so `syncProxyLinks` gives it none.
-    if (names.preview(targetOf(input)))
-      return ids === undefined || ids.length === 0
-        ? []
-        : [deciding(said`It is a preview, so it gets none of the proxies of the app.`)];
-    const called = (all: readonly string[]) => all.map((id) => names.card(id));
-    return onTheCard(ids && called(ids), called(names.proxies(targetOf(input))), {
-      now: said`Calls outside APIs through`,
-      keeps: said`Keeps calling outside APIs through`,
-      none: said`(none)`,
-    });
-  }),
-  proxyAliases: parts((aliases: DeployExtras["proxyAliases"], input: unknown, names) =>
-    (input as DeployExtras).proxies === undefined && names.proxies(targetOf(input)).length > 0
-      ? [{ ...detail(said`The names for its proxies stay the same.`), keeps: true }]
-      : Object.keys(aliases ?? {})
-          .sort()
-          .map((alias) => detail(said`Name for a proxy: ${alias} for ${names.card(aliases![alias]!)}`)),
   ),
   previewLimits: details("Limits of its previews", (limits: RecipePreviewLimits | undefined) =>
     limits === undefined

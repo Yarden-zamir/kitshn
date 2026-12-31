@@ -15,7 +15,6 @@ import {
   describeRequirements,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
-  isRestrictedVerifier,
   isStandardVerifier,
   isView,
   isGuest,
@@ -123,12 +122,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     allow(
       member &&
         !isSelfReportedSet(member) &&
-        !(
-          member.kind === "leaf" &&
-          (reason === "cannot-approve"
-            ? !isStandardVerifier(member.verifier)
-            : isRestrictedVerifier(member.verifier))
-        ),
+        !(member.kind === "leaf" && reason === "cannot-approve" && !isStandardVerifier(member.verifier)),
       { reason, who: id },
     );
     return [...graph.leavesOf.get(id)!];
@@ -431,12 +425,6 @@ export function prepare(
         { reason: "share-gone" },
       );
       add(old);
-      const holder = input.members.find((m) => m.id === old.who);
-      if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
-        allow(!wire, { reason: "removal-only", who: old.who });
-        if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
-          lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
-      }
       if (!wire) {
         say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
       }

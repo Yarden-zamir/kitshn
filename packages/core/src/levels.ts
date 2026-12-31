@@ -10,10 +10,8 @@ export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b
 /** Future SSO verifiers extend this union. `everyone` proves nothing: only the built-in `everyone` Member has it. */
 export const STANDARD_VERIFIERS = ["person", "token", "repo", "place", "everyone"] as const;
 export type StandardVerifier = (typeof STANDARD_VERIFIERS)[number];
-export const RESTRICTED_VERIFIERS = ["proxy_token"] as const;
-export type RestrictedVerifier = (typeof RESTRICTED_VERIFIERS)[number];
 /** `oauth`: an app that a person connected. It holds Wires like every other Member, and only its connection makes it. */
-export const CALLER_VERIFIERS = [...STANDARD_VERIFIERS, "oauth", ...RESTRICTED_VERIFIERS] as const;
+export const CALLER_VERIFIERS = [...STANDARD_VERIFIERS, "oauth"] as const;
 /** What can stand behind a request that arrives. */
 export type CallerVerifier = (typeof CALLER_VERIFIERS)[number];
 /**
@@ -23,12 +21,8 @@ export type CallerVerifier = (typeof CALLER_VERIFIERS)[number];
 export const VERIFIERS = [...CALLER_VERIFIERS, "view"] as const;
 export type Verifier = (typeof VERIFIERS)[number];
 
-/** True for a verifier (`proxy_token`) that never enters the ordinary audience or sets. */
-export const isRestrictedVerifier = (verifier: Verifier | null | undefined): verifier is RestrictedVerifier =>
-  verifier === "proxy_token";
-
-/** Whether a leaf with this verifier stays out of every set: a restricted one, and a view, which is nobody. */
-export const joinsNoSet = (verifier: Verifier) => isRestrictedVerifier(verifier) || verifier === "view";
+/** Whether a leaf with this verifier stays out of every set: a view, which is nobody. */
+export const joinsNoSet = (verifier: Verifier) => verifier === "view";
 
 /**
  * Whether Access or a machine proves this login. What stands for somebody needs one: a Member that `member.set` writes,

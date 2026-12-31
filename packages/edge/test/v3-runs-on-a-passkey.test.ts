@@ -6,7 +6,17 @@ import { putCard, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { accessToken } from "./access.ts";
-import { type Answer, asks, DAY, type Fixture, kimVerifies, machineOf, scenario } from "./two-approvals.ts";
+import { manifestOf } from "./site.ts";
+import {
+  type Answer,
+  asks,
+  DAY,
+  FILES,
+  type Fixture,
+  kimVerifies,
+  machineOf,
+  scenario,
+} from "./two-approvals.ts";
 
 const backup = { title: "Backup", level: "control", run: ["restic", "backup"], schedule: "0 3 * * *" };
 const actions = { backup };
@@ -230,3 +240,83 @@ scenario("without combined approvals it is refused, and nothing changes", async 
     ok: true,
   });
 });
+
+scenario(
+  "the hook and the webhook of a Site take calls after one passkey, until the share goes",
+  async (f) => {
+    ready(f, "with a passkey");
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    for (const [key, value] of Object.entries({ URL: "https://hooks.example.org/in", CI: "ci-token" }))
+      expect(
+        await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false }),
+      ).toMatchObject({ ok: true });
+    const from = (key: string) => ({ storeId: "vault", key });
+    const active = {
+      collections: { notes: {} },
+      hooks: { contact: { target: { kind: "external", urlStore: from("URL") }, delivery: "queue" } },
+      inbound: {
+        ci: { auth: { secretStore: from("CI") }, target: { kind: "collection", collection: "notes" } },
+      },
+    };
+    const set = () => f.own("kim", "site.configure", { cardId: "site", active });
+    const works = async () => [
+      (await f.site().resolveHook("site", "contact", false)).ok,
+      await f.site().inboundSecretMatches("site", "ci", "ci-token"),
+    ];
+    const manifest = await manifestOf(FILES, { hostnames: [], active } as never);
+    const deploy = () => f.own("kim", "release.deploy", { cardId: "site", manifest });
+    const asked = await set();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await kimVerifies(f, asked.askId!);
+    const done = await set();
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    expect(await works()).toEqual([true, true]);
+    // The next deploy keeps what rests on that request, and asks only for itself.
+    await kimVerifies(f, (await deploy()).askId!);
+    expect(await deploy()).toMatchObject({ ok: true });
+    f.sql.exec("DELETE FROM wires WHERE id='kims'");
+    f.changed();
+    expect(await works()).toEqual([false, false]);
+  },
+);
+
+scenario(
+  "a webhook that came with a deploy says that it takes no calls, and starts with one passkey",
+  async (f) => {
+    ready(f, "with a passkey");
+    f.grant("site", "bot", { targetKind: "card", level: "view" });
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    await f.op("owner", "secrets.set", { cardId: "vault", key: "CI", value: "ci-token", preview: false });
+    const auth = { secretStore: { storeId: "vault", key: "CI" } };
+    const target = { kind: "collection", collection: "notes" };
+    const active = {
+      collections: { notes: {} },
+      inbound: { ci: { auth, target }, own: { auth: "wire", target } },
+    };
+    // The owner needs no passkey, so it works, and nothing is there to say.
+    expect(await f.op("owner", "site.configure", { cardId: "site", active })).toMatchObject({ ok: true });
+    const works = () => f.site().inboundSecretMatches("site", "ci", "ci-token");
+    const says = async (who = "owner") =>
+      (await f.op(who, "site.approvals", { cardId: "site" })).data.approvals as object[];
+    expect([await works(), await says()]).toEqual([true, []]);
+    const manifest = await manifestOf(FILES, { hostnames: [], active } as never);
+    const deploy = () => f.own("kim", "release.deploy", { cardId: "site", manifest });
+    await kimVerifies(f, (await deploy()).askId!);
+    const { revision } = (await deploy()).data;
+    for (const [path, body] of Object.entries(FILES))
+      await f.own("kim", "release.upload", { cardId: "site", revision, path }, { body });
+    expect(await f.own("kim", "release.activate", { cardId: "site", revision, manifest })).toMatchObject({
+      ok: true,
+    });
+    expect(await works()).toBe(false);
+    expect(await says()).toMatchObject([
+      { name: "webhook:ci", approval: { request: "", ended: { why: "share" } } },
+    ]);
+    expect(await says("bot")).toEqual([]);
+    const again = () => f.own("kim", "site.configure", { cardId: "site", again: "webhook:ci" });
+    await kimVerifies(f, (await again()).askId!);
+    expect(await again()).toMatchObject({ ok: true });
+    expect(await works()).toBe(true);
+    expect(await says()).toMatchObject([{ name: "webhook:ci", approval: { ended: null } }]);
+  },
+);

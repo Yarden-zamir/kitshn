@@ -14,9 +14,7 @@ import {
   type KernelCall,
   type Requirement,
   getLeaf,
-  hasCapability,
   showValue,
-  linksOf,
   type Asks,
   type Card,
   type CardId,
@@ -66,14 +64,6 @@ export const toWire = (row: store.Wire): Wire => {
     ? { ...fields, targetKind: "room", targetId: row.targetId as RoomId }
     : { ...fields, targetKind: "card", targetId: row.targetId as CardId };
 };
-
-export const isProxy = (graph: Graph, cardId: string) => {
-  const card = graph.cards.get(cardId as CardId);
-  return card !== undefined && hasCapability(card, "proxy");
-};
-/** The links of an app to the proxies that it calls outside APIs through. On a proxy, a link names its vault instead. */
-export const proxyLinks = (graph: Graph, card: Card) =>
-  hasCapability(card, "proxy") ? [] : linksOf(card, "uses").filter((link) => isProxy(graph, link.toCardId));
 
 const isVerifier = (value: string): value is Verifier => (VERIFIERS as readonly string[]).includes(value);
 
@@ -455,11 +445,8 @@ export function findLeaf(graph: Graph, verifier: Verifier, externalId: string): 
 /** Ordinary daemon calls require an identity the machine protocol can represent. */
 export function daemonCaller(graph: Graph, memberId: MemberId) {
   const leaf = getLeaf(graph, memberId);
-  if (leaf.verifier === "oauth" || leaf.verifier === "proxy_token" || leaf.verifier === "view")
-    throw new PluginError(
-      "refused",
-      "An app connection, proxy token or view cannot act as a machine caller.",
-    );
+  if (leaf.verifier === "oauth" || leaf.verifier === "view")
+    throw new PluginError("refused", "An app connection or view cannot act as a machine caller.");
   return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }
 

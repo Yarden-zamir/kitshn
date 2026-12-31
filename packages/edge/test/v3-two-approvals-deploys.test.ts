@@ -3093,56 +3093,6 @@ scenario("nobody is asked for a file of a Site that takes none", async (f) => {
   expect(f.requests()).toEqual([]);
 });
 
-scenario("nobody is asked for a proxy on a Card that needs its machine route", async (f) => {
-  const input = { cardId: "app", proxy: { baseUrl: "https://api.example.org" } };
-  const asked = await f.op("bot", "proxy.configure", input);
-  if (asked.askId) {
-    await both(f, asked.askId);
-    expect((await f.op("bot", "proxy.configure", input)).error?.message).toContain("keep the machine route");
-  }
-  expect(f.requests()).toEqual([]);
-});
-
-scenario("nobody is asked for a proxy whose key the caller reads only with approvals", async (f) => {
-  putCard(f.sql, card("weather", { roomId: "garden" }));
-  expect(
-    await f.op("owner", "secrets.set", { cardId: "weather", key: "KEY", value: "fixture", preview: false }),
-  ).toMatchObject({ ok: true });
-  const input = {
-    cardId: "weather",
-    proxy: {
-      baseUrl: "https://api.example.org",
-      auth: { header: "x-api-key", key: "KEY" },
-    },
-  };
-  const asked = await f.op("bot", "proxy.configure", input);
-  if (asked.askId) {
-    await both(f, asked.askId);
-    expect(await f.op("bot", "proxy.configure", input)).toMatchObject({ ok: true });
-    const { resolveProxy } = await import("../src/v3/kernel/proxy.ts");
-    const resolved = await resolveProxy(
-      {
-        graph: loadGraph(f.sql),
-        now: Date.now(),
-        pauseMode: "off",
-        reservedHosts: [],
-        readSecret: async () => {
-          throw Error("unexpected read");
-        },
-      },
-      "owner" as MemberId,
-      "weather",
-      "GET",
-    );
-    expect(resolved).toMatchObject({
-      ok: false,
-      status: 403,
-      message: expect.stringContaining("no longer reads"),
-    });
-  }
-  expect(f.requests()).toEqual([]);
-});
-
 for (const what of ["pause", "unshare"] as const)
   scenario("a Card gets no repository when access ends while GitHub answers: " + what, async (f) => {
     f.grant(KITSHN_ROOM_ID, "jo");
@@ -3934,7 +3884,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
     machineOf(f);
     for (const [kind, { who, as }] of Object.entries(CALLERS)) {
       if (kind === "token") continue;
-      if (["oauth", "proxy_token"].includes(kind))
+      if (kind === "oauth")
         putMember(f.sql, { kind: "leaf", id: who, verifier: kind as Verifier, externalId: who, body: {} });
       f.share(TWO, { who });
       const answer = await (as ? f.as(as, "site.upload_read", input) : f.own(who, "site.upload_read", input));
@@ -4115,30 +4065,25 @@ describe("settings and Site data under a share that needs two approvals", () => 
     expect(next.askId).not.toBe(askId);
   });
 
-  for (const [name, on, data] of [
-    ["proxy.list_tokens", "gate", { tokens: [] }],
-    ["backup.list", "app", { points: [] }],
-  ] as const)
-    scenario(`shows one list once: ${name}`, async (f) => {
-      if (on === "gate")
-        putCard(f.sql, card("gate", { roomId: "garden", capabilities: { proxy: { routes: [] } } }));
-      const read = () => f.op("bot", name, { cardId: on });
-      /** As a page that only looks. */
-      const look = async () =>
-        (
-          await f.post("bot", "/op/" + name, JSON.stringify({ cardId: on }), { "x-kitshn-no-ask": "1" })
-        ).json<Answer>();
-      const needs = { ok: false, error: { code: "approval" } };
-      expect(await look()).toMatchObject(needs);
-      expect(f.requests()).toEqual([]);
-      const { askId } = await read();
-      expect(await look()).toMatchObject(needs);
-      await both(f, askId);
-      // Nor does it use up the approvals.
-      expect(await look()).toMatchObject(needs);
-      expect(await read()).toMatchObject({ ok: true, data });
-      expect((await read()).askId).not.toBe(askId);
-    });
+  scenario("shows one list of backups once", async (f) => {
+    const name = "backup.list";
+    const read = () => f.op("bot", name, { cardId: "app" });
+    /** As a page that only looks. */
+    const look = async () =>
+      (
+        await f.post("bot", "/op/" + name, JSON.stringify({ cardId: "app" }), { "x-kitshn-no-ask": "1" })
+      ).json<Answer>();
+    const needs = { ok: false, error: { code: "approval" } };
+    expect(await look()).toMatchObject(needs);
+    expect(f.requests()).toEqual([]);
+    const { askId } = await read();
+    expect(await look()).toMatchObject(needs);
+    await both(f, askId);
+    // Nor does it use up the approvals.
+    expect(await look()).toMatchObject(needs);
+    expect(await read()).toMatchObject({ ok: true, data: { points: [] } });
+    expect((await read()).askId).not.toBe(askId);
+  });
 
   scenario("takes one uploaded file, lets a visitor back in, and deletes the files", async (f) => {
     const active = { uploads: { enabled: true, create: "use", read: "view" } };
@@ -4159,18 +4104,14 @@ describe("settings and Site data under a share that needs two approvals", () => 
     await once(f, "files.delete", { cardId, path: null }, /Deletes every file of the app/);
   });
 
-  scenario("sets Actions and a proxy once each", async (f) => {
+  scenario("sets Actions once", async (f) => {
     const actions = {
       ping: { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" },
     };
     await once(f, "actions.configure", { cardId: "api", actions }, /Ping/);
-    putCard(f.sql, card("weather", { roomId: "garden" }));
-    const proxy = { baseUrl: "https://api.example.org" };
-    await once(f, "proxy.configure", { cardId: "weather", proxy }, /api\.example\.org/);
-    expect(await f.op("owner", "proxy.configure", { cardId: "weather", proxy })).toMatchObject({ ok: true });
   });
 
-  scenario("opens a port, and gives and takes a proxy token", async (f) => {
+  scenario("opens a port", async (f) => {
     const place = { id: "box", roomId: "garden", capabilities: { place: { name: "box" } } };
     putCard(f.sql, card("box", place));
     const workload = { driver: "port", hostname: "mc.example.com" };
@@ -4182,38 +4123,13 @@ describe("settings and Site data under a share that needs two approvals", () => 
     await once(f, "ports.set", { cardId: "mc", ...port }, /Port: 25565 over UDP/);
     await once(f, "ports.remove", { cardId: "mc" }, /mc/);
     expect(f.sites.calls).toEqual(["ports.set", "ports.remove"]);
-
-    const config = { baseUrl: "https://api.example.org" };
-    putCard(f.sql, card("weather", { roomId: "garden", capabilities: { proxy: config } }));
-    // The token calls as the bot, so the bot must be able to call without an approval.
-    const calls = { targetKind: "card", targetId: "weather", level: "use", ops: ["proxy.call"] };
-    f.shareAll([{ id: "calls", ...calls, requirements: [] }]);
-    const token = { cardId: "weather", name: "laptop" };
-    const issued = await once(f, "proxy.issue_token", token, /The token works for: 30 days/);
-    const { memberId, token: secret } = issued.data as { memberId: string; token: string };
-    expect(secret).toMatch(/.{20}/);
-    expect(kept(f)).not.toContain(secret);
-    const revoke = { cardId: "weather", memberId };
-    await once(f, "proxy.revoke_token", revoke, /Token: laptop/);
   });
 
   scenario("asks nobody for a setting that could not work after the approvals", async (f) => {
-    putCard(f.sql, card("weather", { roomId: "garden" }));
     const command = { reboot: { title: "Reboot", level: "control", run: ["reboot"] } };
-    const refused = {
-      "actions.configure": [{ cardId: "app", actions: command }, "exec.run on the machine"],
-      "proxy.configure": [{ cardId: "weather", proxy: { baseUrl: "https://" + settings.KITSHN_HOST } }, ""],
-      "proxy.issue_token": [{ cardId: "weather", name: "laptop" }, "has no config"],
-    } as const;
-    for (const [name, [input, says]] of Object.entries(refused)) {
-      const { error, askId } = await f.op("bot", name, input);
-      expect(askId, name).toBeUndefined();
-      expect(error?.message, name).toContain(says);
-    }
-    const proxy = { baseUrl: "https://api.example.org" };
-    expect(await f.op("owner", "proxy.configure", { cardId: "weather", proxy })).toMatchObject({ ok: true });
-    const issued = await f.op("bot", "proxy.issue_token", { cardId: "weather", name: "laptop" });
-    expect(issued.error?.message).toContain("with no Ask or passkey");
+    const { error, askId } = await f.op("bot", "actions.configure", { cardId: "app", actions: command });
+    expect(askId).toBeUndefined();
+    expect(error?.message).toContain("exec.run on the machine");
     expect(f.requests()).toEqual([]);
   });
 

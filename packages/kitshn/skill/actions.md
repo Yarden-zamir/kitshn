@@ -7,7 +7,7 @@ An Action is a named command of a card. People and agents run it with one click 
 An Action is one of two kinds:
 
 - A **command** Action (the default) runs a program on the machine of its card: the machine card itself (`place`), a `compose-app` card (in one of its services, or on the host), or any other card placed on a machine. Only an Action of a `compose-app` card names a `service`.
-- An **`http`** Action (`kind: "http"`) is an HTTPS call that kitshn makes itself, from the Worker. It needs no machine, so any card takes one: a vault, a proxy, a site, a machine. It also runs on a kitshn with no machines at all.
+- An **`http`** Action (`kind: "http"`) is an HTTPS call that kitshn makes itself, from the Worker. It needs no machine, so any card takes one: a vault, a site, a machine. It also runs on a kitshn with no machines at all.
 
 ## Define Actions in a recipe
 

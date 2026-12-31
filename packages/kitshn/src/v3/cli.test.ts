@@ -1380,7 +1380,6 @@ describe("kitshn deploy", () => {
         envNames: ["BETA", "BUILT", "DB", "LOG"],
       },
       actions: {},
-      proxies: [],
       hostAccess: [],
     });
     // An app that builds nothing sends only its Compose file, and no value goes through kitshn.

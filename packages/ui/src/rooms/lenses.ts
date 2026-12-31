@@ -1,7 +1,7 @@
 // Canvas lenses: how the map answers one question at a time. A base lens (Clean, Links, Access, Placement) and two
 // overlays (pending moves, env alerts) that draw over any base lens. A lens is inspection state of this tab only: no
 // security check reads it, no op writes it, and the Durable Object never sees it. Precedence of what a tile shows:
-// a spotlight wins over the search, and the search wins over the base lens.
+// the search wins over the base lens.
 import { maybeLook } from "./face.ts";
 import {
   EVERYONE_MEMBER_ID,
@@ -344,7 +344,7 @@ export interface TileLens {
    * status of a card that reports one, a failed health check, a blocking env or a config that is out of date.
    */
   readonly outline: "problem" | "warn" | null;
-  /** The level of the highlighted Member (Access) or the spotlight, as the CTRL/USE/VIEW mark. */
+  /** The level of the highlighted Member (Access), as the CTRL/USE/VIEW mark. */
   readonly tier: Level | null;
   readonly pips: readonly Pip[];
   /** Placement: where the card runs, with a palette slot that stays the same for a machine. */
@@ -354,7 +354,7 @@ export interface TileLens {
 }
 
 export interface ResolvedLens {
-  /** The highlight that dims Rooms and tiles: the spotlight, the search, or the Member of the Access lens. */
+  /** The highlight that dims Rooms and tiles: the search or the Member of the Access lens. */
   readonly highlight: Highlight | null;
   readonly tiles: ReadonlyMap<CardId, TileLens>;
   readonly edges: readonly LensEdge[];
@@ -371,7 +371,7 @@ export interface LensInput {
   readonly now: number;
   readonly lens: BaseLens;
   readonly overlays: LensOverlays;
-  /** The spotlight or search highlight: it wins over the base lens. */
+  /** The highlight of the search: it wins over the base lens. */
   readonly override: Highlight | null;
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   readonly placements?: PlacementRecords;
@@ -618,8 +618,8 @@ export function prepareLens(input: LensInput): PreparedLens {
     }
   }
 
-  // The spotlight, the search or the Member decides the tone and the tier of every tile. The gate pips belong to the
-  // lens answer, so a spotlight or a search that takes over drops them with the tiers they sat beside.
+  // The search or the Member decides the tone and the tier of every tile. The gate pips belong to the
+  // lens answer, so a search that takes over drops them with the tiers they sat beside.
   if (highlight !== null)
     for (const card of graph.cards.values()) {
       const base = tiles.get(card.id) ?? blankTile(null);

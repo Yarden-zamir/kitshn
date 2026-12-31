@@ -647,7 +647,7 @@ const FORBIDDEN_BUTTON_KEYS: ReadonlySet<string> = new Set(["__proto__", "constr
  * Ops that an Active Site button (`/_kitshn/op/<name>`) may never call: they grant or rewrite access, edit the map
  * topology, read secrets, or export/replace site data. Refusing them prevents a site page from abusing a visitor's
  * broader holdings (`wire.set`, `site.configure` relay, etc.). The ops that write a capability whose rules refuse site
- * buttons (`allowInSiteButton`: the values of a card, its Actions, its proxy) are refused too.
+ * buttons (`allowInSiteButton`: the values of a card, its Actions) are refused too.
  */
 const FORBIDDEN_BUTTON_PREFIXES = [
   "wire.",
@@ -1269,7 +1269,7 @@ export function grantRuns(
   );
 }
 
-/** Whether the Member that configured a hook or a proxy still reads a secret: `control` narrowed to `secrets.read.<KEY>`. */
+/** Whether the Member that configured a hook still reads a secret: `control` narrowed to `secrets.read.<KEY>`. */
 export const grantReadsSecret = (
   graph: Graph,
   grantedBy: string | null | undefined,

@@ -13,7 +13,7 @@ import {
 } from "@kitshn/core/client";
 import type { MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, gateSentence } from "../rooms/ActionGate.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { cardFace, cardLink } from "../rooms/face.ts";
 import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
 import { cardDeleteBlock, topRooms } from "../rooms/model.ts";
 import { checksAddress } from "../rooms/site-face.ts";
@@ -90,14 +90,9 @@ export function cardItems(facts: MenuFacts, card: Card): MenuItem[] {
     ),
     ...historyItem(facts, { cardId }),
     { id: "copy-id", label: "Copy card ID", onSelect: () => copy(cardId) },
-    {
-      id: "copy",
-      label: "Copy address",
-      disabled: address === null,
-      onSelect: () => {
-        if (address !== null) copy(addressUrl(address) ?? address);
-      },
-    },
+    address === null
+      ? { id: "copy", label: "Copy link", onSelect: () => copy(cardLink(cardId)) }
+      : { id: "copy", label: "Copy address", onSelect: () => copy(addressUrl(address) ?? address) },
     entry(
       facts,
       { id: "delete", label: "Delete card", danger: true, ...cardDeleteBlock(graph, card) },

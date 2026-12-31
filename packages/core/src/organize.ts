@@ -90,8 +90,6 @@ export function organizeEffects(graph: Graph, input: Organization, now: number) 
       if (id === wire.asks && member.kind === "leaf" && member.verifier === "oauth")
         throw new OrganizeError("A connected app cannot approve requests.");
       if (id === wire.asks && isView(member)) throw new OrganizeError("A view cannot approve requests.");
-      if (member.kind === "leaf" && member.verifier === "proxy_token")
-        throw new OrganizeError("A proxy token cannot receive or approve a Room Wire.");
     }
   }
   const remove = new Set<WireId>();
