@@ -186,11 +186,6 @@
   color: var(--ink);
   outline: 3px solid var(--focus);
 }
-@media (pointer: coarse) {
-  .matrix-diff .tier-same {
-    min-height: 44px;
-  }
-}
 .chip-take {
   padding: 0 5px;
   font-size: 0.68rem;
@@ -229,6 +224,12 @@
   min-height: 22px;
   padding: 1px 6px;
   font-size: 0.72rem;
+}
+@media (pointer: coarse) {
+  .matrix-diff .tier-same,
+  .matrix-diff.mini .tier-same {
+    min-height: 44px;
+  }
 }
 .matrix-diff.mini .chip {
   padding: 1px 6px;

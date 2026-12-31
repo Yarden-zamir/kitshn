@@ -191,13 +191,28 @@ describe("MatrixDiff", () => {
     const view = document.querySelector<HTMLElement>(".tier-view")!;
     const shown = () => [...view.querySelectorAll(".chip")].map((chip) => chip.className);
     expect(shown()).toEqual(["chip diff-gain"]);
-    const more = within(view).getByRole("button", { name: keep === 1 ? "1 keeps it" : `${keep} keep it` });
+    const more = within(view).getByRole("button", {
+      name: keep === 1 ? "1 other keeps it" : `${keep} others keep it`,
+    });
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await userEvent.click(more);
     expect(shown()).toHaveLength(keep + 1);
     expect(shown()[0]).toBe("chip diff-gain");
     await userEvent.click(more);
     expect(shown()).toHaveLength(1);
+  });
+
+  it("shows how somebody keeps a level that they lose through one share", async () => {
+    const g = graph();
+    render(
+      <MatrixDiff graph={g} diff={moveDiff(g, [g.cards.get("riffle")!], PRIVATE_ROOM_ID, NOW)} now={NOW} />,
+    );
+    const control = document.querySelector<HTMLElement>(".tier-control")!;
+    const mine = within(control)
+      .getAllByText("you")
+      .map((each) => each.closest(".chip")!.textContent);
+    expect(mine).toEqual([expect.stringContaining("via "), expect.stringContaining("via kitshn")]);
+    expect(within(control).getByRole("button", { name: "1 other keeps it" })).toBeTruthy();
   });
 
   it("never folds the warning for anyone on the internet", () => {

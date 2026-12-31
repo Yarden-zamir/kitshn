@@ -193,8 +193,9 @@ export function MatrixDiff(props: MatrixDiffProps) {
 }
 
 /**
- * The chips of one level: whoever the change touches. The rest stands behind one button, however few they are and whatever
- * kind of Member, so a preview always reads the same: what is in sight changes.
+ * The chips of one level: whoever the change touches, with every share that they have there, so nobody reads that somebody
+ * loses a level that they keep through another share. The others stand behind one button, however few they are and whatever
+ * kind of Member, so a preview always reads the same.
  */
 function TierChips({
   chips,
@@ -206,20 +207,23 @@ function TierChips({
   const [open, setOpen] = useState(false);
   const list = (all: readonly DiffChip[]) =>
     all.map((chip) => <Fragment key={chip.key}>{show(chip)}</Fragment>);
-  const same = chips.filter(({ tone }) => tone === "same");
+  const changed = new Set(chips.flatMap(({ tone, member }) => (tone === "same" ? [] : [member.id])));
+  const others = chips.filter(({ member }) => !changed.has(member.id));
   // Somebody can hold a level through a share of their own and through the Room kitshn.
-  const members = new Set(same.map(({ member }) => member.id)).size;
+  const count = new Set(others.map(({ member }) => member.id)).size;
+  const who = changed.size === 0 ? `${count}` : count === 1 ? "1 other" : `${count} others`;
   return (
     <>
       {chips.length === 0 && <span className="muted tier-none">None</span>}
       {list(chips.filter(({ tone }) => tone !== "same"))}
-      {same.length > 0 && (
+      {list(chips.filter(({ tone, member }) => tone === "same" && changed.has(member.id)))}
+      {count > 0 && (
         <button type="button" className="tier-same" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span aria-hidden="true">{open ? "▾" : "▸"}</span>
-          {members === 1 ? "1 keeps it" : `${members} keep it`}
+          {`${who} ${count === 1 ? "keeps" : "keep"} it`}
         </button>
       )}
-      {open && list(same)}
+      {open && list(others)}
     </>
   );
 }
