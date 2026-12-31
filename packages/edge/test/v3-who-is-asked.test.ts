@@ -13,6 +13,7 @@ const ONE = ["bot", "kim"];
 const ABOVE: Readonly<Record<string, readonly string[]>> = {
   app: ["app", "garden", "kitshn"],
   garden: ["garden", "kitshn"],
+  "zone-example_com": ["zone-example_com", "kitshn"],
 };
 interface Share {
   readonly id: string;
@@ -102,6 +103,50 @@ function expected(shares: readonly Share[], who: string, call: Call): readonly s
     )
     .map((share) => asksText([[share.who]]));
 }
+/**
+ * A new app in the Garden at a domain. More goes into this decision than a short reading can hold, so this says what has to
+ * be true of every answer. `rows`: who can say yes to each approval that it needs.
+ */
+function wrongForApp(
+  shares: readonly Share[],
+  who: string,
+  got: string,
+  rows: readonly (readonly string[])[],
+  domain: boolean,
+): string | null {
+  const op = "deploy.ensure_card";
+  const room = (person: string) => near(shares, person, op, "garden").some((all) => all.some(free));
+  const zone = (person: string) =>
+    !domain ||
+    shares.some(
+      (share) =>
+        share.who === person &&
+        ABOVE["zone-example_com"]!.includes(share.targetId) &&
+        free(share) &&
+        share.level !== "view" &&
+        covers(share.ops, op),
+    );
+  const mine = near(shares, who, op, "garden").flat();
+  const all = rows.flat();
+  if (got === "runs") return room(who) && zone(who) ? null : "it runs, and the caller lacks a part";
+  if (got !== "no") {
+    if (mine.length === 0) return "somebody is asked by a caller without a share of the Room";
+    if (rows.some((people) => people.length === 0)) return "nobody can say yes to a part";
+    if (all.some((person) => !room(person) && !zone(person))) return "somebody is asked who holds no part";
+    if (![who, ...all].some(room)) return "nobody of them holds the Room";
+    if (![who, ...all].some(zone)) return "nobody of them holds the domain";
+    if (all.includes(who)) return "the caller can say yes";
+    return null;
+  }
+  if (room(who) && zone(who)) return "refused, and the caller holds all of it";
+  // One share for all, and one person whom it names holds all: then nobody is refused.
+  const own = shares.filter((share) => share.who === who);
+  const named = own.length === 1 && mine.length === 1 ? mine[0]!.asks : [];
+  const can = named.length === 1 ? (named[0] === "team" ? TEAM : named) : [];
+  return can.some((person) => !ONE.includes(person) && room(person) && zone(person))
+    ? "refused, and somebody could say yes"
+    : null;
+}
 const asksText = (rows: readonly (readonly string[])[]) =>
   "asks " +
   rows
@@ -118,6 +163,12 @@ const CALLS: Readonly<Record<string, (r: () => number, n: number) => readonly Ch
     ["card.set_data", { cardId: "app", name: "n" + n }, "app"],
     ["room.rename", { roomId: "garden", name: "g" + n }, "garden"],
   ],
+  "a new app": (_, n) =>
+    [[], [`web${n}.example.com`]].map((hostnames) => [
+      "deploy.ensure_card",
+      { cardId: "web" + n, key: "app" + n, driver: "site", hostnames, suggest: { room: "Garden" } },
+      "garden",
+    ]),
   "a share": (r) => {
     const pick = <T>(of: readonly T[]) => of[Math.floor(r() * of.length)]!;
     const gives = {
@@ -155,6 +206,7 @@ for (const [what, calls] of Object.entries(CALLS))
         for (const id of ONE) addMemberEdge(f.sql, "one", id);
         const r = rng(1000 + block);
         const pick = <T>(of: readonly T[]) => of[Math.floor(r() * of.length)]!;
+        const card = what === "a new app" ? "zone-example_com" : "app";
         const wrong: string[] = [];
         const seen: Record<string, number> = {};
         for (let n = 0; n < 60; n++) {
@@ -177,7 +229,7 @@ for (const [what, calls] of Object.entries(CALLS))
               ...plain,
               id: "h-" + id,
               who: id,
-              targetId: pick(["kitshn", "kitshn", "garden", "app"]),
+              targetId: pick(["kitshn", "kitshn", "garden", card]),
               level: r() < 0.8 ? "control" : "use",
               ops: r() < 0.8 ? null : pick([["card.*"], ["room.*"], ["wire.*"]]),
             });
@@ -185,7 +237,7 @@ for (const [what, calls] of Object.entries(CALLS))
             put({
               id: Math.floor(r() * 1e9).toString(36),
               who,
-              targetId: pick(["app", "garden", "kitshn"]),
+              targetId: pick([card, "garden", "kitshn"]),
               level: r() < 0.85 ? "control" : "use",
               ops: r() < 0.8 ? null : pick([["card.*"], ["room.*"], ["card.set_data"], ["wire.*"]]),
               asks: pick([
@@ -206,7 +258,7 @@ for (const [what, calls] of Object.entries(CALLS))
           f.shareAll(
             shares.slice(1).map(({ asks, self, ...share }) => ({
               ...share,
-              targetKind: share.targetId === "app" ? "card" : "room",
+              targetKind: share.targetId === card ? "card" : "room",
               requirements: asks.map((id) => ({ ...approval(id), self })),
             })) as never,
           );
@@ -223,10 +275,21 @@ for (const [what, calls] of Object.entries(CALLS))
                 rows.set(row.id, row.actions.includes("approve") ? [...able, by] : able);
               }
           const got = answer.ok ? "runs" : answer.askId ? asksText([...rows.values()]) : "no";
-          const want = expected(shares, who, { op, on, gives });
+          const want =
+            what === "a new app"
+              ? wrongForApp(
+                  shares,
+                  who,
+                  got.split(" ")[0]!,
+                  [...rows.values()],
+                  JSON.stringify(input).includes("example.com"),
+                )
+              : expected(shares, who, { op, on, gives }).includes(got)
+                ? null
+                : expected(shares, who, { op, on, gives });
           const kind = got.split(" ")[0]!;
           seen[kind] = (seen[kind] ?? 0) + 1;
-          if (!want.includes(got))
+          if (want !== null)
             wrong.push(JSON.stringify({ n, who, op, got, want, shares, says: answer.error?.message }));
         }
         expect(wrong).toEqual([]);
