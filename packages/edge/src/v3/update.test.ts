@@ -743,7 +743,7 @@ describe.concurrent("a kitshn that has not changed over to the approvals of 3.0"
   const over = (changes: Partial<Cloudflare> = {}) =>
     cloudflare({ fresh: () => ({ ...refuses, refused: "not-changed-over" }), ...changes });
 
-  it("goes on with the version before, at once, and names the way through 3.0", async () => {
+  it("goes on with the version before, at once, and names the way through 3.1", async () => {
     const cloud = over();
     const { status, err, waited } = await update(cloud);
     expect(status, err).toBe(3);

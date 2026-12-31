@@ -271,7 +271,6 @@ export class LocalCloudflare {
     return await this.running!.ready;
   }
 
-  /** A call of a person with the login that Access gives after their code, or after their passkey. */
   /** The map as its page reads it, which knows the approvals of 3.0. */
   async map(email: string) {
     const token = await this.login({ email }, this.variable("ACCESS_ADMIN_AUD")!);
@@ -279,6 +278,7 @@ export class LocalCloudflare {
     return await this.visit("/api/state", { headers });
   }
 
+  /** A call of a person with the login that Access gives after their code, or after their passkey. */
   async as(email: string, path: string, input?: object, passkey = false, method = "POST") {
     const token = await this.login(
       { email },

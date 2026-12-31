@@ -6,17 +6,17 @@ This guide is for everybody who asks or approves. [What each approval covers](ap
 
 ## Update a kitshn that is older than 3.0
 
-A new kitshn has these approvals from its first start, and nobody turns them off. One that is older than 3.0 gets them from kitshn 3.0:
+A new kitshn has these approvals from its first start, and nobody turns them off. One that is older than 3.0 gets them from kitshn 3.1:
 
-1. Install kitshn 3.0, with the same settings. If you run the newest installer, it stops and prints that command.
+1. Install kitshn 3.1, with the same settings. If you run the newest installer, it stops and prints that command.
 2. Open the map as an owner, and wait until it says **kitshn has changed over to the new approvals**. That takes about five minutes. If it takes longer, resume kitshn if it is paused. Then open **Health** and do what **New approvals** says there.
 3. Run the [installer](https://kitshn.com/install/) again.
 
 If you already run kitshn 3.0 or later, only do steps 2 and 3.
 
-If you skip a step, the new version does not start and changes none of your data. The installer brings the version from before back, usually within a minute. Until then the map, commands, deploys and every page that needs a login stand still. Public pages and everything that runs on your machines go on. An app on a machine that lets people in by their kitshn login goes on for one to two minutes.
+If you skip a step, the new version does not start and changes none of your data. The installer brings the version from before back, usually within a minute. Until then the map, commands, deploys, webhooks, scheduled Actions and every page that needs a login stand still. An Active Site shows its page, but saves and loads nothing. Public pages and everything that runs on your machines go on. An app on a machine that lets people in by their kitshn login goes on for one to two minutes.
 
-[A copy](infrastructure.md#bring-kitshn-back-from-a-copy) from before that change comes back only into kitshn 3.0. The installer says so and prints the command.
+[A copy](infrastructure.md#bring-kitshn-back-from-a-copy) from before that change comes back only into kitshn 3.0 or 3.1. The installer says so and prints the command.
 
 **For four weeks after the change, Health names each share that gave nothing until then.** Decide whether it may stay.
 

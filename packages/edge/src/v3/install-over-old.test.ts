@@ -17,7 +17,7 @@ const RELEASES = {
     "kitshn-edge.tar.gz": "f99a082c71c3a900da1a8ef26b56c006e14982d61aad0e8c9c868a6a8c27157c",
     "kitshn-install.sh": "98c5c4b2fb0138677b556a51f824a13924701dd4ec85b66ffb4ad91bbdf79fcd",
   },
-  /** 22 December 2026: the oldest one that kitshn 3.0 updates at once. */
+  /** 22 December 2026: the oldest one that kitshn 3.1 updates at once. */
   b01d1f5f7393: {
     "kitshn-edge.tar.gz": "f059a873ce90b343e66b69699a57a3996c92e2359201b8646b0a3376a2c0f2b0",
     "kitshn-install.sh": "bc31a7664c235876a8e40ba627269b3498fd5ae9d2142bd3fcebd3e14f5a90b9",
@@ -27,9 +27,9 @@ const RELEASES = {
     "kitshn-edge.tar.gz": "1ff8f0bb470e27340c62acbdfaa660a0712bd6ef007f95c766f7d8d4526c8bc4",
     "kitshn-install.sh": "85700ec6d9b8f3f08b1181bac03485a48065f6479c5b894918ad9fa0e44b6fe3",
   },
-  /** kitshn 3.0, which changes an older one over to its approvals. */
-  "9ce3165ad759": {
-    "kitshn-edge.tar.gz": "8a07e882daf2fd4fc4f2d8fe005dc250015f7d87022306df6ac48750b9473657",
+  /** kitshn 3.1, which changes an older one over to its approvals. */
+  "54815f44ff4a": {
+    "kitshn-edge.tar.gz": "10d6c041d52ee3491976831c94a2ca258e9f9b433557120aa92d7c4c7ca7a42e",
     "kitshn-install.sh": "9d01a826446b2cd7724394001f70b514f9701537ece00c35a6c5df19cf18ea24",
   },
 } as const;
@@ -234,7 +234,7 @@ it(
 );
 
 it.each(["b01d1f5f7393", "22cfa4ad479d"] as const)(
-  "a kitshn of the release %s goes through 3.0 and keeps everything, also in a copy",
+  "a kitshn of the release %s goes through 3.1 and keeps everything, also in a copy",
   { timeout: 600_000 },
   async (old) => {
     await start(old);
@@ -242,7 +242,7 @@ it.each(["b01d1f5f7393", "22cfa4ad479d"] as const)(
     const older = await works(filled);
     const before = data();
 
-    // Without 3.0 the version from before runs again, with the same data.
+    // Without 3.1 the version from before runs again, with the same data.
     cloudflare.waitsAtOnce = true;
     const early = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
     expect(early.status, early.text).toBe(3);
@@ -257,12 +257,12 @@ it.each(["b01d1f5f7393", "22cfa4ad479d"] as const)(
     expect(data().sites).toEqual(before.sites);
     await works(filled);
 
-    const three = await cloudflare.install(
+    const between = await cloudflare.install(
       { KITSHN_BUNDLE: file(OVER, "kitshn-edge.tar.gz") },
       undefined,
       file(OVER, "kitshn-install.sh"),
     );
-    expect(three.status, three.text).toBe(0);
+    expect(between.status, between.text).toBe(0);
     // It waits until the rules of the machines ran out, two minutes.
     const state = async () => (await op("identity.status", {}))["state"];
     await expect.poll(state, { timeout: 240_000, interval: 2000 }).toBe("on");
@@ -318,10 +318,11 @@ it.each([
     expect(status, text).toBe(0);
     expect(text).toContain(`Installed kitshn bbbbbbbbbbbb at https://kitshn.${domain}`);
     // "Look for the Private Room and Cloudflare edge card. Your map is ready."
-    const map = (await (await cloudflare.as(ANA, "/api/state")).json()) as Record<string, { name: string }[]>;
+    // The page of the map is the first that anybody opens here.
+    const map = (await (await cloudflare.map(ANA)).json()) as Record<string, { name: string }[]>;
     expect(map["rooms"]!.map(({ name }) => name)).toContain("Private");
     expect(map["cards"]!.map(({ name }) => name)).toContain("Cloudflare edge");
-    expect((await cloudflare.as(BOB, "/api/state")).status).toBe(403);
+    expect((await cloudflare.map(BOB)).status).toBe(403);
 
     // "Publish your page", as the map does it for an Active Site (`deployActiveSite`).
     const page = readFileSync(join(import.meta.dirname, "../../../../site/install/lunch.html"));

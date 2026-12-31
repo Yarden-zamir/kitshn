@@ -73,7 +73,7 @@ too_old() {
 }
 
 # The supported version that changes an older kitshn over, and its build. Only this line names them.
-OVER_NAME=3.0 OVER_BUILD=edge-9ce3165ad759
+OVER_NAME=3.1 OVER_BUILD=edge-54815f44ff4a
 # change_over_first WHERE HOW ARGUMENTS...: the way through that version, for a kitshn that still approves in the way from
 # before 3.0.
 # WHERE: what one does on the map first. HOW: how the run after it differs. ARGUMENTS: those of this script.

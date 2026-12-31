@@ -381,7 +381,7 @@ function parseCopy(bytes: Uint8Array): Copy {
       if (copy.schema! > IDENTITY_SCHEMA_VERSION) throw newer();
       if (!copy.combinedApprovals)
         throw new CopyError(
-          "This copy comes from a kitshn that had not changed over to the approvals of 3.0. Bring it back with kitshn 3.0 first, then update.",
+          "This copy comes from a kitshn that had not changed over to the approvals of 3.0. Bring it back with kitshn 3.1 first, then update.",
           "not-changed-over",
         );
       return copy as Copy;

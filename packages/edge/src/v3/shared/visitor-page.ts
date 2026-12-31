@@ -161,7 +161,7 @@ export const pages = {
     kind: "update-first",
     light: "warning",
     tag: "Update",
-    title: "Update to 3.0 first",
+    title: "Update to 3.1 first",
     says: "This version does not start here, because this kitshn still approves in the way from before 3.0. It changed none of your data. Run the installer: it says what to do first.",
     steps: [{ label: "Open the installer", href: "https://kitshn.com/install/" }, again()],
   }),

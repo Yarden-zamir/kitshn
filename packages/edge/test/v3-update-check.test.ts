@@ -321,7 +321,7 @@ describe("over a kitshn that 3.0 has not changed over", () => {
     await evictDurableObject(stub);
     const page = { accept: "text/html", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
     const map = await visit("https://kit.example.com/", { headers: page });
-    expect([map.status, await map.text()]).toEqual([503, expect.stringContaining("Update to 3.0 first")]);
+    expect([map.status, await map.text()]).toEqual([503, expect.stringContaining("Update to 3.1 first")]);
     const call = await visit("https://kit.example.com/op/room.create", { method: "POST", body: "{}" });
     expect([call.status, await call.json()]).toEqual([
       503,

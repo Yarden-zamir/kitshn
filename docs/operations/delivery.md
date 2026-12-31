@@ -202,7 +202,7 @@ Only 3.0 and 3.1 change a kitshn over to the approvals of 3.0. A later version d
 | A copy from such a kitshn (`KITSHN_IMPORT`) | The installer stops before its first change. |
 | Another version chosen on the Deployments page of the Worker | Nobody asks and nothing goes back by itself. The map and every call say what to do. Choose the version from before again. |
 
-Settings only names the newest version and links to the installer. The output of the installer has the three steps, with the command for 3.0.
+Settings only names the newest version and links to the installer. The output of the installer has the three steps, with the command for 3.1.
 
 ## A copy that comes back
 
