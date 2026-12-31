@@ -4,7 +4,6 @@ import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   cardTarget,
-  ownWorkloadIngress,
   parseCardIcon,
   roomTarget,
   suppliedIcon,
@@ -22,6 +21,7 @@ import {
   type ViewPending,
   type ViewRoom,
   type ViewState,
+  workloadIngress,
 } from "@kitshn/core/client";
 import { actionsOf, manualActions } from "../rooms/actions.ts";
 import { activityLabel, isRunning, type Activity } from "../rooms/activity.ts";
@@ -34,7 +34,6 @@ import { gateOptionsOf } from "../rooms/impact.ts";
 import {
   ROOM_COLORS,
   directPublicTargetKeys,
-  lanDoors,
   litCardIds,
   orderedRooms,
   publicRoomIds,
@@ -172,7 +171,6 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
   const publicRooms = publicRoomIds(graph, now);
   const publicTargets = directPublicTargetKeys(graph, now, publicRooms);
   const gates = gateOptionsOf(snapshot);
-  const lan = lanDoors(graph, now, snapshot.pauseMode);
 
   const top = topRooms(graph);
   const colors = new Map(
@@ -260,7 +258,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       isPublic: publicRooms.has(card.roomId) || publicTargets.has(targetKey(cardTarget(card.id))),
       isAlone: !lit.has(card.id),
       preview: null,
-      lan: lan.has(card.id) ? "everyone" : ownWorkloadIngress(card) === "lan" ? "only" : null,
+      lan: workloadIngress(graph, card) === "lan" ? "only" : null,
       main: mainOf(card, address),
       pending: byTarget.get(targetKey(cardTarget(card.id))) ?? null,
     };

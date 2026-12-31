@@ -228,7 +228,7 @@ describe("an open request when the logins of its card change", () => {
     set([]);
     // The next one can come before the answer is out.
     await Promise.resolve();
-    set([], { public: false, lanPort: 1 });
+    set([], { public: false });
     expect(await client.status()).toBe(403);
     await until(() => ended() === 1, "the end of the request to the app", 1000);
     expect(await client.post()).toBe(403);

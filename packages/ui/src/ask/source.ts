@@ -90,7 +90,6 @@ type Review = KernelAsk & {
   readonly ran?: keyof typeof ends | null;
   readonly why?: string | null;
   readonly run?: WaitingRun | null;
-  readonly lan?: boolean;
   readonly site?: boolean;
   readonly job?: string;
   readonly pendingGrants?: AskView["pendingGrants"];
@@ -198,7 +197,6 @@ export function toAskView(ask: Review): AskView {
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
     placeRunsOn: ask.placeRunsOn,
-    ...(ask.lan === true && { lan: true }),
     ...(ask.site === true && { site: true }),
     choices,
     chosenPlaceId,

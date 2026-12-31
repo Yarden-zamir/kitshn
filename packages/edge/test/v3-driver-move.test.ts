@@ -45,6 +45,7 @@ import {
   pendingCapabilitySync,
   totalChanges,
   waitingSettings,
+  patchCapabilityConfig,
 } from "../src/v3/db/store.ts";
 import { sqlCfKv } from "../src/v3/plugins/sql.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -691,8 +692,9 @@ describe("moving a card to a site (release.deploy)", () => {
       expect((await activate()).body.data?.["state"]).toBe("routing");
       await routed(object, "api");
       if (change === "ingress") {
-        expect((await op(object, ana, "place.set_ingress", { placeId: "box", ingress: "lan" })).body.ok).toBe(
-          true,
+        // A machine of before 3.0 that is only on the local network.
+        await inDb(object, (sql) =>
+          patchCapabilityConfig(sql, "box", "place", (config) => ({ ...config, lanCards: ["api"] })),
         );
       } else if (change === "tunnel") {
         await runInDurableObject(stub(object), (machine) => {

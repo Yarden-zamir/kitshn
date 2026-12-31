@@ -2,7 +2,7 @@
 // and the same data code as the Worker (`@kitshn/edge/site-router`, `@kitshn/edge/site-data`), on `bun:sqlite` and a
 // folder. A site opens its database only when the grant table gives it `activeSite` (the `data` capability), so a
 // static site has no `site.db`. The grant table also says who the visitor is: an Access token of the card (header or
-// host cookie of its login) under a tunnel, and `everyone` on a LAN door, where no Access runs.
+// host cookie of its login).
 import {
   ActiveConfigSchema,
   hasActiveFeatures,

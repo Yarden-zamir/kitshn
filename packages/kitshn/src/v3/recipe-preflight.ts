@@ -1,7 +1,7 @@
 // What `kitshn check --server` can tell before a deploy from the facts of `deploy.context`: hostnames in a domain that the
 // caller does not see, and a suggested Room that they do not see. The deploy itself knows more, so these are warnings.
 import type { DeployContext } from "./context.ts";
-import { PLUGIN_FIELDS, cardOf, hostnamesOf, ingressOf, type Apps } from "./recipe.ts";
+import { PLUGIN_FIELDS, cardOf, hostnamesOf, type Apps } from "./recipe.ts";
 
 /** A hostname that a zone of this kitshn holds: the zone itself or a name under it, in any case. */
 export const insideZones = (host: string, zones: readonly string[]) => {
@@ -39,14 +39,13 @@ export function contextPreflight(
   const zones = context.zones;
   for (const [key, app] of Object.entries(apps)) {
     const cardId = cardOf(key, app) ?? storedCards[key] ?? null;
-    // A LAN app makes no Cloudflare object, so its hostnames may live on DNS elsewhere.
-    if (zones.length > 0 && ingressOf(app) !== "lan")
+    if (zones.length > 0)
       for (const { field, host } of hostnames(app)) {
         if (insideZones(host.replaceAll("{pr}", "1"), zones)) continue;
         // An existing card may already serve only on the LAN. A preview always makes a new card.
         const lan = cardId !== null && field !== "previews.hostname";
         warnings.push(
-          `${key}.${field}: ${host} is in no domain that you see on this kitshn (${zones.join(", ")}). The deploy says whether you may use it${lan ? `, and takes it if ${cardId} already serves only on the LAN` : ""}. To ask for the domain now: kitshn domains add ${host.replaceAll("{pr}", "1")}. For a machine app with DNS elsewhere, set ingress: "lan".`,
+          `${key}.${field}: ${host} is in no domain that you see on this kitshn (${zones.join(", ")}). The deploy says whether you may use it${lan ? `, and takes it if ${cardId} already serves only on the LAN` : ""}. To ask for the domain now: kitshn domains add ${host.replaceAll("{pr}", "1")}.`,
         );
       }
     const room = app.suggest?.room;

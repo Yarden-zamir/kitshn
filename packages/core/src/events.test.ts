@@ -29,7 +29,6 @@ describe("the event registry", () => {
       "place.wake": ["control", true],
       "place.boot": ["control", true],
       "job.ended": ["view", false],
-      "service.crashed": ["view", false],
       "github.pushed": ["view", false],
       "github.pr_synced": ["view", false],
       "github.tagged": ["view", false],

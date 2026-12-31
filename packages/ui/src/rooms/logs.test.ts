@@ -79,20 +79,6 @@ describe("httpRoomsSource.logs", () => {
     expect(httpRoomsSource.logs(card("notes", { driver: "site", file: "notes.html" }))).toBeNull();
   });
 
-  it("reads service log lines once without opening a Session", async () => {
-    const fetch = opFetch({
-      "/op/service.logs": () => Response.json({ ok: true, data: { lines: ["started", "ready"] } }),
-    });
-    const { lines, end } = await collect(httpRoomsSource.logs(card("web", { driver: "service" }))!);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(bodyOf(fetch, "/op/service.logs")).toEqual({ cardId: "web" });
-    expect(lines.map(({ channel, text }) => [channel, text])).toEqual([
-      ["stdout", "started"],
-      ["stdout", "ready"],
-    ]);
-    expect(end.kind).toBe("done");
-  });
-
   it("opens the Session of compose.logs_live with the page key, and splits stdout and stderr into whole lines", async () => {
     const fetch = opFetch({ "/op/compose.logs_live": granted });
     const { sessions, opened } = fakeSessions();
@@ -146,47 +132,6 @@ describe("httpRoomsSource.logs", () => {
     prompts.mockClear();
     return prompts;
   }
-
-  it.each([true, false])(
-    "checks a redirected log read against the current login and retries once (recovered %s)",
-    async (recovered) => {
-      const prompts = observeLogin();
-      const fetch = opFetch({
-        "/api/auth/start?popup=1": () => new Response("Signed in"),
-        "/op/service.logs": recovered
-          ? () => Response.json({ ok: true, data: { lines: ["ready"] } })
-          : redirect,
-      });
-      fetch.mockResolvedValueOnce(redirect());
-      const onLine = vi.fn();
-      const onEnd = vi.fn();
-      httpRoomsSource.logs(card("web", { driver: "service" }))!({ onLive: vi.fn(), onLine, onEnd });
-      await vi.waitFor(() => expect(onEnd).toHaveBeenCalled());
-      if (recovered) expect(onLine).toHaveBeenCalledWith(expect.objectContaining({ text: "ready" }));
-      else
-        expect(onEnd).toHaveBeenCalledWith(
-          expect.objectContaining({ kind: "failed", text: expect.stringMatching(/redirect/i) }),
-        );
-      expect(prompts).not.toHaveBeenCalled();
-      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-        "/op/service.logs",
-        "/api/auth/start?popup=1",
-        "/op/service.logs",
-      ]);
-    },
-  );
-
-  it("does not replay a log read or ask for login when the login check is forbidden", async () => {
-    const prompts = observeLogin();
-    const fetch = opFetch({
-      "/op/service.logs": redirect,
-      "/api/auth/start?popup=1": () => new Response(null, { status: 403 }),
-    });
-    const { end } = await collect(httpRoomsSource.logs(card("web", { driver: "service" }))!);
-    expect(end.kind).toBe("failed");
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(prompts).not.toHaveBeenCalled();
-  });
 
   it("keeps an initial passkey challenge separate from the plain login check", async () => {
     vi.stubGlobal("window", { open: () => null });

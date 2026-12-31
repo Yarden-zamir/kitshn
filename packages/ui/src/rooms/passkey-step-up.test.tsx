@@ -154,7 +154,6 @@ describe("a call that a person starts", () => {
     "jobs.output": () => httpJobs.output(RIFFLE, job.jobId, { out: 0, err: 0 }, {}),
     "action.nightly": () => httpRunAction(RIFFLE, action, {}, { passkey: false }),
     "compose.remove": () => httpAppOps.remove(RIFFLE, false),
-    "service.remove": () => httpAppOps.removeService(RIFFLE),
     "site.remove": () => httpAppOps.removeSite(RIFFLE),
     "cf-app.teardown": () => httpAppOps.teardown(RIFFLE),
     "compose.restart": () => httpAppOps.restart(RIFFLE, { passkey: false }),

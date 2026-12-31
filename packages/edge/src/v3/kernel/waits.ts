@@ -15,7 +15,6 @@ import { BEAM_OP, COPY_COMMAND } from "../../../../kitshn/src/beam.ts";
 import * as store from "../db/store.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
-import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 
 /** What a machine says of its update, before `updateWait` leaves out what a viewer may not see. */
 export interface MachineUpdate extends Pick<UpdateWait, "why" | "since" | "count" | "takesRuns"> {
@@ -33,7 +32,6 @@ export function openWork({ kind, summary }: Pick<store.Job, "kind" | "summary">,
       return "action";
     case "session":
       if (summary === BEAM_OP) return "transfer";
-      if (summary === SERVICE_PUBLISH_OP) return "deploy";
       return summary?.includes(".logs") ? "logs" : "connection";
     case "exec.forward":
     case "ports.connect":
@@ -43,7 +41,7 @@ export function openWork({ kind, summary }: Pick<store.Job, "kind" | "summary">,
   }
 }
 
-/** Nothing stops a deploy: its app could stay half replaced. A `service.publish` ends with its client. */
+/** Nothing stops a deploy: its app could stay half replaced. */
 export const goesOn = (job: Pick<store.Job, "kind"> | null) => job?.kind === "deploy";
 
 /** An event started it, so it ends by the `timeout` of its subscription. */

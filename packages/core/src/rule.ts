@@ -551,7 +551,6 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
           op: call.op,
         },
       ];
-    case "place.set_ingress":
     case "place.set_mesh":
     case "place.set_local_network":
     case "place.set_build_cache":
@@ -559,12 +558,6 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "room.rename":
     case "room.delete":
       return [room(call.input.roomId)];
-    case "routes.configure":
-      return [call.input.cardId, call.input.gatewayId].map((id) => ({
-        ...cardTarget(id),
-        level: "control",
-        op: null,
-      }));
     case "card.set_place":
       return [
         control(cardTarget(call.input.cardId)),

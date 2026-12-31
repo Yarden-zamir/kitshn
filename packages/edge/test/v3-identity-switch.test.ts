@@ -1478,9 +1478,7 @@ scenario(
         line.change(
           "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
         ),
-        line.change(
-          "A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.",
-        ),
+        line.change("A new app that somebody approved stays with whoever deploys it. So do its builds."),
         line.change(
           "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
         ),

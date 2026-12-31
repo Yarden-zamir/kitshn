@@ -1,7 +1,7 @@
 // The capabilities of a card in its panel (docs/v3/architecture.md section 6.2): one row per capability with a summary
 // of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
 // panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
-// settings of a machine (`place.set_ingress`, `place.set_mesh`, `place.set_local_network`, `place.set_build_cache`). The bigger editors of a capability
+// settings of a machine (`place.set_mesh`, `place.set_local_network`, `place.set_build_cache`). The bigger editors of a capability
 // (Actions, Active Site, values) stay in their own sections of the panel.
 import {
   BUILT_IN_CAPABILITIES,
@@ -15,7 +15,6 @@ import {
   isJsonObject,
   isMachineCard,
   opWritesCapability,
-  placeIngress,
   ownWorkloadIngress,
   workloadIngress,
   buildCacheOf,
@@ -34,7 +33,6 @@ import {
   type JsonObject,
   type JsonValue,
   type MemberId,
-  type PlaceIngress,
   type PlaceLive,
   type LocalNetworkMode,
   type PlaceMeshMode,
@@ -74,11 +72,6 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
 
 export const capabilityName = (key: CapabilityKey): string =>
   externalPluginOf(key) ?? CAPABILITY_NAMES[key as keyof typeof CAPABILITY_NAMES];
-
-const INGRESS_OPTIONS = [
-  { value: "tunnel", label: "Tunnel" },
-  { value: "lan", label: "LAN" },
-] as const satisfies readonly { value: PlaceIngress; label: string }[];
 
 const MESH_OPTIONS = [
   { value: "loopback", label: "Loopback" },
@@ -139,9 +132,7 @@ function summaryOf(card: Card, key: CapabilityKey): string | null {
       return driver === null ? null : lookName(driver);
     }
     case "place":
-      return card.id === PLACE_EDGE_ID
-        ? "Cloudflare edge · always online"
-        : `Machine · ${placeIngress(card) === "lan" ? "LAN only" : "Cloudflare Tunnel"}`;
+      return card.id === PLACE_EDGE_ID ? "Cloudflare edge · always online" : "Machine · Cloudflare Tunnel";
     case "repo":
       return typeof config["repo"] === "string" ? config["repo"] : null;
     case "values_meta": {
@@ -197,7 +188,7 @@ function moveTargets(card: Card, graph: Graph): Card[] {
     (place) =>
       (place.id === PLACE_EDGE_ID || isMachineCard(place)) &&
       place.id !== card.placeId &&
-      !(ownWorkloadIngress(card) === "lan" && place.id === PLACE_EDGE_ID) &&
+      !(place.id === PLACE_EDGE_ID && workloadIngress(graph, card) === "lan") &&
       workloadPlaceProblem(driver, place.id) === null,
   );
 }
@@ -345,27 +336,17 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                         <dt>Configured place</dt>
                         <dd>{placeName(card.placeId)}</dd>
                       </div>
-                      {workloadIngress(graph, card) === "lan" && (
-                        <div>
-                          <dt>Ingress</dt>
-                          <dd>LAN only</dd>
-                        </div>
-                      )}
-                      {(workloadDriver(card) === "compose" ||
-                        workloadDriver(card) === "site" ||
-                        workloadDriver(card) === "service") && (
+                      {(workloadDriver(card) === "compose" || workloadDriver(card) === "site") && (
                         <div>
                           <dt>Last deployment</dt>
                           <dd>
                             {placement.missing
                               ? NOT_HERE
-                              : placement.unconfirmed
-                                ? "Activation unconfirmed"
-                                : !placement.deployed
-                                  ? "No deployment recorded"
-                                  : placement.lastDeploy
-                                    ? placeName(placement.lastDeploy)
-                                    : "Place unknown"}
+                              : !placement.deployed
+                                ? "No deployment recorded"
+                                : placement.lastDeploy
+                                  ? placeName(placement.lastDeploy)
+                                  : "Place unknown"}
                           </dd>
                         </div>
                       )}
@@ -374,25 +355,6 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                   </>
                 )}
                 {key === "repo" && <DeployRefs {...props} />}
-                {key === "place" && machine && (
-                  <div className="capability-head">
-                    <span className="muted">Ingress</span>
-                    <Segmented
-                      label={`Ingress of ${cardFace(card).title}`}
-                      options={INGRESS_OPTIONS}
-                      value={placeIngress(card)}
-                      disabled={!allowed("place.set_ingress")}
-                      onChange={(ingress) =>
-                        void store.run("place.set_ingress", { placeId: card.id, ingress })
-                      }
-                    />
-                    <span className="muted capability-sum">
-                      {placeIngress(card) === "lan"
-                        ? "No Cloudflare object: a card opens its LAN port when everyone views it."
-                        : "Cloudflare DNS, Tunnel and Access."}
-                    </span>
-                  </div>
-                )}
                 {key === "place" && machine && mesh !== null && (
                   <div className="capability-head">
                     <span className="muted">Loopback mesh</span>

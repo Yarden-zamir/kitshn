@@ -48,7 +48,6 @@ import {
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { serviceVersion } from "./workload-placement.ts";
 import { PLACEMENT_JOBS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { restorePoints } from "./backup.ts";
@@ -225,7 +224,7 @@ export function askNames(
     // A removal and a stop leave the same words behind as no version at all.
     versionAt: (id) => {
       const found = card(id);
-      return found && (workloadDriver(found) === "service" ? serviceVersion(sql, id) : versionAt(sql, found));
+      return found && versionAt(sql, found);
     },
     setAt: (id, key, use) => {
       const row = valueOf(sql, id, key, use as "app" | "previews");

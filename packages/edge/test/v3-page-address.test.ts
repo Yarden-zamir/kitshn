@@ -40,7 +40,7 @@ class MapObject extends ProductionKitshnV3 {
     return null;
   }
   validate(hosts: string[], cardId = "new", edge?: boolean) {
-    this.validateDeployHostnames(cardId as never, hosts, undefined, false, undefined, undefined, edge);
+    this.validateDeployHostnames(cardId as never, hosts, undefined, false, undefined, edge);
   }
 }
 
@@ -255,7 +255,10 @@ describe("a page without an own domain", () => {
   it("moves no page between Cloudflare and a machine with such an address, and plans none that slipped in", () =>
     fixture(async ({ map, op, sql }) => {
       const site = (hostname: string) => ({ workload: { driver: "site", hostname } });
-      store.putCard(sql, card("attic", { roomId: "team", capabilities: { place: { ingress: "lan" } } }));
+      store.putCard(
+        sql,
+        card("attic", { roomId: "team", capabilities: { place: { lanCards: ["here", "there"] } } }),
+      );
       store.putCard(sql, card("here", { roomId: "team", placeId: PLACE_EDGE_ID, capabilities: site(HOST) }));
       store.putCard(
         sql,

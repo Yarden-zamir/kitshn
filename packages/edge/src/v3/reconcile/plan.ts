@@ -1,9 +1,6 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
-  routingCapabilities,
-  type RoutingAdapter,
-  type HostClaim,
   accessPathOrder,
   CONTENT_MFA_MS,
   hasFullControl,
@@ -55,7 +52,8 @@ export type ExposureTarget =
   | { readonly kind: "r2" }
   | { readonly kind: "external"; readonly cname: string; readonly offline: boolean };
 
-export interface Exposure extends HostClaim {
+export interface Exposure {
+  readonly hostname: string;
   readonly cardId: CardId;
   readonly zoneId: string;
   readonly target: ExposureTarget;
@@ -624,12 +622,6 @@ export function lanCardsOf(graph: Graph): ReadonlySet<CardId> {
   return cards;
 }
 
-export const cloudflareRouting: RoutingAdapter<"cloudflare", Omit<PlanInput, "exposures">, Exposure, Plan> = {
-  provider: "cloudflare",
-  capabilities: routingCapabilities.cloudflare,
-  plan: planCloudflare,
-};
-
 /** The hostnames, in lowercase, of the exposures that get Cloudflare objects. */
 const exposedHosts = (
   exposures: readonly Exposure[],
@@ -670,7 +662,7 @@ export function unknownHostnames({
 }
 
 export function planDesired({ exposures, ...config }: PlanInput): Plan {
-  return cloudflareRouting.plan(config, exposures);
+  return planCloudflare(config, exposures);
 }
 
 function planCloudflare(

@@ -7,7 +7,7 @@ import {
   PLACE_EDGE_ID,
   SCREEN_LEVELS,
   viewMay,
-  withoutHiddenStores,
+  withoutHiddenCards,
   type Card,
   type CardId,
   type Graph,
@@ -46,7 +46,7 @@ export function cutGraph(graph: Graph, reads: ViewReads, viewer: MemberId): Grap
       cards!.has(card.id) && rooms!.has(card.roomId)
         ? [
             {
-              ...withoutHiddenStores(card, cards!),
+              ...withoutHiddenCards(card, cards!),
               placeId: placeOf(card),
               links: card.links.filter(({ toCardId }) => cards!.has(toCardId)),
             },

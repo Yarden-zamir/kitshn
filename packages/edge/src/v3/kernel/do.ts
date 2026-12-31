@@ -58,7 +58,7 @@ import {
 } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { audiencesFor, isFor } from "../requests/history-index.ts";
-import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
+import { recordDeployment } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
 import {
@@ -256,7 +256,6 @@ import {
 } from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
-  beginBringing,
   endOldStarts,
   endStart,
   landingOf,
@@ -355,14 +354,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { broughtEvents, landEvents, type BroughtEvent } from "./brought-events.ts";
-import {
-  approveBrought,
-  deployPlugin,
-  endedActions,
-  liveOf,
-  writeActions,
-  type DeployPluginConfig,
-} from "./deploy.ts";
+import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -443,7 +435,6 @@ import {
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
-  ofService,
   actionKindOf,
   BACKUP_SCHEDULE,
   hasScheduleRow,
@@ -1458,7 +1449,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             keepCopy = this.copies.beforeUpdate();
           });
           (keepCopy as (() => void) | null)?.();
-          recoverServiceCalls(sql, Date.now());
           const returned = this.returns.started();
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
@@ -2357,7 +2347,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (job.cardId === null) return;
     const { sql } = this.ctx.storage;
     try {
-      const brings = job.summary === COMPOSE_BUNDLE_OP || job.summary === SERVICE_PUBLISH_OP;
+      const brings = job.summary === COMPOSE_BUNDLE_OP;
       const start = job.state === "succeeded" && brings ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
       const { says } = landingOf(start);
@@ -3255,7 +3245,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     hostnames: readonly string[],
     claimant?: HostClaimant,
     siteRelease = false,
-    lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
@@ -3267,7 +3256,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
-    const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
+    // One that goes to the edge gets a Cloudflare address, wherever it is now.
+    const external = edge !== true && existing !== undefined && workloadIngress(graph, existing) === "lan";
     const page =
       edge ??
       (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
@@ -4233,8 +4223,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge, adds) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge, adds),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge, adds) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer, edge, adds),
       domains: this.infrastructure,
       unknownDomain: (host) => this.unknownDomain(host),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
@@ -4266,8 +4256,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const release = (this.release = releasePlugin({
       ...deployConfig,
       landEvents: (...landed) => void this.landEvents(...landed),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -4468,30 +4458,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
                 reservedTargets: () => this.reservedTargets(),
-                brings: {
-                  begin: (start, actions, events) => {
-                    const { sql } = this.ctx.storage;
-                    const card = store.getCard(sql, start.card_id)!;
-                    const before = actionsOf(card);
-                    approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
-                    const ended = endedActions(sql, before);
-                    const landing = {
-                      actions: actions && JSON.stringify(actions),
-                      before,
-                      ended,
-                      events,
-                      ...(ofService(loadGraph(sql), card, start.caller, Date.now())
-                        ? { ofApp: true as const }
-                        : {}),
-                    };
-                    beginBringing(sql, start, landing, Date.now());
-                  },
-                  events: (caller, events) => this.brought(caller, events),
-                  land: (job) => void this.landStart(endStart(this.ctx.storage.sql, job)),
-                  end: (job) => void endStart(this.ctx.storage.sql, job),
-                },
                 validateHostnames: (cardId, hostnames, viewer) =>
-                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, viewer),
               },
               (events) => this.publish(events),
               () =>

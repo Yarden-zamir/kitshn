@@ -372,8 +372,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               and to <Tag>{ask.placeRunsOn}</Tag>
             </>
           )}
-          .{ask.lan && " A LAN app needs one that finished its join."}
-          {ask.site && " A Site needs a Mac or Linux machine."} It shows here at once.
+          .{ask.site && " A Site needs a Mac or Linux machine."} It shows here at once.
         </p>
       ) : (
         <PlacePicker

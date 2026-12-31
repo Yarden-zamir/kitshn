@@ -268,8 +268,6 @@ export interface AskView {
   readonly state: AskState;
   /** The `runsOn` of the deploy as text, such as `Docker`; null: the Ask does not pick a machine. */
   readonly placeRunsOn: string | null;
-  /** Only a machine that finished its join can take the app. */
-  readonly lan?: boolean;
   /** The new app is a Site, which no Windows machine can run. */
   readonly site?: boolean;
   /** The matching machines; null: the Ask does not pick a machine. An empty list: no machine matches yet. */

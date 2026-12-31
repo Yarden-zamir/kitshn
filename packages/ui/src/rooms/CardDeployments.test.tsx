@@ -82,7 +82,6 @@ function source() {
     diagnostics: vi.fn(),
     remove: vi.fn(),
     cardStays: vi.fn(),
-    removeService: vi.fn(),
     removeSite: vi.fn(),
     teardown: vi.fn(),
     restart: vi.fn<AppOpsSource["restart"]>(async () => ({ ok: true, data: {} })),

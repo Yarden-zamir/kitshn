@@ -149,12 +149,12 @@ beforeEach(async () => {
   writeFileSync(join(dir, "site/index.html"), "hi");
   writeFileSync(
     join(dir, "kitshn.recipe.ts"),
-    'import { defineApps, service } from "kitshn";\nexport default defineApps({ web: service({ card: "web", command: ["web"] }) });\n',
+    'import { action, cardActions, defineApps } from "kitshn";\nexport default defineApps({ web: cardActions({ card: "web", actions: { go: action({ title: "Go", level: "use", run: () => ["go"] }) } }) });\n',
   );
   mkdirSync(join(dir, "app"));
   writeFileSync(
     join(dir, "app/kitshn.recipe.ts"),
-    'import { defineApps, secret, service } from "kitshn";\nexport default defineApps({ web: service({ card: "web", command: ["web"], env: { TOKEN: secret.string() } }) });\n',
+    'import { compose, defineApps, secret } from "kitshn";\nexport default defineApps({ web: compose({ card: "web", file: "compose.yaml", env: { TOKEN: secret.string() } }) });\n',
   );
   server = await fakeKitshn(answer);
 });
@@ -189,7 +189,7 @@ const COMMANDS: readonly (readonly [name: string, op: string, argv: readonly str
   ["run", "exec.run", ["run", "box", "--no-stdin", "--", "df"]],
   ["run --json", "exec.run", ["run", "box", "--json", "--", "df"]],
   ["do", "action.backup", ["do", "web", "backup", "target=s3", "--json"]],
-  ["deploy", "service.apply", ["deploy"]],
+  ["deploy", "actions.configure", ["deploy"]],
   ["rollback", "compose.rollback", ["rollback", "web", "--dir", "site"]],
   ["restart", "compose.restart", ["restart", "web"]],
   ["limits", "site.configure", ["limits", "board", "--per-day", "5"]],
@@ -450,7 +450,6 @@ describe("--wait-for-approval [seconds]", () => {
     // file of their own.
     expect(elsewhere).toEqual([
       "try",
-      "apply",
       "redeploy",
       "logs",
       "stats",

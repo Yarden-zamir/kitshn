@@ -17,7 +17,6 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`types`](#types-npm-and-daemon) | npm and daemon | Writes editor declarations for the app. | Inspect the generated `kitshn-env.d.ts` in the app folder. | Local generation omits live server names. |
 | [`try`](#try-npm-and-daemon) | npm and daemon | Builds or runs one app on loopback. | Check the reported local route or the route check result. | A local run cannot prove production access or persistence. |
 | [`deploy`](#deploy-npm-and-daemon) | npm and daemon | Deploys selected apps and can change subscriptions. The default includes every app. | Match each intended revision to the active target. Check Site Releases or the Worker deployment and test the route. | An upload or a healthy previous revision cannot confirm activation. |
-| [`apply`](#apply-npm-and-daemon) | npm and daemon | Creates or updates machine cards, services, Actions and subscriptions. | Check the machine, running service, Action definitions and subscriptions on each card. | Only service and card Actions apps qualify. |
 | [`redeploy`](#redeploy-npm-and-daemon) | npm and daemon | Restarts a release with current values or requests a workflow. | Follow the Job or workflow and verify the active release on the card. | Some apps require a fresh deploy from the repository. |
 | [`rollback`](#rollback-npm-and-daemon) | npm and daemon | Starts a retained Compose release. | Match the reported release tag to the intended one and test the app. | No rebuild or database restore. |
 | [`restart`](#restart-npm-and-daemon) | npm and daemon | Restarts Compose containers. | Check the selected services, fresh logs and health. | No new release. |
@@ -228,23 +227,6 @@ kitshn deploy [--dir <app>] [--app <key>] [--room <room> | --to <card>]
 kitshn deploy
 kitshn deploy --app web
 kitshn deploy --app api --wait-for-approval 120
-~~~
-
-### `apply` (npm and daemon)
-
-~~~text
-kitshn apply [--dir <dir>] [--app <key>] [--machine <name>]
-~~~
-
-**Flags**  `--dir <app>`, `--app <key>`, `--machine <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
-
-**Daemon only**  `--as-machine`
-
-**Examples**
-
-~~~text
-kitshn apply --dir ~/dotfiles
-kitshn apply --app sync
 ~~~
 
 ### `redeploy` (npm and daemon)

@@ -497,9 +497,6 @@
   background: var(--stone);
   border: var(--bw) solid var(--border);
   border-radius: 4px;
-  &.everyone {
-    background: var(--green);
-  }
 }
 .alone .list-icon:not(.list-check) {
   filter: grayscale(1);

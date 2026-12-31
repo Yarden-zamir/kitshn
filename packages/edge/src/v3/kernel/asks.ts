@@ -165,7 +165,6 @@ const TransitionSchema = Schema.Struct({
 /** Where an Ask that places a new card looks for machines (`fittingPlaces`): the `runsOn` of the deploy, if any. */
 export const PlaceCriteriaSchema = Schema.Struct({
   runsOn: Schema.optionalKey(RunOnTargetSchema),
-  lan: Schema.optionalKey(Schema.Boolean),
   site: Schema.optionalKey(Schema.Boolean),
 });
 export type PlaceCriteria = typeof PlaceCriteriaSchema.Type;
@@ -958,7 +957,6 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     requestedDuration: durationFor(graph, ask, spec, viewer, now),
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     /** Only a machine that finished its join is among `choices`. */
-    lan: spec.placeCriteria?.lan === true,
     ...(spec.placeCriteria?.site && { site: true }),
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,

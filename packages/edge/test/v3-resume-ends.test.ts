@@ -31,10 +31,8 @@ const send = async (f: Fixture, op: string, input: object) => {
 const machine = (f: Fixture) => {
   vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
   machineOf(f);
-  const service = { workload: { driver: "service" } } as never;
-  putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities: service }));
-  const capability = { workload: ["service"] };
-  f.sites.plugins = [{ plugin: "service", version: "3.0.0", external: false, capability, ops: [] }] as never;
+  const compose = { workload: { driver: "compose" } } as never;
+  putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities: compose }));
   f.restart();
   f.changed();
 };

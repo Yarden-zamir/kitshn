@@ -113,7 +113,6 @@ const PLUGIN_ASKS = [
   "backup.run",
   "backup.restore",
   ...["restart", "rollback", "remove"].map((name) => "compose." + name),
-  ...["start", "stop", "remove"].map((name) => "service." + name),
   "site.rollback",
   "site.remove",
   "cf-app.teardown",
@@ -160,8 +159,6 @@ const PLUGIN_ASKS = [
   // The key asks, and a signature runs on its approvals.
   "exec.ssh_key",
   "ssh-agent.sign",
-  "service.publish",
-  "service.apply",
   "screen.open",
   "screen.open_any",
   "screen.select",
@@ -649,7 +646,6 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
         );
       app("site", "site", "place-edge", { data: { kv: true }, "external:t3": {} });
       app("compose", "compose", "m1");
-      app("service", "service", "m1");
       app("worker", "cf-worker", "place-edge", { workload: { driver: "cf-worker", script: "api" } });
       putCard(sql, card("vault", { roomId: "r1", capabilities: { values_meta: {} } as never }));
       putCard(sql, card("m2", { roomId: "r1", capabilities: { place: {} } }));
@@ -702,7 +698,7 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
       const registry = plainRegistry(storage);
       const how = !on ? {} : by === "a person" ? { ...plugins, login } : await withRequests(storage);
       for (const name of Object.keys(contracts(storage).all)) {
-        const own = { compose: "compose", service: "service", site: "site", "cf-app": "worker", place: "m1" };
+        const own = { compose: "compose", site: "site", "cf-app": "worker", place: "m1" };
         const of = own[name.split(".")[0] as keyof typeof own];
         const given = more[name] ?? { cardId: "c1" };
         const input = of && (given as { cardId?: string }).cardId === "c1" ? { ...given, cardId: of } : given;
@@ -731,8 +727,7 @@ const OLD_WAY: Record<string, string> = {
 const LOOKS = ["card.look", "jobs.output", "subscriptions.list", "deliveries.list"];
 /** What this test never gets to ask for. Another test does, with the real thing. */
 const NOT_REACHED = [
-  // It needs an Access application, a LAN gateway, an open look, a Job, an Action, a port or a key of a machine.
-  "routes.configure",
+  // It needs an Access application, an open look, a Job, an Action, a port or a key of a machine.
   "card.look_end",
   "wire.set",
   "exec.ssh",

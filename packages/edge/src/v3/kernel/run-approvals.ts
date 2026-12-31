@@ -8,8 +8,6 @@ import { limitedShare } from "./limited-share.ts";
 const DAY = 24 * 60 * 60 * 1000;
 const STORES: readonly string[] = [
   ...deployOperations,
-  "service.publish",
-  "service.apply",
   // A run can also change only what runs by itself.
   "actions.configure",
   "subscriptions.replace",

@@ -95,7 +95,7 @@ const suggestionOf = ({ deploy, placeCriteria }: AskSpec) =>
     deploy?.roomId,
     deploy?.missingRoom,
     sorted(suggestedWires(deploy?.wires ?? [])),
-    placeCriteria && { ...placeCriteria, lan: undefined, site: undefined },
+    placeCriteria && { ...placeCriteria, site: undefined },
   ]);
 
 /**

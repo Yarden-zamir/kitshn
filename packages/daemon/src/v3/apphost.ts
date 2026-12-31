@@ -1,8 +1,6 @@
-// The app host of the daemon: what every app of a machine shares, whatever its driver (`compose` in Docker, `service`
-// as a supervised process). Each app has a folder under `apps/<cardId>` with its data, logs and params file, a socket
+// The app host of the daemon: what every Compose app of a machine shares. Each app has a folder under `apps/<cardId>` with its data, logs and params file, a socket
 // folder that kitshn serves it from, and the kitshn variables of K-822: the Access values of its card, its recipe key
-// and environment, and those folders. The driver adds what is its own (slots and releases for Compose, the restart
-// policy for a service).
+// and environment, and those folders. `plugins/compose.ts` adds slots and releases.
 import type { CardId } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import {
@@ -260,7 +258,7 @@ export function safeUnixAgent(socket: Socket): Agent {
 /**
  * K-822: the variables of an app: its Access values, its own `env`, then the kitshn values, which win over `env`. The
  * Access values come from the table that the Worker pushes, so each start reads the current ones. The socket folder and
- * the port are those of the slot that the app starts in (a Compose slot, or the one folder of a service).
+ * the port are those of the slot that the app starts in (a Compose slot).
  */
 export function appEnv(
   access: AccessTable | undefined,
@@ -269,13 +267,10 @@ export function appEnv(
   recipe: { readonly recipeKey?: string | undefined; readonly environment?: string | undefined },
   env: Readonly<Record<string, string>>,
   slot: { readonly socketDir: string; readonly port: number | null },
-  options: { readonly validateComposeEnv?: boolean } = {},
 ): Record<string, string> {
-  if (options.validateComposeEnv !== false) {
-    for (const name of Object.keys(env)) {
-      const problem = composeEnvProblem(name);
-      if (problem !== null) throw new Error(`env.${name}: ${problem}.`);
-    }
+  for (const name of Object.keys(env)) {
+    const problem = composeEnvProblem(name);
+    if (problem !== null) throw new Error(`env.${name}: ${problem}.`);
   }
   const teamDomain = access?.teamDomain ?? null;
   const audiences = access?.audiences(cardId) ?? [];

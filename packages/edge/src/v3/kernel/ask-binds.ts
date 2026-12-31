@@ -82,8 +82,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "jobs.output": ITSELF,
   "compose.logs": ITSELF,
   "compose.logs_live": ITSELF,
-  "service.status": ITSELF,
-  "service.logs": ITSELF,
   "cf-app.logs": ITSELF,
   "cf-app.logs_live": ITSELF,
   "secrets.read": ITSELF,
@@ -162,7 +160,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
 
   // Change a machine.
   "machine.join": to("place"),
-  "place.set_ingress": to("place"),
   "place.set_mesh": to("place"),
   "place.set_local_network": to("place"),
   "place.set_build_cache": to("place"),
@@ -182,15 +179,9 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "deploy.recipe_save": ITSELF,
   "deploy.ask_again": ITSELF,
   // The app gets another way in for everybody who may open it.
-  "routes.configure": withAudience("workload", "place"),
   "compose.restart": WORKLOAD,
   "compose.rollback": WORKLOAD,
   "compose.remove": WORKLOAD,
-  "service.publish": WORKLOAD,
-  "service.apply": WORKLOAD,
-  "service.start": WORKLOAD,
-  "service.stop": WORKLOAD,
-  "service.remove": WORKLOAD,
   "localhost.share": WORKLOAD,
   "localhost.stop": WORKLOAD,
   "ports.set": WORKLOAD,

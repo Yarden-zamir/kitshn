@@ -31,7 +31,6 @@ type Group = "Run" | "Connect" | "Automate" | "Store" | "Integrate";
 const drivers: Record<WorkloadDriver, [Group, IconName, string, string]> = {
   site: ["Run", "globe", "Website", "Host files or build an Active Site."],
   compose: ["Run", "stack", "Compose app", "Run a stack of containers."],
-  service: ["Run", "machine", "Service", "Run a background process."],
   "cf-worker": ["Run", "cloud", "Cloudflare Worker", "Run a Worker at the edge."],
   "local-port": ["Connect", "plug", "Local port", "Point to a service on this machine."],
   port: ["Connect", "game", "Shared port", "Share a TCP or UDP port."],
