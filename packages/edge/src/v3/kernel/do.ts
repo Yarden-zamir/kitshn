@@ -3928,7 +3928,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             : "Something changed, so a new request waits for approval.",
           true,
         );
-      if (result.error.message === ANOTHER_SHARE) throw end(ANOTHER_SHARE);
+      for (const why of [ANOTHER_SHARE, refusalSentence({ reason: "request-closed", state: "stale" })])
+        if (result.error.message === why) throw end(why);
       throw new NotStarted(
         result.error.code === "offline" ? startsLater(result.error.message) : result.error.message,
       );

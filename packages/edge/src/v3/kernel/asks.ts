@@ -1703,9 +1703,11 @@ function mapEffects(
       const same = new Set(others.map(canonicalJson));
       return all.filter((grant) => !same.has(canonicalJson(grant)));
     };
-    // Whoever keeps the same access through another share loses and gets nothing, so no line says so.
+    // Whoever keeps the same access through another share loses and gets nothing, so no line says so. A share that says
+    // itself below keeps it too, such as one on the new Room of this card.
+    const kept = is ? effectiveAudience(after, on, now).grants : [];
     for (const grant of without(held, next))
-      if (widens(after, next, before, grant))
+      if (widens(after, kept, before, grant))
         add(`${showValue(nameOf(before, grant.leafId))} can no longer ${doesWith(before, grant, on, name)}`);
     for (const grant of without(next, held)) {
       if (!widens(before, held, after, grant)) continue;
