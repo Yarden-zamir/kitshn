@@ -14,6 +14,9 @@ import {
   type Member,
   type MemberId,
   type RoomId,
+  roomTarget,
+  type Target,
+  targetKey,
   type WireId,
   type RequestView,
 } from "@kitshn/core";
@@ -54,6 +57,7 @@ import {
 } from "./asks.ts";
 import { askState, endOf } from "./ask-state.ts";
 import {
+  createdGuest,
   decodePatch,
   rowKey,
   touchedLater,
@@ -68,7 +72,7 @@ import { changeText } from "@kitshn/core/change-text";
 import { TIMES } from "./member-page.ts";
 import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
-import { seesTarget } from "./state.ts";
+import { controlsTarget, seesTarget } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { safely } from "../plan-limit.ts";
@@ -80,7 +84,7 @@ export interface HistoryContext {
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
-  /** The viewer holds `change.read` on the top Room: it reads changes and every Ask. */
+  /** The viewer holds `change.read` on the top Room: it reads every change and Ask. Else `changeReader` decides. */
   readonly includeChanges: boolean;
   /** Which Jobs and cards the viewer sees. */
   readonly reader: JobReader;
@@ -285,6 +289,72 @@ function inScope(
 
 // ── Changes ─────────────────────────────────────────────────────────────────
 
+/**
+ * Which changes a viewer reads who does not read all of them (`history/who`): what they did themselves, and what
+ * touched only cards and Rooms that they control in full, where they see every share too. The map of now decides.
+ */
+function changeReader({ sql, graph, viewer, now }: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now">) {
+  const known = new Map<string, boolean>();
+  const controls = (target: Target) => {
+    const key = targetKey(target);
+    const held = known.get(key) ?? controlsTarget(graph, viewer, target, now);
+    known.set(key, held);
+    return held;
+  };
+  /** The cards and Rooms of a row that are still there. One that moved or is gone also stands for the Room of before. */
+  const targetsOf = (entry: RowPatch, patch: readonly RowPatch[]): readonly Target[] => {
+    const card = (id: string): readonly Target[] => {
+      const was = patch.find((each) => each.table === "cards" && each.id === id);
+      const from = was?.table === "cards" ? was.before?.roomId : undefined;
+      const here = from === undefined || graph.cards.get(id as CardId)?.roomId === from;
+      return [cardTarget(id as CardId), ...(here ? [] : [roomTarget(from as RoomId)])];
+    };
+    const all = (): readonly Target[] => {
+      switch (entry.table) {
+        case "rooms":
+          return [roomTarget(entry.id as RoomId)];
+        case "cards":
+          return card(entry.id);
+        case "card_capabilities":
+          return card(entry.cardId);
+        case "wires":
+          return [entry.before, store.recordedWire(sql, entry.id)].flatMap((wire) =>
+            wire === null
+              ? []
+              : wire.targetKind === "room"
+                ? [roomTarget(wire.targetId as RoomId)]
+                : card(wire.targetId),
+          );
+        case "members":
+          return [];
+      }
+    };
+    return all().filter(({ targetKind, targetId }) =>
+      targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId),
+    );
+  };
+  /** A guest comes and goes with their share. */
+  const ofGuest = (entry: RowPatch) =>
+    entry.table === "members" &&
+    (createdGuest(entry) || (entry.before !== null && store.isGuestBody(entry.before.member.body)));
+  const inFull = (entry: RowPatch, patch: readonly RowPatch[]) => {
+    const targets = targetsOf(entry, patch);
+    return targets.length > 0 && targets.every(controls);
+  };
+  return {
+    reads(member: string, patch: readonly RowPatch[]) {
+      if (member === viewer) return true;
+      const rows = patch.filter((entry) => !ofGuest(entry));
+      return rows.length > 0 && rows.every((entry) => inFull(entry, patch));
+    },
+    /** Settings can name keys that only full control shows. The other rows show where the viewer still sees the thing. */
+    shows: (entry: RowPatch, patch: readonly RowPatch[]) =>
+      entry.table === "card_capabilities"
+        ? inFull(entry, patch)
+        : targetsOf(entry, patch).every((target) => seesTarget(graph, viewer, target, now)),
+  };
+}
+
 type ChangeRow = {
   undo_blocked: string | null;
   id: number;
@@ -466,6 +536,7 @@ function shareOf(
 function changeItems(context: Reading, scope: Scope, filter: Filter, need: number, cursor: Cursor | null) {
   const { sql, graph } = context;
   const later = laterTouches(sql);
+  const reader = context.includeChanges ? null : changeReader(context);
   // Match changeOp even when an old summary has no text after the op.
   const deploys = filter.category === "deploys";
   return scan<ChangeRow>(
@@ -483,7 +554,10 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
         .toArray();
     },
     (row): HistoryChangeItem | null => {
+      // An answer and what somebody took back stand in their list as requests.
+      if (reader && /^(ask|request)\./.test(row.summary)) return null;
       const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
+      if (reader && !reader.reads(row.member, patch)) return null;
       const { cards, rooms, words } = patchTouches(graph, patch, context.named);
       const actorName = context.named(row.member);
       const op = changeOp(row.summary);
@@ -937,10 +1011,7 @@ export function history(request: Request, source: HistoryContext): Response {
       status: category === "failures" && status === "all" ? "failed" : status,
     };
     const changes =
-      context.includeChanges &&
-      (status === "all" || status === "undoable") &&
-      category !== "executions" &&
-      category !== "failures";
+      (status === "all" || status === "undoable") && category !== "executions" && category !== "failures";
     const jobsOrAsks =
       status !== "undoable" && category !== "map" && !(category === "failures" && status === "running");
     const need = limit + 1;
@@ -1061,7 +1132,7 @@ function graphRow(entry: RowPatch, shown: ShownMember): ChangePatchDiff["before"
  * patch, never a value of a card, so never a secret.
  */
 export async function changeDetail(
-  context: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now"> & {
+  context: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now" | "includeChanges"> & {
     /** Why kitshn would refuse a call now, or null (`refusalOf`). */
     readonly refusal: (call: LocalCall) => Promise<OpError | null>;
   },
@@ -1074,8 +1145,10 @@ export async function changeDetail(
   const [row] = Number.isSafeInteger(id)
     ? sql.exec<ChangeRow>(`SELECT ${CHANGE_COLUMNS} FROM changes c WHERE c.id = ?`, id).toArray()
     : [];
-  if (row === undefined) return error(404, "not-found", `No change ${rawId}.`);
-  const patch = decodePatch(row.patch);
+  const patch = row && decodePatch(row.patch);
+  const reader = context.includeChanges ? null : changeReader(context);
+  if (!row || !patch || (reader && !reader.reads(row.member, patch)))
+    return error(404, "not-found", `No change ${rawId}.`);
   const keys = new Set(patch.map(rowKey));
   const next = new Map<string, RowPatch>();
   for (const later of sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id", id))
@@ -1083,7 +1156,8 @@ export async function changeDetail(
       const key = rowKey(entry);
       if (keys.has(key) && !next.has(key)) next.set(key, entry);
     }
-  const entries = patch.map((entry) => {
+  const visible = patch.filter((entry) => reader?.shows(entry, patch) ?? true);
+  const entries = visible.map((entry) => {
     const later = next.get(rowKey(entry));
     return {
       table: entry.table,
@@ -1111,7 +1185,7 @@ export async function changeDetail(
     member: row.member,
     memberName:
       names.members.get(row.member as MemberId)?.name ??
-      goneNames(sql, graph, context.viewer, context.now, true)(row.member),
+      goneNames(sql, graph, context.viewer, context.now, context.includeChanges)(row.member),
     summary: shownText(graph, displaySummary(names, row.summary, patch), context.viewer, context.now),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,

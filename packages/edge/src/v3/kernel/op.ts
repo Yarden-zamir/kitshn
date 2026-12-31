@@ -352,6 +352,7 @@ import {
   Writer,
   approvedWires,
   createdGuest,
+  guestReturns,
   encodePatch,
   hasDependents,
   lostApprovals,
@@ -3574,10 +3575,7 @@ function decideCall(
   if (next && less.length > 0 && bare.verdict === "ask" && rule.verdict === "refuse")
     giveNoMore(graph, next, [giver], back, now);
   /** The caller may do it, or ask for it, and gives too much by it. */
-  const owner =
-    (caller.over || open?.owner) && bare.verdict !== "refuse"
-      ? askOwner(graph, call.requirements, now)
-      : null;
+  const owner = caller.over || open?.owner ? askOwner(graph, call.requirements, now) : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
   const verifies = !owner && !call.keepsPasskey && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
@@ -7372,7 +7370,8 @@ function undoRequirements(
       }
       case "members":
         // The Undo of a share ends its Wires, and the guest that it created then leaves by itself.
-        if (!createdGuest(entry)) add(roomTarget(KITSHN_ROOM_ID));
+        // One who comes back is asked for as in a share (`compare` in gives.ts).
+        if (!createdGuest(entry) && !guestReturns(sql, entry)) add(roomTarget(KITSHN_ROOM_ID));
         break;
     }
   }

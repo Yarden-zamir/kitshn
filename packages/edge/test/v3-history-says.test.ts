@@ -120,8 +120,12 @@ it("names somebody who was deleted, and only to whoever reads the changes", asyn
   expect(shares(await history())).toEqual([["wire.set", "Kim", null, "control"]]);
   expect(await jobs("ana")).toEqual(["Kim"]);
   expect(await jobs("eli")).toEqual(["A deleted Member"]);
-  // eli sees the Job of the card, and never could read who deleted whom.
-  expect(names(await history("eli"))).toEqual(["job: A deleted Member"]);
+  // eli controls the Room, so they read what happened to its card, and never who deleted whom.
+  expect(names(await history("eli")).toSorted()).toEqual([
+    "change: A deleted Member",
+    "job: A deleted Member",
+  ]);
+  expect(JSON.stringify(await history("eli"))).not.toMatch(/Kim|lou/);
   // Nothing stays open from the look for the name, or SQLite would drop no table and no index.
   await op("ana", "card.set_data", { cardId: "trip", notes: "more" });
   await inDb(object, (sql) => {

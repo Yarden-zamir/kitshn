@@ -18,6 +18,8 @@ import {
   loginAlone,
   machinePlace,
   type MemberId,
+  isGuest,
+  KITSHN_ROOM_ID,
   normalizeWireRequirements,
   opPatternCovers,
   preservesRequirements,
@@ -42,11 +44,13 @@ export interface Gift {
   readonly wire: Wire;
   readonly on: Target;
   readonly to: readonly MemberId[];
+  /** What a giver has to hold for it. */
+  readonly needs: Target & Pick<Wire, "level" | "ops">;
 }
 
 /** What somebody needs who may give this access. */
 export const giftsNeed = (gifts: readonly Gift[]): readonly Requirement[] =>
-  gifts.flatMap(({ wire, on }) => wireNeeds({ ...wire, ...on }));
+  gifts.flatMap(({ needs }) => wireNeeds(needs));
 export const wireNeeds = ({
   ops,
   level,
@@ -94,23 +98,23 @@ const exists = (graph: Graph, on: Target) =>
 /** What a change of the map gives, and who holds that before it. Also of shares that only combined approvals check. */
 function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now: number) {
   const [before, after] = [reviewGraph(ordinaryBefore), reviewGraph(ordinaryAfter)];
-  const holds = (who: MemberId, wire: Wire, on: Target, proved: boolean, said = false) =>
+  const holds = (
+    who: MemberId,
+    { wire, needs }: Pick<Gift, "wire" | "needs">,
+    proved: boolean,
+    said = false,
+  ) =>
     before.members.has(who) &&
-    coversGrant(
-      before,
-      who,
-      { ...on, level: wire.level, ops: wire.ops, endsAt: wire.endsAt },
-      now,
-      ({ source }) =>
-        preservesRequirements(
-          {
-            requirements: rowsOf(before, before.wires.get(source.wireId)!).requirements.filter(
-              ({ kind }) => !said || kind !== "page",
-            ),
-          },
-          rowsOf(after, wire),
-          () => proved,
-        ),
+    coversGrant(before, who, { ...needs, endsAt: wire.endsAt }, now, ({ source }) =>
+      preservesRequirements(
+        {
+          requirements: rowsOf(before, before.wires.get(source.wireId)!).requirements.filter(
+            ({ kind }) => !said || kind !== "page",
+          ),
+        },
+        rowsOf(after, wire),
+        () => proved,
+      ),
     );
   /** Another address or kind of login is somebody else, under the same Member. */
   const same = (id: MemberId) => {
@@ -133,7 +137,7 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
       const leaf = after.members.get(id);
       return leaf?.kind === "leaf" && receivesWire(wire, leaf.verifier);
     });
-  const gifts: (Gift & { readonly at: Target })[] = [];
+  const gifts: Gift[] = [];
   const give = (wire: Wire, on: Target, to: readonly MemberId[]) => {
     if (to.length === 0 || !isActive(wire, now)) return;
     // Nobody held anything of what is new. What comes back was somebody's, so there the Room counts in which it lands.
@@ -143,11 +147,22 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
         ? inheritanceChain(after, on).find((each) => exists(before, each))
         : undefined;
     if (at === undefined) return;
+    const needs = { ...at, level: wire.level, ops: wire.ops };
     const gets = to.filter(
-      (id) => !holds(changed.has(id) || id === signedIn ? EVERYONE_MEMBER_ID : id, wire, at, false),
+      (id) => !holds(changed.has(id) || id === signedIn ? EVERYONE_MEMBER_ID : id, { wire, needs }, false),
     );
-    if (gets.length > 0) gifts.push({ wire, on, to: gets, at });
+    if (gets.length > 0) gifts.push({ wire, on, to: gets, needs });
   };
+  // A guest who comes back is somebody new here. As for a share with a typed address, that takes the whole map.
+  if (back)
+    for (const wire of after.wires.values())
+      if (isGuest(after.members.get(wire.who)) && !before.members.has(wire.who))
+        gifts.push({
+          wire,
+          on: asTarget(wire),
+          to: [wire.who],
+          needs: { ...roomTarget(KITSHN_ROOM_ID), level: "control", ops: ["change.undo"] },
+        });
   const terms = (graph: Graph, wire: Wire) => JSON.stringify([wire, rowsOf(graph, wire)]);
   for (const wire of after.wires.values()) {
     const old = before.wires.get(wire.id);
@@ -204,12 +219,14 @@ export function moreThanHeld(
 ): readonly Gift[] {
   const { gifts, holds } = compare(before, after, back, now);
   return gifts.filter(
-    ({ wire, at }) => !givers.some(({ memberId, passkey, said }) => holds(memberId, wire, at, passkey, said)),
+    (gift) => !givers.some(({ memberId, passkey, said }) => holds(memberId, gift, passkey, said)),
   );
 }
 
 /** What has to be true of the people who approve a change that gives more than its caller holds. */
 export interface Approvers {
+  /** What the caller gives and does not hold. */
+  readonly gifts: readonly Gift[];
   /** The logins that hold too little of it. Another login of the same person can hold it (`loginAlone`). */
   readonly tooLittle: readonly MemberId[];
   /**
@@ -229,7 +246,7 @@ export function approversOfGifts(
   now: number,
 ): Approvers | null {
   const { gifts, holds } = compare(before, after, back, now);
-  const open = gifts.filter(({ wire, at }) => !holds(caller.memberId, wire, at, caller.passkey));
+  const open = gifts.filter((gift) => !holds(caller.memberId, gift, caller.passkey));
   if (open.length === 0) return null;
   const logins = [...before.members.values()].flatMap(({ kind, id }) => (kind === "leaf" ? [id] : []));
   /** Whoever holds nothing of what the call needs cannot say yes to any of it. */
@@ -244,19 +261,18 @@ export function approversOfGifts(
       ),
     );
   const enough = (groups: readonly (readonly MemberId[])[], proved: boolean) =>
-    open.every(({ wire, at }) =>
-      groups.some((group) => group.length > 0 && group.every((id) => holds(id, wire, at, proved))),
+    open.every((gift) =>
+      groups.some((group) => group.length > 0 && group.every((id) => holds(id, gift, proved))),
     );
   return {
-    tooLittle: logins
-      .filter((id) => !open.every(({ wire, at }) => holds(id, wire, at, true)))
-      .map(loginAlone),
+    gifts: open,
+    tooLittle: logins.filter((id) => !open.every((gift) => holds(id, gift, true))).map(loginAlone),
     enough: (asked, needs) => enough(groupsOf(asked, needs), true),
     provers: (asked, needs) => {
       const groups = groupsOf(asked, needs);
       if (enough(groups, false)) return [];
       return [...new Set(groups.flat())].filter((id) =>
-        open.some(({ wire, at }) => holds(id, wire, at, true) && !holds(id, wire, at, false)),
+        open.some((gift) => holds(id, gift, true) && !holds(id, gift, false)),
       );
     },
   };
