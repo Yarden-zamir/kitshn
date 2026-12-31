@@ -1399,19 +1399,20 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
 });
 
 describe("a page that hears of its requests", () => {
+  let count = 0;
   const asked = async () => {
+    const id = `heard-${++count}`;
+    const refresh = vi.fn();
     const page = fixture();
     const said: string[] = [];
-    const requests = watchMapRequests(
-      "sam",
-      () => {},
+    const requests = watchMapRequests("sam", refresh,
       (text) => said.push(text),
     );
     const tell = (state: string, more: object = {}) =>
       act(async () =>
         requests.update([
           {
-            id: "guest-ask",
+            id: id,
             op: "wire.share",
             caller: "sam",
             state,
@@ -1425,11 +1426,11 @@ describe("a page that hears of its requests", () => {
     await page.click("Share");
     await typeAddress("dana@example.com{Enter}");
     await page.click("Review access");
-    page.runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+    page.runCall.mockResolvedValueOnce({ ok: false, askId: id as AskId });
     await page.click(/^(Share|Request approval)$/);
     await screen.findByText("Open approval");
     await tell("pending");
-    return { ...page, view, requests, tell, said };
+    return { ...page, view, requests, tell, said, refresh };
   };
   const answer = (state: string, kind: string) => ({
     ok: true as const,
@@ -1452,7 +1453,7 @@ describe("a page that hears of its requests", () => {
     view.unmount();
     await tell("denied");
     expect(said.at(-1)).toBe(REQUEST_DENIED);
-    expect(runCall).toHaveBeenCalledOnce();
+    expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.share"]);
     requests.close();
   });
 
@@ -1463,6 +1464,23 @@ describe("a page that hears of its requests", () => {
       .mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "No." } } as never);
     await tell("consumed");
     expect(await screen.findByText(/somebody changed it since/)).toBeTruthy();
+    requests.close();
+  });
+
+  it("asks kitshn no more often when the dialog comes and goes", async () => {
+    const { open, click, requests, tell, refresh, view, runCall } = await asked();
+    const before = refresh.mock.calls.length;
+    view.unmount();
+    // The map loads anew after each change, and takes the dialog away for a moment.
+    for (let turn = 0; turn < 20; turn += 1) {
+      const again = open();
+      await click("Resume approval");
+      await screen.findByText("Open approval");
+      again.unmount();
+    }
+    await tell("consumed");
+    expect(refresh.mock.calls.length).toBe(before);
+    expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.share"]);
     requests.close();
   });
 });
