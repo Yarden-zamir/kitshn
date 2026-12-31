@@ -97,7 +97,7 @@ function reachingStores(graph: Graph, cardId: CardId, bindings: EnvBindings) {
       ? []
       : (["secret", "value"] as const)
           .map((kind) => conventionStore(cardId, kind))
-          .filter((id) => graph.cards.has(id as CardId) && !wired.some((each) => each.id === id))
+          .filter((id) => graph.cards.has(id) && !wired.some((each) => each.id === id))
           .map((id) => ({ id, byName: true }));
   return [...wired, ...named];
 }
@@ -226,7 +226,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
     );
 
   const app = cardFace(card).title;
-  const cardOf = (id: string) => graph.cards.get(id as CardId);
+  const cardOf = (id: string) => graph.cards.get(id);
   const isPrivate = (id: string) => cardOf(id)?.roomId === PRIVATE_ROOM_ID;
   const attachable = storeCards(graph).filter((each) => !reaching.some((wired) => wired.id === each.id));
   const loadAttachHints = () => {
@@ -903,7 +903,7 @@ function AmbiguousPick(props: EnvRowProps) {
  */
 function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
   // Any card holds a key of either kind, so every reaching card fits.
-  const fit = props.reaching.filter((id) => props.graph.cards.has(id as CardId));
+  const fit = props.reaching.filter((id) => props.graph.cards.has(id));
   const aliased = props.bindings.aliases?.[props.entry.key];
   const elsewhere =
     props.entry.status === "given" ||

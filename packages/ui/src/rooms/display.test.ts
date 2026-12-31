@@ -88,7 +88,7 @@ describe("tile look", () => {
 
 describe("display settings in ui_layout", () => {
   const graph = () => buildGraph(demoGraph(Date.UTC(2026, 11, 1)));
-  const trek = () => graph().cards.get("trek-site" as CardId)!;
+  const trek = () => graph().cards.get("trek-site")!;
   /** Two tiles of the Room share a cell. */
   const overlapsIn = (g: ReturnType<typeof graph>, layout: Layout, roomId: RoomId) => {
     const rects = packRoom(g, g.rooms.get(roomId)!, layout, null).items.map((item) => item.rect);
@@ -120,7 +120,7 @@ describe("display settings in ui_layout", () => {
 
   it("resizes a Folder tile with a preset, 1-wide tall too, and the slot survives a save and reload", () => {
     const g = graph();
-    const folder = g.rooms.get("previews" as RoomId)!;
+    const folder = g.rooms.get("previews")!;
     const tile = { kind: "folder", folder } as const;
     expect(tileSpan(g, EMPTY_LAYOUT, tile)).toEqual({ w: 1, h: 1 });
     const tall = resizeTile(g, EMPTY_LAYOUT, tile, { w: 1, h: 2 });

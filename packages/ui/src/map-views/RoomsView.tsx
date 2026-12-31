@@ -1,5 +1,5 @@
 // The view of the Rooms that somebody chose, in the frame that every view stands in.
-import type { CardId, ViewProps } from "@kitshn/core/client";
+import type { ViewProps } from "@kitshn/core/client";
 import type { ComponentType } from "react";
 import { RoomsMap } from "../rooms/RoomsMap.tsx";
 import { cardViewOf } from "./card-view.ts";
@@ -26,7 +26,7 @@ export function RoomsView({
 }) {
   const { graph, snapshot, onOpenCard } = facts;
   const { id, name, member } = view;
-  const card = graph.cards.get(id as CardId);
+  const card = graph.cards.get(id);
   const of = Object.hasOwn(VIEWS, id) || card === undefined ? null : cardViewOf(card);
   if (readsNothing(snapshot, member))
     return (

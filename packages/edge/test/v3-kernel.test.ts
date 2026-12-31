@@ -4205,7 +4205,7 @@ describe("demo seed and /api/state", () => {
         member.kind === "set" && member.managedBy !== undefined ? [member.id] : [],
       ),
     );
-    expect(state.memberEdges.filter((edge) => !automated.has(edge.setId as MemberId))).toHaveLength(2);
+    expect(state.memberEdges.filter((edge) => !automated.has(edge.setId))).toHaveLength(2);
     expect(state.pendingAsksCount).toBe(2);
     expect(state.pauseMode).toBe("off");
     expect(state.admin).toBe(true);

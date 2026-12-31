@@ -57,9 +57,8 @@ export interface PendingShare extends Intent {
 }
 export const nameOf = (graph: Graph, id: string) => distinctName(graph, id);
 export function titleOf(graph: Graph, target: { targetKind: string; targetId: string }) {
-  if (target.targetKind === "room")
-    return graph.rooms.get(target.targetId as RoomId)?.name ?? target.targetId;
-  const card = graph.cards.get(target.targetId as CardId);
+  if (target.targetKind === "room") return graph.rooms.get(target.targetId)?.name ?? target.targetId;
+  const card = graph.cards.get(target.targetId);
   return card ? cardFace(card).title : target.targetId;
 }
 export const lifetime = (endsAt: number | null) =>
@@ -210,7 +209,7 @@ export function reviewDiff(graph: Graph, review: Impact): import("./impact.ts").
   const key = (g: Grant) => JSON.stringify([g.wireId, g.leafId]);
   const next = new Map(resulting.grants.map((g) => [key(g), g]));
   const add = (grant: Grant, tone: DiffChip["tone"]) => {
-    const member = graph.members.get(grant.leafId as MemberId);
+    const member = graph.members.get(grant.leafId);
     if (!member) return;
     const { who, level, ops, asks, needsPasskey, endsAt, on, wireId } = grant;
     const via = [

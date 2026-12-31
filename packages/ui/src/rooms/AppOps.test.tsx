@@ -281,7 +281,7 @@ describe("CardOps", () => {
       job("j1", { kind: "exec.run", state: "succeeded", exitCode: 0, caller: "t3-studio" as MemberId }),
     ]);
     // You hold control on Machines through a passkey Wire.
-    renderOps({ card: graph.cards.get("studio" as CardId)!, jobs });
+    renderOps({ card: graph.cards.get("studio")!, jobs });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     await userEvent.click(within(list).getByRole("button", { name: "Output" }));
     const viewer = await screen.findByRole("region", { name: "Output of j1" });
@@ -298,7 +298,7 @@ describe("CardOps", () => {
       job("j1", { kind: "action", state: "running", caller: "claude-laptop" as MemberId }),
     ]);
     // Games asks dana before your control Wire runs.
-    renderOps({ card: graph.cards.get("valheim" as CardId)!, jobs });
+    renderOps({ card: graph.cards.get("valheim")!, jobs });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     await userEvent.click(within(list).getByRole("button", { name: "Attach" }));
     const viewer = await screen.findByRole("region", { name: "Output of j1" });
@@ -1050,7 +1050,7 @@ describe("card.delete of an app card", () => {
     };
     const map = buildGraph({ ...input, wires: [wire] as never });
     const allowed = (pauseMode: "off" | "pause") =>
-      mayRemoveWithCard(map, sam, map.cards.get("riffle" as CardId)!, now, { complete: true, pauseMode });
+      mayRemoveWithCard(map, sam, map.cards.get("riffle")!, now, { complete: true, pauseMode });
     expect(allowed("off")).toBe(may);
     // A Pause still removes apps, and deletes no card.
     expect(allowed("pause")).toBe(false);

@@ -2,7 +2,7 @@ import { isMachineCard } from "@kitshn/core/client";
 // The lens menu: the Eye button of the topbar and its popover with the base lens (Clean, Links, Access, Placement), the
 // filters of the lens, the overlay switches and the legend. The popover keeps one width for every lens, so nothing
 // jumps when the lens changes; on a phone it spans the screen below the topbar.
-import type { CardId, Graph, MemberId } from "@kitshn/core/client";
+import type { Graph, MemberId } from "@kitshn/core/client";
 import {
   useEffect,
   useLayoutEffect,
@@ -164,7 +164,7 @@ function filters(graph: Graph, lens: BaseLens, onLens: (lens: BaseLens) => void)
       const where = (filter: PlaceFilter) => {
         if (filter === "all") return "All";
         if (filter === "edge") return "Edge";
-        const found = graph.cards.get(filter as CardId);
+        const found = graph.cards.get(filter);
         return found === undefined ? "All" : `@${cardFace(found).title}`;
       };
       const pick = (placeFilter: PlaceFilter) => onLens({ ...lens, placeFilter });

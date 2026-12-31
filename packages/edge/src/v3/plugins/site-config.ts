@@ -63,7 +63,7 @@ export function configureNeeds(input: { readonly cardId: CardId; readonly active
 }
 
 function checkHookIngress(graph: Graph, name: string, id: string) {
-  const card = graph.cards.get(id as CardId);
+  const card = graph.cards.get(id);
   if (card && workloadIngress(graph, card) === "lan")
     throw new PluginError("invalid", `Hook ${name} cannot reach LAN-only card ${id} from the edge.`);
 }
@@ -99,7 +99,7 @@ export function refuseBorrowedHookGrants(
     const target = hook.target.kind === "card" ? hook.target.cardId : null;
     if (
       target !== null &&
-      graph.cards.has(target as CardId) &&
+      graph.cards.has(target) &&
       !grantUses(graph, memberId, target, HOOK_TARGET_OP, now)
     )
       throw new PluginError(
@@ -108,7 +108,7 @@ export function refuseBorrowedHookGrants(
       );
     if (target !== null) checkHookIngress(graph, name, target);
     for (const ref of hookStores(hook))
-      if (graph.cards.has(ref.storeId as CardId) && !grantReadsSecret(graph, memberId, ref, now))
+      if (graph.cards.has(ref.storeId) && !grantReadsSecret(graph, memberId, ref, now))
         throw new PluginError(
           "refused",
           `Hook ${name} needs permission to read ${ref.key} of ${ref.storeId} without an Ask or passkey.`,
@@ -226,7 +226,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
     const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
     const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};
     for (const [name, button] of Object.entries(active.ops ?? {})) {
-      if (config.cards.get(button.cardId as CardId) === null)
+      if (config.cards.get(button.cardId) === null)
         throw new PluginError(
           "not-found",
           `The op button ${name} acts on ${button.cardId}, which does not exist.`,
@@ -274,7 +274,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       inbound[name] = { ...ownPart(each), ...grant };
     }
     for (const recipient of active.notify?.recipients ?? [])
-      if (!graph().members.has(recipient as MemberId))
+      if (!graph().members.has(recipient))
         throw new PluginError("not-found", `The notify recipient ${recipient} is no Member.`);
     for (const [name, cron] of Object.entries(active.crons ?? {}))
       if (!Object.hasOwn(active.hooks ?? {}, cron.hook))
@@ -312,7 +312,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       if (hook.target.kind === "card") {
         if (hook.target.cardId === cardId)
           throw new PluginError("invalid", `The hook ${name} calls the site itself.`);
-        if (!graph.cards.has(hook.target.cardId as CardId))
+        if (!graph.cards.has(hook.target.cardId))
           throw new PluginError(
             "not-found",
             `The hook ${name} calls ${hook.target.cardId}, which does not exist.`,
@@ -320,7 +320,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
         checkHookIngress(graph, name, hook.target.cardId);
       }
       for (const ref of hookStores(hook)) {
-        if (!graph.cards.has(ref.storeId as CardId))
+        if (!graph.cards.has(ref.storeId))
           throw new PluginError("invalid", `The hook ${name} reads ${ref.storeId}, which is no card.`);
       }
       const grant = grantOf(key, (lacks) => {

@@ -1,4 +1,4 @@
-import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ const graph = buildGraph(demoGraph(NOW));
 
 describe("the name and notes of a card", () => {
   it("renames a card and edits its notes through card.set_data, sending only what changed", async () => {
-    const card = graph.cards.get("docs" as CardId)!;
+    const card = graph.cards.get("docs")!;
     const run = vi.fn(async () => ({ ok: true as const, data: {} }));
     render(
       <CardAbout
@@ -42,7 +42,7 @@ describe("the name and notes of a card", () => {
   });
 
   it("shows no error where kitshn asked for an approval, and one where it refused", async () => {
-    const card = graph.cards.get("docs" as CardId)!;
+    const card = graph.cards.get("docs")!;
     const answers: object[] = [
       { ok: false, askId: "one", identityRequest: true },
       { ok: false, error: { code: "refused", message: "Not today." } },
@@ -67,7 +67,7 @@ describe("the name and notes of a card", () => {
   });
 
   it("follows a change of somebody else until the person types, and holds the page only for a draft", async () => {
-    const card = graph.cards.get("docs" as CardId)!;
+    const card = graph.cards.get("docs")!;
     const about = (notes: string) => (
       <CardAbout
         card={{ ...card, notes }}
@@ -93,7 +93,7 @@ describe("the name and notes of a card", () => {
   });
 
   it("shows what somebody else wrote meanwhile, and writes over it only with Save mine", async () => {
-    const card = { ...graph.cards.get("docs" as CardId)!, notes: "Old" };
+    const card = { ...graph.cards.get("docs")!, notes: "Old" };
     const run = vi.fn(async () => ({ ok: true as const, data: {} }));
     const about = (change: object) => (
       <CardAbout
@@ -125,7 +125,7 @@ describe("the name and notes of a card", () => {
     ["after the approval", false],
     ["while it still waits", true],
   ])("takes their own approved change for no change of somebody else, typed on %s", async (_, early) => {
-    const card = { ...graph.cards.get("docs" as CardId)!, notes: "Old" };
+    const card = { ...graph.cards.get("docs")!, notes: "Old" };
     const run = vi.fn(async () => ({ ok: false as const, askId: "one", identityRequest: true }));
     const about = (notes: string) => (
       <CardAbout
@@ -156,12 +156,12 @@ describe("the name and notes of a card", () => {
   });
 
   it("keeps what somebody typed when they close the card, until they save or reset it", async () => {
-    const card = graph.cards.get("docs" as CardId)!;
+    const card = graph.cards.get("docs")!;
     const run = vi.fn(async () => ({ ok: true as const, data: {} }));
     const open = (cardId = "docs", viewer = "you") =>
       render(
         <CardAbout
-          card={graph.cards.get(cardId as CardId)!}
+          card={graph.cards.get(cardId)!}
           graph={graph}
           viewer={viewer as MemberId}
           now={NOW}
@@ -196,7 +196,7 @@ describe("the name and notes of a card", () => {
   });
 
   it("shows only the notes to a viewer who may not change the card", () => {
-    const card = { ...graph.cards.get("docs" as CardId)!, notes: "Read me" };
+    const card = { ...graph.cards.get("docs")!, notes: "Read me" };
     render(
       <CardAbout
         card={card}

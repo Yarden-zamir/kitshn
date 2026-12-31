@@ -448,7 +448,7 @@ export function readStateSummary(
       .pendingCapabilitySync(source.sql)
       .filter(({ capability }) => capability === "workload")
       .map(({ cardId, error }) => {
-        const card = graph.cards.get(cardId as CardId);
+        const card = graph.cards.get(cardId);
         // One object that fails keeps every card waiting, so the error of the row does not say whose it is.
         const failed = error !== null && card && store.cfObjectFails(source.sql, cardId, cardHostnames(card));
         return [cardId, failed ? ("failed" as const) : ("waiting" as const)];
@@ -979,7 +979,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
   /** An Access object names its card in its key, a record or route its host. A tunnel belongs to a machine. */
   const cardOf = ({ kind, key, desired }: store.CfObject): string | null => {
     const named = key.replace(/^app:/, "").split(":")[0]!;
-    if (graph.cards.has(named as CardId)) return named;
+    if (graph.cards.has(named)) return named;
     const host = kind === "tunnel_ingress" ? ingressHosts(desired)[0] : key;
     const card = (hosts ??= claimedHostnames(sql, graph)).get(host?.toLowerCase() ?? "");
     if (card === undefined) return null;

@@ -236,7 +236,7 @@ function Summary({
   const changedFields = diffOn
     ? fields.filter((field) => !same(app.fields[field], before?.fields[field]))
     : [];
-  const card = app.cardId === null ? undefined : graph.cards.get(app.cardId as CardId);
+  const card = app.cardId === null ? undefined : graph.cards.get(app.cardId);
   return (
     <div className="recipe-summary">
       {diffOn && previous !== null && (

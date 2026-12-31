@@ -74,7 +74,7 @@ export function useRoomViews(
   }, [wantedViews, graph]);
   return useMemo(() => {
     const added = [...new Set([...cardViews, ...offers.split(" ")])].flatMap((id) => {
-      const card = graph?.cards.get(id as CardId);
+      const card = graph?.cards.get(id);
       return (card && snapshot && cardRoomView(card, snapshot)) ?? [];
     });
     return [MAP_VIEW, LIST_VIEW, ...added];

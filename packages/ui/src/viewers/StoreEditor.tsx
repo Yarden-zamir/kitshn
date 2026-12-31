@@ -405,7 +405,7 @@ export function StoreEditor({
 
   /** Pins this store for a key that it gives with another wired store of the app. */
   const makeWin = (consumer: Consumer) => {
-    const app = graph?.cards.get(consumer.cardId as CardId);
+    const app = graph?.cards.get(consumer.cardId);
     if (app === undefined) return;
     void change(() => stores.setBindings(app.id, { pins: { [consumer.envKey]: card.id } }));
   };

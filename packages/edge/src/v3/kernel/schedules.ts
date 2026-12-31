@@ -184,7 +184,7 @@ export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): R
       ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
       : []),
     ...stores.map((storeId): Requirement => {
-      if (!graph.cards.has(storeId as CardId))
+      if (!graph.cards.has(storeId))
         throw new PluginError("invalid", `An Action injects the values of ${storeId}, which is no card.`);
       return readAllNeed(storeId as CardId);
     }),
@@ -900,7 +900,7 @@ export async function runTriggers(
     )
     .toArray()
     .filter((row) => {
-      const card = graph.cards.get(row.card_id as CardId);
+      const card = graph.cards.get(row.card_id);
       return card !== undefined && placeOf(card) === placeId;
     });
   await Promise.allSettled(

@@ -509,8 +509,7 @@ function joinRefusal(
   if (!record.again && graph.cards.has(placeId))
     return `Another card has the id of this new machine already. ${retry}`;
   if (roomId !== null && !graph.rooms.has(roomId)) return `The Room of this join code is gone. ${retry}`;
-  if (!graph.members.has(record.createdBy as MemberId))
-    return `The Member who made this join code is gone. ${retry}`;
+  if (!graph.members.has(record.createdBy)) return `The Member who made this join code is gone. ${retry}`;
   const requirement: Requirement = record.again
     ? { ...cardTarget(placeId), level: "control", op: null }
     : { ...roomTarget(roomId ?? KITSHN_ROOM_ID), level: "control", op: "machine.join" };

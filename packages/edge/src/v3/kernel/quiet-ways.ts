@@ -2,7 +2,6 @@
 // smallest first. Only what this person may share without asking anybody, and each says all that it allows.
 import {
   type Asks,
-  type CardId,
   evaluateRule,
   type Graph,
   grantsOn,
@@ -91,7 +90,7 @@ export function quietWays(
   };
   const roomOf = (need: Requirement): Target | null => {
     if (need.targetKind === "room") return asTarget(need);
-    const roomId = graph.cards.get(need.targetId as CardId)?.roomId;
+    const roomId = graph.cards.get(need.targetId)?.roomId;
     return roomId === undefined || roomId === PRIVATE_ROOM_ID ? null : roomTarget(roomId as RoomId);
   };
   const here = asked.map((need) => without(asTarget(need), need, need));

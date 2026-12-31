@@ -17,7 +17,6 @@ import {
   said,
   type CardId,
   type MemberId,
-  type RoomId,
   type Wire,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -249,8 +248,8 @@ function nameShares(sql: SqlStorage, wires: readonly Wire[]): string {
     const who = publicName(graph, wire.who);
     const at =
       wire.targetKind === "room"
-        ? graph.rooms.get(wire.targetId as RoomId)?.name
-        : graph.cards.has(wire.targetId as CardId) && cardTitle(graph.cards.get(wire.targetId as CardId)!);
+        ? graph.rooms.get(wire.targetId)?.name
+        : graph.cards.has(wire.targetId) && cardTitle(graph.cards.get(wire.targetId)!);
     return `${who} in ${at || wire.targetId}`;
   };
   const shares = wires.map(name).sort();

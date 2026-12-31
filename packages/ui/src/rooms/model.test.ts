@@ -380,8 +380,8 @@ describe("applyCall and K-105", () => {
 
   it("packs a 1-column Folder window into 1 column while keeping top-level Rooms at MIN_COLS", () => {
     const g = graph();
-    const media = g.rooms.get("media" as RoomId)!;
-    const homeLab = g.rooms.get("home-lab" as RoomId)!;
+    const media = g.rooms.get("media")!;
+    const homeLab = g.rooms.get("home-lab")!;
     const folderPacked = packRoom(g, media, EMPTY_LAYOUT, 1);
     expect(folderPacked.cols).toBe(1);
     expect(folderPacked.items.every((item) => item.rect.col === 0 && item.rect.w === 1)).toBe(true);

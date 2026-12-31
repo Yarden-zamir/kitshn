@@ -34,7 +34,6 @@ import {
   type Graph,
   type JobView,
   type Level,
-  type MemberId,
   type ReturnedCopy,
   type RoomId,
   type Target,
@@ -295,7 +294,7 @@ const TUNNEL_SINGLE_MS = HOUR;
 const SITE_CLOSED_MS = 5 * MINUTE;
 
 const title = (graph: Graph, cardId: string) => {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   return card === undefined ? cardId : cardFace(card).title;
 };
 
@@ -344,7 +343,7 @@ function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
 /** All of them in one place, so that somebody can go through them at once. */
 function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
   const waiting = Object.entries(liveMachines ?? {}).flatMap(([placeId, { sshAgain }]) => {
-    const machine = graph.cards.get(placeId as CardId);
+    const machine = graph.cards.get(placeId);
     return machine && sshAgain ? [{ machine, ...sshAgainSteps(machine.id, sshAgain) }] : [];
   });
   const [first] = waiting;
@@ -544,7 +543,7 @@ function waitIssues(input: HealthInput): Issue[] {
     ];
   });
   const closed = Object.entries(input.waits?.closed ?? {}).flatMap(([id, wait]): Issue[] => {
-    const card = graph.cards.get(id as CardId);
+    const card = graph.cards.get(id);
     if (card === undefined || !wait.stuck || !long(wait.since, SITE_CLOSED_MS)) return [];
     return [
       issue({
@@ -617,7 +616,7 @@ export const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "st
 
 function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
   const sick = Object.entries(input.cardHealth).flatMap(([id, health]): Issue[] => {
-    const card = input.graph.cards.get(id as CardId);
+    const card = input.graph.cards.get(id);
     // The row of an offline machine already names its apps.
     if (card === undefined || (card.placeId !== null && offline.has(card.placeId))) return [];
     return [
@@ -731,7 +730,7 @@ const CAN: Readonly<Record<Level, string>> = { view: "view", use: "use", control
 function permissionIssues(input: HealthInput): Issue[] {
   const { graph, now } = input;
   const keys = Object.entries(input.cardAlerts).flatMap(([cardId, alerts]): Issue[] => {
-    const card = graph.cards.get(cardId as CardId);
+    const card = graph.cards.get(cardId);
     if (card === undefined) return [];
     const { expired, expiring, failing } = alerts;
     const titles = failingTitles(input, cardId);
@@ -951,7 +950,7 @@ function cloudflareIssues(input: HealthInput): Issue[] {
     const effect = effectOf(worst);
     const { holder } = worst;
     const offered = holder != null && worst.takeover === "offer";
-    const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
+    const card = cardId === null ? undefined : graph.cards.get(cardId);
     const { guard } = worst;
     const text = guard
       ? guardText(guard, effect === "down", card !== undefined)
@@ -1121,7 +1120,7 @@ const JOB_NAME: Readonly<Record<string, string>> = {
 
 /** The titles of the Actions of a card that are failing. */
 function failingTitles({ graph, cardAlerts }: HealthInput, cardId: string): string[] {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   const names = alertsOf(cardAlerts, cardId)?.actions ?? [];
   return card === undefined
     ? []
@@ -1223,7 +1222,7 @@ const isHostTool = (card: Card) =>
 function containmentIssues(input: HealthInput): Issue[] {
   const { graph, liveMachines } = input;
   return Object.entries(liveMachines ?? {}).flatMap(([placeId, live]): Issue[] => {
-    const place = graph.cards.get(placeId as CardId);
+    const place = graph.cards.get(placeId);
     if (place === undefined || !isMachineCard(place)) return [];
     const cards = cardsOn(graph, place.id);
     const compose = cards.filter((card) => workloadDriver(card) === "compose");
@@ -1336,7 +1335,7 @@ function reportedAdvice({ kind, advice }: CardIssue, cardId: CardId): Advice {
 
 const reportedIssues = (input: HealthInput): Issue[] =>
   Object.entries(input.cardIssues ?? {}).flatMap(([cardId, reported]) => {
-    const card = input.graph.cards.get(cardId as CardId);
+    const card = input.graph.cards.get(cardId);
     if (card === undefined) return [];
     return reported
       .filter((each) => ISSUE_KIND_PATTERN.test(each.kind))
@@ -1394,7 +1393,7 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
     StorageKind,
     number,
   ][];
-  const cards = (parts?.cards ?? []).filter((each) => input.graph.cards.has(each.id as CardId));
+  const cards = (parts?.cards ?? []).filter((each) => input.graph.cards.has(each.id));
   const largest = cards[0]?.id as CardId | undefined;
   const most = kinds[0] === undefined ? "" : ` Mostly ${STORAGE_KIND[kinds[0][0]].toLowerCase()}.`;
   const cost = storageCost(used);
@@ -1525,8 +1524,7 @@ function usageIssues(input: HealthInput): Issue[] {
   });
   const anomalies = usage.anomalies.map((anomaly) => {
     const { culprit } = anomaly;
-    const cardId =
-      culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? (culprit.id as CardId) : null;
+    const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id) ? (culprit.id as CardId) : null;
     return issue({
       id: `usage-anomaly:${anomaly.id}`,
       kind: "usage_anomaly",
@@ -1576,7 +1574,7 @@ function usageIssues(input: HealthInput): Issue[] {
 /** One entry for each person or agent. It goes by itself some days after the last such call. */
 const programIssues = ({ oldPrograms, version, graph }: HealthInput): Issue[] =>
   (oldPrograms ?? []).flatMap(({ memberId, program, at }) => {
-    const name = graph.members.get(memberId as MemberId)?.name;
+    const name = graph.members.get(memberId)?.name;
     // Somebody whom an owner removed since.
     if (name === undefined) return [];
     const what = program === "desktop" ? "Kitshn Desktop" : "command line";

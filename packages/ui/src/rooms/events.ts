@@ -138,7 +138,7 @@ export function handlerText(subscription: SubscriptionView): string {
 export function runOnText(graph: Graph, subscription: SubscriptionView): string {
   const { runOn } = subscription.spec;
   if (runOn === undefined) return "kitshn";
-  const name = (id: string) => graph.members.get(id as MemberId)?.name ?? id;
+  const name = (id: string) => graph.members.get(id)?.name ?? id;
   if (typeof runOn === "string") return name(runOn);
   if (Array.isArray(runOn)) return runOn.map(name).join(" → ");
   return `all of ${(runOn as { readonly allOf: readonly string[] }).allOf.map(name).join(" + ")}`;

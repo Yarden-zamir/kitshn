@@ -88,7 +88,7 @@ type SessionGate = typeof SessionGate.Type;
 
 /** The client id of the computer that proves this Member now, null: none does. undefined: no machine proves it. */
 function machineClientOf(graph: Graph, memberId: string): string | null | undefined {
-  const member = graph.members.get(memberId as MemberId);
+  const member = graph.members.get(memberId);
   if (member?.kind !== "leaf" || member.verifier !== "place") return undefined;
   // `<placeId>`, or `<placeId>/<plugin>:<subject>` for an attested Member (`attestedExternalId`).
   const placeId = member.externalId.split("/")[0] as CardId;
@@ -97,7 +97,7 @@ function machineClientOf(graph: Graph, memberId: string): string | null | undefi
 
 /** Which login or computer proves this Member now. Another one is somebody else, although the Member is the same. */
 export function provenBy(graph: Graph, memberId: string): string {
-  const member = graph.members.get(memberId as MemberId);
+  const member = graph.members.get(memberId);
   const login = member?.kind === "leaf" ? [member.verifier, member.externalId] : [];
   return JSON.stringify([...login, machineClientOf(graph, memberId) ?? null]);
 }
@@ -456,7 +456,7 @@ export async function redeemPass(
  */
 export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: Holds): boolean {
   if (gate.ended) return false;
-  if (!graph.members.has(gate.caller as MemberId)) return false;
+  if (!graph.members.has(gate.caller)) return false;
   if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
     return false;
   if (gate.requirements.length === 0 || gate.start) return true;

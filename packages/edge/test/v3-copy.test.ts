@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { createHash } from "node:crypto";
-import { FIRST_TILES, screenTiles, type CardId, type MemberId, type WireId } from "@kitshn/core";
+import { FIRST_TILES, screenTiles, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
@@ -136,9 +136,9 @@ describe.each([
     await inEmpty(async (storage) => {
       await returnInto(storage, copy);
       const { cards, members, wires } = loadGraph(storage.sql);
-      expect(cards.get("site" as CardId)?.capabilities.view?.config).toMatchObject({ name: "Machines" });
-      expect(members.get("v" as MemberId)).toMatchObject({ verifier: "view", externalId: "card:site" });
-      expect(wires.get("v" as WireId)).toMatchObject({ who: "v", targetId: "site" });
+      expect(cards.get("site")?.capabilities.view?.config).toMatchObject({ name: "Machines" });
+      expect(members.get("v")).toMatchObject({ verifier: "view", externalId: "card:site" });
+      expect(wires.get("v")).toMatchObject({ who: "v", targetId: "site" });
     });
   });
 

@@ -2632,7 +2632,7 @@ export class ConnectBridge {
                 rows: table.rows.map((row) => {
                   const name =
                     row.verifier === "place"
-                      ? graph.cards.get(row.externalId as CardId)?.name
+                      ? graph.cards.get(row.externalId)?.name
                       : row.verifier === "token"
                         ? graph.members.get(row.leafId)?.name
                         : undefined;

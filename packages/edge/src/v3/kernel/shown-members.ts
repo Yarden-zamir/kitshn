@@ -58,7 +58,7 @@ const shownName = (member: Member) =>
   withoutAddress(member.name, member.kind === "identity" || isPerson(member));
 /** The name where kitshn does not know who will read it, such as on a clipboard or in the page of a request. */
 export const publicName = (graph: Graph, id: string) => {
-  const member = graph.members.get(id as MemberId);
+  const member = graph.members.get(id);
   // Nobody knows here whether the reader sees the card of a view.
   if (member && isHiddenView(member, () => false)) return HIDDEN_VIEW;
   return member ? shownName(member) : nameOf(graph, id);

@@ -57,7 +57,7 @@ const problem = (
 
 /** What the queue notes of a call before kitshn knows where it goes. */
 function waitingFor(graph: Graph, { target }: HookConfig) {
-  const card = target.kind === "card" ? graph.cards.get(target.cardId as CardId) : undefined;
+  const card = target.kind === "card" ? graph.cards.get(target.cardId) : undefined;
   return { targetCard: card?.id ?? null, targetPlace: card?.placeId ?? null, turnstileSecret: null };
 }
 
@@ -92,7 +92,7 @@ export async function resolveHook(
   // Before anything else: a hook that is gone now can come back until kitshn goes on, so its queued calls wait.
   if (deps.pauseMode !== "off")
     return problem(503, "paused", "kitshn is paused, so no hook delivers.", false);
-  const site = graph.cards.get(siteId as CardId);
+  const site = graph.cards.get(siteId);
   const hooks =
     site !== undefined && workloadDriver(site) === "site" ? activeConfigOf(site)?.hooks : undefined;
   // A name like `constructor` is no hook.
@@ -115,7 +115,7 @@ export async function resolveHook(
     return problem(403, "refused", `The approvals of the hook ${hookName} ended.`, true);
   const may = (need: Requirement) => entryCovers(graph, grantor, [need], now, approved?.needs);
   for (const ref of hookStores(hook)) {
-    if (!graph.cards.has(ref.storeId as CardId))
+    if (!graph.cards.has(ref.storeId))
       return problem(404, "not-found", `The hook ${hookName} reads ${ref.storeId}, which is no card.`, true);
     if (!may(secretNeed(ref)))
       return problem(
@@ -151,7 +151,7 @@ export async function resolveHook(
   let targetCard: string | null = null;
   let targetPlace: string | null = null;
   if (hook.target.kind === "card") {
-    const card = graph.cards.get(hook.target.cardId as CardId);
+    const card = graph.cards.get(hook.target.cardId);
     if (card === undefined || card.id === site.id)
       return problem(404, "not-found", `The target card of the hook ${hookName} is gone.`, true);
     if (!may(targetNeed(card.id)))
@@ -220,7 +220,7 @@ export function queueSitesOnPlace(graph: Graph, placeId: CardId): CardId[] {
       (hook) =>
         hook.delivery === "queue" &&
         hook.target.kind === "card" &&
-        graph.cards.get(hook.target.cardId as CardId)?.placeId === placeId,
+        graph.cards.get(hook.target.cardId)?.placeId === placeId,
     );
     if (targets) sites.push(card.id);
   }

@@ -1,6 +1,6 @@
 // The settings of a GitHub repository belong to the repository: a change on one card reaches each card that is linked to
 // it, and cards from before that rule count together until somebody sets them once.
-import { capabilityConfig, type CardId, type JsonObject } from "@kitshn/core";
+import { capabilityConfig, type JsonObject } from "@kitshn/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { putCard, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -23,7 +23,7 @@ const put = (id: string, repo?: object, roomId = "team") =>
   );
 const kept = (id: string) =>
   inDb(object, (sql) => {
-    const config = capabilityConfig(loadGraph(sql).cards.get(id as CardId)!, "repo");
+    const config = capabilityConfig(loadGraph(sql).cards.get(id)!, "repo");
     if (config === null) return null;
     const { repo: _repo, repoId: _id, ...settings } = config;
     return settings;

@@ -54,7 +54,7 @@ describe("a map with views", () => {
     view(f);
     f.share([PAGE], { id: "asks", who: "map" });
     const graph = loadGraph(f.sql);
-    expect(graph.members.get("map" as MemberId)).toMatchObject({ verifier: "view", name: "View: map" });
+    expect(graph.members.get("map")).toMatchObject({ verifier: "view", name: "View: map" });
     // The ordinary kernel holds the Wire too, so the rule can ask.
     expect(graph.wires.get("asks" as never)).toMatchObject({ who: "map", asks: AT_PAGE });
     expect(reviewGraph(graph).wires.get("asks" as never)).toMatchObject({ asks: AT_PAGE });

@@ -15,7 +15,7 @@ function renderEnv(cardId = "notes", names: Record<string, string> = {}) {
     ...input,
     cards: input.cards.map((card) => ({ ...card, name: names[card.id] ?? card.name })),
   });
-  const card = graph.cards.get(cardId as CardId)!;
+  const card = graph.cards.get(cardId)!;
   const setBindings = vi.spyOn(source.stores, "setBindings");
   const set = vi.spyOn(source.stores, "set");
   const onOpenCard = vi.fn();
@@ -135,7 +135,7 @@ describe("Env & Stores panel", () => {
     cleanup();
     render(
       <EnvPanel
-        card={buildGraph(demoGraph(Date.now())).cards.get("notes-api" as CardId)!}
+        card={buildGraph(demoGraph(Date.now())).cards.get("notes-api")!}
         graph={buildGraph(demoGraph(Date.now()))}
         stores={source.stores}
         recipes={source.recipes}

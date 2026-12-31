@@ -12,7 +12,7 @@ import { DELIVERY_BADGE, attemptsText, canCancel, cardEvents, type EventsSource 
 
 const NOW = Date.UTC(2026, 11, 10, 12);
 const graph = buildGraph(demoGraph(NOW));
-const card = (id: string) => graph.cards.get(id as CardId)!;
+const card = (id: string) => graph.cards.get(id)!;
 const noWait = () => Promise.resolve();
 
 function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW), looks = false) {

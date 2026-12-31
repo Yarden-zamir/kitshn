@@ -680,7 +680,7 @@ export interface ReviewSource {
 }
 
 const namer = (graph: Graph) => (cardId: string) => {
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   return { cardId: cardId as CardId, name: card === undefined ? cardId : cardTitle(card) };
 };
 
@@ -734,7 +734,7 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
       ),
     })),
     sites: [...siteHeads(sql)]
-      .filter(([id, revision]) => revision === "" && graph.cards.has(id as CardId))
+      .filter(([id, revision]) => revision === "" && graph.cards.has(id))
       .map(([id]) => card(id)),
     keySeen: store.getMeta(sql, RECOVERY_KEY_SEEN) !== null,
     // After Resume kitshn changes over by itself, and Health says what stops it.
@@ -791,7 +791,7 @@ export function reviewReturn(source: ReviewSource): ReturnedCopy | null {
   const members = [...graph.members.values()].flatMap((member): ReturnedCopy["members"] => {
     if (member.kind !== "leaf" || !Object.hasOwn(KINDS, member.verifier)) return [];
     const kind = KINDS[member.verifier as keyof typeof KINDS];
-    const machine = kind === "agent" && graph.cards.has(member.externalId as CardId);
+    const machine = kind === "agent" && graph.cards.has(member.externalId);
     return [
       {
         memberId: member.id,

@@ -105,13 +105,13 @@ function MemberRef({
   name: string;
   nav?: EntityNav | undefined;
 }) {
-  const member = graph.members.get(id as MemberId);
+  const member = graph.members.get(id);
   return member ? <MemberChip member={member} nav={nav} /> : <span className="mono">{name}</span>;
 }
 
 function CardRef({ graph, id, nav }: { graph: Graph; id: string | null; nav?: EntityNav | undefined }) {
   if (id === null) return <span className="muted">none</span>;
-  const card = graph.cards.get(id as CardId);
+  const card = graph.cards.get(id);
   return card ? <CardChip card={card} nav={nav} /> : <span className="mono">{id}</span>;
 }
 

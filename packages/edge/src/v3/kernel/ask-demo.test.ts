@@ -439,7 +439,7 @@ it("the demo move that an owner decides says what the Worker says", () => {
   const gifts = moreThanHeld(before, after, [{ memberId: caller, passkey: false }], false, 1);
   const says = {
     ...names,
-    card: (id: string) => said`${after.cards.get(id as CardId)!.name}`,
+    card: (id: string) => said`${after.cards.get(id)!.name}`,
     member: (id: string) => said`${after.members.get(M(id))!.name}`,
   };
   const spec = {

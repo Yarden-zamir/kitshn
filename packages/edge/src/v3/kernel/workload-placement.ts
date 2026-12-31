@@ -31,8 +31,7 @@ export function markMissing(sql: SqlStorage, placeId: CardId, now: number): bool
   const { cards } = loadGraph(sql);
   const gone = [...placements(sql, [...cards.values()])].filter(
     ([id, each]) =>
-      (each.deployed || each.tunnelReported) &&
-      (each.lastDeploy ?? cards.get(id as CardId)?.placeId) === placeId,
+      (each.deployed || each.tunnelReported) && (each.lastDeploy ?? cards.get(id)?.placeId) === placeId,
   );
   for (const [id] of gone) {
     store.putPluginKv(sql, MISSING_APP, id, new TextEncoder().encode(placeId).buffer);

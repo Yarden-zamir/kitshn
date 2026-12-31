@@ -22,7 +22,7 @@ import { landTiles, patchTiles, roomGrid, slotIsFree, tilesPatch, type Coming } 
 const input = demoGraph(Date.UTC(2026, 11, 1, 12));
 const graph = buildGraph(input);
 const MACHINES = "machines" as RoomId;
-const cardOf = (id: string): Card => graph.cards.get(id as CardId)!;
+const cardOf = (id: string): Card => graph.cards.get(id)!;
 const keyOf = (id: string) => targetKey(cardTarget(id as CardId));
 const gridOf = (roomId: RoomId, now: Graph = graph, tiles: Layout = EMPTY_LAYOUT) =>
   roomGrid(now, tiles, roomId)!;

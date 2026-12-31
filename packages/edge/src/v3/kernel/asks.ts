@@ -843,12 +843,12 @@ export const durationFor = (...of: Parameters<typeof domainStaysHidden>) =>
  */
 export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
   const spec = decodeSpec(ask.spec);
-  const caller = graph.members.get(ask.caller as MemberId);
+  const caller = graph.members.get(ask.caller);
   const main = askTarget(spec);
   if (main === undefined) throw new Error(`Ask ${ask.id} has no requirement`);
-  const card = main.targetKind === "card" ? (graph.cards.get(main.targetId as CardId) ?? null) : null;
+  const card = main.targetKind === "card" ? (graph.cards.get(main.targetId) ?? null) : null;
   const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);
-  const room = roomId === null ? null : (graph.rooms.get(roomId as RoomId) ?? null);
+  const room = roomId === null ? null : (graph.rooms.get(roomId) ?? null);
   let choices: AskPlaceChoice[] | null = null;
   if (spec.placeCriteria !== undefined) {
     choices = placesFor(graph, spec, options?.machineStatus).map((place) => {
@@ -1087,7 +1087,7 @@ function deployView(
     ).verdict === "run";
   return {
     roomId: deploy.roomId,
-    roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
+    roomName: graph.rooms.get(deploy.roomId)?.name ?? deploy.roomId,
     missingRoom: deploy.missingRoom,
     wires: suggestedFor(graph, deploy.wires, viewer, now).map((wire) => ({
       ...wire,
@@ -1155,7 +1155,7 @@ function transitionView(
 }
 
 const placeTitle = (graph: Graph, placeId: string | null) => {
-  const place = placeId === null ? undefined : graph.cards.get(placeId as CardId);
+  const place = placeId === null ? undefined : graph.cards.get(placeId);
   return place === undefined ? placeId : cardTitle(place);
 };
 
@@ -1399,7 +1399,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
     }
   for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
   return {
-    members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
+    members: [...ids].map((id) => reviewMember(graph.members.get(id))),
     wires: [...graph.wires.values()].filter(
       (wire) => isActive(wire, now) && [wire.who, ...approversOf(graph, wire)].some((id) => ids.has(id)),
     ),
@@ -1457,7 +1457,7 @@ export function reviewKey(
   // A renamed set still denotes the same recipients. Bind its id, kind and actual leaves.
   const members = [...subjects, ...(spec.receivers ?? [])].map((id) => [
     id,
-    graph.members.get(id as MemberId)?.kind,
+    graph.members.get(id)?.kind,
     [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => {
       const member = graph.members.get(leaf);
       // The Member of a machine stays when the machine goes, and when somebody connects another computer as it.
@@ -1484,10 +1484,10 @@ export function reviewKey(
     ...(membership?.wires.map((wire) => wire.id) ?? []),
   ]);
   return fingerprint(ask.argsHash, {
-    caller: reviewMember(graph.members.get(ask.caller as MemberId)),
+    caller: reviewMember(graph.members.get(ask.caller)),
     approver: ask.approver,
     targets,
-    ...(spec.wire ? { wire: graph.wires.get(spec.wire as WireId) ?? null } : {}),
+    ...(spec.wire ? { wire: graph.wires.get(spec.wire) ?? null } : {}),
     members,
     ...(membership ? { membership } : {}),
     ...(combined.length ? { combined } : {}),
@@ -1501,7 +1501,7 @@ export function reviewKey(
     effects: spec.effects,
     deploy: spec.deploy,
     conflict,
-    approverLeaf: answer ? reviewMember(graph.members.get(answer.by as MemberId)) : null,
+    approverLeaf: answer ? reviewMember(graph.members.get(answer.by)) : null,
     approved: answer ? [answer.choice, answer.room, answer.wires] : null,
   });
 }
@@ -1833,7 +1833,7 @@ export function proposedEffects(
   // An approval makes the access itself. Only what comes again from its caller says that it does not.
   if (spec.requestedWire && !spec.applies) add(STARTS_WITH_CALL);
   if (spec.wire) {
-    const wire = graph.wires.get(spec.wire as WireId);
+    const wire = graph.wires.get(spec.wire);
     if (wire) {
       const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
       if (spec.op === "wire.delete") headline = text;

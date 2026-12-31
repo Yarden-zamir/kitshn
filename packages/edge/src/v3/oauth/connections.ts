@@ -148,7 +148,7 @@ const keepName = (sql: SqlStorage, memberId: MemberId, name: string, at: number)
 };
 /** The name that an app had whose Member is gone. null: it is here, was no app, or went longer ago than History. */
 export function goneApp(sql: SqlStorage, graph: Graph, memberId: string): string | null {
-  if (graph.members.has(memberId as MemberId)) return null;
+  if (graph.members.has(memberId)) return null;
   const blob = store.getPluginKv(sql, NAMES, memberId);
   return blob === null ? null : (JSON.parse(new TextDecoder().decode(blob)) as { name: string }).name;
 }

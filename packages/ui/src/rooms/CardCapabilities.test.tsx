@@ -16,7 +16,7 @@ const setup = {
   reload: vi.fn(async () => {}),
 };
 
-function renderCard(cardId: string, snapshot = {}, card = graph.cards.get(cardId as CardId)!, map = graph) {
+function renderCard(cardId: string, snapshot = {}, card = graph.cards.get(cardId)!, map = graph) {
   const run = vi.fn(async () => ({ ok: true, data: {} }));
   const store = { snapshot, run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
   render(
@@ -36,7 +36,7 @@ const menuItem = (name: string) => screen.getByRole("menuitem", { name: new RegE
 
 /** The machine attic whose card and daemon say this about its build cache. */
 const buildCache = (set: unknown, live?: object) => {
-  const attic = graph.cards.get("attic" as CardId)!;
+  const attic = graph.cards.get("attic")!;
   const place = attic.capabilities["place"]!;
   const config = { ...place.config, ...(set === null ? {} : { buildCache: set }) };
   const card = { ...attic, capabilities: { ...attic.capabilities, place: { ...place, config } } };
@@ -163,7 +163,7 @@ describe("card capabilities", () => {
 
   it("shows the branches and tags that deploy, also when nobody set them, and changes them", async () => {
     const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
-    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const card = graph.cards.get("riffle-gh")!;
     const old = {
       ...card,
       capabilities: { repo: { version: 1, config: { repo: "a/b", repoId: "9" }, grantedBy: null } },
@@ -198,7 +198,7 @@ describe("card capabilities", () => {
 
   it("shows who may start previews and builds, also when nobody set it, and changes that alone", async () => {
     const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValue(undefined);
-    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const card = graph.cards.get("riffle-gh")!;
     const linked = (config: object) => ({
       ...card,
       capabilities: {
@@ -254,7 +254,7 @@ describe("card capabilities", () => {
 
   it("offers to link a card again whose link has no number, in place of a value that counts for nothing", async () => {
     const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
-    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const card = graph.cards.get("riffle-gh")!;
     const config = { repo: "a/b", trustedRefs: ["refs/heads/live"] };
     const { section } = renderCard(
       "riffle-gh",
@@ -271,7 +271,7 @@ describe("card capabilities", () => {
   });
 
   it("says when the cards of a repository differ, and what the Worker sets besides", () => {
-    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const card = graph.cards.get("riffle-gh")!;
     const config = {
       repo: "a/b",
       repoId: "9",
@@ -383,7 +383,7 @@ describe("card capabilities", () => {
   });
 
   it("keeps an individual LAN Site off the edge on a shared machine", async () => {
-    const base = graph.cards.get("handbook" as CardId)!;
+    const base = graph.cards.get("handbook")!;
     const workload = base.capabilities.workload!;
     const { section } = renderCard(
       "handbook",
@@ -417,7 +417,7 @@ describe("card capabilities", () => {
     const { section } = renderCard(
       "riffle",
       {},
-      { ...graph.cards.get("riffle" as CardId)!, placeId },
+      { ...graph.cards.get("riffle")!, placeId },
       without("place-edge"),
     );
     expect(section.textContent).toContain("Configured place" + label);
@@ -450,7 +450,7 @@ describe("card capabilities", () => {
   });
 
   it("warns before removing Vault preview policy when a single key blocks previews", async () => {
-    const base = graph.cards.get("secrets" as CardId)!;
+    const base = graph.cards.get("secrets")!;
     const perKey = {
       ...base,
       capabilities: {

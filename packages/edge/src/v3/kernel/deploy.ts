@@ -982,7 +982,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     stored: StoredRecipe,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
-    const seen = (cardId: string) => graph.cards.has(cardId as CardId) && sees(cardTarget(cardId as CardId));
+    const seen = (cardId: string) => graph.cards.has(cardId) && sees(cardTarget(cardId as CardId));
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(

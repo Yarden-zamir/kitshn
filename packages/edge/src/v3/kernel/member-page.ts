@@ -111,10 +111,10 @@ export function readsOf(
   };
 }
 const targetOf = (graph: Graph, id: string): Target =>
-  graph.rooms.has(id as RoomId) ? roomTarget(id as RoomId) : cardTarget(id as CardId);
+  graph.rooms.has(id) ? roomTarget(id as RoomId) : cardTarget(id as CardId);
 const placeName = (graph: Graph) => (id: string) => {
-  const card = graph.cards.get(id as CardId);
-  return said`${card ? cardTitle(card) : (graph.rooms.get(id as RoomId)?.name ?? id)}`;
+  const card = graph.cards.get(id);
+  return said`${card ? cardTitle(card) : (graph.rooms.get(id)?.name ?? id)}`;
 };
 /** `Garden (control), Shop (view, in part) and 2 more` */
 export const places = (graph: Graph, wires: Iterable<Wire>, sees: Sees): Said | null => {
@@ -559,7 +559,7 @@ export const nameIn =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
     const member = members.get(id as MemberId);
-    const known = graph.members.has(id as MemberId);
+    const known = graph.members.has(id);
     const name = known ? nameOf(graph, id) : (member?.name ?? "");
     // A device that is not there yet has nothing else.
     if (!(known || id === NEW) || !isUnclear(graph, id, name)) return said`${name}`;
@@ -999,8 +999,7 @@ export function changeWords(map: Graph, finished: Graph, summary: string): Said 
   // Before the Undo is after the change.
   const { graph: old, before: after, after: before } = undone(map, finished);
   const graph = reviewGraph(map);
-  const name = (id: string) =>
-    (graph.members.has(id as MemberId) ? nameIn(graph, after) : nameIn(old, before))(id);
+  const name = (id: string) => (graph.members.has(id) ? nameIn(graph, after) : nameIn(old, before))(id);
   const several = (ids: readonly MemberId[]) =>
     ids.length > 2 ? oneOf(`${ids.length} people`) : allBy(ids, name);
   const away = gone(before, after);

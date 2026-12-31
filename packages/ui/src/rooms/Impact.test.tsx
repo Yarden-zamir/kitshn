@@ -1,4 +1,4 @@
-import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
+import { buildGraph, type MemberId, type RoomId } from "@kitshn/core/client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -21,7 +21,7 @@ const tipOf = (element: HTMLElement) =>
 describe("MoveTo", () => {
   it("shows each Room with its gate, previews a move on hover and moves on click", async () => {
     const g = graph();
-    const minecraft = g.cards.get("minecraft" as CardId)!;
+    const minecraft = g.cards.get("minecraft")!;
     const onMove = vi.fn();
     render(<MoveTo graph={g} cards={[minecraft]} viewer={you} now={NOW} onMove={onMove} />);
     const group = screen.getByRole("group", { name: "Move to" });
@@ -49,7 +49,7 @@ describe("MoveTo", () => {
 
   it("previews on the first tap and moves on the second", () => {
     const g = graph();
-    const riffle = g.cards.get("riffle" as CardId)!;
+    const riffle = g.cards.get("riffle")!;
     const onMove = vi.fn();
     render(<MoveTo graph={g} cards={[riffle]} viewer={you} now={NOW} onMove={onMove} />);
     const sites = screen.getByRole("button", { name: "Sites" });
@@ -67,11 +67,11 @@ describe("MoveTo", () => {
 
   it("names the gate that a move takes away in the diff of a pending move, and shows no diff of a partial map", () => {
     const g = graph();
-    const minecraft = g.cards.get("minecraft" as CardId)!;
+    const minecraft = g.cards.get("minecraft")!;
     const move = {
       subject: { kind: "card", card: minecraft },
-      from: g.rooms.get("games" as RoomId)!,
-      to: g.rooms.get("home-lab" as RoomId)!,
+      from: g.rooms.get("games")!,
+      to: g.rooms.get("home-lab")!,
     } as PendingMove;
     const { rerender } = render(<PendingMoveDiff graph={g} complete move={move} now={NOW} />);
     const chip = within(screen.getByRole("group", { name: "Access after the change" }))
@@ -87,7 +87,7 @@ describe("MoveTo", () => {
 
   it("previews a Room that the rule blocks for the viewer, and does not move there", async () => {
     const g = graph();
-    const jellyfin = g.cards.get("jellyfin" as CardId)!;
+    const jellyfin = g.cards.get("jellyfin")!;
     const onMove = vi.fn();
     render(<MoveTo graph={g} cards={[jellyfin]} viewer={"dana" as MemberId} now={NOW} onMove={onMove} />);
     const sites = screen.getByRole("button", { name: /^Sites (Blocked|Paused)/ });
@@ -100,7 +100,7 @@ describe("MoveTo", () => {
 
   it("marks a move that Pause refuses", () => {
     const g = graph();
-    const riffle = g.cards.get("riffle" as CardId)!;
+    const riffle = g.cards.get("riffle")!;
     render(<MoveTo graph={g} cards={[riffle]} viewer={you} now={NOW} pauseMode="pause" onMove={vi.fn()} />);
     within(screen.getByRole("button", { name: /^Sites (Blocked|Paused)/ })).getByLabelText(
       "Paused: kitshn is paused.",
@@ -112,7 +112,7 @@ describe("MoveTo", () => {
 describe("MatrixDiff", () => {
   it("merges several cards with N of M counts, and hides empty tiers in the small form", () => {
     const g = graph();
-    const cards = ["riffle", "secrets", "docs"].map((id) => g.cards.get(id as CardId)!);
+    const cards = ["riffle", "secrets", "docs"].map((id) => g.cards.get(id)!);
     const diff = moveDiff(g, cards, "machines" as RoomId, NOW);
     const { container, rerender } = render(<MatrixDiff graph={g} diff={diff} now={NOW} mini />);
     expect(screen.getByText("family").closest(".chip")?.textContent).toContain("2 of 3");
@@ -128,7 +128,7 @@ describe("MatrixDiff", () => {
 
   it("warns under the diff of a partial map that other Members may gain access", async () => {
     const g = graph();
-    const minecraft = g.cards.get("minecraft" as CardId)!;
+    const minecraft = g.cards.get("minecraft")!;
     render(<MoveTo graph={g} cards={[minecraft]} viewer={you} now={NOW} admin={false} onMove={vi.fn()} />);
     const group = screen.getByRole("group", { name: "Move to" });
     await userEvent.hover(within(group).getByRole("button", { name: /^Machines/ }));
@@ -139,7 +139,7 @@ describe("MatrixDiff", () => {
 describe("RequiresRow", () => {
   it("names the passkey Wire and the Room it sits on", () => {
     const g = graph();
-    const riffle = g.cards.get("riffle" as CardId)!;
+    const riffle = g.cards.get("riffle")!;
     const { container } = render(
       <RequiresRow graph={g} gate={moveGate(g, you, [riffle], "machines" as RoomId, NOW)} />,
     );
@@ -149,7 +149,7 @@ describe("RequiresRow", () => {
 
   it("names the approver of an Ask", () => {
     const g = graph();
-    const riffle = g.cards.get("riffle" as CardId)!;
+    const riffle = g.cards.get("riffle")!;
     const { container } = render(
       <RequiresRow graph={g} gate={moveGate(g, you, [riffle], "games" as RoomId, NOW)} />,
     );
@@ -160,7 +160,7 @@ describe("RequiresRow", () => {
 
   it("shows nothing for an allowed action, and the word of a Pause gate", () => {
     const g = graph();
-    const riffle = g.cards.get("riffle" as CardId)!;
+    const riffle = g.cards.get("riffle")!;
     const { container, rerender } = render(
       <RequiresRow graph={g} gate={moveGate(g, you, [riffle], "sites" as RoomId, NOW)} />,
     );

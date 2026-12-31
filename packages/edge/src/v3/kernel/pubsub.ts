@@ -378,7 +378,7 @@ const privateProblem = (
 
 /** Whoever sees an app does not see the commits of its repository, unless somebody linked it to the card for that. */
 const eventLevel = (graph: Graph, type: EventType, subject: string): Level => {
-  const card = graph.cards.get(subject as CardId);
+  const card = graph.cards.get(subject);
   const link = card && capabilityConfig(card, "repo")?.["repoId"];
   // A link to another repository says nothing about the one that deploys the app.
   const linked = card === undefined || (link !== undefined && [null, link].includes(deployingRepo(card)));
@@ -710,8 +710,7 @@ export function machinesOf(graph: Graph, spec: SubscriptionSpec): readonly CardI
 
 /** The machine that keeps the files of the page of this subscription, or null when kitshn does. */
 function homeOfFile(graph: Graph, { on, where: { subject } }: SubscriptionSpec): CardId | null {
-  const page =
-    namesUpload(on) && typeof subject === "string" ? graph.cards.get(subject as CardId) : undefined;
+  const page = namesUpload(on) && typeof subject === "string" ? graph.cards.get(subject) : undefined;
   return page === undefined ? null : (machinePlace(page) as CardId | null);
 }
 
@@ -2904,7 +2903,7 @@ export class EventEngine {
     const { spec } = sub;
     if (spec.offline !== true || spec.handler.kind !== "command" || event.type !== spec.on) return false;
     if (EventRegistry[event.type].local !== true) return false;
-    const subject = graph.cards.get(event.subject as CardId);
+    const subject = graph.cards.get(event.subject);
     if (subject === undefined || machinePlace(subject) !== placeId || !isSubject(graph, spec, subject.id))
       return false;
     try {
@@ -3091,7 +3090,7 @@ export class EventEngine {
         );
         if (next === undefined) break;
         place = next.place_id;
-        if (!current.cards.has(place as CardId))
+        if (!current.cards.has(place))
           end(`The machine ${place} that it waits for is gone.`, `${held} = ?`, sub.id, place);
         else if (!machines.places.includes(place as CardId))
           end(

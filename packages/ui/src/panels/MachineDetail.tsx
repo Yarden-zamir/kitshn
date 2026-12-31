@@ -1,7 +1,7 @@
 // One machine (a `place` card), as the Machines panel and the card panel of a `place` card both show it: its live
 // connection, daemon version and OS, the Member sets that hold it, the plugins its daemon loaded, the cards that run
 // on it, and Connect again and Remove. The admin routes behind it answer an admin only.
-import type { Card, CardId, Graph, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import type { Card, CardId, Graph, OpName, OpResult } from "@kitshn/core/client";
 import { ConnectionDetails, useConnection } from "./Connection.tsx";
 import { useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
@@ -64,7 +64,7 @@ export function MachineDetail({
 }: MachineDetailProps) {
   const [confirm, setConfirm] = useState<Confirm>({ status: "idle" });
   useHold(confirm.status === "sending");
-  const room = graph?.rooms.get(machine.roomId as RoomId);
+  const room = graph?.rooms.get(machine.roomId);
   const hosted = hostedCards(graph, machine.id);
   const remove = async (run: RemoveMachine) => {
     setConfirm({ status: "sending" });

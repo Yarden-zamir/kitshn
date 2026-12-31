@@ -327,7 +327,7 @@ type RowProps = ActivityViewProps &
 function readsError({ graph, viewer, now, gateOptions }: ActivityViewProps, item: HistoryItem): boolean {
   if (item.kind !== "job" || item.job.state !== "failed" || !hasOutput(item.job)) return false;
   if (summarySaysWhy(item.job)) return false;
-  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
+  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId);
   return (
     card !== undefined &&
     jobGate(graph, viewer, card, item.job, "jobs.output", now, gateOptions).kind === "allow"
@@ -370,7 +370,7 @@ function EntryRow(props: RowProps & { readonly item: HistoryItem }) {
   const errorLine = useErrorLine(props.jobs, item, props.withErrorLine.has(item.key));
   const { icon, tone, who, parts, pill } = sentenceOf(item, graph, errorLine);
   const open = opened?.key === item.key;
-  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
+  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId);
   const failed = item.kind === "job" && FAILED_JOB_STATES.has(item.job.state);
   const fixers = failed && card ? responsibilityFor(graph, cardTarget(card.id), viewer, now, admin) : null;
   const advice = adviceOf(item);

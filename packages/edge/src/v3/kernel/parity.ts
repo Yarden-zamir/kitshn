@@ -302,7 +302,7 @@ function jobs(request: Request, context: ParityContext): Response {
         : [
             {
               ...shownJob(job),
-              callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller),
+              callerName: shown.members.get(job.caller)?.name ?? gone(job.caller),
             },
           ];
     }),
@@ -860,7 +860,7 @@ export function failsStill(sql: SqlStorage, jobId: string): store.Job | null {
  * message never holds the summary: it can hold daemon output, and a push shows on a lock screen (K-1907). A tap opens the map, where the bell shows the reason.
  */
 export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch[] {
-  const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
+  const card = job.cardId === null ? undefined : graph.cards.get(job.cardId);
   const named = new Set<MemberId>();
   const asked = notifyOf(job) === "never" ? null : notifiedMember(graph, job.caller as MemberId);
   // As `liveAudience`: no push of a Job that the list does not show.
@@ -904,7 +904,7 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
   const targets = notifyTargets(sql, graph, job.caller as MemberId, now);
   const viewer = targets[0]?.viewer;
   if (viewer === undefined) return null;
-  const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
+  const card = job.cardId === null ? undefined : graph.cards.get(job.cardId);
   const open = viewer === job.caller || (card !== undefined && seesCard(graph, viewer, card.id, now));
   const what = open
     ? `${job.summary ?? job.kind}${card === undefined ? "" : ` on ${cardTitle(card)}`}`
@@ -1259,7 +1259,7 @@ function stillBad(
 ): readonly [PushBatch, string] | null {
   const last = about.lastIndexOf(":");
   const name = about.slice(last + 1);
-  const cardOf = (type: string) => graph.cards.get(about.slice(type.length, last) as CardId);
+  const cardOf = (type: string) => graph.cards.get(about.slice(type.length, last));
   if (jobId !== undefined) {
     const job = failsStill(sql, jobId);
     const batch =

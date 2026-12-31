@@ -21,7 +21,7 @@ const gridOf = (roomId: string) => {
   return grid;
 };
 const cardOf = (id: string): Card => {
-  const card = graph.cards.get(id as CardId);
+  const card = graph.cards.get(id);
   if (!card) throw new Error(`no card ${id}`);
   return card;
 };
@@ -212,7 +212,7 @@ describe("selection drop plan", () => {
   });
 
   it("plans a wide card into a narrow Room at the Room width", () => {
-    const room = graph.rooms.get("machines" as RoomId);
+    const room = graph.rooms.get("machines");
     if (!room) throw new Error("no Machines");
     const narrow = packRoom(graph, room, EMPTY_LAYOUT, 2);
     const saved: Layout = { ...EMPTY_LAYOUT, slots: { [keyOf("pr-412")]: { col: 0, row: 0, w: 3, h: 1 } } };

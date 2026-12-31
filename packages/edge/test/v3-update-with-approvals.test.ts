@@ -1,7 +1,7 @@
 // An update from the kitshn before the Screen, where combined approvals are on: `FIRST_SCREEN` writes Members, shares, a card
 // and requirements, and each of them starts the triggers of the map. On 30 December 2026 a start failed like that, because
 // SQLite counts the levels of triggers in the order in which an older kitshn made them (`v3-trigger-levels.test.ts`).
-import { type CardId, KITSHN_ROOM_ID, MADE_VIEWS, screenOf } from "@kitshn/core";
+import { KITSHN_ROOM_ID, MADE_VIEWS, screenOf } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { deleteMember } from "../src/v3/db/store.ts";
@@ -125,7 +125,7 @@ describe.each(["the order of a new kitshn", "the bad order"])("the triggers of m
         ).toMatchObject({ ok: true });
       }
       const { cards, members, wires } = loadGraph(f.sql);
-      expect(cards.has("app" as CardId)).toBe(false);
+      expect(cards.has("app")).toBe(false);
       expect(all.filter((id) => members.has(id as never))).toEqual([]);
       expect([...wires.values()].filter(({ who }) => !members.has(who))).toEqual([]);
       expect(f.sql.exec("SELECT wire_id FROM wire_requirements").toArray()).toEqual([]);

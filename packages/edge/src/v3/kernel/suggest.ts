@@ -250,11 +250,11 @@ export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | 
  * text names nobody, because the caller may have sent the id of a Member whom they cannot see.
  */
 export const guestApproverProblem = (graph: Graph, id: string | null) =>
-  id === null ? null : approverProblem(graph.members.get(id as MemberId));
+  id === null ? null : approverProblem(graph.members.get(id));
 
 /** The page of a deploy skips such a suggestion with its reason. A guest there is refused with the answer. */
 const appApproverProblem = (graph: Graph, id: string) => {
-  const member = graph.members.get(id as MemberId);
+  const member = graph.members.get(id);
   return isGuest(member) ? null : approverProblem(member);
 };
 

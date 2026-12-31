@@ -32,7 +32,7 @@ const NOW = Date.UTC(2026, 11, 1, 12);
 const graph = () => buildGraph(demoGraph(NOW));
 const you = "you" as MemberId;
 const card = (g: Graph, id: string) => {
-  const found = g.cards.get(id as CardId);
+  const found = g.cards.get(id);
   if (!found) throw new Error(`no card ${id}`);
   return found;
 };
@@ -330,7 +330,7 @@ describe("matrix diffs", () => {
     const grouped = buildGraph({
       ...input,
       members: [...input.members, crew],
-      wires: [...input.wires, onRoom(g.cards.get("jellyfin" as CardId)!.roomId), onRoom(room("sites"))],
+      wires: [...input.wires, onRoom(g.cards.get("jellyfin")!.roomId), onRoom(room("sites"))],
     });
     expect(moveGate(grouped, dana, cards, room("sites"), NOW, partial).kind).toBe("allow");
     expect(moveGate(grouped, dana, cards, room("sites"), NOW, { complete: true }).kind).toBe("deny");
@@ -357,7 +357,7 @@ describe("matrix diffs", () => {
     });
     expect(publicGate(g, you, [trek], false, NOW, paused).kind).toBe("allow");
     // The kernel runs only the ops that lower access while paused (K-1504).
-    const sam = g.wires.get("w-mc-sam" as WireId)!;
+    const sam = g.wires.get("w-mc-sam")!;
     const gate = (call: Parameters<typeof kernelGate>[2]) => kernelGate(g, you, call, NOW, paused);
     expect(gate({ op: "wire.set", input: { ...sam, asks: null, wireId: null } })).toMatchObject({
       label: "Paused",
