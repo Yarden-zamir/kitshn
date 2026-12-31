@@ -920,7 +920,9 @@ describe("after this sign-in at Cloudflare was signed out here", () => {
     await act(async () => result.current?.signOut());
     expect(result.current?.state).toBe("signed-out");
     render(<WebInbox connection={result.current!} />);
-    expect(screen.getByText("This also signs you out of other apps behind Cloudflare Access.")).toBeTruthy();
+    expect(
+      screen.getByText("Signing in again also signs you out of other apps behind Cloudflare Access."),
+    ).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     // It names the page, and nothing that stands behind its path.
