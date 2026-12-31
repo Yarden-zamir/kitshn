@@ -103,7 +103,6 @@
 }
 .who-filter:hover {
   background: var(--surface);
-  transform: translate(-1px, -1px);
 }
 .who-filter[aria-pressed="true"] {
   color: var(--accent-fg);

@@ -67,6 +67,7 @@ function endOf(request: Ended, now: number): string | null {
   if (takenBackBy) return `${takenBackBy} took it back, so nothing happened.`;
   if (disowned && state === "cancelled") return `${NOT_THEIRS}, so nothing happened.`;
   if (endedByPause) return "It ended with a Pause, so nothing happened. It can be asked again.";
+  if (state === "stale" && why) return why;
   return code ? codeText(op, code) : outcomes[state];
 }
 /** What happened after everybody answered, or why nobody can answer any more. null: it still waits for answers. */

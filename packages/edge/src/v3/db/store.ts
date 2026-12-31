@@ -1,5 +1,6 @@
 import type { ChangeSummary } from "@kitshn/core/history";
 import {
+  CONNECTION_MARK,
   CARD_TAGS,
   FIRST_TILES,
   INITIAL_VERIFICATION_AGE_MS,
@@ -764,11 +765,29 @@ export const guestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): s
 
 /**
  * `access/guest`: removes the guests whose last Wire went, for a write that History does not record. A recorded change
- * ends with `Writer.dropGuestsWithoutShare`, so that Undo brings them back.
+ * ends with `Writer.dropWithoutShare`, so that Undo brings them back.
  */
 export const dropGuestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): void => {
   for (const id of guestsWithoutShare(sql, losers)) deleteMember(sql, id);
 };
+
+/**
+ * The connections of apps through a machine among `losers`, the Members that lost a Wire in this write, that hold none any
+ * more. One in a group stays, because somebody put it there. The groups that kitshn keeps itself do not count.
+ */
+export const connectionsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): string[] =>
+  [...new Set(losers)].filter(
+    (id) =>
+      sql
+        .exec(
+          `SELECT 1 FROM members m WHERE id = ? AND verifier = 'place' AND instr(external_id, '${CONNECTION_MARK}') > 0
+             AND NOT EXISTS (SELECT 1 FROM wires w WHERE w.who = m.id)
+             AND NOT EXISTS (SELECT 1 FROM member_edges e JOIN members s ON s.id = e.set_id
+               WHERE e.member_id = m.id AND s.managed_by IS NULL)`,
+          id,
+        )
+        .toArray().length > 0 && !approves(sql, id),
+  );
 
 /** Who holds a Wire on this Card itself. */
 export const holdersOfCard = (sql: SqlStorage, cardId: string): string[] =>

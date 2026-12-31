@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { animatePresses, tiltOf } from "./press.ts";
 
 const played: { readonly on: Element; readonly frames: Keyframe[] }[] = [];
@@ -69,4 +69,42 @@ it("leaves everything else alone", async () => {
   pointer("pointerdown", show(`<button id="it">Calm</button>`));
   await settled();
   expect(played).toEqual([]);
+});
+
+describe("a click at the edge of what the press moves", () => {
+  const setup = () => {
+    const button = show(`<div id="around"><button id="it"><i>Go</i></button></div>`);
+    const heard: string[] = [];
+    button.addEventListener("click", (event) => heard.push(`button ${event.shiftKey}`));
+    document.querySelector("#around")!.addEventListener("click", ({ target }) => {
+      if (target === document.querySelector("#around")) heard.push("around");
+    });
+    const at = (type: string, on: Element, x: number) =>
+      on.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, detail: 1, shiftKey: true }));
+    return {
+      button,
+      heard,
+      at,
+      around: document.querySelector("#around")!,
+      inside: button.firstElementChild!,
+    };
+  };
+
+  it("goes to what was pressed, once and with its keys", () => {
+    const { heard, at, around, inside } = setup();
+    at("pointerdown", inside, 10);
+    at("click", around, 11);
+    expect(heard).toEqual(["button true"]);
+  });
+
+  it("stays where it is after a move, without a press, and when nothing moved away", () => {
+    const { heard, at, around, button } = setup();
+    at("pointerdown", button, 10);
+    at("click", around, 40);
+    at("click", around, 40);
+    expect(heard).toEqual(["around", "around"]);
+    at("pointerdown", button, 10);
+    at("click", button, 10);
+    expect(heard).toEqual(["around", "around", "button true"]);
+  });
 });

@@ -505,12 +505,20 @@ export class Writer {
     for (const memberId of next.memberIds) store.addMemberEdge(sql, id, memberId);
   }
 
+  /** The Members that went with their last Wire. Nobody deleted them, so Undo brings them back with that Wire. */
+  readonly followed = new Set<string>();
+
   /**
    * `access/guest`: removes each guest that lost its last Wire. Every recorded change ends with this (`commit`), so a
-   * share that ends in any of them takes its guest along, and Undo brings both back.
+   * share that ends in any of them takes its guest along, and Undo brings both back. The Member of a connection goes
+   * in the same way. Only the app can make the connection itself again (`retireChangedGrants`).
    */
-  dropGuestsWithoutShare() {
-    for (const id of store.guestsWithoutShare(this.#sql, this.#losers)) this.member(id, null);
+  dropWithoutShare() {
+    for (const find of [store.guestsWithoutShare, store.connectionsWithoutShare])
+      for (const id of find(this.#sql, this.#losers)) {
+        this.member(id, null);
+        this.followed.add(id);
+      }
   }
 
   /** Writes the `before` state of a patch row back. After the last row comes `placeBack`. */

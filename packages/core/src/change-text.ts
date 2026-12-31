@@ -240,6 +240,8 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       return ["Connected an app"];
     case "client.revoke":
       return ["Ended the connection of an app"];
+    case "client.expire":
+      return ["Ended the connection of an app, because its time was over"];
     case "subscriptions.replace":
       return ["Changed the builds"];
     case "request.cancel":

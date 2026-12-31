@@ -12,8 +12,9 @@ export function testClock(start: (now: number) => number = (now) => now) {
   let time = start(last);
   vi.spyOn(Date, "now").mockImplementation(() => {
     const now = computer();
+    // Only what is new counts, or a clock that goes to and fro would drive this one on each time.
     time += Math.max(0, now - last);
-    last = now;
+    last = Math.max(last, now);
     return time;
   });
   return { passes: (ms: number) => void (time += ms) };
