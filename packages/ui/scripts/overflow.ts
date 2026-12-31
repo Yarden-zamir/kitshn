@@ -1009,6 +1009,24 @@ const CHECKS: readonly Check[] = [
       await panel.getByRole("region", { name: "Member Inspector" }).waitFor();
     }),
   ),
+  // Who changes stands there, and whoever keeps the level opens in place.
+  ...[false, true].map((opened) =>
+    map(`who-group-edit${opened ? "-opened" : ""}`, async (page) => {
+      const panel = await openWho(page);
+      await panel
+        .getByRole("option", { name: /^family/ })
+        .first()
+        .click();
+      await panel.getByRole("button", { name: "+ Add a member" }).click();
+      await panel
+        .getByRole("group", { name: "Add member" })
+        .getByRole("button", { name: /claude/ })
+        .click();
+      const more = panel.getByRole("button", { name: /others keep it$/ }).first();
+      await more.waitFor();
+      if (opened) await more.click();
+    }),
+  ),
   // The highlight pill, alone on the map: clear of the zoom tools and pager, and with a readable Member name.
   map("who-pill", async (page) => {
     await focusDana(page);
