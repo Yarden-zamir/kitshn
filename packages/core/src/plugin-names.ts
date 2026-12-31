@@ -6,6 +6,7 @@ import { DRIVERS, PLACE_PROVIDERS } from "./drivers.ts";
 export * from "./drivers.ts";
 export * from "./integrations.ts";
 import { BUILT_IN_CAPABILITIES, GONE } from "./card.ts";
+import { RETIRED_KINDS } from "./retired-ops.ts";
 
 /** The built-in plugins of the daemon (packages/daemon/src/v3/plugins). Each declares its capability in `PluginReport`. */
 export const MACHINE_BUILT_IN_PLUGINS: readonly string[] = [
@@ -60,9 +61,8 @@ export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
   ...BUILT_IN_CAPABILITIES,
   KITSHN2_PLUGIN,
   ...GONE,
-  // Went with 3.0 too. A share from before can still name `service.*`, and must give nothing new.
-  "service",
-  "routes",
+  // A share from before can still name `service.*`, and must give nothing new.
+  ...RETIRED_KINDS.keys(),
   // The note of a problem says which words are of a plugin and not of kitshn.
   "kitshn",
 ]);
