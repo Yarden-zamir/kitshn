@@ -32,6 +32,7 @@ const source = {
   wires: [original],
   extendedWrites: true,
   manageTrust: true,
+  changesTrust: true,
 };
 const proposal = {
   viewer: map.viewer,
@@ -82,6 +83,12 @@ it.each([
   send.mockResolvedValue(says({ ...source, ...patch }));
   await expect(client.snapshot(map, signal)).rejects.toThrow();
 });
+it("knows a Pause from the answer of kitshn", async () => {
+  const { client, send, says } = setup();
+  expect(await client.snapshot(map, signal)).toMatchObject({ paused: false });
+  send.mockResolvedValue(says({ ...source, blocked: "paused" }));
+  expect(await client.snapshot(map, signal)).toMatchObject({ paused: true });
+});
 it("rejects a list of another map or person, and never edits with a disabled reader", async () => {
   const { client, send, refresh } = setup();
   const snapshot = await client.snapshot(map, signal);
@@ -98,7 +105,7 @@ it("rejects a list of another map or person, and never edits with a disabled rea
     await expect(list(other)).rejects.toBeInstanceOf(OtherMap);
   for (const patch of [
     { extendedWrites: false },
-    { manageTrust: false },
+    { changesTrust: false },
     { viewer: M("bob") },
     { revision: "r2" },
   ]) {

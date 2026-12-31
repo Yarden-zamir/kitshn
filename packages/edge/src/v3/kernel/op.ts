@@ -9,6 +9,9 @@ import { operationSet } from "@kitshn/core/client";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
+  ACCESS_WINDOW_MS,
+  ageLabel,
+  methodLabel,
   approversIn,
   CHANGED_SINCE_READ,
   refusalLine,
@@ -31,6 +34,7 @@ import {
   type Gift,
   type Giver,
   approversOfGifts,
+  approversOfKitshn,
   ALL_OF_KITSHN,
   giftsNeed,
   holdsKitshn,
@@ -58,6 +62,8 @@ import {
   severalWaits,
   saysOnPage,
   tryOut,
+  ASKS_NOBODY,
+  type Whom,
   type OperationRequest,
   type SeveralCall,
   codeText,
@@ -461,7 +467,8 @@ import {
   type Says,
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
-import { digest, Refused } from "../identity/session.ts";
+import { CallRefused, digest, Refused } from "../identity/session.ts";
+import type { ReviewedCall } from "../sharing/adapter.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
@@ -1006,6 +1013,8 @@ export interface PluginRun {
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
   /** Only `refusalOf`: the change runs and is taken back. `approved`: somebody said yes to it, or would have to. */
   readonly trial?: { readonly approved: boolean };
+  /** Only `whomAsked`: the call ends at its decision (`Looked`). */
+  readonly looks?: true;
 }
 
 /** What of the installation can refuse a change of the map. A look and the change itself get the same. */
@@ -1040,6 +1049,50 @@ export async function refusalOf(
     const said = toOpError(error);
     return { ...said, message: shownRefusal(loadGraph(storage.sql), memberId, said.message, now) };
   }
+}
+
+/** The end of a look, thrown at the decision of its call. */
+class Looked {
+  constructor(readonly whom: Whom) {}
+}
+/**
+ * Whom this call would ask now, in the words of its request. The call itself runs as far as its decision, so no second
+ * rule has to agree with it. `storage` refuses to write (`readsOnly`), and neither a receipt, an alarm nor an event
+ * stands behind a look.
+ */
+export async function whomAsked(
+  storage: Storage,
+  caller: Caller,
+  call: ReviewedCall,
+  now: number,
+  plugins: MapLimits & Pick<PluginRun, "combined" | "identityRequest">,
+): Promise<Whom> {
+  try {
+    await run(storage, caller, call.op, call.input, now, {
+      ...plugins,
+      body: null,
+      publish: () => {},
+      looks: true,
+    });
+  } catch (error) {
+    if (error instanceof Looked) return error.whom;
+    if (error instanceof MoreThanHeld && !caller.over)
+      return whomAsked(storage, { ...caller, over: error.gifts }, call, now, plugins);
+    // The passkey comes first. The look goes on as if it were given, for whoever is asked after that.
+    if (error instanceof OpFailure && error.code === "passkey" && !caller.passkey) {
+      const label = `${methodLabel(methods.access)} · ${ageLabel(ACCESS_WINDOW_MS)}`;
+      const then = await whomAsked(storage, { ...caller, passkey: true }, call, now, plugins);
+      // The request that comes then can want one too, also an older one. This one is enough for it.
+      const others = then.rows.filter((row) => !row.passkey);
+      return { ...then, rows: [{ kind: "verification", label }, ...others] };
+    }
+    const said = toOpError(error);
+    throw new CallRefused({
+      ...said,
+      message: shownRefusal(loadGraph(storage.sql), caller.memberId, said.message, now),
+    });
+  }
+  throw new Error("A look went on after its decision");
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -1914,6 +1967,8 @@ async function run(
       plugins.askKey,
       text,
       reviewed ??
+        // A look finds no request and no result of the same call.
+        (plugins.looks ? { looks: true, input: call.input } : undefined) ??
         // The request ID in the input of a new Room belongs to the command, so another one is the same change.
         (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding }),
     ),
@@ -2403,7 +2458,14 @@ async function run(
         }
       : {}),
     ...(requestedWire ? { requestedWire } : {}),
-    givesTooMuch: () => capShares({ ...caller, passkey: true }),
+    givesTooMuch: () => {
+      capShares({ ...caller, passkey: true });
+      if (
+        call.op === "verification.set" &&
+        easesTrust(trustSettings(sql), trustAfter(trustSettings(sql), call.input))
+      )
+        holdAll(graph, [{ memberId: caller.memberId, passkey: true }], now);
+    },
     ...(share
       ? {
           share,
@@ -2616,6 +2678,15 @@ async function run(
     const { wireId } = call.input;
     if (wireId !== null && !mayKnow(sql, graph, caller, wireId, call.op, now))
       throw new OpFailure("not-found", `No wire ${wireId}`);
+  }
+  if (plugins.looks) {
+    let found: Whom | undefined;
+    const looks = (now: Whom) => void (found = now);
+    const several = severalOf(sql, call.op, graph, caller, plugins);
+    gate(storage, graph, caller, { ...asked, tryOut: attempt, looks }, paused, now, undefined, several);
+    // It would run at once, so what refuses it then counts here too.
+    if (!found) check(false);
+    throw new Looked(found ?? ASKS_NOBODY);
   }
   const gated =
     caller.plugin !== null
@@ -3564,6 +3635,7 @@ function decideCall(
     run?: ApprovedRun;
     /** The call that several people start with their last approval. */
     sends?: SeveralCall["starts"];
+    looks?: SeveralCall["looks"];
     computer?: AskSpec["computer"];
     command?: Describing["command"];
     found?: Found | undefined;
@@ -3696,9 +3768,20 @@ function decideCall(
       : null;
   const next = makes && !caller.over && !open && bare.verdict !== "run" ? makes.map() : null;
   if (next) viewGivesNoMore(graph, next, caller, now);
-  const approvers = next && approversOfGifts(graph, next, giver, back, now);
+  const approvers = next
+    ? approversOfGifts(graph, next, giver, back, now)
+    : call.eases && !caller.over && bare.verdict !== "run"
+      ? approversOfKitshn(graph, giver, now)
+      : null;
   // One person gives all of it. Several people can hold it together, which `gateSeveral` looks at.
-  const less = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
+  const weak = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
+  // Nobody whom one share names alone holds enough for easier conditions. `gateSeveral` looks whether several people do.
+  const together =
+    call.eases === true &&
+    weak.length > 0 &&
+    askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives, weak).verdict ===
+      "refuse";
+  const less = together ? [] : weak;
   const gains =
     bare.verdict === "run"
       ? []
@@ -3733,7 +3816,7 @@ function decideCall(
             ...(approvers && !owner ? { proves: approvers.provers } : {}),
             personPasskey: false,
             gaining: gains,
-            ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
+            ...(approvers && (bare.verdict === "refuse" || together) ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
             ...(forView ? { asksOwner: true as const, forView, hash: hashForView(call, caller) } : {}),

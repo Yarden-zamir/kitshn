@@ -18,16 +18,17 @@ import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
 import type { Authenticated } from "../requests/adapter.ts";
 import { live } from "../requests/evidence.ts";
-import { decisionReasons, index } from "../requests/planning.ts";
+import type { Whom } from "../kernel/operation-requests.ts";
 import { policyMap } from "./map.ts";
-import { current, prepare, viewer, type SharingHooks } from "./policy.ts";
+import { current, mayChangeTrust, prepare, viewer, type SharingHooks } from "./policy.ts";
 import { sameTrust, trustAfter } from "./trust.ts";
 import { checkKeys, decodeProposal, type Proposal } from "./proposal.ts";
 
+const names = new Intl.ListFormat("en", { type: "conjunction" });
 function enabled(s: Sessions, h: SharingHooks) {
   return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
-/** Why this kitshn takes no change of sharing now, or null. */
+/** Why this kitshn takes no change of sharing now, or null. During a Pause it still takes a share away. */
 function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "starting" | "paused" | null {
   if (!enabled(s, h) || h.extendedWrites() !== true) return "switched-off";
   if (!projectionReady(s.sql, now)) return "starting";
@@ -35,6 +36,8 @@ function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "s
 }
 
 export type Reviewed = { readonly op: string; readonly input: unknown };
+/** The calls that somebody can review before they send them. */
+export type ReviewedCall = Reviewed & { readonly op: "wire.set" | "wire.delete" | "verification.set" };
 /** Whether the call does what the review says, and not something else. */
 function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, input }: Reviewed) {
   if (proposal.trust)
@@ -61,37 +64,44 @@ function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, 
   return wireId === there && terms(toPolicyWire(wire)) === terms({ ...sent, id: wire.id } as PolicyWire);
 }
 
+/** The ordinary call for what somebody reviews. */
+function callFor({ proposal, before, after }: ReturnType<typeof plan>): ReviewedCall {
+  if (proposal.trust) {
+    const now = after.trust.providers;
+    const had = new Set(before.trust.providers.map((each) => canonicalJson(each)));
+    const input = {
+      defaultAgeMs: after.trust.defaultAgeMs,
+      trust: now.filter((each) => !had.has(canonicalJson(each))),
+      remove: before.trust.providers.flatMap(({ id }) => (now.some((each) => each.id === id) ? [] : [id])),
+    };
+    return { op: "verification.set", input };
+  }
+  const wire = proposal.wires![0]!;
+  if ("delete" in wire) return { op: "wire.delete", input: { wireId: wire.id } };
+  const { id, ...terms } = toPolicyWire(wire);
+  return {
+    op: "wire.set",
+    input: { ...terms, wireId: before.wires.some((each) => each.id === id) ? id : null },
+  };
+}
+
+/** `whomAsked` for the person who reads the review. */
+export type Looks = (call: ReviewedCall) => Promise<Whom>;
+
 /** What `proposal` changes, for the person who reads it. `session`: their login, whose passkey can show them more. */
 function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string | null) {
   const now = s.now();
   const reason = blocked(s, h, now);
-  allow(reason === null, { reason: reason! });
+  const [wire] = proposal.wires ?? [];
+  allow(reason === null || (reason === "paused" && wire && "delete" in wire), { reason: reason! });
   const before = current(s, h, identitySnapshot(s.sql));
   // Includes the current person mapping, membership generation and Access authority.
   const authority = s.keyAuthority(proposal.viewer);
   allow(authority, { reason: "signed-out" });
-  const digest = (...parts: unknown[]) =>
-    createHmac("sha256", h.askKey).update(canonicalJson(parts)).digest("hex");
-  const { installation, origin: address } = s.auth;
-  const subject = digest("sharing", installation, address, proposal.viewer, authority);
-  const { operation, after } = prepare(s, h, before, proposal, now, subject, session);
-  // K-1714. The global revision is a separate precondition.
-  const { revision: _, ...input } = proposal;
-  const { op, text } = operation.spec;
-  const old = before.snapshot.wires.find((wire) => wire.id === proposal.wires?.[0]?.id) ?? null;
-  const source = index(before.source, s.auth.trustVersion());
-  const who = { memberId: proposal.viewer, plugin: null, preview: false };
-  const origin = source.origin(who, installation, { op, argsHash: digest(text, subject, input, old) });
-  const decision = source.plan({ origin, op, id: proposal.requestId }, operation, now);
-  allow(decision, { reason: "changed" });
-  allow(decision.decision, {
-    reason: decision.refused === "missing" ? "needs-control" : decisionReasons[decision.refused!],
-  });
-  const { kinds, effects: said } = operation.spec;
+  const { effects: said, kinds, bound, after } = prepare(s, h, before, proposal, now, session);
   const shown = said.filter((_, at) => kinds[at] !== "detail");
-  const effects = [...shown, ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label)];
   // What stands behind each line: the names that it only counts, or its exact terms.
-  const details: Record<string, string> = {};
+  const details: string[] = [];
   let last = -1;
   for (const [at, text] of said.entries()) {
     if (kinds[at] !== "detail") last += 1;
@@ -101,11 +111,17 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
     const behind = text.startsWith(sentence) ? text.slice(sentence.length) : text;
     details[last] = details[last] === undefined ? behind : details[last] + "\n" + behind;
   }
+  // The revision of the map is a separate precondition.
+  const { revision: _, ...input } = proposal;
+  const { installation, origin } = s.auth;
+  const old = before.snapshot.wires.find((wire) => wire.id === proposal.wires?.[0]?.id) ?? null;
   return {
     proposal,
-    reviewKey: decision.ask.scopeDigest,
-    effects,
-    ...(Object.keys(details).length === 0 ? {} : { details }),
+    reviewKey: createHmac("sha256", h.askKey)
+      .update(canonicalJson(["sharing", installation, origin, authority, input, old, bound]))
+      .digest("hex"),
+    shown,
+    details,
     before: before.snapshot,
     after: after.snapshot,
   };
@@ -141,6 +157,7 @@ export async function sharingRoute(
   { identity, login }: Authenticated,
   path: string,
   body: unknown,
+  looks?: Looks,
 ) {
   const member = identity.memberId;
   const authenticate = () => {
@@ -157,15 +174,34 @@ export async function sharingRoute(
   allow(proposal.viewer === member, { reason: "another-account" });
   await checkKeys(proposal.trust?.providers);
   authenticate();
-  const { reviewKey, effects, details } = plan(s, h, proposal, login!.sessionRef);
-  // Only a page or a command line from before 3.1 looks at `revisionProof`. It needs one to get to its clear refusal.
-  return { proposal, reviewKey, effects, ...(details && { details }), revisionProof: "none" };
+  wellFormed(looks);
+  const planned = plan(s, h, proposal, login!.sessionRef);
+  const asked = await looks(callFor(planned));
+  const givers = asked.rows.flatMap(({ kind, label }) => (kind === "approval" ? [label] : []));
+  const lead =
+    asked.proposes && givers.length > 0
+      ? [
+          `You do not hold all of this yourself, or you hold it only under more conditions. So you propose it, and ${names.format(givers)} ${givers.length > 1 ? "decide" : "decides"}.`,
+        ]
+      : [];
+  const required = asked.rows.map(({ kind, label }) => `Required ${kind} · ${label}`);
+  const details = planned.details.flatMap((text, at) => (text ? [[lead.length + at, text]] : []));
+  return {
+    proposal,
+    reviewKey: planned.reviewKey,
+    effects: [...lead, ...planned.shown, ...required],
+    ...(details.length > 0 && { details: Object.fromEntries(details) as Record<string, string> }),
+    // Only a page or a command line from before 3.1 looks at it. It needs one to get to its clear refusal.
+    revisionProof: "none",
+  };
 }
 export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const now = s.now();
   const state = current(s, h, identitySnapshot(s.sql));
   const map = policyMap(state.snapshot, member, now, state.source.input);
   const manageTrust = viewer(state, member, now);
+  const changesTrust = mayChangeTrust(state, member, now);
+  const reason = blocked(s, h, now);
   const { revision: _, ...trust } = state.snapshot.trust;
   return {
     viewer: member,
@@ -173,10 +209,14 @@ export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
     trust: map.admin && manageTrust ? trust : { ...trust, providers: [] },
     wires: map.sources,
     methods: state.source.settings.methods(member),
-    extendedWrites: (manageTrust || map.canEdit) && blocked(s, h, now) === null,
+    /** During a Pause only to take a share away. */
+    extendedWrites: (changesTrust || map.canEdit) && (reason === null || reason === "paused"),
     /** Why nobody can change sharing now, or null. */
-    blocked: blocked(s, h, now),
+    blocked: reason,
+    /** An owner. */
     manageTrust,
+    /** May change the settings for verification, or ask for it. */
+    changesTrust,
     signedChecks: h.signedChecks !== false,
   };
 }

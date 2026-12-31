@@ -41,6 +41,7 @@ import {
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
   passOn,
+  supportsVerification,
 } from "@kitshn/core";
 import {
   identitySnapshot,
@@ -77,6 +78,7 @@ import {
   type Described,
   isDeploy,
   isMapOperation,
+  isShareCall,
   lastYesMakes,
   projectIdentity,
   type Projection,
@@ -286,8 +288,7 @@ export function operationSource(hooks: OperationHooks): Source {
       defaultAgeMs: trust.defaultAgeMs,
       methods(leaf) {
         const available: VerificationMethod[] = [];
-        if (s.canPlanPasskey())
-          available.push({ id: methods.access, assurance: "access-session", boundsConfirmed: true });
+        if (s.canPlanPasskey()) available.push(CLOUDFLARE_PASSKEY);
         const authority = hooks.keyAuthority?.(leaf);
         if (authority) {
           const keys = s.sql.exec<{ method: string }>(
@@ -548,6 +549,24 @@ export function operationKernel(hooks: OperationHooks): Kernel {
   return operationKernelFor(hooks);
 }
 
+const CLOUDFLARE_PASSKEY = {
+  id: methods.access,
+  assurance: "access-session",
+  boundsConfirmed: true,
+} as const satisfies VerificationMethod;
+/** Whom a call asks at this moment. */
+export interface Whom {
+  readonly rows: readonly {
+    readonly kind: string;
+    readonly label: string;
+    /** The caller verifies, and a passkey login of this moment is enough for it. */
+    readonly passkey?: boolean;
+  }[];
+  /** The caller does not hold it themselves under the conditions of their share, so these people give it. */
+  readonly proposes: boolean;
+}
+export const ASKS_NOBODY: Whom = { rows: [], proposes: false };
+
 /** A call that several people can be asked for. */
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
@@ -588,6 +607,8 @@ export type SeveralCall = Describing & {
         readonly tell: (spec: ReturnType<typeof describeAsk>, open: string | null) => void;
       }
     | undefined;
+  /** Nobody is asked and nothing is written: `looks` hears whom this call would ask. */
+  readonly looks?: ((whom: Whom) => void) | undefined;
   /** In place of an owner: whom the share of a view asks (`Projection.forView`). */
   readonly forView?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
@@ -616,6 +637,7 @@ type Asking = Asker &
   Partial<
     Pick<
       Caller,
+      | "over"
       | "ask"
       | "device"
       | "lately"
@@ -946,6 +968,12 @@ export function gateSeveral(
             maintenance.asksLess(caller.memberId, call.requirements, s.now(), call.gaining, gives),
           )
         : []),
+      // Whoever decides in the place of its approvers has to see that too.
+      ...(gives &&
+      instead &&
+      maintenance.asksLess(caller.memberId, call.requirements, s.now(), call.gaining, gives, true)
+        ? [line.decides("What this share allows later needs less than the share of whoever asks for it.")]
+        : []),
     ],
     ...(call.share ? { subjects: peopleOf(call.share) } : {}),
     ...(call.wireChange ? { subjects: [call.wireChange.who, ...approversIn(call.wireChange)] } : {}),
@@ -1011,7 +1039,13 @@ export function gateSeveral(
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
   const reference = app ? null : command?.requestReference();
   const { tryOut, onAsk } = call;
-  const finish = tryOut && (() => project(tryOut()));
+  const finish =
+    tryOut &&
+    (() => {
+      const finished = tryOut();
+      // A share says all of it from its call, and only what somebody may not give alone needs the finished map.
+      return isShareCall(op) && !caller.over ? projection : project(finished);
+    });
   const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
@@ -1020,6 +1054,23 @@ export function gateSeveral(
     login: hooks.login,
     sentBy: caller.login,
   });
+  if (call.looks) {
+    const plan = adapter.would({ op, argsHash: call.hash });
+    if (!plan.decision) throw refused({ reason: decisionReasons[plan.refused] });
+    call.looks({
+      rows: plan.requirements.map((asked) => {
+        const row = plan.rows.get(asked.id);
+        return {
+          ...asked,
+          passkey:
+            row?.kind === "verification" &&
+            supportsVerification(row, CLOUDFLARE_PASSKEY, plan.settings.defaultAgeMs),
+        };
+      }),
+      proposes: !!instead || (!!gives && !maintenance.staysWithin(caller.memberId, gives, s.now())),
+    });
+    return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+  }
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);

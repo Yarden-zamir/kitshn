@@ -86,6 +86,30 @@ export function trackSql(sql: SqlStorage) {
   };
 }
 
+/** The same database for a look that waits in between. A statement that is no question throws, also in a transaction. */
+export function readsOnly({ sql }: Pick<DurableObjectStorage, "sql">) {
+  const only = new Proxy(sql, {
+    get(target, key) {
+      if (key !== "exec") return Reflect.get(target, key, target);
+      return (statement: string, ...args: SqlStorageValue[]) => {
+        onlyReads(statement);
+        return target.exec(statement, ...args);
+      };
+    },
+  });
+  sources.set(only, storageKey(sql));
+  return { sql: only, transactionSync: <T>(look: () => T): T => look() };
+}
+/** Words in a text, a name in quotes or a comment say nothing about what a statement does. */
+const SAID = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[^]*?\*\//g;
+/** A `WITH` can lead to a write, and a second statement can follow. `replace()` is a function, `REPLACE INTO` a write. */
+const WRITES = /\b(?:INSERT|UPDATE|DELETE)\b|\bREPLACE\s+INTO\b|;\s*\S/i;
+function onlyReads(statement: string) {
+  // For SQLite a comment is a space. A text or a name stays there as a quote mark.
+  const bare = statement.replace(SAID, (part) => (/^(?:--|\/\*)/.test(part) ? " " : "'"));
+  if (!/^\s*(?:SELECT|WITH)\b/i.test(bare) || WRITES.test(bare)) throw new Error("A look writes nothing");
+}
+
 /**
  * For one look at many things in a row, with no await and no write in it: the same question to SQLite is asked once. A
  * statement that is no question throws.
@@ -96,7 +120,7 @@ export function onceSql(sql: SqlStorage): SqlStorage {
     get(target, key) {
       if (key !== "exec") return Reflect.get(target, key, target);
       return (statement: string, ...args: SqlStorageValue[]) => {
-        if (!/^\s*(SELECT|WITH)\b/i.test(statement)) throw new Error("A look writes nothing");
+        onlyReads(statement);
         const question = JSON.stringify([statement, args]);
         let rows = known.get(question);
         if (!rows) known.set(question, (rows = target.exec(statement, ...args).toArray()));

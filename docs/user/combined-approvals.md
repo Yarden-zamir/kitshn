@@ -82,6 +82,8 @@ If a share asks for a recent passkey, an approval waits no longer than the passk
 
 Whoever needs approvals can ask to pause kitshn, and sends the same call again after them. **A Pause ends every open request, every approval that nobody used yet, and everything that rests on approvals:** open terminals, ports and looks, unused codes, and what runs by itself. A share that an approval gave goes on.
 
+**You can still take a share away,** on the map or with `kitshn access revoke`, if you may do that without an approval. Nobody can give or change one until somebody resumes.
+
 **Nobody can ask to resume.** Only somebody who may do it without an approval can.
 
 ## Let approvers approve their own requests

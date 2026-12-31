@@ -272,7 +272,25 @@ export function approversOfGifts(
 ): Approvers | null {
   const { gifts, holds } = compare(before, after, back, now);
   const open = gifts.filter((gift) => !holds(caller.memberId, gift, caller.passkey));
-  if (open.length === 0) return null;
+  return open.length === 0
+    ? null
+    : approversWho(before, caller, open, (id, proved) => open.map((gift) => holds(id, gift, proved)), now);
+}
+/** The same for easier conditions (`holdsKitshn`). */
+export function approversOfKitshn(graph: Graph, caller: Giver, now: number): Approvers | null {
+  const holds = (memberId: MemberId, passkey: boolean) => holdsKitshn(graph, [{ memberId, passkey }], now);
+  if (holdsKitshn(graph, [caller], now)) return null;
+  return approversWho(graph, caller, [], (id, proved) => [holds(id, proved)], now);
+}
+/** `held`: for each part that the caller does not hold, whether this login holds it. */
+function approversWho(
+  before: Graph,
+  caller: Giver,
+  open: readonly Gift[],
+  held: (id: MemberId, proved: boolean) => readonly boolean[],
+  now: number,
+): Approvers {
+  const all = (id: MemberId, proved: boolean) => held(id, proved).every(Boolean);
   const logins = [...before.members.values()].flatMap(({ kind, id }) => (kind === "leaf" ? [id] : []));
   /** Whoever holds nothing of what the call needs cannot say yes to any of it. */
   const answers = (id: MemberId, needs: readonly Requirement[]) =>
@@ -285,20 +303,23 @@ export function approversOfGifts(
         (leaf) => isApprover(before, leaf, id, caller.memberId, true) && answers(leaf, needs),
       ),
     );
-  const enough = (groups: readonly (readonly MemberId[])[], proved: boolean) =>
-    open.every((gift) =>
-      groups.some((group) => group.length > 0 && group.every((id) => holds(id, gift, proved))),
+  const enough = (groups: readonly (readonly MemberId[])[], proved: boolean) => {
+    const each = groups.map((group) => group.map((id) => held(id, proved)));
+    return held(caller.memberId, proved).every((_, part) =>
+      each.some((group) => group.length > 0 && group.every((parts) => parts[part])),
     );
+  };
   return {
     gifts: open,
-    tooLittle: logins.filter((id) => !open.every((gift) => holds(id, gift, true))).map(loginAlone),
+    tooLittle: logins.filter((id) => !all(id, true)).map(loginAlone),
     enough: (asked, needs) => enough(groupsOf(asked, needs), true),
     provers: (asked, needs) => {
       const groups = groupsOf(asked, needs);
       if (enough(groups, false)) return [];
-      return [...new Set(groups.flat())].filter((id) =>
-        open.some((gift) => holds(id, gift, true) && !holds(id, gift, false)),
-      );
+      return [...new Set(groups.flat())].filter((id) => {
+        const without = held(id, false);
+        return held(id, true).some((holds, part) => holds && !without[part]);
+      });
     },
   };
 }

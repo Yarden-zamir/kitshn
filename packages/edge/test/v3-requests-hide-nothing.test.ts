@@ -324,6 +324,19 @@ describe("a request that brings a share back", () => {
     });
 });
 
+scenario("a card that comes back says what somebody keeps after a limit ends", async (f) => {
+  start(f);
+  has(f, "view", "ann", "one", { level: "view" });
+  has(f, "use", "ann", "one", { level: "use", endsAt: Date.now() + HOUR });
+  has(f, "yes", "ben", "one", { level: "use", asks: "owner" });
+  const gone = await f.admin.op("card.delete", { cardId: "one" }, undefined, crypto.randomUUID());
+  const { data } = await gone.json<{ data: { changeId: string } }>();
+  const page = await says(f, "change.undo", { changeId: data.changeId });
+  const [ann] = page.filter((text) => text.startsWith("ann "));
+  expect(ann).toMatch(/^ann gains use on "Site one", until .* UTC, and view without that limit\.$/);
+  expect(page).toContain('ben gains use on "Site one", after a yes.');
+});
+
 describe("a request that waits", () => {
   const own = (f: Fixture, op: string, input: object) =>
     f.admin.op(op, input, undefined, crypto.randomUUID());
@@ -381,6 +394,57 @@ describe("a request that waits", () => {
     const share = () => has(f, "y", "ben", "two");
     expect(await waits(f, "verification.set", { defaultAgeMs: HOUR }, share)).toBe(true);
   });
+  scenario("ends when a Site becomes another kind of app at the same address", async (f) => {
+    start(f);
+    has(f, "open", "everyone", "one");
+    has(f, "login", KERNEL_SETS.signedIn.id, "one");
+    const gone = await own(f, "wire.delete", { wireId: "open" });
+    const { data } = await gone.json<{ data: { changeId: string } }>();
+    const back = await own(f, "change.undo", { changeId: data.changeId });
+    expect(await back.json()).toMatchObject({ ok: true });
+    expect(await end(f, "open")).toContain(
+      "Anyone on the internet can no longer open one.example.com. Anyone who signs in still can.",
+    );
+    // Only a Site on Cloudflare knows a login of anybody.
+    const worker = () =>
+      putCard(f.sql, {
+        ...card("one", {
+          roomId: "garden",
+          capabilities: { workload: { driver: "cf-worker", script: "one", hostnames: ["one.example.com"] } },
+        }),
+        name: "Site one",
+      });
+    expect(await waits(f, "wire.delete", { wireId: "open" }, worker)).toBe(false);
+  });
+  /** What happens while sam waits to bring the share of Team on the Garden back, and whether the request goes on. */
+  const MEANWHILE: Readonly<Record<string, readonly [goesOn: boolean, change: (f: Fixture) => unknown]>> = {
+    "somebody joins the group": [false, (f) => addMemberEdge(f.sql, "team", "cleo")],
+    "somebody of the group gets more there": [
+      false,
+      (f) => has(f, "more", "ann", "one", { level: "control" }),
+    ],
+    "their other share there gets a condition": [
+      false,
+      (f) => has(f, "beside", "ben", "garden", { asks: "owner" }),
+    ],
+    "their other share there goes": [false, (f) => own(f, "wire.delete", { wireId: "beside" })],
+    "somebody else gets a share there": [true, (f) => has(f, "other", "cleo", "one", { level: "control" })],
+    "somebody of the group gets a share elsewhere": [true, (f) => has(f, "more", "ann", "shed")],
+    "a card there gets another icon": [
+      true,
+      (f) => own(f, "card.set_data", { cardId: "one", icon: "builtin" }),
+    ],
+  };
+  for (const [what, [goesOn, change]] of Object.entries(MEANWHILE))
+    scenario(`${goesOn ? "goes on" : "ends"} when ${what}`, async (f) => {
+      start(f);
+      person(f, "cleo");
+      has(f, "beside", "ben", "garden");
+      has(f, "team", "team", "garden", { level: "use" });
+      const gone = await own(f, "wire.delete", { wireId: "team" });
+      const { data } = await gone.json<{ data: { changeId: string } }>();
+      expect(await waits(f, "change.undo", { changeId: data.changeId }, () => change(f))).toBe(goesOn);
+    });
   scenario("goes on when somebody gets a share somewhere else", async (f) => {
     start(f);
     person(f, "cleo");

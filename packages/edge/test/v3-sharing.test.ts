@@ -19,6 +19,7 @@ import { opensToStrangers, RUN, SAYS } from "./stranger-site.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { Authenticated } from "../src/v3/requests/adapter.ts";
+import { ASKS_NOBODY } from "../src/v3/kernel/operation-requests.ts";
 import { readsSame, sharingRoute, snapshot } from "../src/v3/sharing/adapter.ts";
 import type { SharingHooks } from "../src/v3/sharing/policy.ts";
 import type { Proposal } from "../src/v3/sharing/proposal.ts";
@@ -113,7 +114,7 @@ function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
   return {
     snapshot: () => snapshot(s, hooks, memberId),
     review: async (proposal: unknown) =>
-      (await sharingRoute(s, hooks, auth, "sharing/review", proposal)) as {
+      (await sharingRoute(s, hooks, auth, "sharing/review", proposal, async () => ASKS_NOBODY)) as {
         proposal: Proposal;
         reviewKey: string;
         effects: string[];
@@ -311,7 +312,7 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
   // Somebody who trusts a key has to see the key.
   expect(effects).toContainEqual(expect.stringContaining(showValue(canonicalJson(pin.publicKey))));
 });
-test("each refused review says why", async ({ api, sql, state, base, wire, edit, login, s, hooks }) => {
+test("each refused review says why", async ({ api, sql, state, base, wire, edit }) => {
   const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
   const approval = (memberId: string) => ({ kind: "approval", memberId, self: true });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot", body: {} });
@@ -341,45 +342,13 @@ test("each refused review says why", async ({ api, sql, state, base, wire, edit,
   await expect(
     api.review({ ...base(), trust: { defaultAgeMs: 600000, providers: [] } }),
   ).rejects.toMatchObject(because("nothing-changed"));
-  const bob = apiOf(s, hooks, await login("bob"));
-  await expect(
-    bob.review({ ...base(), viewer: "bob", trust: { defaultAgeMs: 60000, providers: [] } }),
-  ).rejects.toMatchObject(because("owners-only"));
   putMeta(sql, "pause_mode", "pause");
   await at(wire).toMatchObject(because("paused"));
   putMeta(sql, "pause_mode", "off");
   state.writes = false;
   await at(wire).toMatchObject(because("switched-off"));
 });
-test("requires authority over both scopes and refuses a grant above the caller", async ({
-  s,
-  hooks,
-  sql,
-  login,
-  owner,
-  wire,
-  base,
-}) => {
-  putCard(sql, card("other"));
-  putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
-  putWire(sql, {
-    ...owner,
-    id: "share",
-    who: "carol",
-    targetKind: "card",
-    targetId: "app",
-    ops: ["wire.set"],
-  });
-  const api = apiOf(s, hooks, await login("carol"));
-  const edit = () => ({ ...base(), viewer: "carol", wires: [wire] });
-  await expect(api.review(edit())).rejects.toThrow();
-  putWire(sql, { ...owner, id: "share", who: "carol", targetKind: "card", targetId: "app" });
-  putWire(sql, { ...owner, id: wire.id, who: "bob", targetKind: "card", targetId: "other" });
-  await expect(api.review(edit())).rejects.toThrow();
-  putWire(sql, { ...owner, id: "old", who: "carol", targetKind: "card", targetId: "other" });
-  api.save(await api.review(edit()));
-});
-for (const drift of ["target", "old Wire", "authority", "generation"] as const)
+for (const drift of ["target", "old Wire", "generation"] as const)
   test("a review says something else after a change of the " + drift, async (f) => {
     const { s, sql, hooks, owner, wire, base, login } = f;
     putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
@@ -394,7 +363,6 @@ for (const drift of ["target", "old Wire", "authority", "generation"] as const)
     expect(api.same(review)).toBe(true);
     if (drift === "target") putCard(sql, card("app", { name: "Renamed" }));
     if (drift === "old Wire") putWire(sql, { ...old, endsAt: s.now() - 2000 });
-    if (drift === "authority") putWire(sql, { ...share, asks: null });
     const person = (email: string) => ({ member: email.split("@")[0]!, generation: "2" });
     const now = drift === "generation" ? new Sessions(s.store, { ...s.auth, person }, s.now) : s;
     expect(readsSame(now, hooks, "carol" as MemberId, review, null, callOf(now, review))).toBe(false);
@@ -436,7 +404,6 @@ test("a share says which command strangers can start, and ends when another hand
     expect(starts(quiet)).toEqual([]);
   sql.exec("UPDATE event_subscriptions SET spec = replace(spec, ?, 'another')", RUN);
   expect(api.same(first)).toBe(false);
-  // Bob would need ana's approval, so nobody but the sender ever reads such a review.
   sql.exec("UPDATE event_subscriptions SET owner = 'bob'");
   for (const more of [
     { who: EVERYONE_MEMBER_ID, level: "view" },
@@ -447,9 +414,10 @@ test("a share says which command strangers can start, and ends when another hand
   }
   const bob = apiOf(s, hooks, await login("bob"));
   const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", who: EVERYONE_MEMBER_ID }];
-  await expect(bob.review({ ...base(), viewer: "bob", wires })).rejects.toMatchObject({
-    refusal: { reason: "more-than-you-hold" },
-  });
+  // Bob reads no command that bob may not see.
+  const proposed = await bob.review({ ...base(), viewer: "bob", wires });
+  expect(starts(proposed)).toEqual([expect.stringMatching(/can start something/)]);
+  expect(JSON.stringify(proposed)).not.toContain(RUN);
   // bob may run commands on no machine, so the handler has none whose rights would show its command.
   expect(starts(await to(EVERYONE_MEMBER_ID))).toEqual([
     "Anyone on the internet can start a command on studio that you cannot read, with a file that they upload.",

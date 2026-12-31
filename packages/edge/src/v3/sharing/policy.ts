@@ -11,6 +11,8 @@ import {
   checkK105,
   describeOperations,
   describeRequirements,
+  covers,
+  effectiveAudience,
   EVERYONE_MEMBER_ID,
   isStandardVerifier,
   isView,
@@ -46,7 +48,7 @@ import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/methods.ts";
-import type { Source, Operation } from "../requests/planning.ts";
+import type { Source } from "../requests/planning.ts";
 import { places as listed, targetText, told } from "../kernel/crowd.ts";
 import { givesOf, impactOf, needsText, placeText } from "./impact.ts";
 import { policyInput, type PolicyMap } from "./map.ts";
@@ -113,6 +115,16 @@ export function viewer(state: State, member: MemberId, now: number) {
   wellFormed(person?.kind === "leaf" && person.verifier === "person");
   const owners = state.checkK105(now);
   return owners.ok && owners.owners.includes(member);
+}
+
+/** Whether a share lets this person change the settings for verification, also one that asks somebody for it. */
+export function mayChangeTrust({ source, snapshot }: State, member: MemberId, now: number) {
+  const need = onTopRoom("verification.set");
+  return effectiveAudience(
+    reviewGraphs(source.input, snapshot.trust.defaultAgeMs).display,
+    need,
+    now,
+  ).grants.some((grant) => grant.leafId === member && covers(grant, need, true));
 }
 
 function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
@@ -319,7 +331,6 @@ export function prepare(
   before: State,
   p: Proposal,
   now: number,
-  reviewOwner: string,
   session: string | null,
 ) {
   const {
@@ -327,14 +338,12 @@ export function prepare(
     source: { input },
   } = before;
   allow(p.revision === snapshot.revision, { reason: "changed" });
-  const owner = viewer(before, p.viewer, now);
   const change = p.wires?.[0];
   const old = input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;
   // Whom their passkey showed them here, they can share with here.
   const about = wire ?? old;
   const { map } = mapFor(s, session, p.viewer, about ? asTarget(about) : null, snapshot, now, input);
-  const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
   const affected = new Set<string>();
   const lines: AskLine[] = [];
@@ -356,15 +365,15 @@ export function prepare(
   const exactly = (w: PolicyWire) => line.detail(`${name(w.who)}: ${terms(w)}`);
   const exact = (w: PolicyWire) => canonicalJson(normalizeWireRequirements(w));
   if (p.trust) {
-    allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
     // A redacted Settings form edits only the default. Neither echo nor replace
     // hidden pins. The write must consume this prepared trust, never the form.
-    if (map.admin)
+    const sees = map.admin && viewer(before, p.viewer, now);
+    if (sees)
       for (const pin of p.trust.providers)
         allow(h.allowed(pin) === true, { reason: "no-issuer", predicate: pin.predicate });
     else allow(p.trust.providers.length === 0, { reason: "hidden" });
-    const providers = map.admin ? p.trust.providers : prior.providers;
+    const providers = sees ? p.trust.providers : prior.providers;
     trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
     allow(!sameTrust(prior, trust), { reason: "nothing-changed" });
     lines.push(
@@ -504,7 +513,7 @@ export function prepare(
   )
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
-  // Only the person who sends this reads it: whoever needs an approver cannot give access without any requirement.
+  // Only the person who sends this reads it, by what they may see themselves. An approver reads the page of the request.
   if (wire && normalizeWireRequirements(wire).length === 0 && wire.ops === null) {
     const names = askNames(s.sql, map.authority, p.viewer, now, p.viewer);
     const { targetKind, targetId, level, who } = wire;
@@ -518,31 +527,10 @@ export function prepare(
       lines.push(line.change(`Owners of this kitshn afterwards: ${owners.owners.map(name).join(", ")}.`));
   } else if (old && (!wire || (atLeast(old.level, wire.level) && old.level !== wire.level)))
     say(`${name(old.who)} may still have more access in a way that you cannot see.`);
-  const requirements = p.trust
-    ? [{ ...onTopRoom(op), op: null }]
-    : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
-  const target = p.trust ? "Installation trust" : requirements.map(targetKey).join(", ");
-  const operation: Operation = {
-    spec: {
-      op,
-      text: op + " · " + target,
-      // Settings holds no Undo for these. Another change sets them back.
-      ...classified(lines, {
-        undo: "call",
-        access: !wire ? "none" : wire.endsAt === null ? "forever" : { until: wire.endsAt },
-      }),
-      requirements,
-      pending: [],
-      usedAt: null,
-      answer: null,
-      intent: null,
-      requestedDuration: "once",
-      oneUse: true,
-    },
-    target,
-    completion: "retry",
-    ...(wire ? { requestedWire: wire } : {}),
-    revision: fingerprint(reviewOwner, [
+  return {
+    ...classified(lines, { undo: "call", access: "none" }),
+    /** What this rests on, also where no line says it. */
+    bound: fingerprint(p.viewer, [
       snapshot.trust.revision,
       s.auth.trustVersion(),
       lines.map((each) => each.text),
@@ -551,8 +539,8 @@ export function prepare(
       owners.owners,
       leaves.map((id) => [id, after.source.settings.methods(id)]),
     ]),
+    after,
   };
-  return { operation, after };
 }
 /** What a share gives, without the limits that it does not have, and without what it needs. `end`: also says when it ends, or that it never does. */
 function describe(w: PolicyWire, place: string, end: boolean, defaultAgeMs: number) {

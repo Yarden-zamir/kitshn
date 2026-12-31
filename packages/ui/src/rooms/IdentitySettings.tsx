@@ -153,7 +153,7 @@ export function IdentitySettings({
   const trust = draft?.trust ?? identity.trust;
   const setTrust = (next: Trust) => setDraft({ trust: next, was: draft?.was ?? identity.trust });
   useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust));
-  if (!identity.manageTrust || viewer !== identity.viewer) return null;
+  if (!identity.changesTrust || viewer !== identity.viewer) return null;
   if (saved === identity.revision)
     return <p role="status">Settings saved. Check the updated methods before making another change.</p>;
   const { providers, defaultAgeMs } = trust;
@@ -186,7 +186,7 @@ export function IdentitySettings({
             hardware or how you unlocked it.
           </p>
           <strong>Default for permissions that require verification</strong>
-          {!identity.extendedWrites ? (
+          {!identity.extendedWrites || identity.paused ? (
             <p role="status">{ageLabel(identity.trust.defaultAgeMs) + " · Editing unavailable"}</p>
           ) : stale ? (
             <>
@@ -208,7 +208,8 @@ export function IdentitySettings({
                 {inherited.length === 1 ? "1 share follows" : `${inherited.length} shares follow`} this time.
                 A share with a time of its own stays as it is.
               </p>
-              {identity.signedChecks === false && !providers.length ? null : !identity.partial ? (
+              {identity.signedChecks === false && !providers.length ? null : identity.manageTrust &&
+                !identity.partial ? (
                 <>
                   <h3>Signed checks</h3>
                   <p>
