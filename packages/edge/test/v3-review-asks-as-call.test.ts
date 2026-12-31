@@ -3,6 +3,7 @@
 import { KITSHN_ROOM_ID, parseWireRequirements, type WireRequirement } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { addMemberEdge, putMember, putWire, type Wire } from "../src/v3/db/store.ts";
+import { accessToken } from "./access.ts";
 import { verification } from "./identity-login.ts";
 import { approval, type Fixture, scenario } from "./two-approvals.ts";
 
@@ -84,11 +85,21 @@ async function compare(f: Fixture, op: string, edit: object, input: object) {
         : REFUSED;
   const answer = await f.own("kim", op, review ? { input, reviewedWire } : input);
   let call = await rowsOf(answer);
-  // The command line takes the passkey first, or sends the person to the map for it. This is the same call after that.
+  // A passkey comes first. This is the same call after that, from the page of kitshn, whose login can ask somebody too.
   const passkey = "verification · Passkey login at Cloudflare · 10 minutes";
   if (answer.error?.message.endsWith("Do it in the map.") || String(call) === passkey) {
-    const next = await rowsOf(await f.as({ memberId: "kim", passkey: true }, op, input));
-    call = next === REFUSED ? REFUSED : [passkey, ...next];
+    const page = await f.browser("kim");
+    const sent = await page("/op/passkey/" + op, {
+      method: "POST",
+      body: JSON.stringify(input),
+      headers: {
+        "content-type": "application/json",
+        "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
+      },
+    });
+    const next = await rowsOf(await sent.json<{ ok: boolean; askId?: string }>());
+    // One passkey answers both, so it is named once.
+    call = next === REFUSED ? REFUSED : [...new Set([passkey, ...next])];
   }
   return { review: (review ?? REFUSED).sort(), call: call.sort(), why: answer.error?.message };
 }

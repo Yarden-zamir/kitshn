@@ -10,7 +10,8 @@ import {
 import { describe, expect } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { addMemberEdge, putMember, putWire } from "../src/v3/db/store.ts";
-import { type Fixture, TWO, approval, plainScenario, scenario } from "./two-approvals.ts";
+import { accessToken } from "./access.ts";
+import { type Fixture, TWO, approval, kimVerifies, plainScenario, scenario } from "./two-approvals.ts";
 
 const SIGNED = { kind: "signed-check", predicate: "passed", subject: "app", parameters: {} } as const;
 const PROVIDER = {
@@ -767,4 +768,69 @@ scenario("the review names nobody where a free share of the sender lets the call
   expect((await f.own("kim", "wire.set", { ...input, wireId: null })).error!.message).toContain(
     SAID["more-than-you-hold"],
   );
+});
+
+describe("a change of a share under an approval and a passkey", () => {
+  const JO_AND_PASSKEY = [approval("jo"), VERIFY];
+  /** Kim holds the garden with both conditions, and so is the share on the app. */
+  const ready = (f: Fixture) => {
+    const old = { ...filled({ id: ID, requirements: JO_AND_PASSKEY }), level: "use" };
+    f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: JO_AND_PASSKEY }, old]);
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+    f.changed();
+  };
+  const input = (more: object) => {
+    const { id, ...share } = { ...filled({ id: ID, requirements: [approval("jo")] }), ...more };
+    return { ...share, wireId: id };
+  };
+  const reviewOf = async (f: Fixture, more: object) => {
+    const { viewer, revision } = await f.identity<Record<string, string>>("kim", "sharing/snapshot", {});
+    const { wireId: id, ...share } = input(more);
+    const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [{ ...share, id }] };
+    return f.identity<{ effects?: string[]; error?: { message: string } }>("kim", "sharing/review", proposal);
+  };
+  const sends = async (f: Fixture, path: string, more: object) => {
+    const page = await f.browser("kim");
+    const token = await accessToken("step", { email: "kim@example.com" });
+    const headers = {
+      "content-type": "application/json",
+      ...(path.includes("passkey") && { "cf-access-jwt-assertion": token }),
+    };
+    const response = await page(path, { method: "POST", body: JSON.stringify(input(more)), headers });
+    return response.json<{ ok: boolean; askId?: string; error?: { code: string; message: string } }>();
+  };
+  scenario("asks for the passkey, then for the approval, and is there", async (f) => {
+    ready(f);
+    const { effects } = await reviewOf(f, {});
+    expect(effects!.filter((each) => each.startsWith("Required ")).sort()).toEqual([
+      "Required approval · jo",
+      "Required verification · Passkey login at Cloudflare · 10 minutes",
+    ]);
+    expect(await sends(f, "/op/wire.set", {})).toMatchObject({ ok: false, error: { code: "passkey" } });
+    const { askId } = await sends(f, "/op/passkey/wire.set", {});
+    expect(askId).toBeDefined();
+    await f.approve("jo", askId);
+    await kimVerifies(f, askId!);
+    await f.settle();
+    expect(f.sql.exec("SELECT level, asks, needs_passkey FROM wires WHERE id=?", ID).one()).toEqual({
+      level: "view",
+      asks: "jo",
+      needs_passkey: 0,
+    });
+  });
+  scenario("is refused before the passkey where they hold too little with it too", async (f) => {
+    ready(f);
+    // Kim passes on no more than view, whatever they prove.
+    f.sql.exec("DELETE FROM wires WHERE id='kims'");
+    f.shareAll([
+      { id: "gives", targetId: "garden", who: "kim", ops: ["wire.set"], requirements: JO_AND_PASSKEY },
+    ]);
+    f.changed();
+    const refusal = SAID["more-than-you-hold"]!;
+    expect((await reviewOf(f, { level: "control" })).error?.message).toContain(refusal);
+    expect(await sends(f, "/op/wire.set", { level: "control" })).toMatchObject({
+      ok: false,
+      error: { code: "refused", message: expect.stringContaining(refusal) },
+    });
+  });
 });

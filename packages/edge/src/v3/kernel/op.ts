@@ -1081,7 +1081,9 @@ export async function whomAsked(
     if (error instanceof OpFailure && error.code === "passkey" && !caller.passkey) {
       const label = `${methodLabel(methods.access)} · ${ageLabel(ACCESS_WINDOW_MS)}`;
       const then = await whomAsked(storage, { ...caller, passkey: true }, call, now, plugins);
-      return { ...then, rows: [{ kind: "verification", label }, ...then.rows] };
+      // The request that comes then can want the same one, and it is given once.
+      const others = then.rows.filter((row) => row.label !== label);
+      return { ...then, rows: [{ kind: "verification", label }, ...others] };
     }
     const said = toOpError(error);
     throw new CallRefused({
@@ -4290,14 +4292,7 @@ function capChange(
   // One that they do not see and one that is not there answer the same.
   const known =
     reviewGraph(graph).wires.has(wire.wireId!) && mayKnow(sql, graph, caller, wire.wireId!, "wire.set", now);
-  if (known) {
-    if (plugins.combined?.()?.staysWithin(caller.memberId, wire)) return;
-    // Their share needs somebody's approval besides, so nobody gives their passkey only to hear that they hold too little.
-    const requirements = requirementsOf(graph, { op: "wire.set", input: wire });
-    const proved = { caller: caller.memberId, passkey: true, requirements };
-    if (evaluateRule(graph, proved, now).verdict === "ask") throw refused({ reason: "more-than-you-hold" });
-  }
-  capWire(graph, caller, wire, now);
+  if (!known || !plugins.combined?.()?.staysWithin(caller.memberId, wire)) capWire(graph, caller, wire, now);
 }
 
 /** What only combined approvals can check: whether these people exist, may be named, and can meet the conditions. */

@@ -2,7 +2,7 @@
 // but a signed-in person can send it.
 import { KITSHN_ROOM_ID, parseWireRequirements, type WireRequirement } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
-import { readsOnly } from "../src/v3/db/cost.ts";
+import { onceSql, readsOnly } from "../src/v3/db/cost.ts";
 import { verification } from "./identity-login.ts";
 import { approval, type Fixture, scenario, TWO as BOTH } from "./two-approvals.ts";
 
@@ -106,15 +106,32 @@ describe("a review leaves nothing behind", () => {
     });
     expect((await traces(f)).rows).not.toEqual(before.rows);
   });
-  scenario("because its database takes no write, also in a transaction", async (f) => {
-    const only = readsOnly(f.storage);
+  scenario("because its database takes no write, however it is written", async (f) => {
+    const looks = [readsOnly(f.storage).sql, onceSql(f.sql)];
+    const rows = () => f.sql.exec("SELECT * FROM meta ORDER BY key").toArray();
+    const before = rows();
     for (const write of [
-      "DELETE FROM wires",
-      "INSERT INTO meta VALUES('a','b')",
+      "DELETE FROM meta",
       " update meta SET value='x'",
+      "WITH gone AS (SELECT key FROM meta) DELETE FROM meta WHERE key IN gone",
+      "WITH one AS (SELECT 'a' AS key, 'b' AS value) INSERT INTO meta SELECT * FROM one",
+      "WITH one AS (SELECT 'a' AS key, 'b' AS value) REPLACE INTO meta SELECT * FROM one",
+      "WITH one AS (SELECT 1) UPDATE meta SET value='x' RETURNING key",
+      "SELECT 1; DELETE FROM meta",
+      "SELECT ';' ; /* it goes on */ DELETE FROM meta",
+      "/* SELECT */ DELETE FROM meta",
+      "PRAGMA user_version=5",
     ])
-      expect(() => only.transactionSync(() => only.sql.exec(write))).toThrow("A look writes nothing");
-    expect(only.sql.exec("SELECT count(*) AS n FROM wires").one()["n"]).toBeGreaterThan(0);
+      for (const sql of looks) expect(() => sql.exec(write), write).toThrow("A look writes nothing");
+    expect(rows()).toEqual(before);
+    for (const question of [
+      "SELECT replace('a delete', 'a', 'update; insert') AS said",
+      "SELECT 'it''s; DELETE FROM meta' AS said",
+      'SELECT 1 AS "delete"',
+      "/* no update */ SELECT 1 AS said -- delete; insert",
+      "WITH one AS (SELECT 1 AS said) SELECT said FROM one;",
+    ])
+      for (const sql of looks) expect(sql.exec(question).toArray(), question).toHaveLength(1);
   });
 });
 scenario("only a signed-in person reads whom a call would ask", async (f) => {

@@ -100,8 +100,14 @@ export function readsOnly({ sql }: Pick<DurableObjectStorage, "sql">) {
   sources.set(only, storageKey(sql));
   return { sql: only, transactionSync: <T>(look: () => T): T => look() };
 }
+/** Words in a text, a name in quotes or a comment say nothing about what a statement does. */
+const SAID = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[^]*?\*\//g;
+/** A `WITH` can lead to a write, and a second statement can follow. `replace()` is a function, `REPLACE INTO` a write. */
+const WRITES = /\b(?:INSERT|UPDATE|DELETE)\b|\bREPLACE\s+INTO\b|;\s*\S/i;
 function onlyReads(statement: string) {
-  if (!/^\s*(SELECT|WITH)\b/i.test(statement)) throw new Error("A look writes nothing");
+  const bare = statement.replace(SAID, " ' ");
+  if (!/^\s*(?:'\s*)*(?:SELECT|WITH)\b/i.test(bare) || WRITES.test(bare))
+    throw new Error("A look writes nothing");
 }
 
 /**
