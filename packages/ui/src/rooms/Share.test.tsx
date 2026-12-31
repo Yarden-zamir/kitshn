@@ -1405,9 +1405,7 @@ describe("a page that hears of its requests", () => {
     const refresh = vi.fn();
     const page = fixture();
     const said: string[] = [];
-    const requests = watchMapRequests("sam", refresh,
-      (text) => said.push(text),
-    );
+    const requests = watchMapRequests("sam", refresh, (text) => said.push(text));
     const tell = (state: string, more: object = {}) =>
       act(async () =>
         requests.update([
