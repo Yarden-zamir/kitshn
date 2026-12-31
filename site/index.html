@@ -16,10 +16,9 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261209" />
-    <link rel="stylesheet" href="/try.css?v=20261209" />
-    <script src="/try.js?v=20261209" defer></script>
-    <script src="/projects.js?v=20261209" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261230" />
+    <link rel="stylesheet" href="/try.css?v=20261230" />
+    <script src="/try.js?v=20261230" defer></script>
     <script src="/setup.js?v=20261216" defer></script>
   </head>
   <body>
@@ -27,7 +26,6 @@
       <a class="brand" href="/"><img src="/favicon.svg" alt="" /> kitshn</a>
       <nav>
         <a href="/architecture/">How it works</a>
-        <a href="/enterprise/">Enterprise</a>
         <a href="https://github.com/Yarden-zamir/kitshn">GitHub</a>
         <a class="btn primary" href="/install/">Install</a>
       </nav>
@@ -70,53 +68,18 @@
         <div class="head center">
           <h2>From an idea to a live site in three steps</h2>
         </div>
-        <ol class="flow" aria-label="From an idea to a live site">
-          <li class="flow-step">
-            <div class="flow-pic ai" aria-hidden="true">
-              <p class="ai-ask">Make me a portfolio site</p>
-              <div class="ai-code">
-                <div class="ai-file"><span>index.html</span><span class="ai-copy"><span>Copy</span><span>Copied ✓</span></span></div>
-                <div class="ai-lines">
-                  <i style="--w: 45%"></i>
-                  <i style="--w: 60%; --c: var(--green)"></i>
-                  <i style="--w: 72%; --c: var(--accent)"></i>
-                  <i style="--w: 50%; --c: var(--green)"></i>
-                  <i style="--w: 66%; --c: var(--accent)"></i>
-                  <i style="--w: 30%"></i>
-                </div>
-              </div>
-            </div>
-            <span class="flow-n">1</span>
+        <ol class="how">
+          <li class="card">
             <h3>Create your site</h3>
-            <p>Ask an online AI tool to make a site for you, then save the code it writes as <code>index.html</code>.</p>
+            <p>Ask an AI tool to make a site for you, then save the code it writes as <code>index.html</code>.</p>
           </li>
-          <li class="flow-step">
-            <div class="flow-pic map" aria-hidden="true">
-              <div class="map-room"><div class="map-room-head"><b>Public</b><span class="map-public"><svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 8h12.8M8 1.4c-2.6 2.8-2.6 10.4 0 13.2M8 1.4c2.6 2.8 2.6 10.4 0 13.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Everyone</span></div></div>
-              <div class="map-paste">index.html dropped</div>
-              <div class="map-card"><svg viewBox="0 0 132 64"><rect width="132" height="64" fill="#fff7d1"/><circle cx="23" cy="22" r="12" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/><rect x="44" y="13" width="76" height="6" fill="#19191b"/><rect x="44" y="24" width="52" height="4" fill="#19191b66"/><rect x="11" y="44" width="110" height="12" rx="3" fill="#ff9fb2"/></svg><b>Portfolio</b></div>
-              <div class="map-toast">Portfolio is now public</div>
-            </div>
-            <span class="flow-n">2</span>
+          <li class="card">
             <h3>Drop it on the map</h3>
-            <p>Drop the file on your map. Choose Site, enter an unused address on your domain and select Deploy Site. For a public portfolio, give Everyone VIEW on the card.</p>
+            <p>Drop the file on your map, choose Site and enter an unused address. For a public site, give Everyone <strong>VIEW</strong> on the card.</p>
           </li>
-          <li class="flow-step">
-            <div class="flow-pic stage" aria-hidden="true">
-              <div class="web">
-                <div class="web-bar"><i></i><i></i><i></i><div class="web-url"><span>portfolio.you.dev</span></div></div>
-                <div class="web-load"></div>
-                <div class="web-page">
-                  <span class="web-me"></span>
-                  <b>Sam Rivera</b>
-                  <small>Designer who codes</small>
-                  <div class="web-work"><i></i><i></i><i></i><i></i></div>
-                </div>
-              </div>
-            </div>
-            <span class="flow-n">3</span>
+          <li class="card">
             <h3>See your site</h3>
-            <p>Open the address in a signed-out browser. If you made the site public, anyone can now see your work.</p>
+            <p>Open the address in a browser where nobody is signed in. If you made the site public, anyone can now see it.</p>
           </li>
         </ol>
       </section>
@@ -145,11 +108,11 @@
           </div>
           <div class="card">
             <h3>Approve from your phone</h3>
-            <p>Open Inbox or tap a notification. Check the effects before you approve. For a timed grant, you can withdraw its Wires together.</p>
+            <p>Open Inbox or tap a notification. Check what the request changes before you approve. You can take the access back later.</p>
           </div>
           <div class="card">
             <h3>Track a change</h3>
-            <p>Activity shows what happened and what you can undo. Check which version runs in Releases. Open Health to see what needs attention.</p>
+            <p>Activity shows what happened, what you can undo and which version runs. Health shows what needs attention.</p>
           </div>
         </div>
       </section>
@@ -174,7 +137,7 @@
           </div>
           <div class="card">
             <h3>Uploads</h3>
-            <p>Photos and files go to R2, with a size limit if you set one, and come back under a sandbox, so a file never runs code on your site.</p>
+            <p>Visitors add photos and files, up to the limit that you set. They come back under a sandbox, so a file never runs code on your site.</p>
           </div>
           <div class="card">
             <h3>Hooks that wait for your laptop</h3>
@@ -194,137 +157,26 @@
       <div class="band">
         <section class="wrap">
           <div class="head">
-            <h2>Bigger projects, one recipe</h2>
-            <p class="lede">
-              kitshn isn't only for simple websites. A bigger project is like a full meal, with several dishes. You write
-              them all in one small file, your recipe. Push your code, and kitshn cooks each one in the right place.
-            </p>
+            <h2>Bigger projects and your own machines</h2>
+            <p class="lede">A project can have several parts. Describe them in one small file, and each part runs where it belongs.</p>
           </div>
-          <div class="flowmap" id="flowmap">
-            <svg class="fm-wires" aria-hidden="true"></svg>
-            <figure class="card fm-file">
-              <div class="fm-file-name"><img src="/favicon.svg" alt="" /><b>Your recipe, compiled</b><span>kitshn.recipe.ts</span></div>
-              <pre class="fm-open"><code><span class="c-kw">import</span> { cfApp, compose, defineApps, site } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
-
-<span class="c-kw">const</span> storage = compose({ file: <span class="c-str">"storage.yaml"</span>,
-  hostname: <span class="c-str">"storage"</span>, runsOn: <span class="c-str">"Home"</span> });
-
-<span class="c-kw">export default</span> defineApps({</code></pre>
-              <ul>
-                <li data-part="website"><pre><code>  <span class="c-key">website</span>: <span class="c-kind k-site">site</span>({ output: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"trips"</span>,
-    previews: <span class="c-kw">true</span> }),</code></pre></li>
-                <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"plans.ts"</span>, hostname: <span class="c-str">"plans"</span>,
-    compatibilityDate: <span class="c-str">"2026-10-01"</span> }),</code></pre></li>
-                <li data-part="reminders"><pre><code>  <span class="c-key">reminders</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"remind.ts"</span>,
-    compatibilityDate: <span class="c-str">"2026-10-01"</span>,
-    crons: [<span class="c-str">"0 7 * * *"</span>] }),</code></pre></li>
-                <li data-part="storage" class="home"><pre><code>  <span class="c-key">storage</span>,</code></pre></li>
-                <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: <span class="c-kind k-compose">compose</span>({ file: <span class="c-str">"photos.yaml"</span>,
-    hostname: <span class="c-str">"photos"</span>, runsOn: <span class="c-str">"Home"</span>,
-    needs: [storage] }),</code></pre></li>
-              </ul>
-              <pre class="fm-close"><code>});</code></pre>
-            </figure>
-            <div class="card fm-hub"><img src="/favicon.svg" alt="" /><b>kitshn</b><small>the kitchen</small></div>
-            <div class="fm-dest">
-              <div class="card fm-zone cloud">
-                <h3>The cloud</h3>
-                <div class="fm-parts">
-                    <div class="fm-part" data-part="website"><div><b>Website</b><small>The pages people visit</small></div><span class="sticker ok">Served</span></div>
-                    <div class="fm-part" data-part="plans"><div><b>Trip plans</b><small>Saves everyone's plans</small></div><span class="sticker ok">Served</span></div>
-                    <div class="fm-part" data-part="reminders"><div><b>Morning reminders</b><small>Runs every day at 7:00</small></div><span class="sticker ok">Served</span></div>
-                </div>
-              </div>
-              <div class="fm-tunnel" aria-hidden="true"><span>Private tunnel</span></div>
-              <div class="card fm-zone computer">
-                <h3>Your computer</h3>
-                <div class="fm-parts">
-                    <div class="fm-part" data-part="storage"><div><b>Photo storage</b><small>Your photos stay at home</small></div><span class="sticker ok">Served</span></div>
-                    <div class="fm-part" data-part="photos"><div><b>Photo album</b><small>Open from anywhere</small></div><span class="sticker ok">Served</span></div>
-                </div>
-              </div>
-            </div>
+          <div class="grid">
+          <div class="card">
+            <h3>One recipe</h3>
+            <p><code>kitshn.recipe.ts</code> names your sites, Workers and Docker Compose apps, and what each one needs. A push to GitHub deploys them, with no deploy key to store. A new app asks you once, on your map or your phone.</p>
           </div>
-          <p class="fm-note">One push, and every dish is served where it belongs, one after another.</p>
+          <div class="card">
+            <h3>At home, open from anywhere</h3>
+            <p>Join an old PC, a Raspberry Pi or a home server with one command. Its apps get their own web addresses through an outgoing tunnel, so your router stays closed.</p>
+          </div>
+          <div class="card">
+            <h3>Private stays private</h3>
+            <p>Cloudflare asks visitors of a private app to sign in and checks their Wires. The machine checks again before it lets a request through.</p>
+          </div>
+          </div>
+          <div class="actions"><a class="btn primary big" href="/architecture/#follow">Watch it step by step</a></div>
         </section>
       </div>
-
-      <section class="wrap hs">
-        <div class="head center">
-          <h2>Run it at home. Open it from anywhere.</h2>
-          <p class="lede">
-            Got an old PC, a Raspberry Pi or a home server? Join it to kitshn with one command, and the apps on it get
-            their own web addresses. Your router stays closed.
-          </p>
-        </div>
-        <figure class="card hs-scene" aria-hidden="true">
-          <div class="hs-map">
-            <div class="hs-node">
-              <i>📱</i>
-              <b>A visitor</b>
-              <small>anywhere</small>
-            </div>
-            <div class="hs-wire hs-in"><div class="hs-track"><b></b></div></div>
-            <div class="hs-node hs-cloud">
-              <i>☁️</i>
-              <b>The cloud</b>
-              <small>checks who is knocking</small>
-              <span class="hs-chip">Allowed ✓</span>
-            </div>
-            <div class="hs-wire hs-tunnel">
-              <div class="hs-track"><b></b><b></b></div>
-              <span class="hs-tube-name">Tunnel</span>
-              <div class="hs-wall"><span>No port forwarding</span></div>
-            </div>
-            <div class="hs-node hs-machine">
-              <i>🏠</i>
-              <b>Your machine</b>
-              <div class="hs-apps">
-                <span><i></i>photo-album</span>
-                <span><i></i>recipe-bot</span>
-                <span><i></i>dev server :5173</span>
-              </div>
-            </div>
-          </div>
-        </figure>
-        <ol class="hs-steps">
-          <li>
-            <span class="flow-n">1</span>
-            <div>
-              <h3>Your machine opens the tunnel</h3>
-              <p>A small program calls out to the cloud and keeps the line open. Outgoing only, so there's nothing to set up on your router.</p>
-            </div>
-          </li>
-          <li>
-            <span class="flow-n">2</span>
-            <div>
-              <h3>Visitors come in through it</h3>
-              <p>For a private app, Cloudflare checks the visitor’s identity. The daemon checks access before it forwards the request.</p>
-            </div>
-          </li>
-        </ol>
-        <div class="hs-geek">
-          <figure class="term hs-term">
-            <div class="term-bar"><i></i><i></i><i></i><span>your machine</span></div>
-            <pre><code><b>$</b> curl -fsSL https://kitshn.you.dev/join | sh -s -- &lt;code&gt; https://kitshn.you.dev</code></pre>
-            <p><b>✓</b> kitshn and its tunnel run as services of your user</p>
-            <p><b>✓</b> your machine appears in the Room you chose</p>
-          </figure>
-          <div>
-            <ul class="ticks hs-facts">
-              <li>No port forwarding, and no public IP needed</li>
-              <li>Docker Compose apps run in Docker, rootless works too</li>
-              <li>Volumes can get encrypted backups every night</li>
-              <li>Publish a file or folder with <code>kitshn publish ./dist</code></li>
-              <li>Share a dev server with <code>kitshn share 5173</code></li>
-              <li>Copy files with <code>kitshn cp</code>. For a shell as the daemon user, <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#log-in-to-a-machine-kitshn-ssh">set up SSH</a>.</li>
-              <li>Linux and macOS run containers; Windows shares dev servers</li>
-              <li>The map shows each machine join live, step by step</li>
-              <li>A machine on a private network can serve its cards on the LAN only, with no public address</li>
-            </ul>
-          </div>
-        </div>
-      </section>
 
       <section class="wrap">
         <div class="head center">
@@ -334,18 +186,19 @@
             hour, or run a build on your fastest machine. Each step goes through the same wires and approvals as your map.
           </p>
         </div>
-        <div class="hs-geek">
-          <figure class="term hs-term">
+        <div class="shell">
+          <figure class="term">
             <div class="term-bar"><i></i><i></i><i></i><span>your laptop</span></div>
             <pre><code><b>$</b> kitshn vault run personal -- npm run dev</code></pre>
             <pre><code><b>$</b> kitshn share 5173 --ttl 1h</code></pre>
             <pre><code><b>$</b> kitshn run gpu-box --sync --out dist -- make build</code></pre>
+            <pre><code><b>$</b> kitshn send report.pdf laptop</code></pre>
             <pre><code><b>$</b> kitshn ssh-agent --target home -- git push</code></pre>
             <pre><code><b>$</b> kitshn completion install</code></pre>
-            <p><b>✓</b> no .env file, no saved token, no open port</p>
+            <p><b>✓</b> no .env file, no open port</p>
           </figure>
           <div>
-            <ul class="ticks hs-facts">
+            <ul class="ticks">
               <li>Tab completes commands, flags, cards and machines in zsh, bash and fish</li>
               <li>Secrets go straight into a command, never into a file</li>
               <li>A key can carry its expiry date and a test: kitshn warns before it expires and tests a new value the moment you save it</li>
@@ -353,97 +206,12 @@
               <li>Builds run on a copy of your folder, and the results come back</li>
               <li>Card Actions give a machine or app named commands, and any card HTTPS checks such as a test of an API key. <code>kitshn do</code> runs one, and a schedule runs it on a UTC cron, with a push when it starts failing</li>
               <li><code>kitshn send</code> drops a file into the inbox of another machine</li>
-              <li><code>kitshn ssh-agent</code> signs with SSH keys that stay on another machine, with optional approval per signature</li>
+              <li><code>kitshn ssh-agent</code> signs with SSH keys that stay on another machine, and can ask you first</li>
               <li>Your AI tools call kitshn through <code>kitshn mcp</code> or <code>kitshn tool</code></li>
               <li>Local tools open your cards at <code>&lt;card&gt;.kitshn.localhost</code></li>
-              <li>A proxy card calls an outside API, such as the Anthropic API, with a key that stays a secret of a card</li>
             </ul>
             <p><a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md">Read the terminal guide</a></p>
           </div>
-        </div>
-      </section>
-
-      <section class="wrap">
-        <div class="head center">
-          <h2>Your projects, safe and secure</h2>
-          <p class="lede">
-            You never keep a password in your code. Every update is checked before it goes live, and every visitor is
-            checked before they get in.
-          </p>
-        </div>
-        <div class="safe">
-          <figure class="card safe-check">
-            <div class="safe-head">
-              <span>A new update arrives</span>
-              <span class="sticker wait safe-run">update</span>
-            </div>
-            <ol class="safe-steps">
-              <li>
-                <i></i>
-                <div><b>It really came from GitHub</b><span>GitHub signs each update, so no password sits in your code.</span></div>
-              </li>
-              <li>
-                <i></i>
-                <div><b>It's from your account</b><span>kitshn accepts only the GitHub accounts you named.</span></div>
-              </li>
-              <li>
-                <i></i>
-                <div><b>You allowed this project</b><span>A new project asks you once. Approve it on your map or your phone, and later pushes deploy on their own.</span></div>
-              </li>
-              <li>
-                <i></i>
-                <div><b>The recipe runs with no keys</b><span>Your <code>kitshn.recipe.ts</code> runs in a short-lived process that gets none of the deploy's credentials, and kitshn refuses any output that holds a secret. kitshn keeps the compiled result as plain data, so the map reads it without running your code.</span></div>
-              </li>
-            </ol>
-            <div class="safe-live">✓ Served</div>
-          </figure>
-          <figure class="card safe-check">
-            <div class="safe-head">
-              <span>Someone opens a private project</span>
-              <span class="sticker wait safe-run">visitor</span>
-            </div>
-            <ol class="safe-steps">
-              <li>
-                <i></i>
-                <div><b>They prove who they are</b><span>They sign in with a code sent to their email.</span></div>
-              </li>
-              <li>
-                <i></i>
-                <div><b>They have a wire to that room</b><span>The cloud checks this before they reach your project.</span></div>
-              </li>
-              <li>
-                <i></i>
-                <div><b>The daemon checks again</b><span>The daemon checks access before it forwards a private request.</span></div>
-              </li>
-              <li>
-                <i></i>
-                <div><b>Their access is still on</b><span>The daemon checks the latest policy it received. Each policy expires within two minutes.</span></div>
-              </li>
-            </ol>
-            <div class="safe-live">✓ They're in</div>
-          </figure>
-        </div>
-        <div class="card safe-more">
-          <div>
-            <h3>How kitshn works</h3>
-            <p>Follow a visit, a share and a push through every check, one step at a time.</p>
-          </div>
-          <a class="btn primary big" href="/architecture/#follow">Watch it step by step</a>
-        </div>
-      </section>
-
-      <section class="wrap">
-        <div class="card teams">
-          <div>
-            <h2>Using kitshn at work?</h2>
-            <p class="lede">The same map, for the apps your company runs.</p>
-          </div>
-          <ul>
-            <li>Team access by person, account, group, machine or service token, with timed Wires and passkeys</li>
-            <li>One deployment pipeline for sites, apps and containers</li>
-            <li>Full history, and an emergency stop that pauses every change</li>
-          </ul>
-          <a class="btn primary big" href="/enterprise/">kitshn for enterprise</a>
         </div>
       </section>
     </main>

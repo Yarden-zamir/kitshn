@@ -1,5 +1,5 @@
-// The loopback ports that the daemon picks itself and keeps: of the slot of a Compose app, of a proxy bridge, of its own
-// listeners and of the metrics of the tunnel. A port that is needed only for a moment comes from the system (port 0).
+// The loopback ports that the daemon picks itself and keeps: of the slot of a Compose app, of its own listeners and
+// of the metrics of the tunnel. A port that is needed only for a moment comes from the system (port 0).
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { bindMetricsPort } from "../tunnel.ts";

@@ -1,12 +1,6 @@
 import { PLUMBING, TARGET, type AnyShows } from "@kitshn/core";
 import { Schema } from "effect";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { COMPOSE_PROXIES_MAX, PROXY_ALIAS_PATTERN } from "../../../../kitshn/src/v3/recipe.ts";
-
-export const ProxyAliasesSchema = Schema.Record(
-  Schema.String.check(Schema.isPattern(PROXY_ALIAS_PATTERN)),
-  Schema.String.check(Schema.isMinLength(1)),
-).check(Schema.isMaxProperties(COMPOSE_PROXIES_MAX));
 
 /**
  * What a call to a machine sends, for the page of its request. The machine gets every field that the caller sent, so one

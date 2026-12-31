@@ -218,7 +218,7 @@ export async function fixture(state: DurableObjectState) {
   const admin = await login("owner");
   const snapshot = async () =>
     (await admin.post("sharing/snapshot")).json<{ revision: string; extendedWrites: boolean }>();
-  async function grant(requirements: unknown[], who = "sam") {
+  async function grant(requirements: unknown[], who = "sam", targetId = "garden") {
     const proposal = {
       viewer: "owner",
       revision: (await snapshot()).revision,
@@ -227,7 +227,7 @@ export async function fixture(state: DurableObjectState) {
         {
           id: crypto.randomUUID(),
           targetKind: "room",
-          targetId: "garden",
+          targetId,
           level: "control",
           who,
           ops: null,

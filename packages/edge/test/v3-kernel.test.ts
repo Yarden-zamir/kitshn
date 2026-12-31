@@ -1542,7 +1542,7 @@ describe("OAuth Members", () => {
     const approver = await op(object, "ana", "wire.set", { ...share("app"), who: "bob", asks: id });
     expect(approver.body.error).toMatchObject({
       code: "invalid",
-      message: "A connected app or a proxy token cannot approve requests.",
+      message: "A connected app cannot approve requests.",
     });
     const input = { ...share("app"), who: "bob", asks: id };
     const preview = { _passive: true, call: { op: "wire.set", input } };
@@ -6749,7 +6749,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "deploy",
       "release",
       "device",
-      "proxy",
       "screen",
       "actions",
       "copies",
@@ -6775,16 +6774,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       { name: "oauth.disconnect", level: "control", mode: "call" },
       { name: "oauth.set", level: "control", mode: "call" },
     ]);
-    expect(byName.get("proxy")).toMatchObject({
-      enabled: true,
-      looks: ["proxy"],
-      ops: [
-        { name: "proxy.configure", level: "control", mode: "call" },
-        { name: "proxy.issue_token", level: "control", mode: "call" },
-        { name: "proxy.revoke_token", level: "control", mode: "call" },
-        { name: "proxy.list_tokens", level: "control", mode: "call" },
-      ],
-    });
     // Backups are off here, so their ops are unknown, and a call says how to turn them on (K-1815).
     expect(byName.get("backup")).toMatchObject({ enabled: false, ops: [] });
     const backup = await op(object, "ana", "backup.run", { cardId: "vps" });
@@ -7168,37 +7157,8 @@ describe("deploy previews and OIDC isolation", () => {
       ok: true,
       data: { values: { TOKEN: "pr-value" }, secretKeys: ["TOKEN"] },
     });
-    // The read gives no control: a pull request run still controls only its own preview card,
-    // and cannot bind a vault secret via proxy.configure either.
+    // The read gives no control: a pull request run still controls only its own preview card.
     expect((await op(object, pr42, "card.set_data", { cardId: "vault", notes: "x" })).status).toBe(403);
-    await inDb(object, (sql) =>
-      putCard(
-        sql,
-        withCapability(getCard(sql, "app")!, "workload", {
-          driver: "site",
-          hostname: "app.example.com",
-          file: "app.txt",
-        }),
-      ),
-    );
-    const ensured = await op(object, pr42, "deploy.preview_ensure", {
-      cardId: "app",
-      pr: 42,
-      hostname: "app-pr-42.example.com",
-    });
-    expect(ensured.body.ok).toBe(true);
-    expect(
-      (
-        await op(object, pr42, "proxy.configure", {
-          cardId: "app-pr-42",
-          vaultId: "vault",
-          proxy: {
-            baseUrl: "https://api.example.com",
-            auth: { key: "TOKEN", header: "authorization" },
-          },
-        })
-      ).status,
-    ).toBe(403);
   });
 
   it("starts a new preview card from nothing of its app's config but its driver", async () => {

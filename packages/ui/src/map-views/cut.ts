@@ -250,7 +250,6 @@ export function useCut(
       cards: state.found.cards.filter(seen),
       rooms: state.found.rooms.filter(seen),
     },
-    spotlight: state.spotlight !== null && seen(state.spotlight) ? state.spotlight : null,
     moved: state.moved && { ...state.moved, cardIds: state.moved.cardIds.filter(seen) },
     made: state.made && seen(state.made.roomId) ? state.made : null,
     // What somebody has open and selected is a right of its own, and so is what they typed.

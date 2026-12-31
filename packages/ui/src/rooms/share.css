@@ -62,6 +62,14 @@
   justify-content: space-between;
   align-items: center;
 }
+.share-line .mono,
+.share-address .share-message {
+  overflow-wrap: anywhere;
+}
+.share-address .share-message {
+  color: var(--ink);
+  white-space: pre-line;
+}
 .share-line .mono {
   font-size: 0.75rem;
 }
@@ -131,14 +139,16 @@
 }
 .member-search {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
   margin-bottom: 4px;
 }
+/* A long note goes below the field, which keeps its width. */
 .member-search .field-wrap {
-  flex: 1;
+  flex: 1 1 12rem;
   min-width: 0;
 }
 .member-search input {

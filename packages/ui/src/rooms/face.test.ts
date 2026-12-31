@@ -1,7 +1,6 @@
 import type { Card, JsonObject } from "@kitshn/core/client";
 import { capabilityCard } from "./capability-card.ts";
 import { describe, expect, it } from "vitest";
-import { endpointLine } from "../viewers/endpoint.ts";
 import { cardFace, cardWebsite, lookName } from "./face.ts";
 
 describe("card look names", () => {
@@ -22,32 +21,6 @@ describe("card look names", () => {
       capabilities: { "external:t3": { address: "t3-mac.example.com", status: "running" } },
     });
     expect(cardFace(t3).icon).toEqual({ kind: "glyph", name: "bot" });
-  });
-});
-
-describe("proxy cards", () => {
-  const endpoint = (proxy: JsonObject, name = "ep"): Card =>
-    capabilityCard({ id: "ep", roomId: "r", name, capabilities: { proxy } });
-
-  it("draw a plug, take their name as title, and have no web address to preview", () => {
-    const face = cardFace(endpoint({ baseUrl: "https://api.anthropic.com" }, "Anthropic API"));
-    expect(lookName("proxy")).toBe("API proxy");
-    expect(face.icon).toEqual({ kind: "glyph", name: "plug" });
-    expect(face.title).toBe("Anthropic API");
-    expect(face.address).toBeNull();
-  });
-
-  it("show their upstream host and key header in place of an address, or that they are not configured", () => {
-    const auth = { key: "K", header: "X-Api-Key" };
-    expect(endpointLine(endpoint({ baseUrl: "https://api.anthropic.com/v1", auth }))).toBe(
-      "api.anthropic.com · x-api-key",
-    );
-    expect(endpointLine(endpoint({ baseUrl: "https://api.example.com" }))).toBe("api.example.com · no key");
-    expect(endpointLine(endpoint({}))).toBe("Not configured");
-    expect(endpointLine(endpoint({ baseUrl: "not a url" }))).toBe("Not configured");
-    expect(
-      endpointLine(capabilityCard({ id: "ep", roomId: "r", capabilities: { workload: { driver: "site" } } })),
-    ).toBeNull();
   });
 });
 

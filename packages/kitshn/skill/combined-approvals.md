@@ -142,7 +142,7 @@ Select **This wasn't me** and confirm. kitshn closes the request, signs that log
 - a local port from `kitshn share`, until somebody stops it,
 - a login to an Active Site,
 - a GitHub token, for up to an hour,
-- access that lasts, such as a proxy token or a device that this login invited. History shows it.
+- access that lasts, such as a device that this login invited. History shows it.
 
 Every other login on the same Cloudflare sign-in ends too. If yours is one of them, kitshn says so before you confirm. A passkey login from before then counts only together with a kitshn login that goes on, so sign in again or wait ten minutes.
 

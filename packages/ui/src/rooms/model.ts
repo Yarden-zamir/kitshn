@@ -26,7 +26,6 @@ import {
   type MemberId,
   isSelfReportedSet,
   KERNEL_SETS,
-  isRestrictedVerifier,
   type OpInput,
   type Room,
   type RoomId,
@@ -525,9 +524,8 @@ export const opensToAnyone = (graph: Graph, memberId: MemberId, level: Level, ta
 export const isConnectedApp = (member: Member | undefined) =>
   member?.kind === "leaf" && member.verifier === "oauth";
 
-/** Only its issue gives a proxy token its Wire. Place sets are machine selectors. */
-export const canAssignMember = (member: Member) =>
-  !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
+/** Place sets are machine selectors. */
+export const canAssignMember = (member: Member) => !isSelfReportedSet(member);
 
 /** Whom a group may hold: a guest, a view and `Anyone who signs in` join none. */
 export const canJoin = (member: Member) =>
