@@ -252,7 +252,9 @@ export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: Access
         onPointerDown={(event) => event.stopPropagation()}
       >
         {surface.message ?? (
-          <p role="status">{surface.refreshing ? "Checking sharing…" : "Access unavailable."}</p>
+          <p role="status">
+            {surface.identity && surface.refreshing ? "Checking sharing…" : "Access unavailable."}
+          </p>
         )}
         {props.onClose && <Button onClick={props.onClose}>Close access</Button>}
       </div>

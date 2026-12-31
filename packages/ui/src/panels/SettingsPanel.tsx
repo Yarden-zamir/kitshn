@@ -122,7 +122,7 @@ export interface SettingsPanelProps {
 function MapIdentitySettings() {
   const surface = useSharingSurface();
   if (!surface) return null;
-  if (surface.message) return surface.message;
+  if (surface.message || !surface.identity) return surface.message;
   if (surface.refreshing) return <p role="status">Checking settings…</p>;
   return <IdentitySettings key={surface.key} identity={surface.identity} />;
 }
