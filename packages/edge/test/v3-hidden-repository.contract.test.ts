@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { expect, it } from "vitest";
 import { access } from "../../kitshn/src/v3/access-cli.ts";
@@ -97,7 +96,7 @@ it("shares with a hidden repository at once for somebody who controls the card, 
 it("refuses an unknown repository, a part of a name and a name of two Members, and asks nobody", async () => {
   const object = await map();
   for (const [who, reason] of [
-    ["repo:acme/nothing", "No Member repo:acme/nothing. The first deploy of a repository registers it."],
+    ["repo:acme/nothing", "No member repo:acme/nothing. The first deploy of a repository registers it"],
     ["repo:acme", "repo:owner/name"],
     ["acme/shop", "repo:owner/name"],
     ["shop", "repo:owner/name"],

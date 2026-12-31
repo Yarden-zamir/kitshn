@@ -13,6 +13,7 @@ import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
+  targetKey,
   asRow,
   RecipeEventsSchema,
   type RecipeEvents,
@@ -113,10 +114,8 @@ import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import {
   askableVerdict,
   commit,
-  ordinaryWaits,
   pickApprover,
   askedBefore,
-  waitsForApp,
   spendApproval,
   recordApprovalGrants,
 } from "./op.ts";
@@ -142,7 +141,6 @@ import {
   writeWires,
 } from "./suggest.ts";
 import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
-import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { computerOf as clientOf } from "./same-computer.ts";
@@ -228,6 +226,7 @@ import {
   endRequests,
   firstDeployText,
   startsNeed,
+  newAppRefusal,
   newAppVerdict,
   ownerSaidNo,
   type RepoApp,
@@ -1690,25 +1689,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
-          const oneIsEnough = () => {
-            const { memberId, passkey = false } = caller;
-            const rule = ruleWith(passkey);
-            if (rule.verdict === "refuse") return rule.reason !== "missing" || rule.passkeyHelps;
-            if (rule.verdict === "run") return true;
-            const approverId = pickApprover(rule.pending);
-            const picks = onEdge || direct !== null || askedPlace !== null || machines.length === 0;
-            const calls = picks ? [requirements] : machines.map((need) => [...requirements, need]);
-            return (
-              approverId !== null &&
-              canAnswer(
-                graph,
-                loginsOf(graph, approverId),
-                { caller: memberId, passkey, approverId },
-                calls,
-                now,
-              )
-            );
-          };
           /** Only a login can verify in a request, for a share that also needs a passkey. */
           const asksOne = async () => {
             const plain = ruleWith(false);
@@ -1717,29 +1697,25 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ruleWith(caller.passkey ?? false).verdict !== "run" &&
               alone.verdict === "ask" &&
               // Two shares that ask two different people for the app itself: no new right to ask somebody for both.
-              pickApprover(alone.pending) !== null &&
-              // Another push of the app names another recipe, and its older request would stay open beside this one.
-              // Only the request of a repository names its app. Anybody else finds it by the exact call.
-              !(app
-                ? waitsForApp(sql, caller.memberId, ENSURE_OP, app.key)
-                : ordinaryWaits(sql, caller, {
-                    op: ENSURE_OP,
-                    hash: await askBinding(await config.askKey(), text, bind),
-                  }))
+              pickApprover(alone.pending) !== null
             );
           };
           /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
           const runsThere = (id: CardId): readonly Requirement[] =>
             input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
           const lacks = (missing: readonly Requirement[]) => {
-            const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
+            // A service needs its machine twice, and one line says it.
+            const once = missing.filter(
+              (need, at) => missing.findIndex((each) => targetKey(each) === targetKey(need)) === at,
+            );
+            const parts = once.map((requirement) => ({ requirement, conferredBy: [] }));
             const rule = {
               verdict: "refuse",
               reason: "missing",
               missing: parts,
               passkeyHelps: false,
             } as const;
-            return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
+            return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now, undefined, input));
           };
           /** The shares ask several people, who can give all of it only together. */
           let together = false;
@@ -1935,13 +1911,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const byOwner = async (requests: DeployRequests, given?: Card) => {
             if (!app) return null;
             const { memberId } = caller;
-            // An approval from before gives a service no right on its machine, so its first deploy could ask nobody.
-            if (input.driver !== "service" && waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
             const picks = onEdge || direct !== null || askedPlace !== null;
             const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
             if ("refused" in verdict || !verdict.owner) return null;
             // Several people decide about a part of it, and an owner is not in their place.
-            if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
+            const open = requirements.filter(
+              (need) => runs(graph, { memberId }, need, now).verdict !== "run",
+            );
+            if (open.length === 0 || open.some((need) => requests.readers(memberId, [need]) !== null))
+              return null;
             const held = ownerSaidNo(sql, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
@@ -1990,12 +1968,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   what: app.creates,
                 }
               : undefined;
+          const rule = ruleWith(caller.passkey ?? false);
+          /** The shares ask different people for the parts, and none of them asks several. Nobody can be asked for all of it. */
+          const apart = () =>
+            rule.verdict === "ask" &&
+            pickApprover(rule.pending) === null &&
+            !severalFor([...requirements, ...(direct === null ? machines : [])]);
           const combined =
-            one || together
-              ? several
-              : oneIsEnough()
-                ? null
-                : severalFor([...requirements, ...(direct === null ? machines : [])]);
+            // Nor is anybody asked where the shares of the caller cover all of it.
+            !one && !together && ((rule.verdict === "run" && (onEdge || direct !== null)) || apart())
+              ? null
+              : several;
           const noMachine = () =>
             new PluginError(
               "invalid",
@@ -2183,7 +2166,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
-              if (missing.length > 0) throw lacks(missing);
+              if (missing.length > 0) {
+                const fits = onEdge || direct !== null || askedPlace !== null ? undefined : machines;
+                const why = app && newAppVerdict(graph, caller.memberId, needs, fits, now);
+                if (why && "refused" in why)
+                  throw new PluginError("refused", newAppRefusal(why.refused, { placeCriteria: criteria }));
+                // Whoever may not ask for the Room reads the name of no machine.
+                const rest = [roomNeed, ...zoneNeeds];
+                throw lacks(
+                  missing.includes(roomNeed) ? rest.filter((need) => missing.includes(need)) : missing,
+                );
+              }
               // Each part has somebody, and nobody can say yes to all of it.
               if (combined.readers(caller.memberId, requirements, caller.session)?.length === 0)
                 throw new PluginError("refused", refusalSentence({ reason: "approvals-missing" }));
@@ -2234,7 +2227,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             const skipped = [...unknown];
             if (suggestion.missingRoom !== null)
-              skipped.push(`the new Room "${suggestion.missingRoom}": several approvals make no Room`);
+              skipped.push(
+                `the new Room "${suggestion.missingRoom}": an approval makes no Room. Make it, then move the app there`,
+              );
             const wires = wiresOf(
               graph,
               (test) => test(caller.memberId, false) || may(test),
@@ -2250,8 +2245,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const hash = await askBinding(key, ENSURE_OP, {
               recipe,
               wires: made.wires,
-              // What the page says about the repository, and what it gets.
-              ...(known ? { known: known.text } : {}),
               keeps,
               builds,
               computers: [placeId, ...(builds?.machines ?? [])].map((id) => clientOf(graph, id) ?? null),
@@ -2263,7 +2256,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead, newApp, shares },
+              deploys: {
+                cardId,
+                lent,
+                place: placeId,
+                instead,
+                newApp,
+                makes: app?.key,
+                passing: known?.text,
+                shares,
+              },
               ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
@@ -2274,8 +2276,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...offers,
               headline: (names) =>
                 said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
-              text: (names) =>
-                `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
+              // The repository reads this too, and may not know the Room.
+              text: () => `Create ${what} "${input.key}"`,
               inputs: (names, _titled, sees) => [
                 line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
                 line.decides(said`Its Room: ${names.room(roomId)}`.text),

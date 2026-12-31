@@ -223,6 +223,7 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     "wire.set",
     "wire.delete",
     "machine.join",
+    "routes.configure",
     ...PLUGIN_ASKS,
     ...SHOWS_WHAT_ONE_SEES,
   ];

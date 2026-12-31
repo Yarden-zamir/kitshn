@@ -21,8 +21,10 @@ import {
   type OpName,
   type OpOutput,
   type WireId,
+  refusalSentence,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { askState } from "./ask-state.ts";
@@ -160,9 +162,14 @@ function proposal(sql: SqlStorage, graph: Graph, caller: Caller, request: Reques
     return;
   }
   sql.exec("DELETE FROM client_connections WHERE expires_at < ?", now - 86400000);
+  // A kitshn that never had combined approvals has no table of their requests.
+  const open = store.identityEnabled(sql)
+    ? " AND NOT EXISTS (SELECT 1 FROM request_parents p WHERE p.id=json_extract(body,'$.askId') AND p.closed IS NOT NULL)"
+    : "";
   const count = sql
     .exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM client_connections WHERE initiator=? AND entry=? AND state IN ('pending','waiting') AND expires_at>?",
+      "SELECT COUNT(*) AS n FROM client_connections WHERE initiator=? AND entry=? AND state IN ('pending','waiting') AND expires_at>?" +
+        open,
       request.initiatorId,
       request.cardId,
       now,
@@ -379,10 +386,23 @@ function proposalProblem(sql: SqlStorage, graph: Graph, c: Connection, now: numb
     : null;
 }
 
+/** The names of what somebody chose, as they are now. */
+const namedNow = (graph: Graph, c: Connection) =>
+  consentLabels(
+    graph,
+    c,
+    (c.selection?.targets ?? []).map((t) => t.cardId),
+  );
+
 /** Whether an approval of this request could still connect the client. */
 export function clientStands(sql: SqlStorage, graph: Graph, id: string, now: number): boolean {
   const c = read(sql, id);
-  return c !== null && proposalProblem(sql, graph, c, now) === null;
+  return (
+    c !== null &&
+    proposalProblem(sql, graph, c, now) === null &&
+    // The page names these cards and machines, and the connection is refused under another name.
+    namedNow(graph, c) === c.selection!.labels
+  );
 }
 
 function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now: number) {
@@ -473,12 +493,7 @@ export function approveClient(
     c.askId !== askId ||
     c.state !== "waiting" ||
     !c.selection ||
-    c.selection.labels !==
-      consentLabels(
-        graph,
-        c,
-        c.selection.targets.map((t) => t.cardId),
-      ) ||
+    c.selection.labels !== namedNow(graph, c) ||
     canonicalJson(wires(c)) !== canonicalJson(bound.wires)
   )
     throw refused("This connection no longer matches the request.");
@@ -623,8 +638,10 @@ function decide(
     ].map(line.change);
     const after = { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } } as const;
     const client = { id: idOf(c), expiresAt: c.expiresAt, wires: proposed };
-    // Without a login nobody can verify in the request, so a share that needs a passkey besides goes the way from before.
-    const several = needsPasskey && !verifies ? null : severalOf(sql, "client.grant", graph, caller, plugins);
+    // Only a login can verify in the request, for a share that needs a passkey besides.
+    if (needsPasskey && !verifies && identitySwitchedOn(sql))
+      throw refused(refusalSentence({ reason: "no-login-to-verify", from: caller.from ?? "program" }));
+    const several = severalOf(sql, "client.grant", graph, caller, plugins);
     // The request looks at what is chosen, from its first moment (`clientStands`).
     if (several) save(sql, c);
     const gated = several?.(
@@ -659,6 +676,8 @@ function decide(
       gated.use(now);
       return connect(storage, graph, c, caller, mode.op, now, result);
     }
+    if (identitySwitchedOn(sql)) throw refused(refusalSentence({ reason: "approvals-missing" }));
+    // Combined approvals are not on here yet, so one person is asked in the way from before.
     const outcome = createAsk(
       storage,
       graph,

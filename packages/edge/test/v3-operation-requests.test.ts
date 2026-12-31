@@ -379,7 +379,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(count("request_receipts")).toBe(0);
 });
 
-test("a verification cannot be discharged by caller.passkey, and people read the new notes and not the intent", async ({
+test("a verification cannot be discharged by caller.passkey, and people read the new notes, with the intent apart", async ({
   run,
   allow,
   hooks,
@@ -397,7 +397,8 @@ test("a verification cannot be discharged by caller.passkey, and people read the
       { cardId: "apple", notes: "private note" },
     ),
   );
-  for (const table of ["request_operation_refs", "request_parents", "prompts"])
+  // The words of the caller stand beside what kitshn says, and a phone gets none of them.
+  for (const table of ["request_parents", "prompts"])
     expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain("sensitive");
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
@@ -701,7 +702,7 @@ for (const [op, named] of mapOperations
     expect(written()).toBe(before + 1);
   });
 
-test("asks nobody for a change that cannot work, or that gives access back", async (f) => {
+test("asks nobody for a change that cannot work, and everybody for one that gives access", async (f) => {
   const { call } = await twoPeople(f);
   store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   const before = f.count("changes");
@@ -729,11 +730,8 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
   });
   const deleted = await call("card.delete", { cardId: "apple" }, "owner");
   if (!("data" in deleted)) throw Error(JSON.stringify(deleted));
-  await refused(
-    "change.undo",
-    { changeId: (deleted.data as { changeId: string }).changeId },
-    "Ask an owner to do this.",
-  );
+  const { changeId } = deleted.data as { changeId: string };
+  expect(pending(await call("change.undo", { changeId }))).toEqual(expect.any(String));
   // A new Room with shares is sharing, also when everybody may see the Room around it.
   store.putWire(f.sql, {
     ...f.grant,
@@ -749,8 +747,10 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
     cards: [{ cardId: "app", fromRoomId: "garden" }],
   };
   const share = { who: "jo", level: "view", ops: null, needsPasskey: false, asks: null, endsAt: null };
-  await refused("organize.createRoomAndMove", { ...room, wires: [share] }, "Ask an owner to do this.");
-  expect(pending(await call("organize.createRoomAndMove", room))).toEqual(expect.any(String));
+  for (const wires of [[share], []]) {
+    const plan = { ...room, wires, requestId: crypto.randomUUID() };
+    expect(pending(await call("organize.createRoomAndMove", plan))).toEqual(expect.any(String));
+  }
 });
 
 test("names a Room and a person only when both people may see them", async (f) => {

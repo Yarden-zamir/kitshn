@@ -1,28 +1,11 @@
 // Issue #786: two approvals for one app stand side by side, and a request that nobody can approve any more ends, says
 // so to both sides, and leads to the one that takes its place.
-import "./old-approvals.ts";
 import { describe, expect, it } from "vitest";
-import { addMemberEdge, getAsk, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card, withCapability } from "../src/v3/db/testkit.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
-import type { AskId, JsonObject } from "@kitshn/core";
-import { trackSql } from "../src/v3/db/cost.ts";
-import { keepApprovals } from "../src/v3/kernel/ask-keep.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
+import type { JsonObject, RequestView } from "@kitshn/core";
 import { inDb, wire } from "./kernel.ts";
-import {
-  PAGE,
-  agent,
-  ana,
-  call,
-  deploy,
-  live,
-  manifestOf,
-  pageOf,
-  seed,
-  type Identity,
-  type Site,
-} from "./site.ts";
+import { PAGE, agent, ana, call, deploy, live, manifestOf, seed, type Identity, type Site } from "./site.ts";
 
 /** Like `op`, with the reply as it is. */
 const op = async (site: Site, who: Identity, name: string, input: unknown, requestId?: string) =>
@@ -46,13 +29,27 @@ const answer = (site: Site, askId: string | undefined, more: object = {}) =>
   });
 const read = async (site: Site, askId: string | undefined, who = agent) =>
   (await op(site, who, "ask.read", { askId })).data;
-const page = async (site: Site, askId: string | undefined) =>
-  (await (await call(site.object, ana, `/api/asks/${askId}`)).json()) as AskView;
-const inbox = async (site: Site, who: Identity, list: "pending" | "mine") =>
-  ((await (await call(site.object, who, `/api/asks/${list}`)).json()) as { asks: AskView[] }).asks.map(
-    ({ id }) => id,
-  );
-const row = (site: Site, askId: string | undefined) => inDb(site.object, (sql) => getAsk(sql, askId!)!.state);
+/** The page of a request for ana, or null once it is over and she did not answer it. */
+const page = async (site: Site, askId: string | undefined) => {
+  const response = await call(site.object, ana, `/api/asks/${askId}`);
+  return response.ok ? ((await response.json()) as RequestView) : null;
+};
+const waits = async (site: Site, askId: string | undefined) => (await page(site, askId))?.state === "pending";
+/** The open requests that ana can answer, and those of the agent. */
+const open = async (site: Site) => {
+  const { data } = await op(site, ana, "state.read", {});
+  const { data: mine } = await op(site, agent, "state.read", {});
+  const ids = (list: { id: string }[]) => list.map(({ id }) => id);
+  return [ids(data.asksToAnswer), ids(mine.myAsks)];
+};
+/** The caller hears that the request is over, and that the same call can go out again. */
+const ENDED = {
+  state: "expired",
+  used: false,
+  next: expect.stringContaining("Send it again"),
+  nextAction: { kind: "resubmit", reason: "changed" },
+};
+const NOBODY = { ok: false, error: { code: "refused", message: "This request asks somebody else." } };
 
 /** The agent asks to change the notes, and ana changes them first, so the request decides on another text. */
 const notes = (site: Site, requestId?: string) =>
@@ -67,30 +64,16 @@ describe("a request that nobody can approve any more", () => {
   it("ends before the tap, for both sides, and nothing answers it", async () => {
     const site = await seed();
     const { askId } = await notes(site);
-    expect(await page(site, askId)).toMatchObject({ state: "pending", changed: false });
-    expect([await inbox(site, ana, "pending"), await inbox(site, agent, "mine")]).toEqual([[askId], [askId]]);
+    expect([await waits(site, askId), await open(site)]).toEqual([true, [[askId], [askId]]]);
     await changeNotes(site);
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true, newer: null });
-    expect([await inbox(site, ana, "pending"), await inbox(site, agent, "mine")]).toEqual([[], []]);
-    expect(await read(site, askId)).toMatchObject({
-      state: "expired",
-      used: false,
-      next: expect.stringContaining("Send the same call again"),
-      nextAction: { kind: "resubmit", reason: "changed" },
-    });
-    // The approver has no call to send again.
-    expect(await read(site, askId, ana)).toMatchObject({ nextAction: { kind: "stop", reason: "changed" } });
-    for (const more of [{}, { duration: "1h" }, { answer: "deny" }])
-      expect(await answer(site, askId, more)).toMatchObject({
-        ok: false,
-        error: { message: expect.stringContaining("decides on changed") },
-      });
+    expect([await page(site, askId), await open(site)]).toEqual([null, [[], []]]);
+    expect(await read(site, askId)).toMatchObject(ENDED);
+    for (const more of [{}, { answer: "deny" }])
+      expect(await answer(site, askId, more)).toMatchObject(NOBODY);
     expect((await op(site, agent, "ask.cancel", { askId })).ok).toBe(false);
-    // A read never writes, so an open request costs no row.
-    expect(await row(site, askId)).toBe("pending");
   });
 
-  it("leads to the new request of the same call, and two clients that send at once get one", async () => {
+  it("makes room for the new request of the same call, and two clients that send at once get one", async () => {
     const site = await seed();
     const { askId } = await notes(site, "one");
     expect((await notes(site, "two")).askId).toBe(askId);
@@ -98,41 +81,31 @@ describe("a request that nobody can approve any more", () => {
     const [first, second] = await Promise.all([notes(site, "one"), notes(site, "two")]);
     expect(first.askId).not.toBe(askId);
     expect(second.askId).toBe(first.askId);
-    expect(await page(site, askId)).toMatchObject({ changed: true, newer: first.askId });
-    expect(await read(site, askId)).toMatchObject({
-      state: "expired",
-      nextAction: { kind: "resubmit", reason: "changed", askId: first.askId },
+    // The ID that made it finds it, so a lost reply does. The other one hears that its ID does not.
+    expect((await op(site, agent, "command.status", { requestId: "one" })).data).toMatchObject({
+      askId: first.askId,
     });
-    // The request ID names the new request, so a lost reply finds it.
-    for (const requestId of ["one", "two"])
-      expect((await op(site, agent, "command.status", { requestId })).data).toMatchObject({
-        askId: first.askId,
-      });
-    // A third one: the first page leads to the last request.
-    await changeNotes(site);
-    const { askId: third } = await notes(site, "one");
-    expect(await page(site, askId)).toMatchObject({ newer: third });
-    expect((await answer(site, third)).ok).toBe(true);
+    expect(second).toMatchObject({ requestRecovery: "unavailable" });
+    expect((await answer(site, first.askId)).ok).toBe(true);
     expect((await notes(site, "one")).ok).toBe(true);
+    // It ran once, so the other client reads what it did or asks anew.
+    await changeNotes(site);
     expect((await notes(site, "two")).ok).toBe(false);
   });
 
-  it("sends nothing again by itself that somebody approved: the same request ID stops there", async () => {
+  it("ends a yes that nobody used, and never one that ran", async () => {
     const site = await seed();
-    const { askId } = await notes(site, "one");
+    const { askId } = await notes(site);
     expect((await answer(site, askId)).ok).toBe(true);
     expect(await read(site, askId)).toMatchObject({ nextAction: { kind: "retryExact" } });
-    await changeNotes(site);
-    // Nothing ran on the approval, so the caller may send the call as a new one.
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true, answeredBy: "ana" });
-    expect(await read(site, askId)).toMatchObject({
-      state: "expired",
-      nextAction: { kind: "resubmit", reason: "changed" },
-    });
-    expect(await notes(site, "one")).toMatchObject({ ok: false, error: { code: "refused" } });
+    const { data } = await changeNotes(site);
+    // Whoever answered may read what became of it.
+    expect(await page(site, askId)).toMatchObject({ state: "stale" });
+    expect(await read(site, askId)).toMatchObject(ENDED);
+    // Also once somebody took the change back: nobody has to know how often it went to and fro.
+    expect(await op(site, ana, "change.undo", { changeId: data.changeId })).toMatchObject({ ok: true });
     const { askId: next } = await notes(site);
-    expect(await page(site, askId)).toMatchObject({ newer: next });
-    // One that ran says so, whatever changes after it.
+    expect([next, next === askId]).toEqual([expect.any(String), false]);
     expect((await answer(site, next)).ok).toBe(true);
     expect((await notes(site)).ok).toBe(true);
     await changeNotes(site);
@@ -146,10 +119,7 @@ describe("a request that nobody can approve any more", () => {
     const site = await seed();
     const { askId } = await notes(site);
     await inDb(site.object, (sql) => sql.exec("DELETE FROM wires WHERE id='ask-agent'"));
-    await inDb(site.object, (sql) =>
-      putWire(sql, wire("view", { targetId: "team", who: "agent", level: "view" })),
-    );
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+    expect(await waits(site, askId)).toBe(false);
     expect(await notes(site)).toMatchObject({ ok: false, error: { code: "refused" } });
     await inDb(site.object, (sql) =>
       putWire(sql, wire("ask-agent", { targetId: "team", who: "agent", asks: "ana" })),
@@ -166,9 +136,9 @@ describe("a request that nobody can approve any more", () => {
       endsAt,
     };
     const asked = await op(site, agent, "wire.share", share);
-    expect(await page(site, asked.askId)).toMatchObject({ state: "pending" });
+    expect(await waits(site, asked.askId)).toBe(true);
     await new Promise((done) => setTimeout(done, endsAt - Date.now() + 10));
-    expect(await page(site, asked.askId)).toMatchObject({ state: "expired", changed: false });
+    expect(await waits(site, asked.askId)).toBe(false);
   });
 
   it("takes no place among the open requests of its caller", async () => {
@@ -177,13 +147,11 @@ describe("a request that nobody can approve any more", () => {
       op(site, agent, "card.set_data", { cardId: site.cardId, notes: `note ${at}` });
     let last = await ask(0);
     for (let at = 1; last.askId; at += 1) last = await ask(at);
-    expect(last.error?.message).toMatch(/pending Asks/);
-    const [first] = await inbox(site, agent, "mine");
+    expect(last.error?.message).toMatch(/Too many requests are open/);
+    const first = (await open(site))[1]![0];
     await changeNotes(site);
     expect((await ask(1000)).askId).toEqual(expect.any(String));
-    // The limit closed it. Its caller still learns that the same call can go out again.
-    expect(await row(site, first)).toBe("expired");
-    expect(await read(site, first)).toMatchObject({ nextAction: { kind: "resubmit", reason: "changed" } });
+    expect(await read(site, first)).toMatchObject(ENDED);
   });
 
   it("ends when its only approver lost the right, and waits for one who needs a passkey", async () => {
@@ -192,15 +160,11 @@ describe("a request that nobody can approve any more", () => {
     await inDb(site.object, (sql) => {
       putMember(sql, { id: "carl", kind: "leaf", ...carl, body: { name: "Carl" } });
       putWire(sql, wire("carl", { who: "carl" }));
-      putWire(sql, wire("owner", { needsPasskey: true }));
     });
-    expect(await page(site, askId)).toMatchObject({ state: "pending" });
+    expect(await waits(site, askId)).toBe(true);
     await inDb(site.object, (sql) => sql.exec("DELETE FROM wires WHERE id='owner'"));
-    expect(await read(site, askId)).toMatchObject({
-      state: "expired",
-      nextAction: { kind: "resubmit", reason: "changed" },
-    });
-    expect(await inbox(site, agent, "mine")).toEqual([]);
+    expect(await read(site, askId)).toMatchObject(ENDED);
+    expect((await op(site, agent, "state.read", {})).data.myAsks).toEqual([]);
   });
 
   it("ends before the tap when the page would say something else about the call", async () => {
@@ -217,19 +181,19 @@ describe("a request that nobody can approve any more", () => {
     );
     const send = () => op(site, agent, "cf-app.deploy", { cardId: "api", module: "export default {}" });
     const { askId } = await send();
-    expect(await page(site, askId)).toMatchObject({ state: "pending" });
-    const open = wire("open", { targetKind: "card", targetId: "api", who: "everyone", level: "view" });
-    await inDb(site.object, (sql) => putWire(sql, open));
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+    expect(await waits(site, askId)).toBe(true);
+    const everyone = wire("open", { targetKind: "card", targetId: "api", who: "everyone", level: "view" });
+    await inDb(site.object, (sql) => putWire(sql, everyone));
+    expect(await waits(site, askId)).toBe(false);
     expect(await answer(site, askId)).toMatchObject({ ok: false });
     const { askId: next } = await send();
     expect(next).not.toBe(askId);
-    expect((await pageOf(site, next)).first).toContain(
+    expect((await page(site, next))!.effects).toContain(
       "Anyone on the internet can open this app. Everyone may view it.",
     );
   });
 
-  it("tells an open page about the request that took its place", async () => {
+  it("tells an open page that a request took the place of its own", async () => {
     const site = await seed();
     const { askId } = await notes(site);
     const { webSocket } = await call(site.object, ana, "/ws", { headers: { Upgrade: "websocket" } });
@@ -240,22 +204,9 @@ describe("a request that nobody can approve any more", () => {
     await expect.poll(() => events.some(({ type }) => type === "graph.changed")).toBe(true);
     events.length = 0;
     await notes(site);
-    await expect
-      .poll(() => events.map(({ type }) => type).toSorted())
-      .toEqual(["ask.created", "graph.changed"]);
-    expect(await page(site, askId)).toMatchObject({ newer: expect.any(String) });
+    await expect.poll(() => events.map(({ type }) => type).toSorted()).toEqual(["requests.changed"]);
+    expect(await waits(site, askId)).toBe(false);
     webSocket!.close();
-  });
-
-  it("counts again when somebody took the change back", async () => {
-    const site = await seed();
-    const { askId } = await notes(site);
-    await answer(site, askId);
-    const { data } = await changeNotes(site);
-    expect(await read(site, askId)).toMatchObject({ state: "expired" });
-    expect(await op(site, ana, "change.undo", { changeId: data.changeId })).toMatchObject({ ok: true });
-    expect(await read(site, askId)).toMatchObject({ nextAction: { kind: "retryExact" } });
-    expect(await notes(site)).toMatchObject({ ok: true });
   });
 });
 
@@ -269,7 +220,7 @@ describe("a deletion", () => {
     const remove = () => op(site, agent, name, { cardId: site.cardId, ...input });
     const waiting = (await remove()).askId;
     await live(site, { ...PAGE, "index.html": "two" });
-    expect(await page(site, waiting)).toMatchObject({ state: "expired", changed: true });
+    expect(await waits(site, waiting)).toBe(false);
     const { askId } = await remove();
     expect(await answer(site, askId)).toMatchObject({ ok: true });
     await live(site, { ...PAGE, "index.html": "three" });
@@ -280,22 +231,18 @@ describe("a deletion", () => {
 });
 
 describe("a request for a release", () => {
-  it("ends when another version went live, and the same files find it", async () => {
+  it("ends when another version went live, and the newest deploy is the one that waits", async () => {
     const site = await seed();
     await live(site, PAGE);
     const manifest = await manifestOf({ ...PAGE, "index.html": "two" });
     const old = await deploy(site, agent, manifest);
-    const other = await deploy(site, agent, await manifestOf({ "index.html": "other" }));
     await live(site, { ...PAGE, "index.html": "from ana" });
-    expect(await page(site, old.askId)).toMatchObject({ state: "expired", changed: true, newer: null });
+    expect(await waits(site, old.askId)).toBe(false);
     const next = await deploy(site, agent, manifest);
-    expect(await page(site, old.askId)).toMatchObject({ newer: next.askId });
-    // Other files are another call.
-    expect(await page(site, other.askId)).toMatchObject({ changed: true, newer: null });
-    // The same files again, with nothing changed, are a second request beside it.
+    expect(await waits(site, next.askId)).toBe(true);
+    // One request for each app: people never choose between two versions of one caller.
     const twin = await deploy(site, agent, manifest);
-    expect(twin.askId).not.toBe(next.askId);
-    expect(await page(site, next.askId)).toMatchObject({ state: "pending" });
+    expect([await waits(site, next.askId), await waits(site, twin.askId)]).toEqual([false, true]);
   });
 
   it("says how far a release came that started on its approval, and never to send it again", async () => {
@@ -313,18 +260,11 @@ describe("a request for a release", () => {
     // Another request for the same files changes nothing about that.
     const next = await deploy(site, agent, manifest, "again");
     expect(next.askId).not.toBe(askId);
-    await inDb(site.object, (sql) =>
-      sql.exec(
-        "UPDATE asks SET spec=json_set(spec,'$.superseded',json('true'),'$.newer',?) WHERE id=?",
-        next.askId,
-        askId,
-      ),
-    );
     expect(await read(site, askId)).toMatchObject({
       state: "approved",
       nextAction: { kind: "verify", reason: "consumed" },
     });
-    expect(await page(site, askId)).toMatchObject({ state: "approved", changed: false });
+    expect(await page(site, askId)).toMatchObject({ state: "consumed" });
   });
 
   it("ends when the page of kitshn 2 behind the app names another address", async () => {
@@ -337,11 +277,11 @@ describe("a request for a release", () => {
         withCapability(getCard(sql, site.cardId)!, "external:kitshn2", { address: "old.example.com" }),
       ),
     );
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+    expect(await waits(site, askId)).toBe(false);
   });
 });
 
-it("a new page asks again with a new request ID, and its first request leads there", async () => {
+it("a new page asks again with a new request ID", async () => {
   const site = await seed();
   const files = (await manifestOf({ "index.html": "one" })).files;
   const publish = () =>
@@ -370,7 +310,7 @@ it("a new page asks again with a new request ID, and its first request leads the
     });
     putWire(sql, wire("bob", { targetId: "team", who: "bob", level: "view" }));
   });
-  expect(await page(site, first.askId)).toMatchObject({ changed: true });
+  expect(await waits(site, first.askId)).toBe(false);
   const drop = await inDb(
     site.object,
     (sql) => sql.exec<{ id: string }>("SELECT request_id AS id FROM site_drops").one().id,
@@ -379,7 +319,7 @@ it("a new page asks again with a new request ID, and its first request leads the
   expect(await op(site, agent, "release.cancel", { requestId: drop })).toMatchObject({ ok: true });
   const next = await publish();
   expect(next.askId).toEqual(expect.any(String));
-  expect(await page(site, first.askId)).toMatchObject({ changed: true, newer: next.askId });
+  expect(next.askId).not.toBe(first.askId);
 });
 
 describe("what ends a request", () => {
@@ -457,13 +397,13 @@ describe("what ends a request", () => {
   const ITSELF = ["name", "room", "machine", "computer"] as const;
   it.each<[string, object, readonly Name[]]>([
     ["secrets.read", { cardId: "web", key: "KEY" }, ITSELF],
-    ["wire.set", share(null, "crew"), [...ITSELF, "group"]],
-    ["wire.set", share("old", "bob", "ana"), [...ITSELF, "replaced"]],
-    ["wire.delete", { wireId: "old" }, [...ITSELF, "replaced"]],
+    // A change of a share says who has access besides, and `replaced` is a share of the app too.
+    ["wire.set", share(null, "crew"), [...ITSELF, "group", "share", "replaced"]],
+    ["wire.set", share("old", "bob", "ana"), [...ITSELF, "share", "replaced"]],
+    ["wire.delete", { wireId: "old" }, [...ITSELF, "share", "replaced"]],
     ["card.set_tags", { cardId: "web", tags: ["archived"] }, [...ITSELF, "tags"]],
     ["card.set_data", { cardId: "web", notes: "mine" }, [...ITSELF, "notes"]],
     ["card.set_data", { cardId: "web", icon: "builtin" }, [...ITSELF, "icon"]],
-    // `replaced` is a share of the app too.
     ["card.move", { cardId: "web", toRoomId: "private" }, [...ITSELF, "share", "replaced"]],
     [
       "card.delete",
@@ -479,11 +419,9 @@ describe("what ends a request", () => {
         const site = await app();
         const asked = await op(site, agent, name, input);
         expect(asked.askId, JSON.stringify(asked)).toEqual(expect.any(String));
-        expect(await page(site, asked.askId)).toMatchObject({ state: "pending" });
+        expect(await waits(site, asked.askId)).toBe(true);
         await CHANGES[change](site);
-        const { state, changed } = await page(site, asked.askId);
-        expect(changed).toBe(state === "expired");
-        if (changed) found.push(change);
+        if (!(await waits(site, asked.askId))) found.push(change);
       }),
     );
     expect(found.toSorted()).toEqual([...ends].toSorted());
@@ -556,7 +494,8 @@ describe("two approvals of one person for one app", () => {
         opScope: "op",
       }),
     ).toMatchObject({ ok: true });
-  const requests = (site: Site) => inDb(site.object, (at) => at.exec("SELECT id FROM asks").toArray().length);
+  const requests = (site: Site) =>
+    inDb(site.object, (at) => at.exec("SELECT id FROM request_parents").toArray().length);
 
   it("a release and a share run in either order, without a third approval", async () => {
     for (const first of ["share", "release"] as const) {
@@ -591,78 +530,23 @@ describe("two approvals of one person for one app", () => {
     const waiting = (await share()).askId;
     await approve(site, (await release()).askId);
     expect(await activate((await release()).data!.revision)).toMatchObject({ ok: true });
-    expect(await page(site, waiting)).toMatchObject({ state: "pending" });
+    expect(await waits(site, waiting)).toBe(true);
     await approve(site, waiting);
     expect(await share()).toMatchObject({ ok: true });
   });
 
-  it("another login of the same person counts, and another owner does not", async () => {
-    for (const [who, stays] of [
-      ["ana-work", true],
-      ["carl", false],
-    ] as const) {
-      const { site, release, share, activate } = await seedOwners();
-      const askId = (await release()).askId;
-      await approve(site, askId);
-      await approve(site, (await share()).askId, login(who));
-      expect(await share()).toMatchObject({ ok: true });
-      const staged = await release();
-      expect(staged.ok, who).toBe(stays);
-      if (stays) expect(await activate(staged.data.revision)).toMatchObject({ ok: true });
-      else expect(staged.askId).not.toBe(askId);
-    }
-  });
-
-  it("a token in the account of the approver is not the same person", async () => {
-    const { site, release, share } = await seedOwners();
-    const bot = { verifier: "token", externalId: "ana-bot.access" };
-    await inDb(site.object, (sql) => {
-      putMember(sql, { id: "ana-bot", kind: "leaf", ...bot, body: { name: "ana-bot" } });
-      addMemberEdge(sql, "ana-both", "ana-bot");
-      addMemberEdge(sql, "owners", "ana-bot");
-    });
+  it("a share ends no release that waits or is approved, whoever made it or approved it", async () => {
+    const { site, release, share, activate } = await seedOwners();
     const { askId } = await release();
-    await approve(site, askId);
-    await approve(site, (await share()).askId, bot);
+    await approve(site, (await share()).askId, login("carl"));
     expect(await share()).toMatchObject({ ok: true });
-    expect((await release()).askId).toEqual(expect.any(String));
-    expect(await read(site, askId)).toMatchObject({ nextAction: { kind: "resubmit" } });
-  });
-
-  it("reads only the approvals that can still run", async () => {
-    const { site, release } = await seedOwners();
-    const { askId } = await release();
+    expect(await waits(site, askId)).toBe(true);
     await approve(site, askId);
-    const cost = (old: number) =>
-      inDb(site.object, (sql) => {
-        sql.exec("DELETE FROM asks WHERE id LIKE 'old-%'");
-        for (let at = 0; at < old; at += 1)
-          sql.exec(
-            `INSERT INTO asks SELECT ?, caller, shape, target, json_set(spec,'$.usedAt',1), args_hash, approver, state,
-               created_at, expires_at FROM asks WHERE id=?`,
-            `old-${at}`,
-            askId!,
-          );
-        const graph = loadGraph(sql);
-        const tracked = trackSql(sql);
-        // `share` is the change that was approved. Here it stands for any other one.
-        sql.exec("UPDATE asks SET caller=caller WHERE id=?", askId!);
-        keepApprovals(tracked.sql, graph, askId as AskId, new Uint8Array(32), Date.now());
-        return tracked.cost().rowsRead;
-      });
-    expect(await cost(40)).toBe(await cost(0));
-  });
-
-  it("a share that nobody approved ends the approval of a release, also one by its approver", async () => {
-    const { site, release } = await seedOwners();
-    const { askId } = await release();
-    await approve(site, askId);
-    expect(await op(site, ana, "wire.share", shareWith(bob.externalId, site.cardId))).toMatchObject({
+    expect(await op(site, ana, "wire.share", shareWith("dora@example.com", site.cardId))).toMatchObject({
       ok: true,
     });
-    const again = await release();
-    expect(again).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect(again.askId).not.toBe(askId);
+    const staged = await release();
+    expect(await activate(staged.data.revision)).toMatchObject({ ok: true });
   });
 
   it("a share ends no release that started, whoever made it, and the next release asks", async () => {
@@ -678,20 +562,6 @@ describe("two approvals of one person for one app", () => {
     expect(await activate(staged.data!.revision)).toMatchObject({ ok: true });
   });
 
-  it("does not bring back an approval that had ended before", async () => {
-    const { site, release, share } = await seedOwners();
-    const { askId } = await release();
-    await approve(site, askId);
-    const shared = (await share("dora@example.com")).askId;
-    // carl shares it first, and nobody asked ana about that.
-    expect(await op(site, login("carl"), "wire.share", shareWith(bob.externalId, site.cardId))).toMatchObject(
-      { ok: true },
-    );
-    await approve(site, shared);
-    expect(await share("dora@example.com")).toMatchObject({ ok: true });
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
-  });
-
   it("a deletion needs a new look after a new share, whoever approved both", async () => {
     const { site, share } = await seedOwners();
     const remove = () => op(site, agent, "card.delete", { cardId: site.cardId });
@@ -699,13 +569,13 @@ describe("two approvals of one person for one app", () => {
     await approve(site, askId);
     await approve(site, (await share()).askId);
     expect(await share()).toMatchObject({ ok: true });
-    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+    expect(await page(site, askId)).toMatchObject({ state: "stale" });
     const again = await remove();
     expect(again).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(again.askId).not.toBe(askId);
   });
 
-  it("a move goes on after a share, and an approved move ends a release", async () => {
+  it("a move asks again after a share, and an approved move ends a release", async () => {
     const { site, release, share } = await seedOwners();
     await inDb(site.object, (at) => {
       putRoom(at, { id: "other", parentRoomId: null, name: "Other" });
@@ -715,9 +585,12 @@ describe("two approvals of one person for one app", () => {
     const released = (await release()).askId;
     for (const askId of [released, (await move()).askId, (await share()).askId]) await approve(site, askId);
     expect(await share()).toMatchObject({ ok: true });
+    // The page of a move says who can open the app then.
+    const again = await move();
+    expect(again).toMatchObject({ ok: false, askId: expect.any(String) });
+    await approve(site, again.askId);
     expect(await move()).toMatchObject({ ok: true });
-    // The release names the Room, so the same person looks at it again.
-    expect(await page(site, released)).toMatchObject({ state: "expired", changed: true });
+    expect(await page(site, released)).toMatchObject({ state: "stale" });
   });
 
   it("an approved deletion is possible while other approvals for the app still wait", async () => {
@@ -728,25 +601,6 @@ describe("two approvals of one person for one app", () => {
     await approve(site, (await remove()).askId);
     expect(await remove()).toMatchObject({ ok: true });
     expect((await release()).ok).toBe(false);
-  });
-
-  it("an approval that gives its caller access at once keeps the release too", async () => {
-    const { site, release, activate } = await seedOwners();
-    await approve(site, (await release()).askId);
-    const staged = await release();
-    // The agent may change the notes for an hour, which is a Wire on the app.
-    const { askId } = await notes(site);
-    expect(askId).toEqual(expect.any(String));
-    expect(
-      await op(site, ana, "ask.answer", {
-        askId,
-        answer: "approve",
-        duration: "1h",
-        targetScope: "card",
-        opScope: "op",
-      }),
-    ).toMatchObject({ ok: true });
-    expect(await activate(staged.data!.revision)).toMatchObject({ ok: true });
   });
 });
 
@@ -785,24 +639,20 @@ describe("a page and a share of its Room", () => {
     });
   };
 
-  it("one person approves both, and the page gets its files", async () => {
-    for (const when of ["before the Card", "after the Card"] as const) {
-      const site = await seed();
-      await answer(site, (await publish(site)).askId);
-      const shared = async () => {
-        await answer(site, (await shareRoom(site, agent, "bob@example.com")).askId);
-        expect(await shareRoom(site, agent, "bob@example.com")).toMatchObject({ ok: true });
-      };
-      if (when === "before the Card") await shared();
-      const made = await publish(site);
-      expect(made, when + JSON.stringify(made)).toMatchObject({ ok: true });
-      if (when === "after the Card") await shared();
-      const staged = await first(site, made.data.cardId);
-      expect(staged, when + JSON.stringify(staged)).toMatchObject({ ok: true });
-      // Nobody asked ana about this one, but the upload began already.
-      expect(await shareRoom(site, ana, "eve@example.com")).toMatchObject({ ok: true });
-      expect((await first(site, made.data.cardId)).data, when).toEqual(staged.data);
-    }
+  it("a share ends no upload that began", async () => {
+    const site = await seed();
+    const shared = async (email: string) => {
+      await answer(site, (await shareRoom(site, agent, email)).askId);
+      expect(await shareRoom(site, agent, email)).toMatchObject({ ok: true });
+    };
+    await answer(site, (await publish(site)).askId);
+    const made = await publish(site);
+    expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+    const staged = await first(site, made.data.cardId);
+    expect(staged, JSON.stringify(staged)).toMatchObject({ ok: true });
+    await shared("bob@example.com");
+    expect(await shareRoom(site, ana, "eve@example.com")).toMatchObject({ ok: true });
+    expect((await first(site, made.data.cardId)).data).toEqual(staged.data);
   });
 
   it("a share that nobody approved ends the approval before the first file", async () => {
@@ -811,15 +661,5 @@ describe("a page and a share of its Room", () => {
     const made = await publish(site);
     expect(await shareRoom(site, ana, "eve@example.com")).toMatchObject({ ok: true });
     expect((await first(site, made.data.cardId)).ok).toBe(false);
-  });
-
-  it("the same person can approve the deletion of a page whose new versions they allowed for a day", async () => {
-    const site = await seed();
-    const { askId } = await publish(site);
-    expect(await answer(site, askId, { duration: "24h" })).toMatchObject({ ok: true });
-    const { data } = await publish(site);
-    const remove = () => op(site, agent, "card.delete", { cardId: data.cardId });
-    expect(await answer(site, (await remove()).askId)).toMatchObject({ ok: true });
-    expect(await remove()).toMatchObject({ ok: true });
   });
 });
