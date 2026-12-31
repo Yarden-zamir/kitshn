@@ -180,8 +180,8 @@ scenario("the page says before that the connection ends, and that nobody can und
 scenario("a share that somebody takes away in the editor of shares takes the Member along", async (f) => {
   setUp(f);
   const [app, other] = [await connect(f), await connect(f)];
-  const { review, commit } = await editor(f, "owner");
-  expect(await commit(await review(wiresOf(f, app.memberId)[0]!))).toMatchObject({ state: "committed" });
+  const { review } = await editor(f, "owner");
+  expect(await f.confirm("owner", await review(wiresOf(f, app.memberId)[0]!))).toMatchObject({ state: "committed" });
   expect(app.stays()).toBe(false);
   expect(await app.status()).toMatchObject({ state: "revoked", memberId: null });
   expect(other.stays()).toBe(true);
