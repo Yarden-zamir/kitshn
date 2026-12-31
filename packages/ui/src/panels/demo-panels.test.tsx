@@ -262,8 +262,6 @@ describe("Settings", () => {
     const asks = await within(panel).findByRole("listitem", { name: "Requests" });
     await userEvent.click(within(asks).getByRole("button", { name: "Snooze 1h" }));
     expect(await within(asks).findByText(/^Snoozed until/)).toBeTruthy();
-    const feed = within(panel).getByRole("list", { name: "Feed" });
-    expect(within(feed).getByText("MUTED")).toBeTruthy();
     await userEvent.click(within(asks).getByRole("button", { name: "Unmute" }));
     expect(await within(asks).findByText("On")).toBeTruthy();
 
@@ -390,7 +388,7 @@ describe("Copies", () => {
       },
     }));
     const panel = await openPanel("Settings");
-    await within(panel).findByRole("list", { name: "Feed" });
+    await within(panel).findByRole("list", { name: "Notification kinds" });
     return within(panel).queryByRole("region", { name: "Copies" });
   };
 
@@ -473,7 +471,7 @@ describe("panel menu", () => {
     ]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     const panel = screen.getByRole("dialog", { name: "Settings" });
-    await within(panel).findByRole("list", { name: "Feed" });
+    await within(panel).findByRole("list", { name: "Notification kinds" });
     expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();
     expect(within(panel).queryByRole("region", { name: "This installation" })).toBeNull();
     expect(within(panel).getByRole("region", { name: "Security and sessions" })).toBeTruthy();

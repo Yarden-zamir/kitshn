@@ -40,8 +40,7 @@ import type { PlanView } from "@kitshn/core/usage";
 import type {
   Change,
   Job,
-  NotificationFeed,
-  NotificationKind,
+  NotificationSettings,
   MuteUntil,
   PanelsSource,
   PluginsList,
@@ -363,7 +362,7 @@ export function demoPanelsSource({
       createdAt: now - 20 * DAY,
     },
   ];
-  let mutes: NotificationFeed["mutes"] = {};
+  let mutes: NotificationSettings["mutes"] = {};
   let quietHours: QuietHours = QUIET_DEFAULT_HOURS;
   let runs: WaitingRun[] = [
     {
@@ -735,28 +734,7 @@ export function demoPanelsSource({
     },
     async notifications() {
       await wait();
-      const muted = (kind: NotificationKind) => mutes[kind] !== undefined;
-      return {
-        events: [
-          { id: "machine:pi", kind: "machine", at: null, title: "pi is offline", muted: muted("machine") },
-          {
-            id: "ask:ask-deploy",
-            kind: "ask",
-            at: now - 5 * MINUTE,
-            title: "claude-laptop wants to deploy riffle",
-            muted: muted("ask"),
-          },
-          {
-            id: "job:b-photos-1",
-            kind: "job",
-            at: now - 9 * HOUR,
-            title: "backup failed: pi is offline",
-            muted: muted("job"),
-          },
-        ],
-        mutes,
-        quietHours,
-      };
+      return { mutes, quietHours };
     },
     async quiet(hours) {
       await wait();

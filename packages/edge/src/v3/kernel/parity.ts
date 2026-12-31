@@ -46,7 +46,6 @@ import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
 import { sha256Hex } from "../shared/sha256.ts";
-import { answerableAsks } from "./ask-state.ts";
 import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
@@ -111,8 +110,6 @@ export async function readBody<S extends Schema.Decoder<unknown>>(
     return Option.none();
   }
 }
-
-const DAY = 24 * 60 * 60 * 1000;
 
 /** A positive integer query value, at most `max`; the fallback when it is missing; null when it is not one. */
 function intParam(url: URL, name: string, fallback: number | null, max: number): number | null | "bad" {
@@ -334,7 +331,7 @@ const isNotificationKind = (kind: string): kind is NotificationKind =>
 const MuteUntil = Schema.Union([Schema.Int, Schema.Literal("forever")]);
 type MuteUntil = typeof MuteUntil.Type;
 /**
- * The mutes of one viewer (`notify_mutes:<viewer>`): the bell kinds (`ask`, `job`, `machine`) and Health issue kinds,
+ * The mutes of one viewer (`notify_mutes:<viewer>`): what rings (`ask`, `job`, `machine`) and Health issue kinds,
  * for every card (`<kind>`) or one card (`<kind>@<cardId>`, `issueMuteKey`). Muting an issue hides it from the viewer
  * and stops its push; it never changes what anyone may do.
  */
@@ -357,7 +354,7 @@ const isIssueKind = (kind: string) =>
   ISSUE_KIND_PATTERN.test(kind) &&
   ((BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind) || kind.includes("."));
 
-/** Whether a stored key is one that this Worker reads: a bell kind, or an issue kind with an optional card. */
+/** Whether a stored key is one that this Worker reads: something that rings, or an issue kind with an optional card. */
 const isMuteKey = (key: string) => {
   if (isNotificationKind(key)) return true;
   const parsed = parseIssueMuteKey(key);
@@ -365,7 +362,6 @@ const isMuteKey = (key: string) => {
 };
 
 /** A failed job shows for this long. */
-const JOB_FAILURE_SHOWN_MS = 7 * DAY;
 
 const mutesKey = (viewer: MemberId) => `notify_mutes:${viewer}` as const;
 
@@ -388,7 +384,7 @@ function readMutes(sql: SqlStorage, viewer: MemberId): Mutes {
 const activeMutes = (mutes: Mutes, now: number): Mutes =>
   Object.fromEntries(Object.entries(mutes).filter(([, until]) => until === "forever" || until > now));
 
-/** The mutes of a viewer that hold at `now`: one source for the bell, Health and every push. */
+/** The mutes of a viewer that hold at `now`: one source for Settings, Health and every push. */
 export const viewerMutes = (sql: SqlStorage, viewer: MemberId, now: number): Mutes =>
   activeMutes(readMutes(sql, viewer), now);
 
@@ -425,73 +421,10 @@ function askTitle(graph: Graph, ask: store.Ask, name: string | null): string {
   const part = first && target && targetKey(first) !== targetKey(target);
   return `${nameOf(graph, ask.caller)} wants to ${wantWords(spec.op, { kind, part })} ${name ?? (kind === "card" ? "a card" : "a Room")}`;
 }
-const offlineTitle = (place: Card) => `${cardTitle(place)} is offline`;
 
-type NotificationEvent = {
-  readonly id: string;
-  /** Epoch ms of the event; null for a state that holds now, such as a machine that is offline. */
-  readonly at: number | null;
-  readonly title: string;
-  readonly muted: boolean;
-} & (
-  | { readonly kind: "ask"; readonly askId: string }
-  | { readonly kind: "job"; readonly jobId: string; readonly cardId: string | null }
-  | { readonly kind: "machine"; readonly placeId: CardId }
-);
-
-/**
- * Computed on each read from Asks, jobs and `/connect`, so nothing is stored per event. Known limit: an offline machine
- * has no time, because the kernel keeps no last-seen time. Revisit when `/connect` records it.
- */
-function notifications(context: ParityContext): Response {
-  const { sql, graph, viewer, now } = context;
-  const mutes = activeMutes(readMutes(sql, viewer), now);
-  const muted = (kind: NotificationKind) => mutes[kind] !== undefined;
-  const reach = reachableCards(context);
-  const shown = shownGraph(graph, viewer, now);
-  const failed = sql
-    .exec<{ id: string }>(
-      `SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? AND ${SHOWN_JOB}
-       ORDER BY created_at DESC LIMIT ?`,
-      now - JOB_FAILURE_SHOWN_MS,
-      ...shownJobArgs(jobReader(graph, viewer, now)),
-      PAGE_DEFAULT,
-    )
-    .toArray()
-    .flatMap(({ id }) => store.getJob(sql, id) ?? []);
-  const events: NotificationEvent[] = [
-    ...reach
-      .filter((card) => isMachineCard(card) && !context.machineStatus(card.id).online)
-      .map((card): NotificationEvent => ({
-        kind: "machine",
-        id: `machine:${card.id}`,
-        at: null,
-        title: offlineTitle(card),
-        placeId: card.id,
-        muted: muted("machine"),
-      })),
-    ...answerableAsks(sql, graph, viewer, now).map((ask): NotificationEvent => ({
-      kind: "ask",
-      id: `ask:${ask.id}`,
-      at: ask.createdAt,
-      title: askTitle(shown, ask, askTargetName(graph, ask, viewer, now)),
-      askId: ask.id,
-      muted: muted("ask"),
-    })),
-    ...failed.map((job): NotificationEvent => ({
-      kind: "job",
-      id: `job:${job.id}`,
-      at: job.createdAt,
-      title: `${job.kind} failed${job.summary === null ? "" : `: ${job.summary}`}`,
-      jobId: job.id,
-      cardId: job.cardId,
-      muted: muted("job"),
-    })),
-  ];
-  // States that hold now first, then the newest events.
-  events.sort((a, b) => (b.at ?? Number.MAX_SAFE_INTEGER) - (a.at ?? Number.MAX_SAFE_INTEGER));
-  return Response.json({ events, mutes, quietHours: quietHours(sql, viewer) });
-}
+/** The settings of the viewer: Settings shows them, and Health leaves out what they muted. */
+const notifications = ({ sql, viewer, now }: ParityContext): Response =>
+  Response.json({ mutes: activeMutes(readMutes(sql, viewer), now), quietHours: quietHours(sql, viewer) });
 
 async function mute(request: Request, context: ParityContext): Promise<Response> {
   const input = await readBody(request, MuteInput);
@@ -855,9 +788,9 @@ export function failsStill(sql: SqlStorage, jobId: string): store.Job | null {
 }
 
 /**
- * The pushes of a failed job, to the people who see it in `GET /api/notifications` (`showsJob`). A run that asked for a
+ * The pushes of a failed job, to the people who see it in Activity (`showsJob`). A run that asked for a
  * push also reaches the person behind its agent (`notifiedMember`). Only a person who sees the card reads its name. The
- * message never holds the summary: it can hold daemon output, and a push shows on a lock screen (K-1907). A tap opens the map, where the bell shows the reason.
+ * message never holds the summary: it can hold daemon output, and a push shows on a lock screen (K-1907). A tap opens the map, where Activity shows the reason.
  */
 export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch[] {
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId);

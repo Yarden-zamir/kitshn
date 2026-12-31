@@ -229,7 +229,7 @@ Each person who controls the card gets a push on their devices when an Action th
 - **For everybody:** set `notify: "never"` on the Action. The card and Health still show that it fails.
 - **Somebody else, or another way:** subscribe to `action.failed`.
 
-Whoever only sees the card gets no push. A failed Job still shows in their bell. A run that somebody starts by hand tells people as any other Job does.
+Whoever only sees the card gets no push. A failed Job still shows in their Activity and Health. A run that somebody starts by hand tells people as any other Job does.
 
 ### When a machine does not confirm a start
 

@@ -356,7 +356,7 @@ describe("issue mutes (notify_mutes)", () => {
       expect(isViewerIssueMuted(sql, viewer, "manager.stale", "other", now)).toBe(false);
       expect(isViewerIssueMuted(sql, viewer, "manager.stale", "claude", snooze)).toBe(false);
     });
-    // Unmuting removes one key; the bell feed shows the same mutes.
+    // Unmuting removes one key; Settings and Health read the same mutes.
     await mute({ kind: "manager.logged_out", until: null });
     const feed = (await (await dev("/api/notifications")).json()) as { mutes: Mutes };
     expect(Object.keys(feed.mutes).sort()).toEqual([

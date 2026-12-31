@@ -349,7 +349,7 @@ describe("a Job follows its card (jobs/follow-card)", () => {
     nobody: [],
   };
 
-  it("in the list, History, the bell, live updates, pushes, the diagnosis and the stats of a machine", async () => {
+  it("in the list, History, Health, live updates, pushes, the diagnosis and the stats of a machine", async () => {
     const object = await seed({ machine: {}, starter: { level: "view" } }, [MAC!]);
     const jwk = await generateVapidJwk();
     const now = Date.now();
@@ -404,16 +404,21 @@ describe("a Job follows its card (jobs/follow-card)", () => {
     for (const [who, expected] of Object.entries(SEES)) {
       const list = await read<{ jobs: { id: string }[] }>(object, who, "/api/jobs");
       const history = await read<{ items: { key: string }[]; counts: object }>(object, who, "/api/history");
-      const bell = await read<{ events: { id: string }[] }>(object, who, "/api/notifications");
+      // As Health reads them.
+      const health = await read<{ items: { key: string }[] }>(
+        object,
+        who,
+        "/api/history?status=failed&counts=false",
+      );
       const jobsIn = (ids: readonly string[]) =>
         ids.flatMap((id) => (id.startsWith("job:") ? [id.slice(4)] : [])).toSorted();
       expect(list.jobs.map(({ id }) => id).toSorted(), `${who}, list`).toEqual(expected);
       expect(jobsIn(history.items.map(({ key }) => key)), `${who}, History`).toEqual(expected);
       expect(history.counts, `${who}, counts`).toEqual({ running: 0, failed: expected.length });
-      expect(jobsIn(bell.events.map(({ id }) => id)), `${who}, bell`).toEqual(expected);
+      expect(jobsIn(health.items.map(({ key }) => key)), `${who}, Health`).toEqual(expected);
       expect((live[who] ?? []).toSorted(), `${who}, live`).toEqual(expected);
       expect((pushed[who] ?? []).toSorted(), `${who}, push`).toEqual(expected);
-      expect(JSON.stringify([list, history, bell]).includes("secret-shop"), who).toBe(
+      expect(JSON.stringify([list, history, health]).includes("secret-shop"), who).toBe(
         expected.includes("gone"),
       );
 
