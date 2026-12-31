@@ -429,7 +429,7 @@ import {
   type Inputs,
 } from "./ask-names.ts";
 import { missedIn } from "./pubsub.ts";
-import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { activeSiteRevision, reserveSite, unfinishedMove } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { holdsLimited, limitedShare, passkeyShare } from "./limited-share.ts";
 import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
@@ -7409,11 +7409,17 @@ function undoRequirements(
   ];
 }
 
+/** The name of a machine, for whoever sees it. */
+const machineFor = (graph: Graph, caller: MemberId, now: number) => (id: CardId) => {
+  const machine = graph.cards.get(id);
+  return machine && seesTarget(graph, caller, cardTarget(id), now) ? cardTitle(machine) : null;
+};
 /** Refuses to delete a card that something still needs. */
 function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
   if ([...graph.cards.values()].some((each) => each.placeId === cardId))
     throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
-  if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
+  const waits = unfinishedMove(sql, cardId, machineFor(graph, caller, now));
+  if (waits !== null) throw invalid(`This card cannot be deleted yet: ${waits}.`);
   checkKeepsSettings(graph, caller, cardId, now);
   const linked = store.linksTo(sql, cardId);
   if (linked.length > 0) {
@@ -8215,8 +8221,9 @@ function execute(
           "refused",
           "This app was only on the local network, and without its workload the card would forget that. Delete the card instead.",
         );
-      if (capability === "workload" && hasPendingRetirement(sql, cardId))
-        throw invalid("Finish Site cleanup before removing the workload.");
+      const waits =
+        capability === "workload" ? unfinishedMove(sql, cardId, machineFor(graph, caller, now)) : null;
+      if (waits !== null) throw invalid(`This card cannot lose its app yet: ${waits}.`);
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }

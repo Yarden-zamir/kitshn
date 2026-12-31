@@ -2,6 +2,7 @@ import {
   PLACE_EDGE_ID,
   canonicalJson,
   compileAccess,
+  isRecord,
   workloadDriver,
   workloadIngress,
   type AddressWait,
@@ -207,7 +208,24 @@ export const openMoves = (sql: SqlStorage, cardId: string) =>
       cardId,
     )
     .toArray();
-export const hasPendingRetirement = (sql: SqlStorage, cardId: string) => openMoves(sql, cardId).length > 0;
+/**
+ * Why a card cannot go or lose its app yet, and what to do: the app from before a move is still there, and only a deploy
+ * removes it. null: nothing waits. `called`: the name of a machine for this reader, or null when they may not see it.
+ */
+export function unfinishedMove(
+  sql: SqlStorage,
+  cardId: string,
+  called: (machine: CardId) => string | null = () => null,
+): string | null {
+  const [move] = openMoves(sql, cardId);
+  if (!move) return null;
+  const { retire } = storedPlan(move);
+  const placeId = isRecord(retire) ? retire["placeId"] : undefined;
+  if (typeof placeId !== "string")
+    return "the move of its app is not finished, and the app from before is still there. Deploy it again, which removes that one";
+  const machine = called(placeId as CardId) ?? "its old machine";
+  return `its app from before is still on ${machine}. Wait until ${machine} is connected and deploy the app again, which removes the one from before. If ${machine} never comes back, an owner can remove that machine from kitshn`;
+}
 
 interface Unconfirmed extends Pick<
   ReleaseRow,
