@@ -105,7 +105,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "plugins.list": ITSELF,
   "diagnostics.read": ITSELF,
   "secrets.list": ITSELF,
-  "identity.status": ITSELF,
   "github.resolve_repo": ITSELF,
   "copies.list": ITSELF,
   "copies.read": ITSELF,

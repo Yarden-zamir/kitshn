@@ -429,16 +429,13 @@ const triggerNames = (sql: SqlStorage) =>
     .toArray()
     .map(({ name }) => name)
     .toSorted();
-it.each([
-  ["combined approvals", "activate-identity", GRAPH_TABLES.length * 3],
-  ["the ordinary rules", undefined, ordinaryTables.length * 3],
-] as const)("each start finds any lost trigger of the map and makes it again, with %s", (_, mode, count) =>
+it("each start finds any lost trigger of the map and makes it again", () =>
   within((storage) => {
     const { sql } = storage;
-    migrateV3(storage, mode);
+    migrateV3(storage);
     sql.exec("UPDATE rooms SET name=name");
     const names = triggerNames(sql);
-    expect(names).toHaveLength(count);
+    expect(names).toHaveLength(GRAPH_TABLES.length * 3);
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     const start = () => {
       const meter = trackSql(reader(sql).handle);
@@ -446,7 +443,8 @@ it.each([
       return meter.cost();
     };
     expect(start()).toMatchObject({ rowsWritten: 0 });
-    expect(start().rowsRead).toBeLessThanOrEqual(3);
+    // Its version, whether it changed over, and the stamp with the revision.
+    expect(start().rowsRead).toBeLessThanOrEqual(4);
     expect(said).not.toHaveBeenCalled();
     for (const name of names) {
       sql.exec("UPDATE rooms SET name=name");
@@ -459,8 +457,7 @@ it.each([
       expect(start().rowsWritten).toBe(0);
     }
     said.mockRestore();
-  }),
-);
+  }));
 
 it("a share that ended without its trigger counts for nobody after the next start", () =>
   withDb((sql, storage) => {

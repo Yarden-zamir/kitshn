@@ -1370,17 +1370,18 @@ export function runAdditions(sql: SqlStorage, additions: readonly Addition[]): v
 
 /** What `/deploy/check` calls it, so that the installer names the way (`public/install`). */
 export const NOT_CHANGED_OVER = "not-changed-over";
-/** Throws for a kitshn that never changed over, and writes nothing. A new one has no data yet. */
-export function checkChangedOver(sql: SqlStorage): void {
-  const [meta] = sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").toArray();
-  if (!meta || olderKitshn.starts) return;
-  const { version, on } = sql
-    .exec<{ version: string | null; on: number }>(
-      `SELECT (SELECT value FROM meta WHERE key='${V3_VERSION_KEY}') AS version, EXISTS (${CHANGED_OVER}) AS "on"`,
-    )
-    .one();
-  if (version !== null && !(Number(version) >= IDENTITY_SCHEMA_VERSION && on))
+/** Throws for a kitshn that never changed over, and writes nothing. It runs at each start, so it reads one row. */
+function refuseOlder(sql: SqlStorage, version: number): void {
+  if (olderKitshn.starts || version === 0) return;
+  if (version < IDENTITY_SCHEMA_VERSION || sql.exec(CHANGED_OVER).toArray().length === 0)
     throw new Error(NOT_CHANGED_OVER);
+}
+/** The same before a copy takes the place of the data. */
+export function checkChangedOver(sql: SqlStorage): void {
+  if (sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").toArray().length === 0)
+    return;
+  const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key=?", V3_VERSION_KEY).toArray();
+  refuseOlder(sql, Number(row?.value ?? 0));
 }
 /** Only for the tests of what goes with the older way: a kitshn starts as one before 3.0 did. */
 export const olderKitshn = { starts: false };
@@ -1413,7 +1414,7 @@ export function migrateV3(
       `v3 schema version ${from} is older than ${OLDEST_SCHEMA_VERSION}, the oldest one that this code reads`,
     );
   const starts = requested === undefined && !olderKitshn.starts;
-  if (starts) checkChangedOver(sql);
+  if (starts) refuseOlder(sql, from);
   if (
     !Number.isInteger(target) ||
     (!active && target < Math.max(from, OLDEST_SCHEMA_VERSION)) ||

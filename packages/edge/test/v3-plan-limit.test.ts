@@ -239,7 +239,8 @@ it("serves public releases and files through SQL exhaustion, including rules and
 it("an owner stops even warm pages without the kernel, and resume rebuilds only current grants", async () => {
   stubAccessCerts();
   // Cloudflare confirms the passkey login.
-  vi.spyOn(ProductionKitshnV3.prototype as never, "passkeyProblem").mockResolvedValue(null as never);
+  const login = ProductionKitshnV3.prototype as unknown as { passkeyProblem(): Promise<null> };
+  vi.spyOn(login, "passkeyProblem").mockResolvedValue(null);
   const clock = testClock();
   const owner = "owner@example.com";
   const token = await accessToken("admin-aud", { email: owner });
