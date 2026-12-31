@@ -553,10 +553,8 @@ export interface Whom {
   readonly rows: readonly { readonly kind: string; readonly label: string }[];
   /** The caller does not hold it themselves under the conditions of their share, so these people give it. */
   readonly proposes: boolean;
-  /** Who can answer each row now. Not for the caller. */
-  readonly who: unknown;
 }
-export const ASKS_NOBODY: Whom = { rows: [], proposes: false, who: [] };
+export const ASKS_NOBODY: Whom = { rows: [], proposes: false };
 
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
@@ -1043,7 +1041,6 @@ export function gateSeveral(
     call.looks({
       rows: plan.requirements,
       proposes: !!instead || (!!gives && !maintenance.staysWithin(caller.memberId, gives, s.now())),
-      who: [...plan.decision.eligible],
     });
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
   }
@@ -1617,8 +1614,6 @@ export type DeployRequests = ReturnType<typeof deployRequests> & {
     askKey: Uint8Array,
     call: { readonly op: string; readonly input: unknown },
   ): boolean;
-  /** `RequestTransport.asksSame` */
-  asksSame?(member: MemberId, review: unknown, askKey: Uint8Array, asked: Whom): boolean;
 };
 
 /** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */

@@ -24,10 +24,11 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
-import { ASKS_NOBODY, howItEnded, movesTo, requestCommand, type Whom } from "../kernel/operation-requests.ts";
+import { howItEnded, movesTo, requestCommand } from "../kernel/operation-requests.ts";
 import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
+import type { ReviewedCall } from "../sharing/adapter.ts";
 import { explainTo, policyMap } from "../sharing/map.ts";
 import { proveShares, provedTarget, waitsForPasskey } from "../sharing/proved.ts";
 import {
@@ -517,28 +518,8 @@ export async function identityHttp(
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
       // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
       allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
-      return json(
-        await requests.sharing(actor, path, body, async (name, input) => {
-          let whom = ASKS_NOBODY;
-          const ask = { intent: null, labels: null, noAsk: true };
-          const memberId = actor.member as MemberId;
-          const caller = { memberId, preview: false, passkey: false, plugin: null, ask };
-          const looks = (now: Whom) => void (whom = now);
-          const { result } = await runtime.bindings.dispatch!(
-            s,
-            actor,
-            caller,
-            name,
-            input,
-            null,
-            undefined,
-            undefined,
-            looks,
-          );
-          if (!result.ok && "error" in result) throw new CallRefused(result.error);
-          return whom;
-        }),
-      );
+      const looks = (call: ReviewedCall) => runtime.bindings.looks!(s, actor, call);
+      return json(await requests.sharing(actor, path, body, looks));
     }
     // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.
     if (access && path === "shares") {

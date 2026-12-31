@@ -36,6 +36,8 @@ function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "s
 }
 
 export type Reviewed = { readonly op: string; readonly input: unknown };
+/** The calls that somebody can review before they send them. */
+export type ReviewedCall = Reviewed & { readonly op: "wire.set" | "wire.delete" | "verification.set" };
 /** Whether the call does what the review says, and not something else. */
 function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, input }: Reviewed) {
   if (proposal.trust)
@@ -63,7 +65,7 @@ function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, 
 }
 
 /** The ordinary call for what somebody reviews. */
-function callFor({ proposal, before, after }: ReturnType<typeof plan>): Reviewed {
+function callFor({ proposal, before, after }: ReturnType<typeof plan>): ReviewedCall {
   if (proposal.trust) {
     const now = after.trust.providers;
     const had = new Set(before.trust.providers.map((each) => canonicalJson(each)));
@@ -83,14 +85,8 @@ function callFor({ proposal, before, after }: ReturnType<typeof plan>): Reviewed
   };
 }
 
-/** Whom the call asks, as `dispatch` runs it up to its decision. */
-export type Looks = (op: string, input: unknown) => Promise<Whom>;
-/** The key of a review has two parts: what the change does, and whom the call asks for it. */
-const HALF = 32;
-const digestOf = ({ askKey }: SharingHooks, ...parts: unknown[]) =>
-  createHmac("sha256", askKey).update(canonicalJson(parts)).digest("hex").slice(0, HALF);
-const askedKey = (h: SharingHooks, member: MemberId, { rows, who }: Whom) =>
-  digestOf(h, "asked", member, rows, who);
+/** `whomAsked` for the person who reads the review. */
+export type Looks = (call: ReviewedCall) => Promise<Whom>;
 
 /** What `proposal` changes, for the person who reads it. `session`: their login, whose passkey can show them more. */
 function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string | null) {
@@ -120,7 +116,9 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
   const old = before.snapshot.wires.find((wire) => wire.id === proposal.wires?.[0]?.id) ?? null;
   return {
     proposal,
-    does: digestOf(h, "sharing", installation, origin, authority, input, old, bound),
+    reviewKey: createHmac("sha256", h.askKey)
+      .update(canonicalJson(["sharing", installation, origin, authority, input, old, bound]))
+      .digest("hex"),
     shown,
     details,
     before: before.snapshot,
@@ -128,7 +126,6 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
   };
 }
 
-const keyOf = (read: Record<string, unknown>) => String(read["reviewKey"]);
 /**
  * Whether a review still says what its reader saw, with all that it binds: who is in a group, who can open something and
  * who approves. The ordinary call for a share names the review, and the map can change until it arrives.
@@ -145,16 +142,12 @@ export function readsSame(
   try {
     const { revision } = identitySnapshot(s.sql);
     const now = plan(s, h, { ...decodeProposal(read["proposal"]), revision }, session);
-    return now.proposal.viewer === member && keyOf(read).startsWith(now.does) && sameChange(now, call);
+    return now.proposal.viewer === member && now.reviewKey === read["reviewKey"] && sameChange(now, call);
   } catch (error) {
     if (error instanceof Refused) return false;
     throw error;
   }
 }
-
-/** Whether the call asks whom its review named. */
-export const asksSame = (h: SharingHooks, member: MemberId, read: unknown, asked: Whom): boolean =>
-  isRecord(read) && keyOf(read).slice(HALF) === askedKey(h, member, asked);
 
 /** Called after identity transport authenticates the exact origin and login. */
 export async function sharingRoute(
@@ -182,8 +175,7 @@ export async function sharingRoute(
   authenticate();
   wellFormed(looks);
   const planned = plan(s, h, proposal, login!.sessionRef);
-  const { op, input } = callFor(planned);
-  const asked = await looks(op, input);
+  const asked = await looks(callFor(planned));
   const givers = asked.rows.flatMap(({ kind, label }) => (kind === "approval" ? [label] : []));
   const lead =
     asked.proposes && givers.length > 0
@@ -195,7 +187,7 @@ export async function sharingRoute(
   const details = planned.details.flatMap((text, at) => (text ? [[lead.length + at, text]] : []));
   return {
     proposal,
-    reviewKey: planned.does + askedKey(h, member, asked),
+    reviewKey: planned.reviewKey,
     effects: [...lead, ...planned.shown, ...required],
     ...(details.length > 0 && { details: Object.fromEntries(details) as Record<string, string> }),
     // Only a page or a command line from before 3.1 looks at it. It needs one to get to its clear refusal.

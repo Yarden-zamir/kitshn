@@ -6,8 +6,7 @@ import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { MemberId, OpInput, PolicyWire } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
-import type { Looks, Reviewed } from "../sharing/adapter.ts";
-import type { Whom } from "../kernel/operation-requests.ts";
+import type { Looks, Reviewed, ReviewedCall } from "../sharing/adapter.ts";
 import type { PastPage } from "../requests/past.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
@@ -85,8 +84,6 @@ export interface RequestTransport {
     call: Reviewed,
     session: string | null,
   ): boolean;
-  /** Whether a call asks the people whom its review named. */
-  asksSame?(member: MemberId, review: unknown, askKey: Uint8Array, asked: Whom): boolean;
   /** `opened`: these too, when they are over. `needs` hears what each answer that this person can give has to prove. */
   list(
     actor: Session,
@@ -111,6 +108,8 @@ export interface IdentityBindings extends Omit<Authority, "person" | "trustVersi
   generation?(member: string): string | null;
   requests?(sessions: Sessions): RequestTransport;
   authorizeKey?(actor: Session, action: "register" | "revoke", keyId: string): boolean;
+  /** Whom a call of this person would ask (`whomAsked`). It writes nothing. */
+  looks?(sessions: Sessions, actor: Session, call: ReviewedCall): ReturnType<Looks>;
   dispatch?(
     sessions: Sessions,
     actor: Session,
@@ -120,11 +119,13 @@ export interface IdentityBindings extends Omit<Authority, "person" | "trustVersi
     body: ReadableStream<Uint8Array> | null,
     requestId: string | undefined,
     parentId?: string,
-    looks?: (asked: Whom) => void,
   ): Promise<OpOutcome>;
 }
 
-export function transport(storage: DurableObjectStorage, bindings: IdentityBindings) {
+export function transport(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  bindings: IdentityBindings,
+) {
   const sql = storage.sql;
   const sessions = new Sessions(storage, {
     ...bindings,

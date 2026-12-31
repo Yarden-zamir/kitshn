@@ -467,7 +467,8 @@ import {
   type Says,
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
-import { digest, Refused } from "../identity/session.ts";
+import { CallRefused, digest, Refused } from "../identity/session.ts";
+import type { ReviewedCall } from "../sharing/adapter.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
@@ -1011,8 +1012,8 @@ export interface PluginRun {
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
   /** Only `refusalOf`: the change runs and is taken back. `approved`: somebody said yes to it, or would have to. */
   readonly trial?: { readonly approved: boolean };
-  /** Only a look: the call goes as far as its decision, `looks` hears whom it would ask, and nothing is written. */
-  readonly looks?: ((whom: Whom) => void) | undefined;
+  /** Only `whomAsked`: the call ends at its decision (`Looked`). */
+  readonly looks?: true;
 }
 
 /** What of the installation can refuse a change of the map. A look and the change itself get the same. */
@@ -1047,6 +1048,48 @@ export async function refusalOf(
     const said = toOpError(error);
     return { ...said, message: shownRefusal(loadGraph(storage.sql), memberId, said.message, now) };
   }
+}
+
+/** The end of a look, thrown at the decision of its call. */
+class Looked {
+  constructor(readonly whom: Whom) {}
+}
+/**
+ * Whom this call would ask now, in the words of its request. The call itself runs as far as its decision, so no second
+ * rule has to agree with it. `storage` refuses to write (`readsOnly`), and neither a receipt, an alarm nor an event
+ * stands behind a look.
+ */
+export async function whomAsked(
+  storage: Storage,
+  caller: Caller,
+  call: ReviewedCall,
+  now: number,
+  plugins: MapLimits & Pick<PluginRun, "combined" | "identityRequest">,
+): Promise<Whom> {
+  try {
+    await run(storage, caller, call.op, call.input, now, {
+      ...plugins,
+      body: null,
+      publish: () => {},
+      looks: true,
+    });
+  } catch (error) {
+    if (error instanceof Looked) return error.whom;
+    if (error instanceof MoreThanHeld && !caller.over)
+      return whomAsked(storage, { ...caller, over: error.gifts }, call, now, plugins);
+    // The passkey comes first. The look goes on as if it were given, for whoever is asked after that.
+    if (error instanceof OpFailure && error.code === "passkey" && !caller.passkey) {
+      const label = `${methodLabel(methods.access)} · ${ageLabel(ACCESS_WINDOW_MS)}`;
+      const then = await whomAsked(storage, { ...caller, passkey: true }, call, now, plugins);
+      return { ...then, rows: [{ kind: "verification", label }, ...then.rows] };
+    }
+    const said = toOpError(error);
+    throw new CallRefused({
+      ...said,
+      message: shownRefusal(loadGraph(storage.sql), caller.memberId, said.message, now),
+    });
+  }
+  throw new Error("A look went on after its decision");
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -1655,16 +1698,6 @@ async function dispatch(
       caller.memberId !== EVERYONE_MEMBER_ID
     )
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
-    // The call asks for the passkey first. The look goes on as if it were given, for whoever is asked after that.
-    const { looks } = plugins;
-    if (looks && !caller.passkey && error instanceof OpFailure && error.code === "passkey") {
-      const label = `${methodLabel(methods.access)} · ${ageLabel(ACCESS_WINDOW_MS)}`;
-      const first = { kind: "verification", label };
-      return dispatch(storage, { ...caller, passkey: true }, name, rawInput, now, {
-        ...plugins,
-        looks: (whom) => looks({ ...whom, rows: [first, ...whom.rows] }),
-      });
-    }
     const domain = plugins.unknownDomain && withoutDomain(error);
     if (domain) {
       const graph = loadGraph(storage.sql);
@@ -2642,34 +2675,15 @@ async function run(
     if (wireId !== null && !mayKnow(sql, graph, caller, wireId, call.op, now))
       throw new OpFailure("not-found", `No wire ${wireId}`);
   }
-  /** Whom this call asks now, by the same decision that it then runs on. It writes nothing. */
-  const asksNow = (): Whom => {
+  if (plugins.looks) {
     let found: Whom | undefined;
-    const looker = { ...caller, ask: { ...caller.ask, noAsk: true } };
-    const { command: _command, ...without } = plugins;
-    const several = severalOf(sql, call.op, graph, looker, without);
     const looks = (now: Whom) => void (found = now);
-    gate(storage, graph, looker, { ...asked, tryOut: attempt, looks }, paused, now, undefined, several);
+    const several = severalOf(sql, call.op, graph, caller, plugins);
+    gate(storage, graph, caller, { ...asked, tryOut: attempt, looks }, paused, now, undefined, several);
     // It would run at once, so what refuses it then counts here too.
     if (!found) check(false);
-    return found ?? ASKS_NOBODY;
-  };
-  if (plugins.looks) {
-    plugins.looks(asksNow());
-    return { result: { ok: true, data: null }, events: [] } satisfies OpOutcome;
+    throw new Looked(found ?? ASKS_NOBODY);
   }
-  const read = isRecord(reviewed?.["reviewedWire"]) ? reviewed["reviewedWire"]["review"] : undefined;
-  const asksSame = () => {
-    try {
-      return plugins.combined?.()?.asksSame?.(caller.memberId, read, plugins.askKey, asksNow()) === true;
-    } catch (error) {
-      if (error instanceof OpFailure && error.code === "passkey") return true;
-      throw error;
-    }
-  };
-  // Once somebody verified or approved, it goes on for that answer.
-  const answered = caller.passkey || caller.lately || caller.onlyOn !== undefined;
-  if (read !== undefined && !answered && !asksSame()) throw invalid(CHANGED_SINCE_READ);
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)

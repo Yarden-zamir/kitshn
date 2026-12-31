@@ -86,6 +86,24 @@ export function trackSql(sql: SqlStorage) {
   };
 }
 
+/** The same database for a look that waits in between. A statement that is no question throws, also in a transaction. */
+export function readsOnly({ sql }: Pick<DurableObjectStorage, "sql">) {
+  const only = new Proxy(sql, {
+    get(target, key) {
+      if (key !== "exec") return Reflect.get(target, key, target);
+      return (statement: string, ...args: SqlStorageValue[]) => {
+        onlyReads(statement);
+        return target.exec(statement, ...args);
+      };
+    },
+  });
+  sources.set(only, storageKey(sql));
+  return { sql: only, transactionSync: <T>(look: () => T): T => look() };
+}
+function onlyReads(statement: string) {
+  if (!/^\s*(SELECT|WITH)\b/i.test(statement)) throw new Error("A look writes nothing");
+}
+
 /**
  * For one look at many things in a row, with no await and no write in it: the same question to SQLite is asked once. A
  * statement that is no question throws.
@@ -96,7 +114,7 @@ export function onceSql(sql: SqlStorage): SqlStorage {
     get(target, key) {
       if (key !== "exec") return Reflect.get(target, key, target);
       return (statement: string, ...args: SqlStorageValue[]) => {
-        if (!/^\s*(SELECT|WITH)\b/i.test(statement)) throw new Error("A look writes nothing");
+        onlyReads(statement);
         const question = JSON.stringify([statement, args]);
         let rows = known.get(question);
         if (!rows) known.set(question, (rows = target.exec(statement, ...args).toArray()));
