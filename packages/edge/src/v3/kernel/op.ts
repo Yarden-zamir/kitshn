@@ -430,7 +430,7 @@ import {
 } from "./through-view.ts";
 import type { Page } from "../plugins/contract.ts";
 import { provedLately } from "../identity/proof.ts";
-import { methods } from "../requests/evidence.ts";
+import { methods } from "../requests/methods.ts";
 import {
   allSee,
   askNames,
@@ -5567,6 +5567,7 @@ export function describeAsk(
           allSee(graph, readers, now),
           approver === null,
           saidBefore(caller.over, next && op === "change.undo" ? saysInRed(graph, next, now) : undefined),
+          { before: graph, after: next, ageMs: identitySnapshot(sql).trust.defaultAgeMs, whole: reads().map },
         ));
   // Whoever does not read History keeps the plain title.
   const undoes =

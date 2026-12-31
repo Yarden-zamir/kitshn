@@ -83,9 +83,7 @@ describe("the kind of each effect line", () => {
     // No `requestedWire`: the approval counts for the call, not for one new Wire.
     const { headline, lines } = proposedEffects(graph, spec, NOW, grant({ wireId: W("kept"), who: M(who) }));
     expect(headline).toBe(`${who} can use first, with no end.`);
-    expect(kinds(lines, "public")).toEqual([
-      "This Wire includes Everyone. Anyone on the internet receives this access.",
-    ]);
+    expect(kinds(lines, "public")).toEqual(["Anyone on the internet gains use on first."]);
     expect(lines).toContainEqual({
       text: "Replace the Wire of bob: can view first, with no end",
       kind: "change",
@@ -110,14 +108,18 @@ describe("the kind of each effect line", () => {
     const after = mapOf([card("first", "work"), card("second", "work")], open);
     const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
     expect(headline).toBe("Move second → work");
-    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone can now see/)]);
+    expect(kinds(lines, "public")).toEqual([
+      expect.stringMatching(/^Anyone on the internet gains view on second/),
+    ]);
     expect(accessOf(gained)).toBe("forever");
   });
   it("says that a new card in an open Room opens", () => {
     const spec = specOf("card.create", [need(onRoom("work"), "card.create")]);
     const after = mapOf([card("first", "work"), card("second", "private"), card("third", "work")], open);
     const { lines } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
-    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone can see/)]);
+    expect(kinds(lines, "public")).toEqual([
+      expect.stringMatching(/^Anyone on the internet gains view on third/),
+    ]);
   });
   it("names no new access when a card moves between Rooms with the same access", () => {
     const both = [wire("a", onRoom("work"), "bob"), wire("b", onRoom("home"), "bob")];
@@ -311,11 +313,11 @@ it("puts whoever gets the most first, however many groups get less", () => {
   const open = lines.filter(({ kind }) => kind === "change").map(({ text }) => text);
   expect(open.slice(0, 3)).toEqual([
     headline,
-    "helper can now control first (with approval from alice)",
     "30 people can now run any command on first through group-7",
+    "helper gains control on first, after a yes.",
   ]);
-  expect(open.findIndex((text) => text.includes(" use "))).toBeLessThan(
-    open.findIndex((text) => text.includes(" see ")),
+  expect(open.findIndex((text) => text.includes("gain use"))).toBeLessThan(
+    open.findIndex((text) => text.includes("gain view")),
   );
-  expect(open.at(-1)).toBe("30 people can no longer control first through group-0");
+  expect(open.at(-1)).toBe("30 people go from control to view on first.");
 });

@@ -104,6 +104,8 @@ import type { Gift } from "./gives.ts";
 import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { crowd, people, things, told } from "./crowd.ts";
+import { asShown, mapImpact, type Real, wireImpact } from "./request-impact.ts";
+import type { Names } from "../sharing/impact.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
@@ -1555,18 +1557,25 @@ export function requestedWireEffects(
   sees: Sees,
   /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
   requirements?: readonly WireRequirement[],
+  /** The lines that say who gets it (`wireImpact`), instead of how many they are. */
+  impact?: readonly AskLine[],
 ) {
   const grant = { ...wire, requirements };
   const lines: AskLine[] = [];
   const headline = `${showValue(nameOf(graph, grant.who))} ${canText(graph, grant)}, ${endText(grant.endsAt)}.`;
   lines.push(line.change(headline));
-  if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
+  // Where the impact says it, it also says what opens.
+  const opens = impact?.some(({ kind }) => kind === "public") === true;
+  if (!opens && receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
   const machine = machineLine(graph, grant.who, sees);
   if (machine !== null) lines.push(machine);
   if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
-  else if (recipient?.kind !== "leaf") {
+  else if (impact !== undefined) {
+    if (recipient?.kind === "set")
+      lines.push(line.change(`Later members of ${showValue(nameOf(graph, grant.who))} get this access too.`));
+  } else if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
       receivesWire(grant, getLeaf(graph, id).verifier),
     );
@@ -1577,7 +1586,7 @@ export function requestedWireEffects(
         : told(`Now that is ${them.text}. Later members get it too.`, [them])),
     );
   }
-  return { headline, lines };
+  return { headline, lines: [...lines, ...(impact ?? [])] };
 }
 
 /** Whether `grant` gives its leaf more than it held in `before`: another way to the same access is no new access. */
@@ -1614,6 +1623,8 @@ const strength = (graph: Graph, grant: Grant) =>
   (grant.ops === null ? 2 : 0) +
   (termsOf(graph, grant).length === 0 ? 1 : 0);
 
+const CONTROL = LEVELS.indexOf("control") * 4;
+
 /** The changes whose page compares the map before and after them. The others say what they do from their call. */
 export const COMPARES_MAP = operationSet(
   "card.create",
@@ -1633,6 +1644,17 @@ const put = (text: string, who: string, what: string) =>
   text.replaceAll(WHO, () => who).replaceAll(HERE, () => what);
 const shownName = (graph: Graph) => (id: MemberId) => showValue(nameOf(graph, id));
 
+/** The names in these maps, which are the ones that the readers see. */
+const namesOn = (before: Graph, after: Graph): Names => {
+  const on = (target: Target) => Said.of([label(isOnMap(before, target) ? before : after, target)], []);
+  return {
+    card: (id) => on(cardTarget(id as CardId)),
+    room: (id) => on(roomTarget(id as RoomId)),
+    member: (id) =>
+      Said.of([shownName(before.members.has(id as MemberId) ? before : after)(id as MemberId)], []),
+  };
+};
+
 const isOnMap = (graph: Graph, on: Target) =>
   on.targetKind === "room" ? graph.rooms.has(on.targetId) : graph.cards.has(on.targetId);
 /** The Room that something is in, or null for a top-level Room and for what is not on the map. */
@@ -1649,22 +1671,35 @@ function mapEffects(
   sees: Sees,
   /** What another part of the page says already. */
   saidElsewhere: (grant: Grant) => boolean,
+  real: Real,
 ) {
   const lines: AskLine[] = [];
   const add = (text: string) => lines.push(line.change(text));
   /** What several people can do now, or no more, with several things: one line for all who get the same. */
   const does = new Map<
     string,
-    { readonly text: string; readonly rank: number; readonly on: Map<string, Set<MemberId>> }
+    {
+      readonly text: string;
+      readonly rank: number;
+      /** Single operations have their words here. Whole levels have the ones of `mapImpact`, and these in Details. */
+      readonly part: boolean;
+      readonly on: Map<string, Set<MemberId>>;
+    }
   >();
-  const allow = (text: string, place: string, id: MemberId, rank: number) => {
-    const row = does.get(text) ?? { text, rank, on: new Map<string, Set<MemberId>>() };
-    row.on.set(place, (row.on.get(place) ?? new Set()).add(id));
+  const allow = (text: string, place: string, { leafId, ops }: Grant, rank: number) => {
+    const row = does.get(text) ?? {
+      text,
+      rank,
+      part: ops !== null,
+      on: new Map<string, Set<MemberId>>(),
+    };
+    row.on.set(place, (row.on.get(place) ?? new Set()).add(leafId));
     does.set(text, row);
   };
   /** What goes to the same place, or comes back. */
   const acts = new Map<string, string[]>();
   const bare: string[] = [];
+  const deleted: AskLine[] = [];
   const act = (text: string, name: string) => acts.set(text, [...(acts.get(text) ?? []), name]);
   const also: string[] = [];
   const gained: { readonly endsAt: number | null }[] = [];
@@ -1686,11 +1721,10 @@ function mapEffects(
   const changed = [...new Map(places.map((on) => [targetKey(on), on])).values()].filter(
     (on) => access(before, on) !== access(after, on),
   );
-  // A Wire that is new or gets other terms says all of itself below, once. One whose time is over gives nothing.
+  // A Wire that is new or gets other terms says its terms below. One whose time is over gives nothing.
   const written = [...after.wires.values()].filter(
     (wire) => isActive(wire, now) && terms(before, before.wires.get(wire.id)) !== terms(after, wire),
   );
-  const saysItself = new Set(written.map(({ id }) => id));
   for (const on of changed) {
     const was = isOnMap(before, on);
     const is = isOnMap(after, on);
@@ -1700,7 +1734,7 @@ function mapEffects(
     if (moves) act(`Move ${HERE} → ${room === null ? "top level" : label(after, roomTarget(room))}`, name);
     if (moves && room === PRIVATE_ROOM_ID) bare.push(name);
     if (!was && op === "change.undo") act(`Bring back ${HERE}.`, name);
-    if (!is) add(`Delete ${name} and its direct Wires.`);
+    if (!is) deleted.push(line.change(`Delete ${name} and its direct Wires.`));
     const gone = !is && on.targetKind === "card" ? before.cards.get(on.targetId)! : null;
     const left = gone && leftOnMachine(gone);
     if (left) {
@@ -1722,9 +1756,7 @@ function mapEffects(
     const inherits = is && (was || on.targetKind === "card");
     const [held, next] = [before, after].map((graph) =>
       isOnMap(graph, on)
-        ? effectiveAudience(graph, on, now).grants.filter(
-            (grant) => !saysItself.has(grant.source.wireId) && (inherits || direct(grant)),
-          )
+        ? effectiveAudience(graph, on, now).grants.filter((grant) => inherits || direct(grant))
         : [],
     ) as [Grant[], Grant[]];
     const without = (all: readonly Grant[], others: readonly Grant[]) => {
@@ -1734,16 +1766,16 @@ function mapEffects(
     // Whoever keeps the same access through another share loses and gets nothing, so no line says so.
     for (const grant of without(held, next))
       if (widens(after, next, before, grant))
-        allow(`${WHO} can no longer ${doesWith(before, grant, on, HERE)}`, name, grant.leafId, -1);
+        allow(`${WHO} can no longer ${doesWith(before, grant, on, HERE)}`, name, grant, -1);
     for (const grant of without(next, held)) {
       if (!widens(before, held, after, grant)) continue;
       gained.push(grant);
       if (saidElsewhere(grant)) continue;
       const text = `${WHO} can ${was ? "now " : ""}${doesWith(after, grant, on, HERE)}`;
       // Each place that opens to strangers has a line of its own.
-      if (grant.leafId === EVERYONE_MEMBER_ID)
+      if (grant.leafId === EVERYONE_MEMBER_ID && grant.ops !== null)
         lines.push(line.open(put(text, showValue(nameOf(after, grant.leafId)), name)));
-      else allow(text, name, grant.leafId, strength(after, grant));
+      else allow(text, name, grant, strength(after, grant));
     }
     // Whoever signs in has no Member, so no grant names them.
     const signedIn = (graph: Graph) =>
@@ -1756,7 +1788,7 @@ function mapEffects(
         if (card.roomId === on.targetId) also.push(showValue(cardTitle(card)));
   }
   // What moves comes first, then who can do what with it.
-  const first: AskLine[] = [];
+  const first = [...deleted];
   for (const [text, all] of acts) {
     const what = crowd(all, things("card"));
     first.push(...told(put(text, "", what.text), [what]));
@@ -1766,7 +1798,9 @@ function mapEffects(
   const both = { ...after, members: new Map([...before.members, ...after.members]) };
   // The page folds what comes late, so whoever gets the most comes first, and a loss comes after each gain.
   const gains: AskLine[] = [];
-  for (const { text, rank, on } of [...does.values()].sort((a, b) => b.rank - a.rank)) {
+  const less: AskLine[] = [];
+  const exact: AskLine[] = [];
+  for (const { text, rank, part, on } of [...does.values()].sort((a, b) => b.rank - a.rank)) {
     const same = Map.groupBy(on, ([, ids]) => canonicalJson([...ids].sort()));
     for (const rows of same.values()) {
       const them = people(both, rows[0]![1], shownName(both));
@@ -1774,10 +1808,15 @@ function mapEffects(
         rows.map(([place]) => place),
         things("place"),
       );
-      (rank < 0 ? lines : gains).push(...told(put(text, them.text, what.text), [them, what]));
+      const says = put(text, them.text, what.text);
+      if (part) (rank < 0 ? lines : rank < CONTROL ? less : gains).push(...told(says, [them, what]));
+      else exact.push(...told(says, [them, what], line.detail).slice(-1));
     }
   }
-  lines.unshift(...first, ...gains);
+  const impact = mapImpact([before, after], real, changed, now, namesOn(before, after), saidElsewhere);
+  // Single operations that belong to control come before the lines about lower levels.
+  lines.unshift(...first, ...gains, ...impact, ...less);
+  lines.push(...exact);
   if (also.length > 0) {
     const what = crowd(also, (n) => `${n} cards in it`);
     lines.push(...told(`Also affects ${what.text}`, [what]));
@@ -1797,7 +1836,7 @@ function mapEffects(
     const was = before.wires.get(wire.id);
     if (was) add(previousWireEffect(before, was, "Replace"));
     const terms = { ...wire, wireId: null };
-    lines.push(...requestedWireEffects(after, terms, sees, combinedRequirements(after, wire.id)).lines);
+    lines.push(...requestedWireEffects(after, terms, sees, combinedRequirements(after, wire.id), []).lines);
     gained.push(wire);
   }
   return { lines, gained };
@@ -1865,12 +1904,13 @@ export function proposedEffects(
   /** Several people read what it needs in words, under Details. */
   inWords = false,
   saidElsewhere: (grant: Grant) => boolean = () => false,
+  real: Real = asShown(ordinary, finished),
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
   if (spec.share) return shareEffects(graph, spec.share, sees, spec.applies === true);
-  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees, saidElsewhere);
+  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees, saidElsewhere, real);
   const lines: AskLine[] = [...(map?.lines ?? [])];
   let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
   const add = (...texts: string[]) => lines.push(...texts.map(line.change));
@@ -1881,13 +1921,20 @@ export function proposedEffects(
     add("Give the deployer permanent control of the new card.");
   } else if (spec.run && !spec.command)
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
+  const replaced = spec.wire === undefined ? undefined : graph.wires.get(spec.wire as WireId);
   if (wireChange) {
-    const wire = requestedWireEffects(
-      graph,
-      { ...wireChange, ...describedConditions(wireChange) },
-      sees,
-      wireChange.requirements,
+    const described = { ...wireChange, ...describedConditions(wireChange) };
+    const { wireId, ...terms } = described;
+    const next = { ...terms, id: wireId ?? "new" } as Wire;
+    const impact = wireImpact(
+      ordinary,
+      real,
+      replaced,
+      { wire: next, requirements: wireChange.requirements },
+      now,
+      namesOn(graph, graph),
     );
+    const wire = requestedWireEffects(graph, described, sees, wireChange.requirements, impact);
     headline = wire.headline;
     lines.push(...wire.lines);
   }
@@ -1899,6 +1946,7 @@ export function proposedEffects(
       const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
       if (spec.op === "wire.delete") headline = text;
       add(text);
+      if (!wireChange) lines.push(...wireImpact(ordinary, real, wire, undefined, now, namesOn(graph, graph)));
     }
   }
   // What a new app needs is what its approver holds. The repository gets none of it.

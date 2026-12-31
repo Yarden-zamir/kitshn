@@ -65,7 +65,7 @@ import { isEnrollment } from "./share.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
 import type { Command } from "./commands.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
-import { methods } from "../requests/evidence.ts";
+import { methods } from "../requests/methods.ts";
 import { decisionReasons, type Instead, type Source } from "../requests/planning.ts";
 import {
   type Asker,
@@ -83,7 +83,8 @@ import {
   type RecipePart,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph, type Titles, withTitles } from "./graph.ts";
-import { askNames, heardNow, targetText } from "./ask-names.ts";
+import { askNames, heardNow } from "./ask-names.ts";
+import { targetText } from "./crowd.ts";
 import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
 import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";

@@ -12,10 +12,7 @@ import {
   opPatternCovers,
   targetKey,
   type Target,
-  type Graph,
   INITIAL_VERIFICATION_AGE_MS,
-  externalProjection,
-  firstAsked,
   normalizeWireRequirements,
   unseenApprover,
   type MemberId,
@@ -24,47 +21,14 @@ import {
   type WireRequirement,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
-import { visibleDescendants } from "../kernel/descendants.ts";
 import { graphEntities, opensReads } from "../kernel/graph.ts";
 import { shownMembers } from "../kernel/shown-members.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "../kernel/state.ts";
+import { reviewGraphs } from "./review-graphs.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
 export function policyInput(snapshot: Snapshot) {
   return { ...graphEntities(snapshot), wires: snapshot.wires.map(toPolicyWire) };
-}
-
-export function impactTargets(
-  graph: Graph,
-  targets: Target[],
-  visible: Parameters<typeof visibleDescendants>[2],
-) {
-  const all = new Map(targets.map((t) => [targetKey(t), t]));
-  const rooms = new Set(targets.filter((t) => t.targetKind === "room").map(targetKey));
-  if (rooms.size)
-    for (const child of visibleDescendants(graph, rooms, visible)) all.set(targetKey(child), child);
-  return [...all.values()];
-}
-
-export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs: number) {
-  const { wires: sources, ...entities } = input;
-  const projection = externalProjection(input, defaultAgeMs);
-  const details = new Map<
-    Wire["id"],
-    { requirements: ReturnType<typeof normalizeWireRequirements>; defaultAgeMs: number }
-  >();
-  const wires = sources.map((wire): Wire => {
-    if (!("requirements" in wire)) return wire;
-    const rows = normalizeWireRequirements(wire);
-    details.set(wire.id, { requirements: rows, defaultAgeMs });
-    const { requirements: _, ...scope } = wire;
-    return {
-      ...scope,
-      asks: firstAsked(rows),
-      needsPasskey: rows.some((r) => r.kind === "verification"),
-    };
-  });
-  return { projection, display: buildGraph({ ...entities, wires }), wires, details };
 }
 
 // Passive reads carry no action proof. Conditional Wires describe reach but cannot

@@ -1,6 +1,6 @@
 // Who or what a sentence is about, before somebody presses: a few by name, more as a number. The names behind a number
 // come as a line for Details, right after it.
-import { type AskLine, type Graph, line, type MemberId } from "@kitshn/core";
+import { type AskLine, type AskNames, type Graph, line, type MemberId } from "@kitshn/core";
 
 /** So many stand by name. */
 export const FEW = 3;
@@ -63,4 +63,10 @@ export function told(
     as(text),
     ...(names.length === 0 ? [] : [line.detail(`${text.replace(/\.$/, "")}: ${names.join(" · ")}`)]),
   ];
+}
+
+/** What a `targetKey` names, in a few words. Anything else stays as it is. */
+export function targetText(names: Pick<AskNames, "card" | "room">, key: string): string {
+  if (key.startsWith("card:")) return names.card(key.slice(5)).text;
+  return key.startsWith("room:") ? "Room " + names.room(key.slice(5)).text : key;
 }
