@@ -103,7 +103,7 @@ import * as store from "../db/store.ts";
 import type { Gift } from "./gives.ts";
 import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
-import { crowd, people, things, told } from "./crowd.ts";
+import { people, places as listed, told } from "./crowd.ts";
 import { asShown, mapImpact, type Real, wireImpact } from "./request-impact.ts";
 import type { Names } from "../sharing/impact.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -1790,7 +1790,7 @@ function mapEffects(
   // What moves comes first, then who can do what with it.
   const first = [...deleted];
   for (const [text, all] of acts) {
-    const what = crowd(all, things("card"));
+    const what = listed(all);
     first.push(...told(put(text, "", what.text), [what]));
   }
   if (bare.length > 0)
@@ -1804,10 +1804,7 @@ function mapEffects(
     const same = Map.groupBy(on, ([, ids]) => canonicalJson([...ids].sort()));
     for (const rows of same.values()) {
       const them = people(both, rows[0]![1], shownName(both));
-      const what = crowd(
-        rows.map(([place]) => place),
-        things("place"),
-      );
+      const what = listed(rows.map(([place]) => place));
       const says = put(text, them.text, what.text);
       if (part) (rank < 0 ? lines : rank < CONTROL ? less : gains).push(...told(says, [them, what]));
       else exact.push(...told(says, [them, what], line.detail).slice(-1));
@@ -1818,7 +1815,7 @@ function mapEffects(
   lines.unshift(...first, ...gains, ...impact, ...less);
   lines.push(...exact);
   if (also.length > 0) {
-    const what = crowd(also, (n) => `${n} cards in it`);
+    const what = listed(also);
     lines.push(...told(`Also affects ${what.text}`, [what]));
   }
   for (const { id, placeId } of after.cards.values()) {

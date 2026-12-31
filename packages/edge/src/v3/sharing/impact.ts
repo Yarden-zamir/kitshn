@@ -22,7 +22,7 @@ import {
   targetKey,
   utcTime,
 } from "@kitshn/core";
-import { crowd, FEW, inOrder, people, targetText, things, told } from "../kernel/crowd.ts";
+import { FEW, inOrder, people, places as listed, targetText, told } from "../kernel/crowd.ts";
 import { methods } from "../requests/methods.ts";
 import type { PolicyMap } from "./map.ts";
 import { impactTargets } from "./review-graphs.ts";
@@ -349,9 +349,8 @@ export function impactOf(
     const all = [...new Set(keys)];
     return all.length <= FEW && all.every((key) => top.has(key))
       ? { text: all.map((key) => placeText(names, placed.get(key)!)).join(" and "), many: false, names: [] }
-      : crowd(
+      : listed(
           all.map((key) => (top.has(key) ? placeText(names, placed.get(key)!) : targetText(names, key))),
-          things("place"),
         );
   };
   // Several places that the same people get in the same way.
@@ -494,7 +493,7 @@ export function impactOf(
     // What opens to strangers has its name, however many there are.
     if (opens) lines.push(line.open(`${fill(text, inOrder(at).join(", "))}.`));
     else {
-      const what = crowd(at, things("address", "addresses"));
+      const what = listed(at);
       const [first, ...names] = told(`${fill(text, what.text)}.`, [what]);
       lines.push(line.change(first!.text + rest), ...names);
     }
@@ -523,7 +522,7 @@ export function impactOf(
   const refused = Map.groupBy(omitted.values(), ({ why }) => why);
   for (const [why, all] of refused) {
     const each = all.map(({ who: id, sites }) => {
-      const what = crowd(sites, things("website"));
+      const what = listed(sites);
       return told(
         `${name(id)} cannot open ${what.text} with this share: ${why}. Everything in kitshn works.`,
         [what],
@@ -531,7 +530,7 @@ export function impactOf(
     });
     if (each.length <= 3) lines.push(...each.flat());
     else {
-      const what = crowd(new Set(all.flatMap(({ sites }) => [...sites])), things("website"));
+      const what = listed(all.flatMap(({ sites }) => [...sites]));
       lines.push(
         line.change(
           `${each.length} shares do not open their websites, together ${what.text}: ${why}. Everything in kitshn works.`,
@@ -547,7 +546,7 @@ export function impactOf(
     // Only those who get the same at the same places stand together.
     const groups = Map.groupBy(people, ([, places]) => canonicalJson([...places].sort()));
     const each = [...groups.values()].map((group) => {
-      const [them, what] = [who(group.map(([id]) => id)), crowd(group[0]![1], things("card"))];
+      const [them, what] = [who(group.map(([id]) => id)), listed(group[0]![1])];
       return told(`${them.text} ${fill(text, what.text)}.`, [them, what]);
     });
     if (each.length <= 3) lines.push(...each.flat());

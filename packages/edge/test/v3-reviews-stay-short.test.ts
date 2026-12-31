@@ -154,7 +154,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     says: [
       '"Shop builds" gets control on everything in kitshn, without an end.',
       "This also covers what somebody puts there later.",
-      'The code of pull requests of "Shop builds" can also read keys of: 20 cards. A card can keep its keys out of previews.',
+      'The code of pull requests of "Shop builds" can also read keys of: "Thing 0", "Thing 2", "Thing 4" and 17 more. A card can keep its keys out of previews.',
     ],
   },
   "everyone gets a card": {
@@ -184,7 +184,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     change: ends("open"),
     says: [
       'Anyone on the internet loses this share: view on the Room "Place 1" and all in it.',
-      "Anyone on the internet can no longer open 7 addresses.",
+      "Anyone on the internet can no longer open app-1.example.com, app-23.example.com, app-43.example.com and 4 more.",
     ],
     before: (f) =>
       putWire(f.sql, { ...owner, id: "open", targetId: roomId(1), who: "everyone", level: "view" } as never),
@@ -215,7 +215,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     change: share({ id: "jo-top", who: "jo", level: "control", requirements: [approval] }),
     says: [
       "From now on jo needs a yes of owner for control on everything in kitshn. Before: a passkey or a trusted device of the last 10 minutes.",
-      "jo cannot open 70 websites with this share: a website cannot wait for approvals. Everything in kitshn works.",
+      "jo cannot open app-1.example.com, app-3.example.com, app-5.example.com and 67 more with this share: a website cannot wait for approvals. Everything in kitshn works.",
       "Owners of this kitshn afterwards: owner.",
     ],
   },
@@ -226,7 +226,7 @@ const ROWS: Readonly<Record<string, Row>> = {
       '"Guest 5" needs a yes of jo and a yes of owner for it.',
       "This also covers what somebody puts there later.",
       "With these requirements, kitshn refuses a few things without asking anyone.",
-      '"Guest 5" cannot open 4 websites with this share: a website cannot wait for approvals. Everything in kitshn works.',
+      '"Guest 5" cannot open app-3.example.com, app-45.example.com, app-87.example.com and 1 more with this share: a website cannot wait for approvals. Everything in kitshn works.',
     ],
     people: (n) => n === 5,
   },
@@ -245,7 +245,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     says: [
       '"Everybody here" loses this share: control on everything in kitshn.',
       "200 people lose control on everything in kitshn.",
-      "200 people still have access through other shares, on 58 places.",
+      '200 people still have access through other shares, on "Thing 0", "Thing 1", "Thing 2" and 55 more.',
       "Owners of this kitshn afterwards: jo, owner.",
     ],
     people: all,
@@ -343,7 +343,7 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
       '30 people go from use to view on the Room "Place 2" and all in it.',
       '"Guest 2" still has control on "Thing 2".',
       '"Guest 23" still has control on "Thing 23".',
-      "Also affects 7 cards in it",
+      'Also affects "Thing 2", "Thing 23", "Thing 44" and 4 more',
     ],
     people: all,
   },
@@ -354,7 +354,7 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
       '30 people lose use on the Room "Place 2" and all in it.',
       '"Guest 2" still has control on "Thing 2".',
       '"Guest 23" still has control on "Thing 23".',
-      "Also affects 7 cards in it",
+      'Also affects "Thing 2", "Thing 23", "Thing 44" and 4 more',
     ],
     people: (n) => n < 30,
   },

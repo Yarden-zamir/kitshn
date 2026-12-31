@@ -22,10 +22,13 @@ export function crowd(names: Iterable<string>, count: (n: number) => string): Cr
     ? { text: count(all.length), many: true, names: all }
     : { text: and(all), many: all.length !== 1, names: [] };
 }
-export const things =
-  (one: string, many = one + "s") =>
-  (n: number) =>
-    `${n} ${n === 1 ? one : many}`;
+/** Places are what somebody decides about, so the first ones always stand by name. */
+export function places(names: Iterable<string>): Crowd {
+  const all = inOrder(names);
+  return all.length > FEW
+    ? { text: `${all.slice(0, FEW).join(", ")} and ${all.length - FEW} more`, many: true, names: all }
+    : { text: and(all), many: all.length !== 1, names: [] };
+}
 
 /** A program signs in with a token, or as somebody whom a machine names. */
 const kindOf = (graph: Graph, id: MemberId) => {

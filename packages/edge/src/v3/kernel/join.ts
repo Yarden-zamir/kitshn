@@ -834,7 +834,7 @@ export function joinLines(
   const able = commanders(graph, target, now);
   // An unseen Member has its ID for a name.
   const shows = (id: string) => names.member(id).text !== id;
-  const who = named(able, names.member, ["person", "people"], shows);
+  const who = named(able, names.member, ["person", "people"], shows, undefined, FEW);
   const commands =
     who === null
       ? []

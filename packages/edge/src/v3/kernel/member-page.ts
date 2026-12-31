@@ -148,6 +148,7 @@ export const places = (graph: Graph, wires: Iterable<Wire>, sees: Sees): Said | 
       const asks = approvalsOf(graph, wire).length > 0 ? said`, with approvals` : said``;
       return said` (${wire.level}${wire.ops === null ? said`` : said`, in part`}${asks})`;
     },
+    SHOWN,
   );
 };
 

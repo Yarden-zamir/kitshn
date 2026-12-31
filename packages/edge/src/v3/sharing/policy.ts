@@ -48,7 +48,7 @@ import type { Kernel } from "../requests/adapter.ts";
 import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/methods.ts";
 import type { Source, Operation } from "../requests/planning.ts";
-import { crowd, targetText, things, told } from "../kernel/crowd.ts";
+import { places as listed, targetText, told } from "../kernel/crowd.ts";
 import { givesOf, impactOf, needsText, placeText } from "./impact.ts";
 import { policyInput, type PolicyMap } from "./map.ts";
 import { reviewGraphs } from "./review-graphs.ts";
@@ -514,7 +514,7 @@ export function prepare(
         [keys, "builds get no more keys of"],
       ] as const) {
         if (places.length === 0) continue;
-        const what = crowd(new Set(places), things("place"));
+        const what = listed(places);
         lines.push(...told(`${whose} ${does} ${what.text}.`, [what]));
       }
       if (runs.length > 0) say("What runs already goes on until somebody stops it.");

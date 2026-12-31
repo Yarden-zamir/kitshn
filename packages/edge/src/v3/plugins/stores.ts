@@ -38,7 +38,7 @@ import {
   timeText,
 } from "@kitshn/core";
 import { evaluateRule } from "../kernel/acting.ts";
-import { crowd, things, told } from "../kernel/crowd.ts";
+import { places as listed, told } from "../kernel/crowd.ts";
 import { Schema } from "effect";
 import { previewProblem, type Asking } from "../kernel/preview-access.ts";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
@@ -332,10 +332,7 @@ export function previewKeyLines(
     const seen = news.flatMap((id) => card(id) ?? []);
     const hidden = news.length - seen.length;
     if (news.length === 0) return [];
-    const cards = crowd(
-      seen.map(({ text }) => text),
-      things("card"),
-    );
+    const cards = listed(seen.map(({ text }) => text));
     const which = [
       ...(seen.length > 0 ? [cards.text] : []),
       ...(hidden > 0 ? [`${hidden} that you do not see`] : []),
