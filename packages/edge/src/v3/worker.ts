@@ -1623,6 +1623,9 @@ export async function serveAssets(
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
+  // The apps of an owner share the domain with kitshn, so a browser would run their previews on the thread of the map, and
+  // each click here would wait for them. A browser decides this once for a tab, so an open tab keeps the old way.
+  framed.headers.set("origin-agent-cluster", "?1");
   if (joinPage || /^\/ask\/(?:client|oauth)-/.test(url.pathname)) {
     // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
     framed.headers.set("cache-control", "no-store");

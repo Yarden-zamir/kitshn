@@ -2,6 +2,8 @@
 import {
   EVERYONE_MEMBER_ID,
   buildGraph,
+  isGuest,
+  type Graph,
   type GraphInput,
   type MemberId,
   type SetMember,
@@ -36,8 +38,7 @@ const snapshotOf = (graph: GraphInput): RoomsSnapshot => ({
   cardAlerts: {},
   siteReleases: {},
 });
-const demo = () => {
-  const input = demoGraph(NOW);
+const demo = (input = demoGraph(NOW)) => {
   return { input, graph: buildGraph(input), snapshot: snapshotOf(input) };
 };
 const setOf = (id: string) => {
@@ -68,30 +69,47 @@ describe("memberSummaries", () => {
     expect(rows.get(EVERYONE_MEMBER_ID)?.kind).toBe("everyone");
   });
 
-  it("filters by kind and searches names, identities, child names and reached Rooms", () => {
+  const names = (graph: Graph, query: string) =>
+    filterMembers(memberSummaries(graph, [], NOW), query).map(({ member, holds }) => [member.name, holds]);
+
+  it("finds a Member by what its row shows, and by nothing that it hides", () => {
     const { graph } = demo();
-    const rows = memberSummaries(graph, [], NOW);
-    const names = (query: string, filter: Parameters<typeof filterMembers>[2] = "all") =>
-      filterMembers(rows, query, filter).map((row) => row.member.name);
-    expect(names("", "set")).toEqual([
-      "agents",
-      "Anyone who signs in",
-      "Deploy machines",
-      "Docker",
-      "family",
-      "Linux",
-      "Machines",
-      "owners",
-      "People",
-      "Repos",
+    expect(names(graph, "example/riffle")).toEqual([
+      ["example/riffle", null],
+      // The row of this group names it too.
+      ["Repos", null],
     ]);
-    expect(names("", "everyone")).toEqual(["Everyone"]);
-    expect(names("", "place")).toEqual(["agent on pi", "t3 on studio"]);
-    expect(names("example/riffle", "repo")).toEqual(["example/riffle"]);
-    // `family` holds sam, and so does the automated set of every person.
-    expect(names("sam", "set")).toEqual(["family", "People"]);
-    // dana reaches Media; so do the members that reach Home lab, its parent.
-    expect(names("media", "person")).toContain("dana");
+    expect(names(graph, "  SAM  ")[0]).toEqual(["sam", null]);
+    expect(names(graph, "guest").length).toBe([...graph.members.values()].filter(isGuest).length);
+    // dana reaches the Room Media, and the row does not say so.
+    expect(names(graph, "media")).toEqual([]);
+  });
+
+  it("puts the name first, then a group by whom it holds, and never joins words of two places", () => {
+    const leaf = (id: string, name: string) =>
+      ({ id: M(id), kind: "leaf", verifier: "place", externalId: `x-${id}`, name }) as const;
+    const input = demoGraph(NOW);
+    const { graph } = demo({
+      ...input,
+      members: [
+        ...input.members,
+        leaf("a", "ChatGPT · client t3b"),
+        leaf("b", "Desktop"),
+        leaf("c", "Phone"),
+        leaf("d", "Client of T3"),
+        leaf("e", "T3"),
+        leaf("f", "Client"),
+        { id: M("g"), kind: "set", name: "T3 clients", memberIds: [M("b"), M("c")] },
+        { id: M("h"), kind: "set", name: "Apart", memberIds: [M("b"), M("c"), M("e"), M("f")] },
+        { id: M("i"), kind: "set", name: "Both", memberIds: [M("b"), M("c"), M("d")] },
+      ],
+    });
+    expect(names(graph, "t3 client")).toEqual([
+      ["T3 clients", null],
+      ["ChatGPT · client t3b", null],
+      ["Client of T3", null],
+      ["Both", "Client of T3"],
+    ]);
   });
 });
 
@@ -167,7 +185,7 @@ describe("accounts", () => {
     const rows = memberSummaries(graph, [], NOW);
     const account = rows.find((row) => row.member.id === "dana-account");
     expect([account?.kind, account?.sub]).toEqual(["identity", "dana, Dana's Pixel"]);
-    expect(filterMembers(rows, "pixel", "identity").map((row) => row.member.id)).toEqual(["dana-account"]);
+    expect(filterMembers(rows, "pixel").map((row) => row.member.id)).toContain("dana-account");
     expect(memberGroupsOf(graph, M("dana-phone")).account?.id).toBe("dana-account");
     expect(memberGroupsOf(graph, M("sam")).account?.id).toBe("sam-account");
   });

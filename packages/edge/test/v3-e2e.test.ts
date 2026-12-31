@@ -2136,6 +2136,13 @@ describe("@kitshn/ui assets", () => {
     }
   });
 
+  it("keeps the map and the Approval page off the thread of the apps that they preview", async () => {
+    for (const path of ["/", "/ask/ask-groceries-public"]) {
+      const response = await worker.fetch(await request("owner", path), { ...withoutAssets, ASSETS: assets });
+      expect(response.headers.get("origin-agent-cluster"), path).toBe("?1");
+    }
+  });
+
   it("serves /ask/<askId> as ask.html, other paths as themselves, and keeps the kernel routes", async () => {
     expect(await page("/ask/ask-groceries-public")).toEqual({ status: 200, text: "/ask.html" });
     expect(await page("/")).toEqual({ status: 200, text: "/" });

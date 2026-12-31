@@ -226,7 +226,7 @@ describe("WhoPanel", () => {
     expect((await within(inspector).findByRole("status")).textContent).toBe("Dana has to approve this.");
   });
   it("groups the directory by kind, and narrows it by search and kind chips", async () => {
-    const { panel, list } = setup();
+    const { panel, list, inspector } = setup();
     expect(
       within(list)
         .getAllByRole("group")
@@ -260,6 +260,10 @@ describe("WhoPanel", () => {
     await userEvent.click(within(panel).getByRole("button", { name: /^All/ }));
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search members" }), "dana@");
     expect(names(list)).toEqual(["dana"]);
+    // The buttons count what the search found, and the Inspector shows the best match while nobody is picked.
+    expect(within(panel).getByRole("button", { name: /^All/ }).textContent).toBe("All1");
+    expect(within(panel).getByRole("button", { name: /^Machines/ }).textContent).toBe("Machines0");
+    expect(within(inspector).getByRole("heading", { name: /dana/ })).toBeTruthy();
   });
 
   it("finds a token by either ID and shows its IDs on request", async () => {
