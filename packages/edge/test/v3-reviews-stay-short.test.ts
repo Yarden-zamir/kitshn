@@ -334,8 +334,8 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
     call: ["room.move", { roomId: roomId(2), toParentRoomId: roomId(0) }],
     says: [
       'Move "Place 2" → "Place 0"',
-      '30 people can no longer use "Place 2" through Friends',
       '170 people can now see "Place 2" through "Everybody here"',
+      '30 people can no longer use "Place 2" through Friends',
       "Also affects 7 cards in it",
     ],
     people: all,
@@ -352,10 +352,10 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
   "a new card in a Room that many see": {
     call: ["card.create", { name: "Made", roomId: roomId(0), placeId: null, capabilities: {} }],
     says: [
-      '200 people can see Made through "Everybody here"',
       "owner can control Made",
       "jo can control Made (with passkey)",
       "sam can control Made (with approval from owner)",
+      '200 people can see Made through "Everybody here"',
     ],
     people: all,
   },

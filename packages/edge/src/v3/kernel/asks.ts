@@ -1608,6 +1608,12 @@ export interface Proposal {
   readonly gained: readonly { readonly endsAt: number | null }[];
 }
 
+/** How much a grant gives: its level first, then all of it before single operations, then without a question. */
+const strength = (graph: Graph, grant: Grant) =>
+  LEVELS.indexOf(grant.level) * 4 +
+  (grant.ops === null ? 2 : 0) +
+  (termsOf(graph, grant).length === 0 ? 1 : 0);
+
 /** The changes whose page compares the map before and after them. The others say what they do from their call. */
 export const COMPARES_MAP = operationSet(
   "card.create",
@@ -1647,9 +1653,12 @@ function mapEffects(
   const lines: AskLine[] = [];
   const add = (text: string) => lines.push(line.change(text));
   /** What several people can do now, or no more, with several things: one line for all who get the same. */
-  const does = new Map<string, { readonly text: string; readonly on: Map<string, Set<MemberId>> }>();
-  const allow = (text: string, place: string, id: MemberId) => {
-    const row = does.get(text) ?? { text, on: new Map<string, Set<MemberId>>() };
+  const does = new Map<
+    string,
+    { readonly text: string; readonly rank: number; readonly on: Map<string, Set<MemberId>> }
+  >();
+  const allow = (text: string, place: string, id: MemberId, rank: number) => {
+    const row = does.get(text) ?? { text, rank, on: new Map<string, Set<MemberId>>() };
     row.on.set(place, (row.on.get(place) ?? new Set()).add(id));
     does.set(text, row);
   };
@@ -1725,7 +1734,7 @@ function mapEffects(
     // Whoever keeps the same access through another share loses and gets nothing, so no line says so.
     for (const grant of without(held, next))
       if (widens(after, next, before, grant))
-        allow(`${WHO} can no longer ${doesWith(before, grant, on, HERE)}`, name, grant.leafId);
+        allow(`${WHO} can no longer ${doesWith(before, grant, on, HERE)}`, name, grant.leafId, -1);
     for (const grant of without(next, held)) {
       if (!widens(before, held, after, grant)) continue;
       gained.push(grant);
@@ -1734,7 +1743,7 @@ function mapEffects(
       // Each place that opens to strangers has a line of its own.
       if (grant.leafId === EVERYONE_MEMBER_ID)
         lines.push(line.open(put(text, showValue(nameOf(after, grant.leafId)), name)));
-      else allow(text, name, grant.leafId);
+      else allow(text, name, grant.leafId, strength(after, grant));
     }
     // Whoever signs in has no Member, so no grant names them.
     const signedIn = (graph: Graph) =>
@@ -1754,9 +1763,10 @@ function mapEffects(
   }
   if (bare.length > 0)
     first.push(line.change(`Remove all direct Wires on ${bare.length === 1 ? "this card" : "these cards"}.`));
-  lines.unshift(...first);
   const both = { ...after, members: new Map([...before.members, ...after.members]) };
-  for (const { text, on } of does.values()) {
+  // The page folds what comes late, so whoever gets the most comes first, and a loss comes after each gain.
+  const gains: AskLine[] = [];
+  for (const { text, rank, on } of [...does.values()].sort((a, b) => b.rank - a.rank)) {
     const same = Map.groupBy(on, ([, ids]) => canonicalJson([...ids].sort()));
     for (const rows of same.values()) {
       const them = people(both, rows[0]![1], shownName(both));
@@ -1764,9 +1774,10 @@ function mapEffects(
         rows.map(([place]) => place),
         things("place"),
       );
-      lines.push(...told(put(text, them.text, what.text), [them, what]));
+      (rank < 0 ? lines : gains).push(...told(put(text, them.text, what.text), [them, what]));
     }
   }
+  lines.unshift(...first, ...gains);
   if (also.length > 0) {
     const what = crowd(also, (n) => `${n} cards in it`);
     lines.push(...told(`Also affects ${what.text}`, [what]));

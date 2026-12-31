@@ -286,3 +286,36 @@ it("counts who still has access through another share, and says it once for all 
     "Independent · guest-3 still has use on first through a share of their own",
   ]);
 });
+
+it("puts whoever gets the most first, however many groups get less", () => {
+  const groups = Array.from({ length: 8 }, (_, n) => `group-${n}`);
+  const people = groups.map((_, n) =>
+    Array.from({ length: 30 }, (_, i) => leaf(`guest-${n}-${i}`, "person")),
+  );
+  const members = [
+    leaf("helper", "token"),
+    ...people.flat(),
+    ...groups.map((id, n) => set(id, ...people[n]!.map((each) => each.id))),
+  ];
+  // The share of the helper is the last one, so its place in the map does not help it.
+  const wires = [
+    owner,
+    wire("old", onRoom("home"), "group-0", { level: "control" }),
+    ...groups.map((id, n) => wire(id, onRoom("work"), id, { level: n % 2 ? "use" : "view" })),
+    wire("part", onRoom("work"), "group-7", { level: "control", ops: ["exec.run"] }),
+    wire("helper", onRoom("work"), "helper", { level: "control", asks: M("alice") }),
+  ];
+  const at = (room: string) => buildGraph(world(wires, { cards: [card("first", room)], members }));
+  const spec = specOf("card.move", [need(onCard("first"), "card.move")]);
+  const { headline, lines } = proposedEffects(at("home"), spec, NOW, undefined, at("work"));
+  const open = lines.filter(({ kind }) => kind === "change").map(({ text }) => text);
+  expect(open.slice(0, 3)).toEqual([
+    headline,
+    "helper can now control first (with approval from alice)",
+    "30 people can now run any command on first through group-7",
+  ]);
+  expect(open.findIndex((text) => text.includes(" use "))).toBeLessThan(
+    open.findIndex((text) => text.includes(" see ")),
+  );
+  expect(open.at(-1)).toBe("30 people can no longer control first through group-0");
+});
