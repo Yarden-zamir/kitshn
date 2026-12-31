@@ -11,6 +11,7 @@ import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
 import { noRequest } from "@kitshn/core";
+import { endConnections } from "./client-grants.ts";
 import { pruneAsks } from "./ask-prune.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
@@ -8717,10 +8718,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const wire of expired)
         sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
-      store.dropGuestsWithoutShare(
-        sql,
-        expired.map((wire) => wire.who),
-      );
+      const holders = expired.map((wire) => wire.who);
+      store.dropGuestsWithoutShare(sql, holders);
+      endConnections(sql, holders, now);
     });
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return retryAt;
