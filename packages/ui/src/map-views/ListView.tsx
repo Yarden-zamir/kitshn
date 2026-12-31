@@ -1087,6 +1087,7 @@ export function ListView(props: ViewProps) {
   };
 
   const nothing = state.cards.length === 0 && top.every((room) => room.isPrivate);
+  const hasOthers = picking !== null && others().length > 0;
   const only = picking?.size === 1 ? [...picking][0] : undefined;
   return (
     <div
@@ -1171,12 +1172,12 @@ export function ListView(props: ViewProps) {
           <Button icon aria-label="Cancel" onClick={() => pick(new Set())}>
             ✕
           </Button>
-          <span className="list-picked">
+          <span className={cx("list-picked", hasOthers && picking.size > 99 && "tight")}>
             <strong aria-live="polite">
               {picking.size}
               <span> selected</span>
             </strong>
-            {others().length > 0 && (
+            {hasOthers && (
               <button
                 type="button"
                 className="list-pick-all"

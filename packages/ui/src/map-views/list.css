@@ -51,7 +51,7 @@
   font-size: 0.8rem;
 }
 .columns .list-found {
-  padding: 10px 16px 6px;
+  padding: 10px 16px 0;
 }
 /* A name in another script keeps its own direction, and still stands beside its icon like every other one. */
 .list-view [dir="auto"] {
@@ -74,7 +74,7 @@
   gap: 12px;
   overflow: auto hidden;
   overscroll-behavior: contain;
-  padding: 2px calc(16px + var(--covered-right)) 14px 16px;
+  padding: 14px calc(16px + var(--covered-right)) 14px 16px;
   scroll-padding-inline: 16px;
 }
 
@@ -708,14 +708,23 @@ span.list-waits .pending-sticker {
     color: var(--ink);
   }
 }
-/* The narrowest phones: the number alone, and a screen reader still hears the word. */
-@container (max-width: 320px) {
-  .list-picked strong > span {
+/* Three digits beside "All" stand alone on a phone, and every number on the narrowest. A screen reader hears the word. */
+.list-picked.tight strong > span {
+  @container (max-width: 380px) {
     position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
     clip-path: inset(50%);
+  }
+}
+.list-picked {
+  @container (max-width: 380px) {
+    padding-inline-start: 0;
+    margin-inline-end: -8px;
+  }
+  & strong > span {
+    @container (max-width: 320px) {
+      position: absolute;
+      clip-path: inset(50%);
+    }
   }
 }
 @media (pointer: coarse) {
