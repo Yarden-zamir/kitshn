@@ -272,7 +272,11 @@ export class Identity {
       login = await post(api + "refresh", {}, signal);
     } catch (error) {
       if (!(error instanceof SignedOut)) throw error;
-      login = await post(api + "capabilities", { version: 1 }, signal);
+      login = await post(api + "capabilities", { version: 1 }, signal).catch((refused: unknown) => {
+        if (noLogin(refused) !== "other-account") throw refused;
+        // Another tab signed this browser in meanwhile. If it was the same person, that login is theirs.
+        return post(api + "refresh", {}, signal);
+      });
     }
     const account = person(login.person);
     if (

@@ -210,8 +210,11 @@ export function useIdentity(
         pressed.current = !asksFirst.current;
         if (asksFirst.current) await identityLogin("session");
         retry((value) => value + 1);
-      } catch {
-        setState(state);
+      } catch (error) {
+        // Cloudflare has to ask first, also for another account. The next press opens its window at once.
+        const asks = noLogin(error) === "ended";
+        if (asks) asksFirst.current = true;
+        setState(asks ? "ended" : state);
       }
     },
     signOut: async () => {

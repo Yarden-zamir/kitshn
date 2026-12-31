@@ -826,6 +826,64 @@ describe("once the login of the page is over", () => {
   });
 });
 
+describe("a browser that other tabs and other people use too", () => {
+  const no = (reason: string) =>
+    Response.json({ error: { code: "refused", reason, message: "No.", next: null } }, { status: 403 });
+  const toCloudflare = () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }) as Response;
+
+  it("goes on when another tab of the same person signed in first", async () => {
+    // Both tabs open after their login ended. The other one was first, so this one finds its login.
+    let signedIn = false;
+    const calls = routes({
+      "/api/identity/refresh": () => (signedIn ? login : no("signed-out")),
+      "/api/identity/capabilities": () => {
+        signedIn = true;
+        return no("another-account");
+      },
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    const begins = calls.mock.calls.filter(([path]) => path === "/api/identity/capabilities");
+    expect(begins.map(([, init]) => jsonBody(init.body))).toEqual([{ version: 1 }]);
+  });
+
+  it.each([
+    ["the login at Cloudflare is over", toCloudflare],
+    ["it is from before everybody was signed out", () => no("signed-out")],
+  ])("asks Cloudflare before another account takes over: %s", async (_, refuses) => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", Object.assign(new URL(origin), { reload }));
+    let fresh = false;
+    const calls = routes({
+      "/api/identity/refresh": () => no("another-account"),
+      // Without a press, kitshn leaves the login of the account before alone.
+      "/api/identity/capabilities": () =>
+        (jsonBody(calls.mock.calls.at(-1)![1].body) as { replace?: true }).replace !== true
+          ? no("another-account")
+          : fresh
+            ? login
+            : refuses(),
+    });
+    vi.mocked(op.identityLogin).mockImplementation(async () => {
+      fresh = true;
+    });
+    const { result } = renderHook(() => useIdentity(true, "robin"));
+    const state = async (now: string) => waitFor(() => expect(result.current?.state).toBe(now));
+    const press = () => act(async () => result.current?.signIn());
+    await state("other-account");
+    await press();
+    await state("ended");
+    expect(op.identityLogin).not.toHaveBeenCalled();
+    // The window opens at once with this press. The browser still has the login of the account before.
+    await press();
+    expect(op.identityLogin).toHaveBeenCalledOnce();
+    await state("other-account");
+    expect(reload).not.toHaveBeenCalled();
+    await press();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+});
+
 it("holds the page while the passkey sheet is open, for a proof and for an enrollment", async () => {
   const sheet = Promise.withResolvers<never>();
   const credentials = { get: vi.fn(() => sheet.promise), create: vi.fn(() => sheet.promise) };
