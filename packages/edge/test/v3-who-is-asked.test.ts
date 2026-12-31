@@ -22,7 +22,6 @@ interface Share {
   readonly ops: readonly string[] | null;
   /** Each of these has to say yes. None: the share asks nobody. */
   readonly asks: readonly string[];
-  readonly needsPasskey: boolean;
   readonly endsAt: number | null;
   /** Whether the person behind the call may approve it, from a login of theirs. */
   readonly self: boolean;
@@ -106,7 +105,7 @@ for (const block of [1, 2, 3, 4])
           level: "control",
           ops: null,
           asks: [],
-          needsPasskey: false,
+
           endsAt: null,
           self: true,
         };
@@ -128,19 +127,22 @@ for (const block of [1, 2, 3, 4])
             level: r() < 0.85 ? "control" : "use",
             ops: r() < 0.8 ? null : pick([["card.*"], ["room.*"], ["card.set_data"]]),
             asks: pick([
-              ...[[], ["jo"], ["lee"], ["ann"], ["owner"], ["team"], ["team"]],
-              ...[
-                ["jo", "ann"],
-                ["team", "jo"],
-                ["team", "owner"],
-              ],
+              [],
+              ["jo"],
+              ["lee"],
+              ["ann"],
+              ["owner"],
+              ["team"],
+              ["team"],
+              ["jo", "ann"],
+              ["team", "jo"],
+              ["team", "owner"],
             ]),
-            needsPasskey: false,
             self: r() < 0.5,
             endsAt: r() < 0.9 ? null : Date.now() + HOUR,
           });
         f.shareAll(
-          shares.slice(1).map(({ asks, self, needsPasskey: _, ...share }) => ({
+          shares.slice(1).map(({ asks, self, ...share }) => ({
             ...share,
             targetKind: share.targetId === "app" ? "card" : "room",
             requirements: asks.map((id) => ({ ...approval(id), self })),
