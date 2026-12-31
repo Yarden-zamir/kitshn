@@ -29,8 +29,7 @@ const trade = async (f: Fixture, code: string) => {
   return { status: response.status, text: await response.text() };
 };
 const clientOf = (f: Fixture) =>
-  (loadGraph(f.sql).cards.get("box" as never)!.capabilities.place!.config["machine"] as { clientId: string })
-    .clientId;
+  (loadGraph(f.sql).cards.get("box")!.capabilities.place!.config["machine"] as { clientId: string }).clientId;
 const AGAIN = { placeId: "box" };
 const joins = (f: Fixture, input: object = AGAIN) => f.op("bot", "machine.join", input);
 const yes = (f: Fixture, askId: string | undefined, more: object = {}) =>

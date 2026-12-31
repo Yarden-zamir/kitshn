@@ -8668,7 +8668,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A card says why its address does not open, so every open map hears of it.
     if (waits() !== waited) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     const ready = dispatched.filter((row) => {
-      const held = result.heldCards.get(row.cardId as CardId);
+      const held = result.heldCards.get(row.cardId);
       if (held === undefined) return true;
       failCapabilitySync(sql, [row], held, result.nextRetryAt);
       return false;

@@ -4666,7 +4666,7 @@ describe("tunnel rules of placed cards (#348)", () => {
     });
     expect(cf.calls.filter((call) => call.op === "put" && call.kind === "tunnel_ingress")).toEqual([]);
     expect(result).toMatchObject({ settled: false, nextRetryAt: T + BACKOFF_BASE_MS });
-    expect(result.heldCards.has("money" as CardId)).toBe(true);
+    expect(result.heldCards.has("money")).toBe(true);
   });
 
   it("keeps per-plugin exposure buckets independent and exposes extra KITSHN_ZONES hostnames on the card's tunnel", async () => {

@@ -1142,7 +1142,7 @@ function stillThere({ wires }: Graph, made: object): boolean {
     readonly wires?: readonly { readonly wireId: string }[];
   };
   const ids = all?.map((each) => each.wireId) ?? (wireId === undefined ? [] : [wireId]);
-  return ids.every((id) => wires.has(id as never));
+  return ids.every((id) => wires.has(id));
 }
 /** Cloudflare does not answer, so nobody can tell whether a passkey login still counts. */
 const WAITS: readonly Refusal["reason"][] = ["provider-unreachable", "approval-waits"];

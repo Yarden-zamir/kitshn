@@ -367,7 +367,7 @@ describe("the demo releases", () => {
     } as unknown as AskSpec;
     const says: AskNames = {
       ...names,
-      card: (id) => said`${graph.cards.get(id as never)?.name ?? id}`,
+      card: (id) => said`${graph.cards.get(id)?.name ?? id}`,
       features: () => features,
       caller: () => AGENT,
       member: (id) => said`${id === AGENT ? ask.caller.name : id}`,
@@ -375,7 +375,7 @@ describe("the demo releases", () => {
     };
     const lines = [...proposedEffects(graph, spec, 1).lines, ...releaseLines(release, says)];
     const { undo, access } = ask.decision;
-    const label = labelOf(graph.cards.get(cardId as never)!.name, cardId);
+    const label = labelOf(graph.cards.get(cardId)!.name, cardId);
     const command = releaseTitle(release, label);
     expect({ command: ask.command, spots: ask.spots ?? [], decision: ask.decision }).toEqual({
       command,

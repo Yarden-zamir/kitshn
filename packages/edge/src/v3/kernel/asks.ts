@@ -1458,7 +1458,7 @@ export function reviewKey(
   const members = [...subjects, ...(spec.receivers ?? [])].map((id) => [
     id,
     graph.members.get(id)?.kind,
-    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => {
+    [...(graph.leavesOf.get(id) ?? [])].map((leaf) => {
       const member = graph.members.get(leaf);
       // The Member of a machine stays when the machine goes, and when somebody connects another computer as it.
       return member?.kind === "leaf" && member.verifier === "place"
@@ -1917,7 +1917,7 @@ export function grantStatus(
         : roomTarget(origin.targetId as RoomId);
     if (target.targetKind === "card" ? !graph.cards.has(target.targetId) : !graph.rooms.has(target.targetId))
       continue;
-    const leaves = graph.leavesOf.get(origin.who as MemberId);
+    const leaves = graph.leavesOf.get(origin.who);
     const targets: Target[] = [target];
     // A Room-wide grant may have covered a call on a card with its own, narrower access.
     if (target.targetKind === "room")

@@ -707,7 +707,7 @@ export function lostApprovals(
   return approvedWires(sql, after)
     .filter(({ id, who, approvals, endsAt }) => {
       if (endsAt !== null && endsAt <= now) return false;
-      const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
+      const recipients = [...(after.leavesOf.get(who) ?? [])];
       const known = recipients.filter((leaf) => before.members.has(leaf));
       if (!answerable(after, [], approvals)) return back.has(id) || answerable(before, [], approvals);
       // A recipient that an Undo brings back had no approvals to lose, and `answerable` reads no recipients as anybody.

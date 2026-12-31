@@ -465,7 +465,7 @@ it.each([
 it("a share that ended without its trigger counts for nobody after the next start", () =>
   withDb((sql, storage) => {
     const map = reader(sql);
-    const has = (handle: SqlStorage) => loadGraph(handle).wires.has("plain" as never);
+    const has = (handle: SqlStorage) => loadGraph(handle).wires.has("plain");
     sql.exec("UPDATE rooms SET name=name");
     expect(has(map.handle)).toBe(true);
     sql.exec("DROP TRIGGER graph_wires_DELETE");

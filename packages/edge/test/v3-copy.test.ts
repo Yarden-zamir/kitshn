@@ -307,7 +307,7 @@ it("comes back only into an empty database, whole or not at all", async () => {
     await expect(returnInto(storage, broken)).rejects.toThrow();
     expect(tablesOf(storage.sql)).toEqual([]);
     await returnInto(storage, copy);
-    expect(loadGraph(storage.sql).cards.has("shop" as never)).toBe(true);
+    expect(loadGraph(storage.sql).cards.has("shop")).toBe(true);
   });
 });
 
@@ -469,7 +469,7 @@ describe("a stored copy", () => {
       const bytes = new TextEncoder().encode(stored[file]);
       await returnInto(storage, bytes);
       const { sql } = storage;
-      expect(loadGraph(sql).cards.get("shop" as never)?.placeId).toBe("box");
+      expect(loadGraph(sql).cards.get("shop")?.placeId).toBe("box");
       expect(store.membersOf(sql, "friends")).toEqual(["bob", "eve"]);
       // One from before the Screen and the views gets them as an update does, once.
       const { cards, wires } = loadGraph(sql);

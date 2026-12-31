@@ -1,6 +1,7 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
+  type ById,
   accessPathOrder,
   CONTENT_MFA_MS,
   hasFullControl,
@@ -316,7 +317,7 @@ export interface Plan {
   /** `token:<client id>` and `place:<place id>` entries with no service token id. They get no rule, so they fail closed. */
   readonly missingTokens: readonly string[];
   /** Only these cards need to wait when unrelated Cloudflare objects settled. */
-  readonly heldCards: ReadonlyMap<CardId, string>;
+  readonly heldCards: ById<CardId, string>;
   /** #348: tunnels whose ingress the engine must neither write nor delete in this run, and why. */
   readonly heldTunnels: ReadonlyArray<{ readonly tunnelId: string; readonly reason: string }>;
   /**

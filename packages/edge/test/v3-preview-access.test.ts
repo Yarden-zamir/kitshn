@@ -516,7 +516,7 @@ describe("the preview of a pull request whose app needs an approval", () => {
     await approve(object, asked.askId);
     await approved(object, push("1")).catch(() => null);
     await inDb(object, (sql) =>
-      putWire(sql, { ...loadGraph(sql).wires.get(`w:${id}:deploy:shop` as never)!, endsAt: 1 } as Wire),
+      putWire(sql, { ...loadGraph(sql).wires.get(`w:${id}:deploy:shop`)!, endsAt: 1 } as Wire),
     );
     expect(text(await deploy(object, push("1")))).toContain(NOBODY);
     for (const other of [push("3", 9), push("3", null, "feat/b")])

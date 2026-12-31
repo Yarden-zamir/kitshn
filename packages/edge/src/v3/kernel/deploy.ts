@@ -877,7 +877,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         `GitHub Actions deploys ${names[0]}, so nothing changed. To deploy it from here all the same: ${command}`,
       );
     // Only the first deploy of somebody makes this share, so they put the card into its Room themselves.
-    const own = graph.wires.get(deployWireId(cardId, memberId) as never)?.who === memberId;
+    const own = graph.wires.get(deployWireId(cardId, memberId))?.who === memberId;
     if (!own && othersControl(graph, cardId, roomId, memberId, now))
       throw new PluginError(
         "refused",

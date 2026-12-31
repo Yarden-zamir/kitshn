@@ -2286,7 +2286,7 @@ describe("around the move", () => {
       );
     const inCrew = (f: F) =>
       loadGraph(f.sql)
-        .leavesOf.get("crew" as MemberId)!
+        .leavesOf.get("crew")!
         .has("kim" as MemberId);
 
     scenario(

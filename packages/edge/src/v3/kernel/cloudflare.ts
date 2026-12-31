@@ -4,6 +4,7 @@ import { currentProjection, type Projection, type TimedWire } from "./external-p
 import { createHash } from "node:crypto";
 import { LEFTOVER_STANDS, LEFTOVER_WAITS, observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import {
+  type ById,
   cardTarget,
   effectiveAudience,
   everyoneViews,
@@ -785,7 +786,7 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
     if (machine.clientId !== undefined && machine.serviceTokenId !== undefined)
       add(machine.clientId, machine.serviceTokenId);
   return ({ verifier, externalId }) => {
-    const machine = verifier === "place" ? machines.get(externalId as CardId) : undefined;
+    const machine = verifier === "place" ? machines.get(externalId) : undefined;
     if (machine !== undefined && machine.clientId === undefined) return undefined;
     const clientId = verifier === "token" ? externalId : machine?.clientId;
     return clientId === undefined ? null : (ids.get(clientId) ?? null);
@@ -824,7 +825,7 @@ export function sessionsAccess(
     // A `place` leaf of an attested subject has no service token: only a machine's own leaf does.
     else if (
       member.verifier === "token" ||
-      (member.verifier === "place" && machines.has(member.externalId as CardId))
+      (member.verifier === "place" && machines.has(member.externalId))
     ) {
       const tokenId = serviceTokenId({ verifier: member.verifier, externalId: member.externalId });
       if (typeof tokenId === "string") tokenIds.push(tokenId);
@@ -872,7 +873,7 @@ export async function reconcileCloudflare(input: {
   readonly relayTokenId?: string | null;
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
-}): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
+}): Promise<ReconcileResult & { heldCards: ById<CardId, string> }> {
   const { sql, registry, config, now } = input;
   const projection = currentProjection(sql);
   const graph = projection?.facts ?? input.graph;

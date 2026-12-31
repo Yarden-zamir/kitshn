@@ -445,7 +445,7 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(hostsOf(result.objects)).not.toContain("money.example.com");
     for (const host of ["tick3d.example.com", "t3-vps.example.com", "dev.example.com"])
       expect(hostsOf(result.objects)).toContain(host);
-    expect(result.heldCards.has("money" as CardId)).toBe(false);
+    expect(result.heldCards.has("money")).toBe(false);
     expect(result.keptHostnames).toEqual([]);
   });
 
@@ -462,8 +462,8 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     });
     expect(held.heldTunnels.map((each) => each.tunnelId)).toEqual(["tun-1"]);
     expect(held.keptHostnames).toEqual(["gone.example.com", "t3-mac.example.com"]);
-    expect(held.heldCards.has("money" as CardId)).toBe(false);
-    expect(held.heldCards.has("tick3d" as CardId)).toBe(true);
+    expect(held.heldCards.has("money")).toBe(false);
+    expect(held.heldCards.has("tick3d")).toBe(true);
     expect(hostsOf(held.objects)).not.toContain("money.example.com");
     // A settled tunnel drops the old rule of the LAN host and serves the rest.
     const settled = plan(lan, exposures, T0, "off", {
@@ -518,7 +518,7 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(ingressOf(unknown.objects)).toEqual([]);
     expect(unknown.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
     expect(unknown.heldTunnels[0]?.reason).toContain("money.example.com");
-    expect(unknown.heldCards.get("money" as CardId)).toBe(unknown.heldTunnels[0]?.reason);
+    expect(unknown.heldCards.get("money")).toBe(unknown.heldTunnels[0]?.reason);
     expect(unknown.heldCards.has(exposures[1]!.cardId)).toBe(true);
 
     // A placed card that is reported needs nothing from the tunnel.

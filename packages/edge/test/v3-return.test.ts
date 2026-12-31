@@ -519,7 +519,7 @@ describe("the owners that the installer names", () => {
         who.startsWith("view:") ? [] : [who],
       );
       expect(people).toEqual(owners.map(({ id }) => id));
-      expect(wholeGraph(sql).members.get("guest" as never)).not.toHaveProperty("guest");
+      expect(wholeGraph(sql).members.get("guest")).not.toHaveProperty("guest");
     });
   });
 

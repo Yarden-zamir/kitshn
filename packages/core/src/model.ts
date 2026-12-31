@@ -308,9 +308,9 @@ export interface Graph {
   readonly members: ById<MemberId, Member>;
   readonly wiresOn: ReadonlyMap<string, readonly Wire[]>;
   /** The leaves of each Member, identities and sets expanded transitively. A leaf holds only itself. */
-  readonly leavesOf: ReadonlyMap<MemberId, ReadonlySet<MemberId>>;
+  readonly leavesOf: ById<MemberId, ReadonlySet<MemberId>>;
   /** The identity of each leaf that sits in one. */
-  readonly identityOf: ReadonlyMap<MemberId, MemberId>;
+  readonly identityOf: ById<MemberId, MemberId>;
 }
 
 export type Noun = "room" | "card" | "wire" | "member";

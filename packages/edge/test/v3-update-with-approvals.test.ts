@@ -126,7 +126,7 @@ describe.each(["the order of a new kitshn", "the bad order"])("the triggers of m
       }
       const { cards, members, wires } = loadGraph(f.sql);
       expect(cards.has("app")).toBe(false);
-      expect(all.filter((id) => members.has(id as never))).toEqual([]);
+      expect(all.filter((id) => members.has(id))).toEqual([]);
       expect([...wires.values()].filter(({ who }) => !members.has(who))).toEqual([]);
       expect(f.sql.exec("SELECT wire_id FROM wire_requirements").toArray()).toEqual([]);
     },
