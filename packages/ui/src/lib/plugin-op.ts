@@ -214,6 +214,13 @@ const refusalText = (result: PluginOpRefusal) =>
 export const resultNotice = (result: PluginOpResult): string | null =>
   result.ok ? null : refusalText(result);
 
+/**
+ * Why a change of the map did not run. null also for one that kitshn asked about: that is no error, and the notice of the
+ * map says whom it waits for and how it ended.
+ */
+export const refusalNotice = (result: PluginOpResult): string | null =>
+  !result.ok && "askId" in result ? null : resultNotice(result);
+
 /** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;

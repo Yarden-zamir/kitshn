@@ -119,6 +119,9 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const [status, setStatus] = useState<Status>(standing ? "read" : "loading");
   /** The last list. It stays while it loads again, so an open request that did not change stays as it is. */
   const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);
+  /** The requests that this page had. kitshn says the same of any other one: over, for others to decide, or none at all. */
+  const had = useRef(new Set<string>());
+  for (const { id } of list) had.current.add(id);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
   const [did, setDid] = useState({ words: "", version: "" });
@@ -391,7 +394,11 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
             />
           ) : (
             <Gone
-              text="This request is over. Somebody answered it, or it was taken back."
+              text={
+                selected !== undefined && had.current.has(selected)
+                  ? "This request is over. Somebody answered it, or it was taken back."
+                  : "Nothing here waits for you. The request is over, or other people decide it."
+              }
               actions={
                 standing ? null : next ? (
                   <Button variant="primary" onClick={next.go}>
