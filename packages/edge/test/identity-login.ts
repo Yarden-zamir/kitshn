@@ -1,6 +1,6 @@
 // A kitshn with combined approvals on, and people who sign in: what the tests of requests and logins share.
 // The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
-import { confirmed } from "./reviewed.ts";
+import { confirmed, reviewOf, withEdit } from "./reviewed.ts";
 import "../src/v3/identity/browser-ceremony.ts";
 import { Refused } from "../src/v3/identity/session.ts";
 import { type PushTarget } from "../src/v3/kernel/push.ts";
@@ -120,10 +120,11 @@ export async function fixture(state: DurableObjectState) {
       withLogin = true,
     ) {
       const url = origin + (path.startsWith("/") ? path : "/api/identity/" + path);
-      return worker.fetch(
+      const reviews = path === "sharing/review";
+      const response = await worker.fetch(
         new Request(url, {
           method: "POST",
-          body: JSON.stringify(body),
+          body: JSON.stringify(reviews ? reviewOf(sql, body) : body),
           headers: {
             "content-type": "application/json",
             "cf-access-jwt-assertion": path.startsWith("/op/passkey/") ? proof : token,
@@ -133,6 +134,9 @@ export async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
+      if (!reviews || !response.ok) return response;
+      const { status, headers: sent } = response;
+      return Response.json(withEdit(await response.json<object>(), body), { status, headers: sent });
     }
     /** A plain request of this person to any path. */
     const reach = (path: string, extra: Record<string, string>) =>

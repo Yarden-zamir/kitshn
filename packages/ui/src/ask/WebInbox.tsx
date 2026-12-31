@@ -393,7 +393,7 @@ function Connected({
           return client.send("offer", { viewer, installation, request }, signal);
         },
         share: (revision) => ({
-          give: (wire, read) => sendReviewed("wire.set", wire, read),
+          give: (read) => sendReviewed<"wire.set">(read),
           ...new SharingClient(client).editor(
             {
               viewer: client.account.member as MemberId,

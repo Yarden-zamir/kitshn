@@ -347,10 +347,9 @@ scenario("a call that does something else than its review is refused", async (f)
     expect(await send(add, "wire.set", { ...wire, ...other, wireId: null })).toBe(CHANGED_SINCE_READ);
   const trust = { trust: { ...SHORTER, providers: [] } };
   expect(await send(trust, "verification.set", LONGER)).toBe(CHANGED_SINCE_READ);
-  // And each of them as its person read it. The page writes the conditions in the plain way where it can.
+  // And each of them as its person read it. The page sends the very call that it reviewed.
   expect(await send(remove, "wire.delete", { wireId: "one" })).toBe(true);
-  const { requirements: _, ...plain } = wire;
-  expect(await send(add, "wire.set", { ...plain, asks: null, needsPasskey: false, wireId: null })).toBe(true);
+  expect(await send(add, "wire.set", { ...wire, wireId: null })).toBe(true);
   expect(await send(trust, "verification.set", SHORTER)).toBe(true);
 });
 scenario("nobody is asked for a change that cannot work", async (f) => {

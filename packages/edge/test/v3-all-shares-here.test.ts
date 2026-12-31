@@ -4,6 +4,7 @@ import { parseWireRequirements, type MemberId, type WireRequirement } from "@kit
 import { describe, expect } from "vitest";
 import { putMember } from "../src/v3/db/store.ts";
 import { accessToken } from "./access.ts";
+import { reviewOf } from "./reviewed.ts";
 import { approval, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
 
 const passkey = (maxAgeMs: number | null = null) =>
@@ -40,7 +41,9 @@ async function login(f: Fixture, who = "jo") {
       "cf-access-jwt-assertion": await accessToken("step", { email: `${who}@example.com` }),
     });
   const share = (path: string, body: object) =>
-    post("/api/identity/sharing/" + path, body, { "content-type": "application/json" });
+    post("/api/identity/sharing/" + path, reviewOf(f.sql, body) as object, {
+      "content-type": "application/json",
+    });
   return { look, prove, share, post };
 }
 const who = (read: { wires: { who: string }[]; inheritedWires: { who: string }[] }) =>
@@ -175,9 +178,14 @@ describe("all shares here", () => {
     expect(gone).toMatchObject({ code: "refused" });
     expect(await give("nia")).toEqual(gone);
     // And so does her share, also where the change names this card.
-    const taken = async (id: string) => (await review({ ...share, id, who: "mia" })).error;
-    expect(JSON.stringify(await review({ ...share, id: "nias", who: "mia" }))).not.toContain("Nia");
-    expect(await taken("nias")).toEqual(await taken("no-share"));
+    const taken = async (wireId: string) => {
+      const call = { op: "wire.set", input: { ...share, wireId, who: "mia" } };
+      return jo.share("review", { viewer: "jo", call });
+    };
+    const hidden = await taken("nias");
+    expect(hidden.error).toMatchObject({ reason: "share-gone" });
+    expect(JSON.stringify(hidden)).not.toContain("Nia");
+    expect(hidden).toEqual(await taken("no-share"));
     expect(JSON.stringify(await jo.look(APP))).not.toMatch(/nia/i);
   });
   scenario("of a Room name also whoever has a share of a card in it", async (f) => {
@@ -286,8 +294,7 @@ describe("all shares here", () => {
         wires: [{ ...share, id: crypto.randomUUID() }],
       });
       expect(read.error).toBeUndefined();
-      const { proposal, reviewKey } = read;
-      const review = { proposal, reviewKey };
+      const review = { reviewKey: read.reviewKey };
       // As the map sends it, and then as a share for a while and the command line do: only with the review.
       const asked = { askId: expect.any(String) };
       expect(await by.send({ expectedWire: null, review })).toMatchObject(asked);

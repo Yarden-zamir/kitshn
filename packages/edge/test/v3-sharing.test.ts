@@ -22,7 +22,7 @@ import type { Authenticated } from "../src/v3/requests/adapter.ts";
 import { ASKS_NOBODY } from "../src/v3/kernel/operation-requests.ts";
 import { readsSame, sharingRoute, snapshot } from "../src/v3/sharing/adapter.ts";
 import type { SharingHooks } from "../src/v3/sharing/policy.ts";
-import type { Proposal } from "../src/v3/sharing/proposal.ts";
+import { callFor, type Edit, reviewOf, withEdit } from "./reviewed.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
 async function fixture(storage: DurableObjectStorage) {
@@ -114,15 +114,21 @@ function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
   return {
     snapshot: () => snapshot(s, hooks, memberId),
     review: async (proposal: unknown) =>
-      (await sharingRoute(s, hooks, auth, "sharing/review", proposal, async () => ASKS_NOBODY)) as {
-        proposal: Proposal;
-        reviewKey: string;
-        effects: string[];
-      },
+      withEdit(
+        (await sharingRoute(
+          s,
+          hooks,
+          auth,
+          "sharing/review",
+          reviewOf(s.sql, proposal),
+          async () => ASKS_NOBODY,
+        )) as object,
+        proposal,
+      ) as { proposal: Edit; reviewKey: string; effects: string[] },
     same: (review: unknown) =>
       readsSame(s, hooks, memberId, review, auth.login!.sessionRef, callOf(s, review)),
-    save({ proposal }: { proposal: Proposal }) {
-      const { requestId: _, viewer: __, revision: ___, ...edit } = proposal;
+    save({ proposal: { wires, trust } }: { proposal: Edit }) {
+      const edit = { ...(wires && { wires }), ...(trust && { trust }) } as never as object;
       const { revision } = identitySnapshot(s.sql);
       const policy = { extendedWrites: true, supported: () => true, authorize: () => true };
       changeIdentity(s.store, { ...edit, revision }, policy);
@@ -130,15 +136,7 @@ function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
   };
 }
 /** The call that a page sends for what it read. */
-function callOf(s: Sessions, review: unknown) {
-  const { trust, wires } = (review as { proposal: Proposal }).proposal;
-  if (trust) return { op: "verification.set", input: { defaultAgeMs: trust.defaultAgeMs } };
-  const [wire] = wires!;
-  if (wire && "delete" in wire) return { op: "wire.delete", input: { wireId: wire.id } };
-  const { id, ...share } = wire!;
-  const there = identitySnapshot(s.sql).wires.some((each) => each.id === id);
-  return { op: "wire.set", input: { ...share, wireId: there ? id : null } };
-}
+const callOf = (s: Sessions, review: unknown) => callFor(s.sql, (review as { proposal: Edit }).proposal);
 const because = (reason: string, facts: object = {}) => ({ refusal: { reason, ...facts } });
 function test(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   it(name, () =>
