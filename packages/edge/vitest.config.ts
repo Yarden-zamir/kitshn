@@ -26,6 +26,7 @@ const kernelTests = [
   "test/v3-deploys.test.ts",
   "test/v3-first-deploy.test.ts",
   "test/v3-new-app.test.ts",
+  "test/v3-older-kitshn.test.ts",
   "test/v3-hidden-repository.contract.test.ts",
   "test/v3-builds.test.ts",
   "test/v3-repo-settings.test.ts",
@@ -87,6 +88,8 @@ export default defineConfig({
               compatibilityDate: "2026-10-20",
               r2Buckets: ["RELEASE_BUCKET"],
               durableObjects: { KITSHN_V3: { className: "TestKitshnV3", useSQLite: true } },
+              // The name of the version that leaves its database (scripts/older-database.mjs).
+              bindings: { LEAVES: process.env.KITSHN_LEAVES ?? "" },
             },
           }),
         ],
