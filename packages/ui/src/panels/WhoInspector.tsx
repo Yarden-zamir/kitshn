@@ -32,7 +32,7 @@ import {
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
 import { wants, type AskView } from "../ask/model.ts";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { refusalNotice } from "../lib/plugin-op.ts";
 import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -178,7 +178,7 @@ export function WhoInspector(props: WhoInspectorProps) {
     setSending(false);
     const failed = results.find((result) => !result.ok);
     if (failed !== undefined || results.length < calls.length) {
-      setAlert(failed === undefined ? "The change did not run." : resultNotice(failed));
+      setAlert(failed === undefined ? "The change did not run." : refusalNotice(failed));
       return false;
     }
     close();

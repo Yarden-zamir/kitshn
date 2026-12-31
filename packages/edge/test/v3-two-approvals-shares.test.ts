@@ -14,6 +14,32 @@ const named = (f: { sql: SqlStorage }, id: string) =>
     body: { name: id + "@example.com" },
   });
 
+scenario(
+  "a request names somebody whose share needs several approvals, as it names everybody else",
+  async (f) => {
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "leaf-7",
+      verifier: "person",
+      externalId: "mia@example.com",
+      body: { name: "Mia" },
+    });
+    f.shareAll([
+      { id: "mias", who: "leaf-7", targetKind: "room", targetId: "garden", requirements: TWO },
+      { id: "bots", who: "bot", targetKind: "room", targetId: "garden", requirements: [approval("jo")] },
+    ]);
+    const { askId } = await f.op("bot", "card.create", {
+      name: "New",
+      roomId: "garden",
+      placeId: null,
+      capabilities: {},
+    });
+    const effects = (await f.view("jo", askId!))!.effects.join("\n");
+    expect(effects).toContain("Mia can control New");
+    expect(effects).not.toContain("leaf-7");
+  },
+);
+
 scenario("a request of several people names nobody by address to who manages no Members", async (f) => {
   // A guest who became a full Member keeps the address as a name.
   named(f, "zoe");

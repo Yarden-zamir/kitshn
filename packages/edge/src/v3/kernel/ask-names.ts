@@ -52,7 +52,7 @@ import { PLACEMENT_JOBS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
-import { authorOf, cardTitle } from "./graph.ts";
+import { authorOf, cardTitle, reviewGraph } from "./graph.ts";
 import { linkedRepos, settingsOf, type LinkedRepo } from "./repo-settings.ts";
 import { actionsOf } from "./exec.ts";
 import {
@@ -317,7 +317,7 @@ function plainNames(
           new Set(
             holdsTopRoom(graph, leaf, READ_MAP, now)
               ? graph.members.keys()
-              : visibleGraph(graph, leaf, now).members.map((member) => member.id),
+              : visibleGraph(reviewGraph(graph), leaf, now, graph).members.map((member) => member.id),
           ),
         );
       return members.get(leaf)!.has(id);
