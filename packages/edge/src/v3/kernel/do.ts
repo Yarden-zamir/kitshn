@@ -6542,10 +6542,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
      * browser or program that it comes with, or null.
      */
     const personProblem = (): Response | null => {
-      if (forwarded.value.verifier !== "person") return null;
+      const shown = request.headers.get(VIEWER_HEADER);
+      if (forwarded.value.verifier !== "person" || (shown === null && !forwarded.value.passkey)) return null;
       if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return null;
       const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
-      const shown = request.headers.get(VIEWER_HEADER);
       const same = (a: string, b: string | null) =>
         a === b || (b !== null && samePerson(loadGraph(sql), a as MemberId, b as MemberId));
       // Without combined approvals no login of kitshn is left to come with a passkey.
