@@ -5,6 +5,7 @@ import { NEEDS_READER, READS_DATA, V3_BASE_SCHEMA_VERSION, V3_VERSION_KEY } from
 import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
+import { moveDue } from "../src/v3/kernel/identity-move.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { control, replaceControl } from "../src/v3/page-control.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
@@ -142,6 +143,17 @@ it("sees a script of the map that is lost", async () => {
   const { check } = kitshn();
   expect(await check({ ASSETS: assets("/assets/map.js") })).toMatchObject({ files: false, map: true });
   expect(await check({ ASSETS: undefined as never })).toMatchObject({ files: false });
+});
+
+it("runs no alarm at once while nobody is in it", async () => {
+  const { stub } = kitshn();
+  await runInDurableObject(stub, async (_, { storage }) => {
+    expect(moveDue(storage.sql)).toBeNull();
+    // The one that every start plans for other work comes a minute later.
+    expect(await storage.getAlarm()).toBeGreaterThan(Date.now() + 30_000);
+    seedOwners(storage, ["owner@example.com"], Date.now());
+    expect(moveDue(storage.sql)).toBeLessThan(Date.now());
+  });
 });
 
 it("sees that due work has no alarm", async () => {
