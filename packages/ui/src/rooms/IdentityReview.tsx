@@ -2,7 +2,13 @@ import { canonicalJson, CHANGED_SINCE_READ, endsIn, localTimeZone } from "@kitsh
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
+import {
+  callOf,
+  type IdentityEdit,
+  type IdentityReview,
+  type IdentitySharing,
+  type Proposal,
+} from "../ask/identity-sharing.ts";
 import type { AskId, OpName, OpResult } from "@kitshn/core/client";
 import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
@@ -88,7 +94,7 @@ export function useIdentityReview(
       ...("trust" in edit ? { trust: edit.trust } : { wires: edit.wires }),
       revision: identity.revision,
       viewer: identity.viewer,
-      requestId: crypto.randomUUID(),
+      call: callOf(edit, identity),
     };
     if (!allowed(proposal)) return failed("You cannot make this change now. Look at who has access.");
     const turn = ++reading.current;
@@ -96,17 +102,10 @@ export function useIdentityReview(
     over.current = null;
     if (seen === null) setStage({ kind: "checking" });
     try {
-      const expected = canonicalJson(proposal);
       const review = await identity.review(proposal);
       if (turn !== reading.current) return;
       running.current = 0;
       if (over.current !== null) return failed(over.current);
-      if (
-        !review.reviewKey?.trim() ||
-        canonicalJson(review.proposal) !== expected ||
-        !review.effects.some((effect) => effect.trim())
-      )
-        return failed("The review did not match this change. Try it again.");
       const read = linesOf(review);
       const added = seen === null ? [] : read.filter((each) => !seen.includes(each));
       const changed = seen !== null && (added.length > 0 || read.length !== seen.length);

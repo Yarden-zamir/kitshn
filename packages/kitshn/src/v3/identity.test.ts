@@ -883,6 +883,7 @@ it("returns a service approval link without a login or personal wait", async () 
 function sharingFixture() {
   const f = fixture();
   const paths: string[] = [];
+  const reviews: unknown[] = [];
   const commits: unknown[] = [];
   let wires: Record<string, unknown>[] = [];
   let receipt = "none";
@@ -892,14 +893,12 @@ function sharingFixture() {
     effect: "Grant use",
     lose: false,
     pending: false,
-    wrong: false,
     hidden: false,
     replace: false,
     /** What the review says now. */
     key: "a".repeat(64),
     /** The last approval made the share. */
     made: false,
-    proof: "",
   };
   const io: CliIo = {
     ...f.io,
@@ -926,12 +925,11 @@ function sharingFixture() {
         case "snapshot":
           return Response.json({ revision: mode.revision, viewer: mode.viewer, wires, extendedWrites: true });
         case "review":
+          reviews.push(body);
           if (mode.replace) f.save({ ...tokens, identity: { ...identity, handle: "z".repeat(43) } });
           return Response.json({
-            proposal: mode.wrong ? { ...body, viewer: "other" } : body,
             reviewKey: mode.key,
             effects: [mode.effect],
-            ...(mode.proof && { revisionProof: mode.proof }),
           });
         case "wire.set":
         case "wire.delete": {
@@ -990,7 +988,7 @@ function sharingFixture() {
     return [...args, "--confirm", review.confirm];
   }
   const forget = () => void (receipt = "none");
-  return { ...f, commits, mode, io, run, preview, grant, forget, wires: () => wires };
+  return { ...f, commits, reviews, mode, io, run, preview, grant, forget, wires: () => wires };
 }
 
 it("requires explicit consent and verifies personal grants and revocations without legacy previews", async () => {
@@ -1007,7 +1005,7 @@ it("requires explicit consent and verifies personal grants and revocations witho
     input: { wireId: null, who: "sam", requirements: [] },
     reviewedWire: {
       viewerId: person.member,
-      review: { reviewKey: "a".repeat(64), proposal: { requestId, wires: [{ id: requestId }] } },
+      review: { reviewKey: "a".repeat(64) },
     },
   });
   // The same command again reads that, and sends nothing.
@@ -1019,6 +1017,12 @@ it("requires explicit consent and verifies personal grants and revocations witho
   const revoke = await f.preview(["revoke", "made"]);
   expect(await f.run(revoke), f.err.join(" ")).toBe(0);
   expect(f.commits[1]).toMatchObject({ op: "wire.delete", input: { wireId: "made" } });
+});
+it("sends the very call that it reviewed", async () => {
+  const f = sharingFixture();
+  expect(await f.run(await f.preview()), f.err.join(" ")).toBe(0);
+  const { op, input } = f.commits[0] as { op: string; input: object };
+  expect(f.reviews).toEqual([{ viewer: person.member, call: { op, input } }]);
 });
 it("changes nothing after another review, another login or a wrong answer", async () => {
   for (const [change, sent] of [
@@ -1034,7 +1038,7 @@ it("changes nothing after another review, another login or a wrong answer", asyn
     expect(f.wires()).toEqual([]);
   }
   const f = sharingFixture();
-  f.mode.wrong = true;
+  f.mode.key = "no key";
   expect(await f.run([...f.grant, "--preview"])).toBe(1);
   // A confirmation names the review.
   expect(await f.run([...f.grant, "--confirm", crypto.randomUUID()])).toBe(2);
@@ -1075,13 +1079,6 @@ it("prints the exact end to repeat, because a span means another time later", as
   expect(await f.run([...words.slice(1), "--until", "2h", "--confirm", confirm!])).toBe(1);
   expect(f.commits).toHaveLength(0);
   expect(await f.run([...words.slice(1), "--until", until!, "--confirm", confirm!]), f.err.join(" ")).toBe(0);
-});
-it("says that kitshn is older than this command, before anything goes out", async () => {
-  const f = sharingFixture();
-  f.mode.proof = "from-3.0";
-  expect(await f.run([...f.grant, "--preview"])).toBe(1);
-  expect(f.err.join(" ")).toContain("This kitshn is older than your kitshn command. Nothing changed.");
-  expect(f.commits).toHaveLength(0);
 });
 it("recovers a lost reply by the receipt of the command", async () => {
   const f = sharingFixture();

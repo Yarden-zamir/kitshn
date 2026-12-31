@@ -229,7 +229,7 @@ export function useSharing(props: Props) {
       if (!("wires" in edit)) throw Error("The settings for verification have a page of their own.");
       const [{ id }] = edit.wires;
       const source = identity?.wires.get(id);
-      const call = ordinaryCall(edit, source);
+      const call = review?.proposal.call ?? ordinaryCall(edit, source);
       const { kind } = kernelGate(
         graph,
         snapshot.viewer,
@@ -249,7 +249,7 @@ export function useSharing(props: Props) {
             viewerId: snapshot.viewer,
             // A review names the share as it was read, so it needs nothing else.
             ...(review
-              ? { review: { proposal: review.proposal, reviewKey: review.reviewKey } }
+              ? { review: { reviewKey: review.reviewKey } }
               : {
                   expectedWire: before ? comparedWire(before as Wire) : null,
                   ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),

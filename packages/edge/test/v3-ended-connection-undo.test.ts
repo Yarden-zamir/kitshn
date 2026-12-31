@@ -1,6 +1,7 @@
 // The Member of a connection goes with its last share. What somebody else gave it comes back with an Undo, and what connects the
 // app never does. The page of a request and of a review say so before.
 import type { Wire } from "@kitshn/core";
+import { reviewOf, withEdit } from "./reviewed.ts";
 import { describe, expect } from "vitest";
 import { getMember, putCard, putMember, putPluginKv } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -71,10 +72,12 @@ const editor = async (f: Fixture, who: string) => {
     (
       await browser("/api/identity/sharing/" + path, {
         method: "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify(path === "review" ? reviewOf(f.sql, body) : body),
         headers: { "content-type": "application/json" },
       })
-    ).json<any>();
+    )
+      .json<any>()
+      .then((answer) => (path === "review" ? withEdit(answer, body) : answer)) as Promise<any>;
   const { revision } = await post("snapshot", {});
   const review = (id: string) =>
     post("review", { viewer: who, requestId: crypto.randomUUID(), revision, wires: [{ id, delete: true }] });

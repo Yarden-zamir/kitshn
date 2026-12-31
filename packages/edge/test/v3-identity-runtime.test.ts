@@ -14,6 +14,7 @@ import {
   normalizeWireRequirements,
   PRIVATE_ROOM_ID,
   type AskId,
+  parseWireRequirements,
 } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { samples } from "../../core/src/op-samples.ts";
@@ -1968,18 +1969,16 @@ scenario(
 );
 
 scenario("only a body that no client sends is malformed", async (f) => {
-  const { admin, snapshot } = f;
+  const { admin } = f;
   const review = async (proposal: unknown) => {
     const response = await admin.post("sharing/review", proposal);
     return [response.status, await response.json()] as const;
   };
-  const proposal = {
-    viewer: "owner",
-    revision: (await snapshot()).revision,
-    requestId: crypto.randomUUID(),
-    trust: { defaultAgeMs: 3_600_000, providers: [] },
-  };
-  for (const body of [{}, { ...proposal, trust: null }, { ...proposal, extra: 1 }])
+  const call = { op: "verification.set", input: { defaultAgeMs: 3_600_000 } };
+  const good = { viewer: "owner", call };
+  expect(await review(good)).toMatchObject([200, { reviewKey: expect.any(String) }]);
+  const other = { op: "room.rename", input };
+  for (const body of [{}, { ...good, call: null }, { ...good, call: other }, { ...good, extra: 1 }])
     expect(await review(body)).toMatchObject([409, { error: { reason: "malformed" } }]);
   expect(await (await admin.post("respond", { response: { requestId: 1 } })).json()).toMatchObject({
     error: { reason: "malformed" },
@@ -2180,7 +2179,10 @@ scenario(
     expect(await review("sam", by("team", false))).toBe(200);
     expect(await review("team", by("sam", false))).toBe(200);
     // Two approvals from one person stay impossible, whatever the choice says.
-    expect((await review("team", by("sam", true), by("sam", false))) !== 200).toBe(true);
+    // kitshn keeps one of them, with the stricter choice, as the call itself does.
+    expect(await review("team", by("sam", true), by("sam", false))).toBe(200);
+    const twice = [by("sam", true), by("sam", false)];
+    expect(parseWireRequirements(twice)).toEqual([by("sam", false)]);
   },
 );
 
@@ -2336,7 +2338,8 @@ scenario(
     expect(await commit()).toMatchObject({ state: "committed" });
     expect(sql.exec("SELECT default_age_ms, providers FROM trust_settings").one()).toEqual({
       default_age_ms: 3600000,
-      providers: "[]",
+      // What the call does not name stays, also an issuer that nobody could add now.
+      providers: JSON.stringify([provider]),
     });
   },
 );

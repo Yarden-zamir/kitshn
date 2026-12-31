@@ -705,7 +705,7 @@ describe("a share with conditions of its own, by a call", () => {
       proposal,
     );
     const { id: _, ...share } = wire;
-    const review = { proposal: read.proposal, reviewKey: read.reviewKey };
+    const review = { reviewKey: read.reviewKey };
     const send = () =>
       f.own("owner", "wire.set", {
         input: { ...share, wireId: null },

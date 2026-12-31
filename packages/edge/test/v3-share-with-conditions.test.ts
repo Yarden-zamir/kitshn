@@ -89,7 +89,7 @@ const asRead = async (f: Fixture, by: string, more: object = {}) => {
     requestId: crypto.randomUUID(),
     wires,
   });
-  const review = { proposal: read.proposal, reviewKey: read.reviewKey };
+  const review = { reviewKey: read.reviewKey };
   const reviewedWire = { viewerId: by, expectedWire: null, review };
   const sent = { input: { ...share, wireId: null }, reviewedWire };
   /** `command`: another one is another press. */

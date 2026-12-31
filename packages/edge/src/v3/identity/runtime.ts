@@ -30,7 +30,6 @@ import { STORED_REQUEST } from "../requests/lifecycle.ts";
 import { pastPage, withoutLines } from "../requests/past.ts";
 import { policyMap } from "../sharing/map.ts";
 import { readsSame, sharingRoute } from "../sharing/adapter.ts";
-import { projectionReady } from "../kernel/external-projection.ts";
 import { checkConditions, checkTrust, type SharingHooks } from "../sharing/policy.ts";
 import { type IdentityStore, type Session, Sessions, allow, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
@@ -335,7 +334,6 @@ export function runtimeRequests(
     checkConditions(member, wire, by) {
       const now = s.now();
       allow(kernel.enabled() && sharing.extendedWrites(), { reason: "switched-off" });
-      allow(projectionReady(s.sql, now), { reason: "starting" });
       checkConditions(s, sharing, member, wire, now, by);
     },
     checkTrust(change) {

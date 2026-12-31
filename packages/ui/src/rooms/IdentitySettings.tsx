@@ -12,7 +12,6 @@ import {
   type CheckProvider,
   type IdentitySharing,
   type Trust,
-  trustCall,
 } from "../ask/identity-sharing.ts";
 import { sendReviewed } from "../ask/sharing-client.ts";
 import { ASKED, NO_REPLY } from "../lib/op.ts";
@@ -141,13 +140,11 @@ export function IdentitySettings({
     },
     (edit, read) => {
       if (!("trust" in edit) || !read) throw Error("Settings sends only what its person read.");
-      return sendReviewed("verification.set", trustCall(edit.trust, identity.trust), read).catch(
-        (error: unknown) => {
-          // Any other error came before anything went out, such as a cancelled passkey.
-          if (error instanceof Error && error.message === NO_REPLY) onUnconfirmed?.();
-          throw error;
-        },
-      );
+      return sendReviewed<"verification.set">(read).catch((error: unknown) => {
+        // Any other error came before anything went out, such as a cancelled passkey.
+        if (error instanceof Error && error.message === NO_REPLY) onUnconfirmed?.();
+        throw error;
+      });
     },
   );
   const trust = draft?.trust ?? identity.trust;
