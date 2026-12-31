@@ -7,12 +7,14 @@ import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
-import { WHO_KINDS, filterMembers, type MemberSummary, type WhoFilter } from "../rooms/who-model.ts";
+import { WHO_KINDS, type FoundMember, type MemberSummary, type WhoFilter } from "../rooms/who-model.ts";
 import { KindTile } from "./WhoInspector.tsx";
 
 export interface WhoDirectoryProps {
   readonly graph: Graph;
   readonly summaries: readonly MemberSummary[];
+  /** What the search keeps of them, the best match first. */
+  readonly found: readonly FoundMember[];
   readonly query: string;
   readonly onQuery: (query: string) => void;
   readonly filter: WhoFilter;
@@ -62,19 +64,19 @@ const FOLD_NOTE: Readonly<Record<Fold, string>> = {
 
 interface Section {
   readonly title: string | null;
-  readonly rows: readonly MemberSummary[];
+  readonly rows: readonly FoundMember[];
   readonly fold?: Fold;
 }
 
 export function WhoDirectory(props: WhoDirectoryProps) {
-  const { graph, summaries, query, filter, selected } = props;
+  const { graph, summaries, found, query, filter, selected } = props;
   const listId = useId();
   const foldId = useId();
   // Opens with the panel when it opens on an automated set, as a Member chip of `place:docker` does.
   const [open, setOpen] = useState<ReadonlySet<Fold>>(
     () => new Set(summaries.flatMap((row) => (row.member.id === selected ? (foldOf(row) ?? []) : []))),
   );
-  const rows = filterMembers(summaries, query, filter);
+  const rows = filter === "all" ? found : found.filter((row) => row.kind === filter);
   const grouped = filter === "all" && query.trim() === "";
   const sections: readonly Section[] = grouped
     ? [
@@ -120,8 +122,8 @@ export function WhoDirectory(props: WhoDirectoryProps) {
     }
   };
 
-  const counts = new Map<WhoFilter, number>([["all", summaries.length]]);
-  for (const row of summaries) counts.set(row.kind, (counts.get(row.kind) ?? 0) + 1);
+  const counts = new Map<WhoFilter, number>([["all", found.length]]);
+  for (const row of found) counts.set(row.kind, (counts.get(row.kind) ?? 0) + 1);
 
   return (
     <div className="who-dir">
@@ -133,9 +135,13 @@ export function WhoDirectory(props: WhoDirectoryProps) {
             className="field"
             type="search"
             aria-label="Search members"
-            placeholder="Search name, email, repo, room…"
+            placeholder="Search name, email, repo…"
             value={query}
             onChange={(event) => props.onQuery(event.target.value)}
+            onKeyDown={(event) => {
+              const [best] = ordered;
+              if (event.key === "Enter" && query.trim() !== "" && best) props.onSelect(best.member.id);
+            }}
           />
         </div>
         <div className="who-filters" role="group" aria-label="Kind">
@@ -217,7 +223,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
 function Row(props: {
   readonly id: string;
   readonly graph: Graph;
-  readonly row: MemberSummary;
+  readonly row: FoundMember;
   readonly complete: boolean;
   readonly selected: boolean;
   readonly onSelect: () => void;
@@ -261,16 +267,17 @@ function Row(props: {
           )}
           {row.pendingAsks > 0 && <Tag tone="warning">{`${row.pendingAsks} ask`}</Tag>}
         </span>
-        {row.sub && (
+        {(row.holds ?? row.sub) && (
           <span
             className={cx(
               "who-row-sub clip",
-              member.kind === "leaf" &&
+              row.holds === null &&
+                member.kind === "leaf" &&
                 (member.verifier === "person" || member.verifier === "repo") &&
                 "mono",
             )}
           >
-            {row.sub}
+            {row.holds === null ? row.sub : `Holds ${row.holds}`}
           </span>
         )}
       </span>
