@@ -59,7 +59,7 @@ Whoever sees a card sees its Jobs, and you always see the ones that you started.
 | Forward a loopback port or connect to a TCP card, both at the local port that the command prints | `kitshn forward box 8080` or `kitshn connect game` |
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Publish a file or folder | `kitshn publish report.pdf` |
-| Give a page another address | `kitshn address report trip.example.com` |
+| Give a page another address | `kitshn address report.pdf trip.example.com` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
 
 ## Publish a file or folder: `kitshn publish`

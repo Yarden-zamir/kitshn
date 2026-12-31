@@ -723,7 +723,8 @@ it("offers two ways to say yes only where one can last, and says who said once",
 });
 it.each([
   ["pending", /^Only onceKim approved this once: one deploy goes live and no share comes from it/],
-  ["consumed", /^Only onceKim approved this once\. So it was for one deploy/],
+  ["ready", /^Only onceKim approved this once: one deploy goes live and no share comes from it\.$/],
+  ["consumed", /^Only onceKim approved this once\. So it was for one deploy.*The next one asks again\.$/],
   ["expired", /^Only onceKim approved this once\.$/],
 ] as const)("says first that somebody approved it once, above what it would open: %s", (state, words) => {
   const made = newApp({ answered: true, without: "shares" });

@@ -4,7 +4,7 @@
 import type { RequestState, RequestView } from "@kitshn/core";
 import { getCard, getMember } from "../db/store.ts";
 import type { Sessions } from "../identity/session.ts";
-import type { StartedBy } from "./authority.ts";
+import type { Review, StartedBy } from "./authority.ts";
 import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
 
 /** The page of a request that ended. It names Members and targets by ID, so each reader gets the names of their own map. */
@@ -63,6 +63,29 @@ export const withoutLines = ({
   lines: [],
   access: null,
 });
+
+/** What a page says after the answers so far. Somebody who said once took away what only a yes for good gives. */
+export function shownNow({
+  effects,
+  decision,
+  forGood = [],
+  rows,
+}: Pick<Review, "effects" | "decision" | "forGood" | "rows">): Pick<Review, "effects" | "decision"> {
+  if (!rows.some(({ answer }) => answer?.without)) return { effects, ...(decision ? { decision } : {}) };
+  // Nobody can choose any more, so the page does not say what each button does.
+  const gone = new Set(forGood);
+  for (const { text, kind } of decision?.lines ?? []) if (kind === "choice") gone.add(text);
+  const stays = (text: string) => !gone.has(text);
+  const { view: _view, ...rest } = decision ?? {};
+  return {
+    effects: effects.filter(stays),
+    ...(decision
+      ? {
+          decision: { ...(rest as typeof decision), lines: decision.lines.filter(({ text }) => stays(text)) },
+        }
+      : {}),
+  };
+}
 
 function personOf(s: Sessions, member: string): string | null {
   const row = getMember(s.sql, member);
