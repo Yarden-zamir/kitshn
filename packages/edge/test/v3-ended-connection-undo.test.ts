@@ -1,15 +1,17 @@
 // The Member of a connection goes with its last share. What somebody else gave it comes back with an Undo, and what connects the
 // app never does. The page of a request and of a review say so before.
+import type { Wire } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { getMember, putCard, putMember, putPluginKv } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { approval, type Fixture, scenario } from "./two-approvals.ts";
 
 const OP = "studio.mcp.full_access";
 const plugin = (f: Fixture, op: string, input: object) =>
   f.as({ memberId: "studio", plugin: { name: "studio", placeId: "box" } }, op, input) as Promise<any>;
-/** kim connects apps by herself, to the cards `home` and `away`. */
+/** kim connects apps by herself, to the cards `home` and `hut`. */
 const setUp = (f: Fixture) => {
   f.unshare();
   const exposed = { capabilities: { "external:studio": {} } as never, placeId: "box", roomId: "garden" };
@@ -76,7 +78,14 @@ const editor = async (f: Fixture, who: string) => {
   const { revision } = await post("snapshot", {});
   const review = (id: string) =>
     post("review", { viewer: who, requestId: crypto.randomUUID(), revision, wires: [{ id, delete: true }] });
-  return { review, commit: (read: object) => post("commit", read) };
+  const edit = ({ asks: _, needsPasskey: _passkey, ...wire }: Wire) =>
+    post("review", {
+      viewer: who,
+      requestId: crypto.randomUUID(),
+      revision,
+      wires: [{ ...wire, requirements: [] }],
+    });
+  return { review, edit, commit: (read: object) => post("commit", read) };
 };
 
 describe("the Member of a connection that is over", () => {
@@ -121,18 +130,16 @@ scenario("what connects an app never comes back, however it went", async (f) => 
 
 scenario("the page says before that the connection ends, and that nobody can undo it", async (f) => {
   setUp(f);
-  f.shareAll(
-    ["home", "hut"].map((targetId) => ({
-      id: "asks-" + targetId,
-      who: "bot",
-      targetKind: "card",
-      targetId,
-      requirements: [approval("owner")],
-    })),
-  );
+  f.shareAll([
+    { id: "asks", who: "bot", targetKind: "room", targetId: "kitshn", requirements: [approval("owner")] },
+  ]);
   const app = await connect(f);
   const [connects] = wiresOf(f, app.memberId);
   f.grant("hut", app.memberId, { id: "own", targetKind: "card", level: "view" });
+  // The bot sees the Member there, or it could not name it.
+  putCard(f.sql, card("den", { roomId: "garden" }));
+  f.grant("den", app.memberId, { id: "there", targetKind: "card", level: "view" });
+  f.grant("den", "bot", { id: "holds", targetKind: "card" });
   f.changed();
   const page = async (wireId: string) => {
     const { askId } = await f.op("bot", "wire.delete", { wireId });
@@ -144,8 +151,28 @@ scenario("the page says before that the connection ends, and that nobody can und
   const other = await page("own");
   expect(other.effects).not.toContain(ENDS);
   expect(other.decision!.undo).toBe("history");
+  // Another level ends it too.
+  const change = async (wireId: string, targetId: string) => {
+    const share = { wireId, targetKind: "card", targetId, who: app.memberId, level: "view" };
+    // Whoever holds the card on an approval gives no more than that.
+    const conditions = { requirements: [approval("owner")] };
+    const rest = { ops: null, endsAt: null, ...conditions };
+    const asked = await f.op("bot", "wire.set", { ...share, ...rest });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ askId: expect.any(String) });
+    return (await f.view("owner", asked.askId!))!;
+  };
+  const changed = await change(connects!, "home");
+  expect(changed.effects).toContain(ENDS);
+  expect(changed.decision!.undo).toEqual({ lost: "Reconnect the app to grant access again." });
+  expect((await change("own", "hut")).effects).not.toContain(ENDS);
   // The editor of shares says the same.
-  const { review } = await editor(f, "owner");
+  const { review, edit } = await editor(f, "owner");
+  const [wire] = loadGraph(f.sql)
+    .wiresOn.get("card:home" as never)!
+    .filter(({ id }) => id === connects);
+  expect((await edit({ ...wire!, level: "use" })).effects.join("\n")).toContain(
+    "Only the app can make it again.",
+  );
   expect((await review(connects!)).effects.join("\n")).toContain("Only the app can make it again.");
   expect((await review("own")).effects.join("\n")).not.toContain("Only the app can make it again.");
 });

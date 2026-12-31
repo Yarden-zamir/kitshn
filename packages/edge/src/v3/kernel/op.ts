@@ -5575,7 +5575,8 @@ export function describeAsk(
     undoes && next
       ? changeWords(shown, shownGraph(next, readers, now), shownText(graph, undoes.summary, readers, now))
       : null;
-  const disconnects = op === "wire.delete" && base.wire !== undefined && connectsApp(sql, graph, base.wire);
+  // Another level or time ends the connection too, because nobody agreed to that for the app.
+  const disconnects = base.wire !== undefined && connectsApp(sql, graph, base.wire);
   const lines = [
     ...(ask.lead ?? []),
     ...(caller.over ? giftLines(graph, finished ?? graph, caller.over, caller.memberId, names) : []),

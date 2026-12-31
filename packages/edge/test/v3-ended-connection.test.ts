@@ -11,7 +11,7 @@ const DAY = 24 * HOUR;
 const OP = "studio.mcp.full_access";
 const plugin = (f: Fixture, op: string, input: object) =>
   f.as({ memberId: "studio", plugin: { name: "studio", placeId: "box" } }, op, input) as Promise<any>;
-/** kim connects apps by herself, to the cards `home` and `away`. */
+/** kim connects apps by herself, to the cards `home` and `hut`. */
 const setUp = (f: Fixture) => {
   f.unshare();
   const exposed = { capabilities: { "external:studio": {} } as never, placeId: "box", roomId: "garden" };
