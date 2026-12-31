@@ -24,7 +24,7 @@ import { dropAudience, findDrop } from "./site-drop.ts";
 const SAYS_WHO_OPENS = sqlList(Object.keys(BINDS).filter((op) => BINDS[op]!.audience === "approver"));
 
 /** Two logins of one person. A token in the same account acts for them and does not know what they saw. */
-const samePerson = (graph: Graph, a: MemberId, b: MemberId) =>
+export const samePerson = (graph: Graph, a: MemberId, b: MemberId) =>
   isPerson(graph, a) &&
   isPerson(graph, b) &&
   (a === b || (graph.identityOf.has(a) && graph.identityOf.get(a) === graph.identityOf.get(b)));
