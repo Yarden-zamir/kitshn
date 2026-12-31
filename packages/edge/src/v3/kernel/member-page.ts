@@ -990,8 +990,14 @@ export function undoLines(
   for (const { member, was, joins, leaves } of differences(before, after)) {
     if (was === undefined) add(said`Bring back ${name(member.id)}`);
     else if (was.name !== member.name) add(said`Rename ${was.name} to ${member.name}`);
-    if (joins.length > 0) add(said`Add to ${name(member.id)}: ${allBy(joins, name)}`);
-    if (leaves.length > 0) add(said`Take out of ${name(member.id)}: ${allBy(leaves, name)}`);
+    for (const [ids, says] of [
+      [joins, said`Add to ${name(member.id)}`],
+      [leaves, said`Take out of ${name(member.id)}`],
+    ] as const) {
+      if (ids.length === 0) continue;
+      add(said`${says}: ${ids.length > SHOWN ? said`${ids.length} ${oneOf("people")}` : allBy(ids, name)}`);
+      lines.push(...behind(says, ids, name));
+    }
   }
   return lines;
 }

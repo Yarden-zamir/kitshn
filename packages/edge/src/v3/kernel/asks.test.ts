@@ -9,7 +9,7 @@ import {
   type Requirement,
   type Wire,
 } from "@kitshn/core";
-import { M, W, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
+import { M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { cfAppPlugin } from "../plugins/cf-app.ts";
@@ -19,7 +19,15 @@ import { githubPlugin } from "../plugins/github.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { sitePlugin } from "../plugins/site.ts";
 import { valuesPlugins } from "../plugins/stores.ts";
-import { accessOf, classified, decisionOf, proposedEffects, type AskSpec } from "./asks.ts";
+import {
+  accessOf,
+  classified,
+  decisionOf,
+  grantOrigin,
+  grantStatus,
+  proposedEffects,
+  type AskSpec,
+} from "./asks.ts";
 import { devicePlugin } from "./devices.ts";
 
 const NOW = 100;
@@ -253,4 +261,28 @@ describe("what each operation leaves behind", () => {
   ])("%s %j states its access", (name, input, access) => {
     expect(after(name, input).access).toEqual(access);
   });
+});
+
+it("counts who still has access through another share, and says it once for all of them", () => {
+  const many = Array.from({ length: 12 }, (_, n) => leaf(`guest-${n}`, "person"));
+  const spec = specOf("wire.set", [], {
+    answer: { grants: [grantOrigin(wire("given", onCard("first"), "guests"))] } as never,
+  });
+  const graph = buildGraph(
+    world(
+      [
+        owner,
+        wire("other", onRoom("work"), "guests"),
+        wire("one", onCard("first"), "guest-3", { level: "use" }),
+      ],
+      {
+        cards: [card("first", "work")],
+        members: [...many, set("guests", ...many.map(({ id }) => id))],
+      },
+    ),
+  );
+  expect([...(grantStatus(graph, M("alice"), spec, NOW)?.remaining ?? [])].sort()).toEqual([
+    "Independent · 12 people still have view on first through guests on work",
+    "Independent · guest-3 still has use on first through a share of their own",
+  ]);
 });

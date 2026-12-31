@@ -296,7 +296,9 @@ describe("on a map with 226 Members and 140 cards", () => {
 
 /** A request of somebody whose changes wait for the owner. */
 interface Asked {
+  /** `undo`: what the owner did before, which the request takes back. */
   readonly call: readonly [op: string, input: object];
+  readonly undo?: true;
   readonly says: readonly string[];
   readonly people?: (n: number) => boolean;
 }
@@ -372,16 +374,39 @@ const REQUESTS: Readonly<Record<string, Asked>> = {
     says: ['200 people lose: "Place 0" (view)'],
     people: all,
   },
+  "a share comes back": {
+    call: ["wire.delete", { wireId: "all-0" }],
+    undo: true,
+    says: [
+      '"Everybody here" can view "Place 0", with no end.',
+      "Now that is 200 people. Later members get it too.",
+    ],
+    people: all,
+  },
+  "a group comes back": {
+    call: ["member.delete", { memberId: "friends" }],
+    undo: true,
+    says: [
+      'Friends can use "Place 1", with no end.',
+      "Now that is 30 people. Later members get it too.",
+      "Bring back Friends",
+      "Add to Friends: 30 people",
+    ],
+    people: (n) => n < 30,
+  },
 };
+const AT = /^owner made this change: /;
 describe("the page of a request on that map", () => {
-  for (const [name, { call, says, people = () => false }] of Object.entries(REQUESTS))
+  for (const [name, { call, undo, says, people = () => false }] of Object.entries(REQUESTS))
     scenario(name, async (f) => {
       await map(f);
       putWire(f.sql, { ...owner, id: "sam-top", who: "sam", asks: "owner" } as never);
       const sam = await f.login("sam");
-      const { askId } = await (await sam.op(...call, undefined, "r")).json<{ askId: string }>();
+      const did = undo && (await (await f.admin.op(...call)).json<{ data: { changeId: string } }>()).data;
+      const asks = did ? (["change.undo", { changeId: did.changeId }] as const) : call;
+      const { askId } = await (await sam.op(...asks, undefined, "r")).json<{ askId: string }>();
       const view = (await f.admin.inbox(askId)).find(({ id }) => id === askId)!;
-      const lines = view.decision!.lines;
+      const lines = view.decision!.lines.filter(({ text }) => !AT.test(text));
       expect(lines.filter(({ kind }) => kind !== "detail").map(({ text }) => text)).toEqual(says);
       const text = lines.map((each) => each.text).join("\n");
       for (const [, n] of text.matchAll(/Guest (\d+)/g)) expect(people(Number(n)), `Guest ${n}`).toBe(true);
