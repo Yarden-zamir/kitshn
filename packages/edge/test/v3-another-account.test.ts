@@ -14,12 +14,9 @@ const cookieOf = (response: Response) => response.headers.get("set-cookie")!.spl
 scenario("a browser changes its account only when somebody asks for it", async (f) => {
   const kims = cookieOf(await call(f, "kim", "capabilities", "", { version: 1 }));
   const kimElsewhere = cookieOf(await call(f, "kim", "capabilities", "", { version: 1 }));
-  for (const [path, reason] of [
-    ["refresh", "signed-out"],
-    ["capabilities", "another-account"],
-  ] as const) {
+  for (const path of ["refresh", "capabilities"]) {
     const refused = await call(f, "jo", path, kims, path === "refresh" ? {} : { version: 1 });
-    expect(await refused.json()).toMatchObject({ error: { reason } });
+    expect(await refused.json()).toMatchObject({ error: { reason: "another-account" } });
   }
   expect((await call(f, "kim", "refresh", kims, {})).status).toBe(200);
   const changed = await call(f, "jo", "capabilities", kims, { version: 1, replace: true });

@@ -316,6 +316,10 @@ export class Sessions {
         .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", hash)
         .toArray()[0];
       if (handle !== undefined) {
+        // The login is good, and this browser is signed in as somebody else now.
+        allow(!old || this.signedOut(old.digest) || old.member === verified.member, {
+          reason: "another-account",
+        });
         allow(
           old &&
             !this.signedOut(old.digest) &&

@@ -66,7 +66,7 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, unknown, health
         const count = id === "inbox" ? inbox : id === "health" ? health : 0;
         const name =
           id === "inbox" && unknown
-            ? "Inbox, your login ended"
+            ? "Inbox, sign in again"
             : id === "inbox" && count > 0
               ? `Inbox, ${count} waiting`
               : id === "health" && count > 0

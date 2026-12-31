@@ -349,7 +349,7 @@ export class Identity {
       const asksFirst = needsWindow(error);
       const reads = route === "refresh" || route === "inbox";
       if (reads && !protectedRoute && (error instanceof SignedOut || asksFirst))
-        this.expire("ended", asksFirst);
+        this.expire(noLogin(error) === "other-account" ? "other-account" : "ended", asksFirst);
       throw error;
     }
   }

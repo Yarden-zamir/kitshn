@@ -807,8 +807,8 @@ describe("once the login of the page is over", () => {
     const other = { ...person, member: "robin", email: "robin@example.org" };
     let now = person;
     const calls = routes({
-      "/api/identity/refresh": () => (now === person ? login : no("signed-out")),
-      "/api/identity/inbox": () => (now === person ? inbox : { ...inbox, person: now }),
+      "/api/identity/refresh": () => (now === person ? login : no("another-account")),
+      "/api/identity/inbox": () => (now === person ? inbox : no("another-account")),
       "/api/identity/capabilities": () => ({ ...login, person: other }),
     });
     render(<MobileInbox opened="one" />);
