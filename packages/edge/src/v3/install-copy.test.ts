@@ -73,7 +73,7 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     expect(list.machines.map(({ state }) => state)).toEqual(["connect-again", "connect-again"]);
     expect((await op(ANA, "pause.set", { paused: false })).error?.code).toBe("passkey");
     expect(await resume()).toMatchObject({ ok: true });
-    expect((await cloudflare.as("bob@example.com", "/api/state")).status).toBe(200);
+    expect((await cloudflare.map("bob@example.com")).status).toBe(200);
     expect((await op(ANA, "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toEqual({
       value: SECRET,
     });
@@ -83,7 +83,7 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     expect(again.status, again.text).toBe(0);
     expect(again.text).toContain("this copy came back already");
     await expect.poll(files).toEqual([]);
-    expect((await cloudflare.as("bob@example.com", "/api/state")).status).toBe(200);
+    expect((await cloudflare.map("bob@example.com")).status).toBe(200);
   });
 
   it("comes back without its key only when somebody says so, and never as a new kitshn", async () => {
