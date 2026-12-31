@@ -20,6 +20,7 @@ import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { identityEnabled } from "../lib/identity-enabled.ts";
 import { CLEAN } from "../rooms/lenses.ts";
 import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
+import { resetPageViewer } from "../lib/page-viewer.ts";
 import { httpRoomsSource, type RoomsSnapshot, type RoomsSource } from "../rooms/source.ts";
 import { createSiteMetaStore, httpFetchMeta } from "../rooms/site-meta.ts";
 import { useRooms } from "../rooms/store.ts";
@@ -200,6 +201,7 @@ async function pageOf({ owner }: Pick<RealKernel, "owner">, id: string) {
 }
 
 beforeEach(() => {
+  resetPageViewer();
   localStorage.clear();
   sessionStorage.clear();
   // Only a page of a kitshn with combined approvals has this, and only over HTTPS.

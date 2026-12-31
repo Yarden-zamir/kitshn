@@ -1,7 +1,15 @@
 // @vitest-environment node
-import { buildGraph, VIEW_HEADER, type CardId, type MemberId } from "@kitshn/core/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildGraph,
+  VIEW_HEADER,
+  VIEWER_HEADER,
+  type CardId,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core/client";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { jsonBody, routeFetch, stateBody } from "../lib/kernel-fixture.ts";
+import { resetPageViewer } from "../lib/page-viewer.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { httpRoomsSource, isLiveEvent } from "./source.ts";
 
@@ -121,6 +129,28 @@ describe("httpRoomsSource", () => {
     expect(new Headers(init.headers).get(VIEW_HEADER)).toBe("view:map");
     await httpRoomsSource.saveTiles(tiles, "screen" as CardId);
     expect(new Headers(fetch.mock.calls[1]![1].headers).has(VIEW_HEADER)).toBe(false);
+  });
+
+  it("names the person of the first map with each change, also after another account signed in", async () => {
+    onTestFinished(resetPageViewer);
+    resetPageViewer();
+    const first = stateBody();
+    let state = first;
+    const fetch = vi.fn(async (url: string, _init: RequestInit) =>
+      Response.json(url === "/api/state" ? state : { ok: true, data: {} }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    await httpRoomsSource.load();
+    const save = async () => {
+      fetch.mockClear();
+      await httpRoomsSource.call("room.rename", { roomId: "home-lab" as RoomId, name: "Lab" });
+      await httpRoomsSource.saveTiles({}, "screen" as CardId);
+      return fetch.mock.calls.map(([, init]) => new Headers(init.headers).get(VIEWER_HEADER));
+    };
+    expect(await save()).toEqual([first.viewer, first.viewer]);
+    state = { ...first, viewer: "somebody-else" as never };
+    await httpRoomsSource.load();
+    expect(await save()).toEqual([first.viewer, first.viewer]);
   });
 
   it("fails when the Worker refuses the layout", async () => {

@@ -1,4 +1,5 @@
 // Two people use one browser after each other. The second one gets a login of their own, and only when they ask for it.
+import { VIEWER_HEADER } from "@kitshn/core";
 import { expect } from "vitest";
 import { both, origin, scenario, TWO, type Fixture } from "./two-approvals.ts";
 
@@ -39,4 +40,36 @@ scenario("a browser changes its account only when somebody asks for it", async (
   for (const id of waits) await both(f, id);
   const made = f.sql.exec("SELECT level FROM wires WHERE target_id='app' AND who='jo'").toArray();
   expect(made).toEqual([{ level: "use" }]);
+});
+
+scenario("a page saves nothing for anybody else than the person whom it shows", async (f) => {
+  const garden = () => f.sql.exec("SELECT name FROM rooms WHERE id='garden'").one()["name"];
+  const before = garden();
+  const rename = (who: string, shown: string | null, path = "/op/room.rename", more: object = {}) =>
+    f.post(who, path, JSON.stringify({ roomId: "garden", name: "Shed" }), {
+      origin,
+      "sec-fetch-site": "same-origin",
+      ...(shown && { [VIEWER_HEADER]: shown }),
+      ...more,
+    });
+  // The page still shows kim, and this browser has the login of the owner now.
+  for (const [path, more] of [
+    ["/op/room.rename"],
+    ["/op/room.rename", { "Kitshn-Identity": "1" }],
+  ] as const) {
+    const refused = await rename("owner", "kim", path, more);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({
+      error: { message: expect.stringContaining("This browser has another account now") },
+    });
+  }
+  expect(garden()).toBe(before);
+  const tiles = JSON.stringify({ screen: "screen", tiles: {} });
+  expect(
+    (await f.post("owner", "/api/layout", tiles, { origin, [VIEWER_HEADER]: "kim" }, "PUT")).status,
+  ).toBe(403);
+  // The same person, and a program that shows nobody.
+  expect((await rename("owner", "owner")).status).toBe(200);
+  expect(garden()).not.toBe(before);
+  expect((await rename("owner", null)).status).toBe(200);
 });
