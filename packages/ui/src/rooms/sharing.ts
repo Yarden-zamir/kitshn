@@ -141,8 +141,6 @@ const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = 
   stale: "This Wire changed. Check access again.",
 };
 export class InvalidShare extends Error {}
-/** kitshn answered, so the same read again brings nothing else. A person reads this and decides. */
-export class AccessAnswer extends Error {}
 
 export async function reviewAccess(
   read: ReadAccess,

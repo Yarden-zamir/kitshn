@@ -2,9 +2,9 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { Identity } from "../ask/identity.ts";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
-import { OtherMap, SharingClient, type Receipt } from "../ask/sharing-client.ts";
+import { AccessAnswer, OtherMap, SharingClient, type Receipt } from "../ask/sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
-import { AccessAnswer, type ReadAccess } from "./sharing.ts";
+import type { ReadAccess } from "./sharing.ts";
 import { TryAgain } from "../lib/try-again.ts";
 import { whenVisible } from "../lib/visible.ts";
 

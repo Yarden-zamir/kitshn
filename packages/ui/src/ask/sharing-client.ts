@@ -14,7 +14,7 @@ import {
   type Proposal,
 } from "./identity-sharing.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import { AccessAnswer, type ReadAccess } from "../rooms/sharing.ts";
+import type { ReadAccess } from "../rooms/sharing.ts";
 
 type Snapshot = Pick<
   IdentitySharing,
@@ -32,6 +32,8 @@ const nonempty = (value: unknown): value is string => typeof value === "string" 
 
 /** kitshn answered well, but the page has an older map, or a newer one. The next map settles it. */
 export class OtherMap extends Error {}
+/** kitshn answered, so the same read again brings nothing else. A person reads this and decides. */
+export class AccessAnswer extends Error {}
 
 function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
   const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust } = data;
