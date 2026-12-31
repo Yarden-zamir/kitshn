@@ -143,6 +143,7 @@ import {
   DEPLOY_SESSION_PATH,
   NO_COPIES_HEADER,
   PASS_PARAM,
+  VIEWER_HEADER,
   SESSION_PATH,
   probeSession,
 } from "@kitshn/core";
@@ -1927,7 +1928,7 @@ export async function relaySession(
     const target = await stub.checkRelay(
       toForwardedCaller(identity, false),
       url.searchParams.get("check") as CardId,
-      request.headers.get("x-kitshn-viewer") as MemberId,
+      request.headers.get(VIEWER_HEADER) as MemberId,
       generation,
     );
     const result =

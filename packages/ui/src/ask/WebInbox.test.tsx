@@ -941,6 +941,37 @@ describe("a browser that other tabs and other people use too", () => {
   });
 });
 
+describe("a sign-out", () => {
+  const ok = () => ({ accepted: true });
+  it.each([
+    ["with a passkey login", ok, ok, "signed-out"],
+    // Cloudflare answers with its login page.
+    [
+      "without a passkey login",
+      () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }),
+      ok,
+      "signed-out",
+    ],
+    ["where the passkey address fails", () => new Response("", { status: 502 }), ok, "unknown"],
+    [
+      "where the passkey address does not answer",
+      () => Promise.reject(new TypeError("Failed")),
+      ok,
+      "unknown",
+    ],
+    ["where kitshn fails", ok, () => new Response("", { status: 502 }), "unknown"],
+  ] as const)("%s", async (_, passkey, plain, state) => {
+    routes({
+      "/op/passkey/identity/logout": passkey as never,
+      "/api/identity/logout": plain as never,
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    await act(async () => result.current?.signOut());
+    expect(result.current?.state).toBe(state);
+  });
+});
+
 describe("after this sign-in at Cloudflare was signed out here", () => {
   const logout = "/cdn-cgi/access/logout?returnTo=" + encodeURIComponent("https://home.example/ask/one");
   const ended = (status: number, body: object) =>

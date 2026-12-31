@@ -137,6 +137,7 @@ import {
   REPEAT_HEADER,
   VIEW_HEADER,
   PAGE_HEADER,
+  VIEWER_HEADER,
   YES_HEADER,
   refusalSentence,
   CLIENT_HEADER,
@@ -6536,19 +6537,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
-    /** Why the passkey login does not count beside the login of the browser or program that it comes with, or null. */
-    const passkeyProblem = (): Response | null => {
-      if (forwarded.value.login === undefined || !forwarded.value.passkey) return null;
-      // Without combined approvals no login of kitshn is left to come with it.
-      if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return null;
+    /**
+     * Why this call does not count for the person whom the page shows, or the passkey login not beside the login of the
+     * browser or program that it comes with, or null.
+     */
+    const personProblem = (): Response | null => {
+      const shown = request.headers.get(VIEWER_HEADER);
+      if (forwarded.value.verifier !== "person" || (shown === null && !forwarded.value.passkey)) return null;
       if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return null;
       const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
-      const issued = (forwarded.value.issuedAt ?? 0) * 1000;
-      const handle = namedLogin(request.headers);
-      if (member === null) return null;
+      const same = (a: string, b: string | null) =>
+        a === b || (b !== null && samePerson(loadGraph(sql), a as MemberId, b as MemberId));
+      // Without combined approvals no login of kitshn is left to come with a passkey.
+      const beside =
+        forwarded.value.passkey &&
+        forwarded.value.login !== undefined &&
+        store.identityEnabled(sql) &&
+        this.identityBindings()?.runtime?.enabled() === true;
+      const handle = beside ? namedLogin(request.headers) : undefined;
       const has = handle === undefined ? null : (this.identityRuntime()?.sessions.memberOf(handle) ?? null);
+      // Only where neither login is of the person on the page. Else the two logins differ, and a new page repairs nothing.
+      if (shown !== null && !same(shown, member) && !same(shown, has ?? member))
+        return error(403, "refused", refusalSentence({ reason: "another-viewer" }));
+      if (!beside || member === null) return null;
+      const issued = (forwarded.value.issuedAt ?? 0) * 1000;
       // Cloudflare keeps a passkey login for ten minutes, also when somebody else uses the browser by then.
-      if (has !== null && has !== member && !samePerson(loadGraph(sql), has as MemberId, member as MemberId))
+      if (has !== null && !same(has, member))
         return error(403, "refused", refusalSentence({ reason: "passkey-of-another" }));
       if (!passkeyEnded(sql, { member, issued, handle }, Date.now())) return null;
       return error(
@@ -6557,7 +6571,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         "You signed a login out after this passkey login, and this browser or program names no login that goes on. Sign in to kitshn here again, or confirm with your passkey in ten minutes.",
       );
     };
-    const notHere = passkeyProblem();
+    const notHere = personProblem();
     if (notHere) return notHere;
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
@@ -6907,7 +6921,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let caller: Caller = {
       memberId,
       current: () =>
-        passkeyProblem() === null &&
+        personProblem() === null &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
