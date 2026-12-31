@@ -151,13 +151,16 @@ for (const passkey of [false, true]) {
     });
 }
 
-scenario("where the page and the passkey are both of somebody else, only the page is named", async (f) => {
+scenario("the page, the login and the passkey can be of different people, and the advice fits", async (f) => {
   bothControl(f);
   const jos = await signsIn(f, "jo");
   // The browser still has the login of the page, so another passkey helps, and a new page does not.
   expect(await fromPage(f, "kim", "jo", "room.rename", shed, jos)).toMatchObject({ error: says });
-  // The browser has another login than the page. A new page comes first, whoever has the passkey.
-  for (const who of ["jo", "kim", "owner"])
+  // The page is of whoever has the passkey, and the browser still has the login of somebody before. A new page shows the
+  // same, so the advice is the Inbox, which asks them to sign in.
+  expect(await fromPage(f, "kim", "kim", "room.rename", shed, jos)).toMatchObject({ error: says });
+  // Neither the login nor the passkey is of the person on the page, so only a new page helps.
+  for (const who of ["jo", "owner"])
     expect(await fromPage(f, who, "kim", "room.rename", shed, jos)).toMatchObject({ error: otherPage });
   // Nobody signed in here beside the passkey.
   expect(await fromPage(f, "jo", "kim", "room.rename", shed, "")).toMatchObject({ error: otherPage });

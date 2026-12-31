@@ -6556,8 +6556,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.identityBindings()?.runtime?.enabled() === true;
       const handle = beside ? namedLogin(request.headers) : undefined;
       const has = handle === undefined ? null : (this.identityRuntime()?.sessions.memberOf(handle) ?? null);
-      // First what only a new page repairs. Where the browser still has the login of the page, the passkey is the wrong one.
-      if (shown !== null && !same(shown, has ?? member))
+      // Only where neither login is of the person on the page. Else the two logins differ, and a new page repairs nothing.
+      if (shown !== null && !same(shown, member) && !same(shown, has ?? member))
         return error(403, "refused", refusalSentence({ reason: "another-viewer" }));
       if (!beside || member === null) return null;
       const issued = (forwarded.value.issuedAt ?? 0) * 1000;
