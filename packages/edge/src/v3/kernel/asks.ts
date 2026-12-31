@@ -1679,7 +1679,7 @@ function mapEffects(
       );
     } else if (gone && workloadDriver(gone) === "site")
       lines.push(
-        line.final(
+        line.decides(
           `Undo restores this Site for ${SITE_RETENTION_MS / 86_400_000} days. Then its data goes for good.`,
         ),
       );

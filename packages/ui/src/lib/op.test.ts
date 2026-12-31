@@ -632,7 +632,7 @@ it("sends another ready change of the map again as it was", async () => {
   expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
 });
 
-it("says that somebody said no, apart from a request that only closed", async () => {
+it("says that somebody said no or took it back, apart from a request that only closed", async () => {
   const { watchMapRequests } = await import("./map-requests.ts");
   mockFetch({ ok: false, identityRequest: true, askId: "no" });
   vi.stubGlobal("location", { protocol: "https:" });
@@ -645,6 +645,9 @@ it("says that somebody said no, apart from a request that only closed", async ()
   const view = { id: "no", op: "card.move", caller: "sam", state: "denied", expiresAt: Date.now() + 60_000 };
   watcher.update([view as import("@kitshn/core/client").RequestView]);
   expect(finish).toHaveBeenLastCalledWith("Somebody said no to this change, so nothing changed.");
+  await callOp("card.move", move);
+  watcher.update([{ ...view, state: "cancelled" } as import("@kitshn/core/client").RequestView]);
+  expect(finish).toHaveBeenLastCalledWith("The request was taken back, so nothing changed.");
   await callOp("card.move", move);
   watcher.update([]);
   expect(finish).toHaveBeenLastCalledWith("The request closed. Check the map before trying again.");
