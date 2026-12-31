@@ -9,7 +9,7 @@ import {
   type PlaceLive,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { decodeFeed } from "../panels/source.ts";
+import { decodeNotifications } from "../panels/source.ts";
 import { demoCardIssues, demoGraph, demoLiveMachines } from "../rooms/demo.ts";
 import {
   activeRules,
@@ -245,7 +245,6 @@ describe("ignoring", () => {
 
   it("lists the rules that hold, without the notification mutes of the same map", () => {
     const mutes = decodeMutes({
-      events: [],
       mutes: {
         ask: "forever",
         machine_unguarded: "forever",
@@ -271,9 +270,8 @@ describe("ignoring", () => {
     ).toEqual(["machine_unguarded", "machine_unguarded@studio"]);
   });
 
-  it("lets the notification bell decode /api/notifications when Health issue mutes are present (R2-B1)", () => {
-    const decoded = decodeFeed({
-      events: [],
+  it("lets Settings decode /api/notifications when Health issue mutes are present (R2-B1)", () => {
+    const decoded = decodeNotifications({
       mutes: {
         ask: "forever",
         machine_unguarded: "forever",
@@ -281,11 +279,9 @@ describe("ignoring", () => {
       },
       quietHours: 24,
     });
-    expect(decoded).toEqual({ events: [], mutes: { ask: "forever" }, quietHours: 24 });
-    expect(() => decodeFeed({ events: [], mutes: {}, quietHours: 5 })).toThrow(/bad quietHours/);
-    expect(() => decodeFeed({ events: [], mutes: { machine_unguarded: "invalid-until" } })).toThrow(
-      /bad mutes/,
-    );
+    expect(decoded).toEqual({ mutes: { ask: "forever" }, quietHours: 24 });
+    expect(() => decodeNotifications({ mutes: {}, quietHours: 5 })).toThrow(/bad quietHours/);
+    expect(() => decodeNotifications({ mutes: { machine_unguarded: "invalid-until" } })).toThrow(/bad mutes/);
   });
 });
 

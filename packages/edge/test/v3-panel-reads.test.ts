@@ -107,6 +107,6 @@ it("the map takes the other answers, and the lists are not empty", async () => {
     { id: "photo", look: "file", size: 2048, url: null },
     { id: "trip", look: "site", url: "https://trip.example.com" },
   ]);
-  expect(await notifications!()).toMatchObject({ events: [{ kind: "machine" }, { kind: "job" }] });
+  expect(await notifications!()).toEqual({ mutes: {}, quietHours: 6 });
   expect(await apps.list()).toBeTruthy();
 });
