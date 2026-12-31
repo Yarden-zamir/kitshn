@@ -129,6 +129,7 @@ import {
   suggestsSignedIn,
   wireGrant,
   writeRoom,
+  hasWire,
   writeWires,
 } from "./suggest.ts";
 import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
@@ -2306,6 +2307,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const once = (id: string) => config.combined?.()?.once(id) === true;
           const holds = (on: RunsOn) => config.combined?.()?.holds(on) === true;
           const skipped: string[] = [];
+          const { basis } = context.caller;
+          const asked = basis?.kind === "request";
+          const bare = asked && once(basis.id);
+          /** Its page named the shares. A push that asks nobody brings none to a preview that is there. */
+          const suggests = existing === null || asked;
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
             const graph = loadGraph(sql);
@@ -2330,15 +2336,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               effectiveAudience(graph, roomTarget(roomId), context.now)
                 .grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID)
                 .every((grant) => withinApp(grant));
-            const suggestion =
-              existing === null
-                ? resolveSuggest(graph, input.suggest, {
-                    memberId: context.caller.memberId,
-                    now: context.now,
-                  })
-                : null;
+            const suggestion = suggests
+              ? resolveSuggest(graph, input.suggest, {
+                  memberId: context.caller.memberId,
+                  now: context.now,
+                })
+              : null;
             const requested = suggestion?.roomId ?? null;
-            if (suggestion?.missingRoom != null)
+            if (existing === null && suggestion?.missingRoom != null)
               skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
             let targetRoomId: RoomId;
             if (existing !== null) {
@@ -2431,7 +2436,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The deploy and the removal of the preview pass the one rule with these.
             for (const wire of previewWires(loadGraph(sql), context.caller, previewId, note, context.now))
               store.putWire(sql, wire);
-            if (existing !== null || suggestion === null) return;
+            if (suggestion === null || suggestion.wires.length === 0) return;
+            if (bare) return void skipped.push("the shares: an approver approved this once");
             // The Wires of a new preview: only for Members that exist, and to everyone (or a set that holds everyone)
             // only within the preview guard.
             const wires: ApprovedWire[] = [];
@@ -2461,7 +2467,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   skipped.push(`the Wire for ${view.label}: it gives everyone more than the app does`);
                   continue;
                 }
-                wires.push(wire);
+                // An earlier yes gave it already.
+                if (!hasWire(graph, previewId, wire)) wires.push(wire);
               }
             }
             if (wires.length === 0) return;

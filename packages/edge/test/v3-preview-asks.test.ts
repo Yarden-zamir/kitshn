@@ -568,7 +568,7 @@ scenario("a read that asks nobody after the start leaves the yes to an older one
 });
 
 scenario(
-  "a preview gets the shares of its recipe also from a yes for once, and nothing says otherwise",
+  "a preview gets the shares of its recipe from a yes for good, and its page says so before",
   async (f) => {
     start(f);
     const open = {
@@ -580,20 +580,94 @@ scenario(
     } as const;
     putWire(f.sql, { ...open, ops: null, needsPasskey: false, asks: null, endsAt: null } as never);
     f.changed();
-    const send = () =>
-      ensure(f, push(1), {
+    const send = (run = 1) =>
+      ensure(f, push(run), {
         suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] },
       } as never);
-    const { askId } = await send();
-    await f.approveOnce("jo", askId!);
-    await f.approve("owner", askId);
-    expect(await send()).toMatchObject({ ok: true });
-    const who = f.sql.exec("SELECT who FROM wires WHERE target_id='site-pr-5'").toArray();
-    expect(who).toContainEqual({ who: "everyone" });
-    const view = (await f.view("owner", askId!))!;
-    expect(view.effects.join("\n")).toContain("may open the preview");
+    const shared = () =>
+      f.sql.exec("SELECT 1 FROM wires WHERE target_id='site-pr-5' AND who='everyone'").toArray().length;
+    const says = async (askId: string) => (await f.view("owner", askId))!.effects.join("\n");
+    const first = await send();
+    expect(await says(first.askId!)).toContain("may open the preview");
+    expect(await says(first.askId!)).toContain("Approve once: only this push, and no share comes from it.");
+    await f.approveOnce("jo", first.askId!);
+    // Nobody can give it any more, so whoever answers next reads nothing of it.
+    expect(await says(first.askId!)).not.toContain("may open the preview");
+    await f.approve("owner", first.askId);
+    expect(await send()).toMatchObject({
+      ok: true,
+      data: { skipped: ["the shares: an approver approved this once"] },
+    });
+    expect(shared()).toBe(0);
+    const view = (await f.view("owner", first.askId!))!;
     expect(saidOnce(view, true)).toBe(
-      "jo approved this once. So it was for one push. The next one asks again.",
+      "jo approved this once. So it was for one push, and no share came from it. The next one asks again.",
     );
+    // The next push asks again. Once more leaves them out again, and a yes for good gives what its page says.
+    const second = await send(2);
+    await f.approveOnce("jo", second.askId!);
+    await f.approve("owner", second.askId);
+    expect(await send(2)).toMatchObject({ ok: true });
+    expect(shared()).toBe(0);
+    const third = await send(3);
+    expect(await says(third.askId!)).toContain("may open the preview");
+    for (const who of ["jo", "owner"]) await f.approve(who, third.askId);
+    expect(await send(3)).toMatchObject({ ok: true, data: { skipped: [] } });
+    expect(shared()).toBe(1);
+    // Somebody takes it away, and a later push does not bring it back.
+    f.sql.exec("DELETE FROM wires WHERE target_id='site-pr-5' AND who='everyone'");
+    f.changed();
+    expect(await send(4)).toMatchObject({ ok: true });
+    expect(shared()).toBe(0);
   },
 );
+
+scenario("a yes for good gives every share that its page names, whatever was approved before", async (f) => {
+  start(f);
+  const open = { id: "open", targetKind: "card", targetId: "site", who: "everyone", level: "view" } as const;
+  putWire(f.sql, { ...open, ops: null, needsPasskey: false, asks: null, endsAt: null } as never);
+  f.changed();
+  const everyone = { who: { kind: "everyone" }, level: "view" };
+  const kim = { who: { kind: "member", name: "kim" }, level: "view" };
+  let run = 0;
+  const send = async (wires: object[], how: "once" | "good", hostname = "site-pr-5.example.com") => {
+    const [who, input] = [push(++run), { hostname, suggest: { room: "Garden", wires } }];
+    const { askId } = await ensure(f, who, input);
+    if (askId === undefined) return "asks nobody";
+    await (how === "once" ? f.approveOnce("jo", askId) : f.approve("jo", askId));
+    await f.approve("owner", askId);
+    expect(await ensure(f, who, input)).toMatchObject({ ok: true });
+    return f.sql
+      .exec("SELECT who FROM wires WHERE target_id='site-pr-5' AND id NOT LIKE 'w:%' ORDER BY who")
+      .toArray()
+      .map((each) => each["who"]);
+  };
+  // The recipe names its shares only after the first push.
+  expect(await send([], "once")).toEqual([]);
+  expect(await send([everyone], "once")).toEqual([]);
+  expect(await send([], "once")).toEqual([]);
+  expect(await send([everyone], "good")).toEqual(["everyone"]);
+  // Nobody read this one.
+  expect(await send([everyone, kim], "good")).toBe("asks nobody");
+  // Another address asks again, and what is there does not come twice.
+  expect(await send([everyone, kim], "once", "two.example.com")).toEqual(["everyone"]);
+  expect(await send([everyone, kim], "good", "two.example.com")).toEqual(["everyone", "kim"]);
+});
+
+scenario("a page about only the address says that once gives no share", async (f) => {
+  f.unshare();
+  f.grant("garden", "shop", { id: "free" });
+  f.grant("zone-example_com", "shop", { id: "zone", targetKind: "card", level: "use" });
+  f.changed();
+  const input = {
+    suggest: { room: "Garden", wires: [{ who: { kind: "member", name: "kim" }, level: "view" }] },
+  };
+  const { askId } = await ensure(f, push(1), input);
+  expect((await f.view("owner", askId!))!.effects).toContain("Approve once: no share comes from it.");
+  await f.approveOnce("owner", askId!);
+  expect(await ensure(f, push(1), input)).toMatchObject({ ok: true });
+  const view = (await f.view("owner", askId!))!;
+  expect(saidOnce(view, true)).toBe("an owner approved this once, and no share comes from it.");
+  // Unlike the yes to a push, this one stays: the preview has its address now.
+  expect(await ensure(f, push(2), input)).toMatchObject({ ok: true });
+});

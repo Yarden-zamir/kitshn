@@ -12,6 +12,7 @@ import {
   joined,
   isRecord,
   line,
+  lasting,
   orOnce,
   newAppPage,
   parts,
@@ -136,19 +137,21 @@ export const previewShows: Shows<Suggest> = {
   room: decides("Room of a new preview", (room: string | undefined, _input: unknown, names) =>
     room === undefined ? names.room(PRIVATE_ROOM_ID) : said`${room}`,
   ),
-  wires: decides.line((wires: Suggest["wires"]) => {
-    const lasts = ({ who, level }: SuggestedWire) => level === "control" || who.kind === "repo";
-    const all = wires ?? [];
-    const out = all.filter(lasts).map((wire) => recipeWire(wire).label || "everyone");
-    return [
-      ...all.filter((wire) => !lasts(wire)).map((wire) => wireText(recipeWire(wire), said`the preview`)),
-      ...(out.length === 0
-        ? []
-        : [
-            said`Its recipe suggests a share for ${out} too. Nobody gets that, because it would outlive this run.`,
-          ]),
-    ];
-  }),
+  wires: lasting(
+    decides.line((wires: Suggest["wires"]) => {
+      const lasts = ({ who, level }: SuggestedWire) => level === "control" || who.kind === "repo";
+      const all = wires ?? [];
+      const out = all.filter(lasts).map((wire) => recipeWire(wire).label || "everyone");
+      return [
+        ...all.filter((wire) => !lasts(wire)).map((wire) => wireText(recipeWire(wire), said`the preview`)),
+        ...(out.length === 0
+          ? []
+          : [
+              said`Its recipe suggests a share for ${out} too. Nobody gets that, because it would outlive this run.`,
+            ]),
+      ];
+    }),
+  ),
 };
 
 /** What the page for several approvers says besides `newAppPage`. An ordinary approver still chooses there. */

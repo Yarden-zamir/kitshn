@@ -225,6 +225,12 @@ interface Shown<V, I> {
   /** The row that holds its lines on a page with rows. */
   thing?(value: V, input: I, names: AskNames): ThingFacts | null;
 }
+/** `place`, for what only a yes that lasts gives. Its lines go once somebody approved for once. */
+export const lasting = <V, I>(place: Shown<V, I>): Shown<V, I> => ({
+  ...place,
+  lines: (value, input, names) =>
+    place.lines(value, input, names).map((each) => ({ ...each, forGood: true })),
+});
 /** The place of one input. */
 export type Place<V = never, I = never> =
   | Shown<V, I>
@@ -436,7 +442,7 @@ export function inputLines(
   titled: boolean,
 ): readonly InputLine[] {
   return labeledLines(contract, input, names, titled).map(
-    ({ text, kind, thing, row, entry, fresh, open, rights, same }) => ({
+    ({ text, kind, thing, row, entry, fresh, open, rights, same, forGood }) => ({
       text,
       kind,
       ...(thing ? { thing } : {}),
@@ -446,6 +452,7 @@ export function inputLines(
       ...(open ? { open } : {}),
       ...(rights ? { rights } : {}),
       ...(same ? { same } : {}),
+      ...(forGood ? { forGood } : {}),
     }),
   );
 }
