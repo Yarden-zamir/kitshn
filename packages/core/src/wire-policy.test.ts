@@ -99,6 +99,115 @@ it("looks no further once nobody can be asked instead of the people that it foun
   expect(ten).toBeLessThan(five * 4);
 });
 
+describe("who may approve", () => {
+  const people = ["p-ann", "p-bob", "p-cy", "p-dee", "p-eve", "p-fay"].map((id) => leaf(id, "person"));
+  /** A map where each of these people and machines can give the Room, and a share of it asks `rows`. */
+  const ask = (
+    rows: WireRequirement[],
+    more: ReturnType<typeof set | typeof leaf | typeof identity>[] = [],
+  ) => {
+    const base = world();
+    const own = [...people, leaf("p-bot", "token"), leaf("p-box", "place")];
+    const input = {
+      ...base,
+      members: [...base.members, ...own, ...more],
+      wires: [...own.map(({ id }) => extended("h-" + id, id, [], work)), extended("asks", "ci", rows, work)],
+    };
+    const one = { ...call, requirements: [{ ...work, level: "control" as const, op: "card.move" }] };
+    return {
+      decide: (more: Partial<PolicyCall> = {}) =>
+        buildWirePolicy(input, settings).evaluate({ ...one, ...more }, 0),
+      input,
+      one,
+    };
+  };
+  const eligible = (decision: ReturnType<ReturnType<typeof ask>["decide"]>) =>
+    decision.verdict === "pending"
+      ? Object.fromEntries([...decision.eligible].map(([id, who]) => [id, [...who]]))
+      : decision;
+
+  it("names the people of a group in a group once, in the order of their IDs", () => {
+    const groups = [set("inner", "p-cy", "p-ann"), set("outer", "p-dee", "inner", "p-cy", "p-bob")];
+    expect(eligible(ask([approval("outer")], groups).decide())).toEqual({
+      outer: ["p-ann", "p-bob", "p-cy", "p-dee"],
+    });
+  });
+
+  it("names only the login in the group of a person who has another one outside", () => {
+    const groups = [identity("one-person", "p-ann", "p-eve"), set("few", "p-eve", "p-bob")];
+    expect(eligible(ask([approval("few")], groups).decide())).toEqual({ few: ["p-bob", "p-eve"] });
+    // As a Member of the group, the person brings both.
+    const both = [identity("one-person", "p-ann", "p-eve"), set("few", "one-person", "p-bob")];
+    expect(eligible(ask([approval("few")], both).decide())).toEqual({ few: ["p-ann", "p-bob", "p-eve"] });
+  });
+
+  it("names an agent and a machine that may approve", () => {
+    const groups = [set("few", "p-box", "p-ann", "p-bot")];
+    expect(eligible(ask([approval("few")], groups).decide())).toEqual({ few: ["p-ann", "p-bot", "p-box"] });
+  });
+
+  it("names the one person of a share that names no group", () => {
+    expect(eligible(ask([approval("p-cy")]).decide())).toEqual({ "p-cy": ["p-cy"] });
+  });
+
+  it("names everybody who can give it where the group holds Everyone", () => {
+    const found = eligible(ask([approval("all")], [set("all", "everyone")]).decide()) as Record<
+      string,
+      string[]
+    >;
+    expect(found.all).toEqual(
+      expect.arrayContaining(["p-ann", "p-bob", "p-bot", "p-box", "p-cy", "p-dee", "p-eve", "p-fay"]),
+    );
+    expect(found.all).toEqual([...found.all!].sort());
+  });
+
+  it("counts one person for one of two groups", () => {
+    const rows = [approval("first"), approval("second")];
+    // Ann is the only one of the first group, so the second one needs somebody else.
+    const groups = [set("first", "p-ann"), set("second", "p-ann", "p-bob")];
+    expect(eligible(ask(rows, groups).decide())).toEqual({ first: ["p-ann"], second: ["p-bob"] });
+    const same = [identity("one-person", "p-ann", "p-eve"), set("first", "p-ann"), set("second", "p-eve")];
+    expect(ask(rows, same).decide()).toMatchObject({ verdict: "refuse" });
+  });
+
+  it("no longer takes the answer of somebody who left the group while the request waits", () => {
+    const waits = { frozen: [W("asks")], answers: new Map([[M("few"), M("p-ann")]]) };
+    const proof = { answerVerified: () => true };
+    expect(
+      ask([approval("few")], [set("few", "p-ann", "p-bob")]).decide({ ...waits, ...proof }),
+    ).toMatchObject({
+      verdict: "run",
+    });
+    const left = ask([approval("few")], [set("few", "p-bob")]);
+    expect(left.decide({ ...waits, ...proof })).toMatchObject({ verdict: "refuse" });
+    expect(eligible(left.decide({ frozen: waits.frozen }))).toEqual({ few: ["p-bob"] });
+  });
+
+  it("looks at nobody outside the group", () => {
+    /** How often it looks at `gains`: once for each login that it considers. */
+    const looks = (others: number, group: ReturnType<typeof set>) => {
+      const { input, one } = ask([approval("few")], [group]);
+      const members = Array.from({ length: others }, (_, i) => leaf("other" + i, "person"));
+      let count = 0;
+      const counted: PolicyCall = {
+        ...one,
+        get gains() {
+          count++;
+          return undefined;
+        },
+      };
+      const map = { ...input, members: [...input.members, ...members] };
+      expect(buildWirePolicy(map, settings).evaluate(counted, 0)).toMatchObject({ verdict: "pending" });
+      return count;
+    };
+    const two = set("few", "p-ann", "p-bob");
+    expect(looks(40, two)).toBe(looks(0, two));
+    // Where the group holds Everyone, each of them may be asked.
+    const all = set("few", "everyone");
+    expect(looks(40, all)).toBeGreaterThanOrEqual(looks(0, all) + 40);
+  });
+});
+
 describe("several shares for each part of a call", () => {
   const both: PolicyCall = {
     ...call,

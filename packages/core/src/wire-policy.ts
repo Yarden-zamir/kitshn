@@ -1,4 +1,4 @@
-import { isApprover, ruleScope } from "./rule-scope.ts";
+import { canBeApprovers, isApprover, ruleScope } from "./rule-scope.ts";
 import { buildGraph } from "./build.ts";
 import { checkK105 } from "./k105.ts";
 import {
@@ -133,6 +133,7 @@ export function policyOn(
       if (row.kind === "approval" && !graph.members.has(row.memberId))
         throw new Error("Unknown approval Member");
     }
+  /** In the order of their IDs, as `canBeApprovers` has them. */
   const approvers = [...graph.members.values()]
     .filter((member) => member.kind === "leaf")
     .map((member) => member.id)
@@ -273,7 +274,7 @@ export function policyOn(
           ? [...leavesOf(graph, memberId)]
           : answers.has(memberId)
             ? [answers.get(memberId)!]
-            : approvers;
+            : canBeApprovers(graph, memberId, approvers);
         return members.filter(
           (leaf) =>
             (call.named || leaf !== EVERYONE_MEMBER_ID) &&
