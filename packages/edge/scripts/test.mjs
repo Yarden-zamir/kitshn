@@ -1,5 +1,5 @@
-// Reusing a Cloudflare pool can drop workerd during file startup even with one
-// worker. Give each Worker file a fresh process and retain Vitest discovery.
+// Starting a process compiles the whole Worker again, which takes longer than the tests of most files. So small files
+// share one, one after the other, and a large file has its own. A process with every file could lose its workerd.
 // Focused runs and explicit Vitest options still use a single invocation.
 import { execFileSync, spawn } from "node:child_process";
 import { statSync } from "node:fs";
@@ -22,6 +22,9 @@ function run(...options) {
     });
   });
 }
+/** The most that share a process. */
+const GROUP_FILES = 12;
+const GROUP_BYTES = 200_000;
 const shard = process.env.KITSHN_WORKER_SHARD;
 if (args.length) await run(...args, ...without);
 else {
@@ -30,8 +33,7 @@ else {
       encoding: "utf8",
     }),
   );
-  // Each runner discovers the same list, and deals it out by size, so that all take about as long. Keep the fresh
-  // workerd process per file.
+  // Each runner discovers the same list, and deals it out by size, so that all take about as long.
   const [index, count] = (shard ?? "1/1").split("/").map(Number);
   if (!Number.isInteger(index) || !Number.isInteger(count) || index < 1 || index > count)
     throw new Error("Invalid Worker shard");
@@ -40,11 +42,23 @@ else {
     .sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : 1))
     .filter((_, i) => i % count === index - 1);
   if (!files.length) throw new Error("No Worker tests discovered");
+  const groups = Object.entries(Object.groupBy(files, ({ projectName }) => projectName)).flatMap(
+    ([project, all]) => {
+      const parts = [];
+      let bytes = Infinity;
+      for (const { file, size } of all) {
+        if (bytes + size > GROUP_BYTES || parts.at(-1).length === GROUP_FILES) {
+          parts.push([]);
+          bytes = 0;
+        }
+        parts.at(-1).push(file);
+        bytes += size;
+      }
+      return parts.map((names) => ["--project", project, "--maxWorkers=1", ...names]);
+    },
+  );
   async function worker() {
-    while (files.length) {
-      const { projectName, file } = files.shift();
-      await run("--project", projectName, file);
-    }
+    while (groups.length) await run(...groups.shift());
   }
   await Promise.all([
     shard ? undefined : run("--project", "node", "--maxWorkers=2", ...without),
