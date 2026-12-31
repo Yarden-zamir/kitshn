@@ -341,3 +341,18 @@ it("keeps a review of the settings for verification in the same way", async () =
   await screen.findByText("3 shares ask more often.");
   expect(on.send.mock.lastCall![1]).toMatchObject({ trust: { defaultAgeMs: 32_400_000 } });
 });
+
+it("goes on with only what this person changed in the settings, and leaves what somebody else set", async () => {
+  const ci = { id: "ci", issuer: "https://ci.example.com", predicate: "passed", subject: "app" };
+  const key = { kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" };
+  const provider = { ...ci, maxLifetimeMs: 600_000, algorithm: "EdDSA", publicKey: key };
+  const on = page("settings");
+  await on.change({ trust: { defaultAgeMs: 600_000, providers: [provider] as never } });
+  await on.click("9 hours");
+  await on.change({ trust: { defaultAgeMs: 600_000, providers: [] } });
+  await screen.findByText(/The trusted providers changed too\./);
+  await on.click("Go on with mine");
+  await on.click("Review settings");
+  await screen.findByText(GAINS);
+  expect(on.send.mock.lastCall![1]).toMatchObject({ trust: { defaultAgeMs: 32_400_000, providers: [] } });
+});

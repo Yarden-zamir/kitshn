@@ -159,6 +159,16 @@ export function IdentitySettings({
   const { providers, defaultAgeMs } = trust;
   // Another change of the map does not matter to what was typed. One of these settings does.
   const stale = draft !== null && canonicalJson(draft.was) !== canonicalJson(identity.trust);
+  const others =
+    draft !== null && canonicalJson(draft.was.providers) !== canonicalJson(identity.trust.providers);
+  /** Only what this person changed goes on top of the settings of now. The rest is what somebody else set. */
+  const goOn = () => {
+    if (!draft) return;
+    const mine = <K extends "defaultAgeMs" | "providers">(key: K): Trust[K] =>
+      (canonicalJson(draft.trust[key]) === canonicalJson(draft.was[key]) ? identity.trust : draft.trust)[key];
+    const next = { ...draft.trust, defaultAgeMs: mine("defaultAgeMs"), providers: mine("providers") };
+    setDraft({ trust: next, was: identity.trust });
+  };
   const valid = validPins(providers) && Number.isSafeInteger(defaultAgeMs) && defaultAgeMs >= 0;
   const inherited = [...identity.wires.values()].filter((w) =>
     normalizeWireRequirements(w).some((r) => r.kind === "verification" && r.maxAgeMs === null),
@@ -192,9 +202,9 @@ export function IdentitySettings({
             <>
               <p role="status">
                 Somebody changed these settings meanwhile. What you typed is not saved. The default is now:{" "}
-                {ageLabel(identity.trust.defaultAgeMs)}.
+                {ageLabel(identity.trust.defaultAgeMs)}.{others && " The trusted providers changed too."}
               </p>
-              <Button onClick={() => setDraft({ trust, was: identity.trust })}>Go on with mine</Button>
+              <Button onClick={goOn}>Go on with mine</Button>
               <Button onClick={() => setDraft(null)}>Start again from theirs</Button>
             </>
           ) : (

@@ -71,7 +71,7 @@ const SAID: Readonly<Record<string, string>> = {
   "share-gone": "No wire",
   "last-owner": "Nobody would keep full control of this kitshn.",
   "last-plain-owner": "Nobody would keep full control while combined approvals are off.",
-  "already-shared": "This share already exists.",
+  "already-shared": "This share already exists. Edit that one to change when it ends.",
   "not-a-person": "Only a person can verify, and bot is not one person.",
   "nobody-can-approve": "Not enough different people can approve. This share needs jo and solo.",
   "member-gone": "Somebody in this share is no longer in this kitshn.",

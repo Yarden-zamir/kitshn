@@ -180,7 +180,7 @@ test("blocks unauthorized, disabled, tampered, paused and outdated edits", async
   putCard(sql, card("app", { name: "Updated" }));
   expect(api.same(review)).toBe(false);
 });
-test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, edit, base, wire }) => {
+test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, state, edit, base, wire }) => {
   const refused = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
   const before = identitySnapshot(sql).wires;
   await refused({ id: "owner", delete: true }).toMatchObject(because("last-owner"));
@@ -188,6 +188,11 @@ test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, e
   const review = await api.review(edit());
   api.save(review);
   await refused({ ...wire, id: crypto.randomUUID() }).toMatchObject(because("already-shared"));
+  // Another end belongs to the share that is there. Another level makes another share.
+  const endsAt = state.now + 3_600_000;
+  await refused({ ...wire, id: crypto.randomUUID(), endsAt }).toMatchObject(because("already-shared"));
+  await api.review({ ...base(), wires: [{ ...wire, endsAt }] });
+  await api.review({ ...base(), wires: [{ ...wire, id: crypto.randomUUID(), level: "view" }] });
   const remove = await api.review({ ...base(), wires: [{ id: wire.id, delete: true }] });
   api.save(remove);
   expect(identitySnapshot(sql).wires).toEqual(before);

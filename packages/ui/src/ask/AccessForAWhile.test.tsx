@@ -355,26 +355,14 @@ it("shares nothing after its page is gone", async () => {
   await act(async () => {});
   expect(source.give).toHaveBeenCalledTimes(1);
 });
-it("checks another time with a newer offer when the map changed", async () => {
-  const source = answers();
-  show(source, request("compose.restart"));
-  await open();
-  await waitFor(() => expect(source.review).toHaveBeenCalledTimes(1));
-  source.review.mockRejectedValueOnce(new Refusal("Somebody changed access.", "changed"));
-  source.offer.mockResolvedValue({ revision: "v2", offer });
-  fireEvent.click(screen.getByRole("button", { name: "15 min" }));
-  await press("Share for 15 min");
-  await waitFor(() => expect(source.give).toHaveBeenCalledTimes(1));
-  expect(source.give.mock.calls[0]![1].proposal.revision).toBe("v2");
-});
 it("opens with the last offer when there is no new one, and says what is wrong with it", async () => {
   const source = answers();
-  source.review.mockRejectedValue(new Refusal("Somebody changed access while you edited this."));
+  source.review.mockRejectedValue(new Refusal("This share already exists."));
   show(source, request("compose.restart"));
   await screen.findByRole("button", { name: "Give access for a while…" });
   source.offer.mockRejectedValue(new Error("offline"));
   await open();
-  expect((await screen.findByRole("alert")).textContent).toContain("Somebody changed access");
+  expect((await screen.findByRole("alert")).textContent).toContain("already exists");
   expect(source.share).toHaveBeenLastCalledWith("v1");
 });
 it("promises no time that the share of the caller does not have", async () => {

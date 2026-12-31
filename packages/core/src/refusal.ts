@@ -452,7 +452,7 @@ const REASONS = {
     "Remove shares that repeat each other, then try again.",
   ),
   "share-gone": says("This share is gone, or you can't see it.", "Reload access."),
-  "already-shared": says("This share already exists.", null),
+  "already-shared": says("This share already exists.", "Edit that one to change when it ends."),
   "nothing-changed": says("This changes nothing.", null),
   "end-passed": says("The end of this share is in the past.", "Choose a later time."),
   "last-owner": says(

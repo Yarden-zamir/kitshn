@@ -225,6 +225,15 @@ function recipients(
   }
   return leaves;
 }
+/** What a share gives, whichever way its conditions are written. Its end is not in it. */
+export const termsOf = (each: PolicyWire) =>
+  canonicalJson([
+    each.who,
+    targetKey(each),
+    each.level,
+    each.ops && [...each.ops].sort(),
+    normalizeWireRequirements(each),
+  ]);
 /**
  * Whom and what a share names, for whoever gives it. Something hidden answers like something that is not there. `asked`:
  * people approved exactly this, and whom it names was checked before they were asked. The passkey that showed somebody can
@@ -268,6 +277,12 @@ function checkNames(
     { reason: "target-gone" },
   );
   const { id: _, ...scope } = wire;
+  // Two that differ only in their end are one share, so another end belongs to the one that is there. Only one that the
+  // person sees counts, because this names no exact end.
+  const twin = map.sources.some(
+    (each) => (each.endsAt === null || each.endsAt > now) && termsOf(each) === termsOf(wire),
+  );
+  allow(!twin || input.wires.some(({ id }) => id === wire.id), { reason: "already-shared" });
   const same = input.wires.find(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other));
   // A share that the person cannot see stays unnamed.
   allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
