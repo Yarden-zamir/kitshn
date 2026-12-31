@@ -7,7 +7,8 @@
     "dev-start": "node scripts/dev-start.ts",
     "build": "node scripts/bundle-v3.ts",
     "typecheck": "bun check --no-script -p tsconfig.json",
-    "test": "node scripts/test.mjs"
+    "test": "node scripts/test.mjs",
+    "older-database": "node scripts/older-database.mjs"
   },
   "dependencies": {
     "@kitshn/core": "workspace:*",
