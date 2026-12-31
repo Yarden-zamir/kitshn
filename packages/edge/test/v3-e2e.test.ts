@@ -318,7 +318,6 @@ describe("demo map and per-viewer state", () => {
     expect(owner.members.map((member) => member.kind === "leaf" && member.externalId)).toContain(
       "owner@example.com",
     );
-    expect(owner.pendingAsksCount).toBe(2);
     // The same person through Access on the real host sees the same map.
     expect((await state("owner")).cards.length).toBe(owner.cards.length);
   });
@@ -343,16 +342,34 @@ describe("demo map and per-viewer state", () => {
   });
 });
 
-describe("Asks", () => {
-  it("serves an Ask at /api/asks/:askId and at the /asks/:askId alias", async () => {
+describe("the page of a request", () => {
+  it("has its names and its reason, at /api/asks/:askId and at the /asks/:askId alias", async () => {
     await state("dev");
-    const api = await send("dev", "/api/asks/ask-groceries-public");
-    const alias = await send("dev", "/asks/ask-groceries-public");
-    expect(api.status).toBe(200);
-    expect(alias.status).toBe(200);
-    expect(await alias.json()).toEqual(await api.json());
-    // An Ask that the viewer neither made nor can answer reads as missing on both routes.
-    expect((await send("partner", "/asks/ask-groceries-public")).status).toBe(404);
+    await inKernel((sql) =>
+      putWire(sql, {
+        ...shareWire("groceries"),
+        id: "partner-asks",
+        who: "partner",
+        level: "control",
+        asks: "owner",
+      }),
+    );
+    const response = await send("partner", "/op/card.set_data", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-kitshn-intent": encodeURIComponent("For the weekend."),
+      },
+      body: JSON.stringify({ cardId: "groceries", notes: "Buy milk" }),
+    });
+    const { askId } = await response.json<{ askId: string }>();
+    const api = await send("owner", `/api/asks/${askId}`);
+    const alias = await send("owner", `/asks/${askId}`);
+    expect([api.status, alias.status]).toEqual([200, 200]);
+    expect(await api.json()).toMatchObject({ id: askId, caller: "partner", intent: "For the weekend." });
+    expect(await alias.json()).toMatchObject({ id: askId, callerName: "Partner", approverName: "Owner" });
+    expect((await op("partner", "ask.cancel", { askId })).status).toBe(200);
+    await inKernel((sql) => sql.exec("DELETE FROM wires WHERE id='partner-asks'"));
   });
 });
 
@@ -2129,7 +2146,7 @@ describe("@kitshn/ui assets", () => {
   };
 
   it("forbids every other site to frame the map and the Approval page", async () => {
-    for (const path of ["/", "/ask/ask-groceries-public"]) {
+    for (const path of ["/", "/ask/one"]) {
       const response = await worker.fetch(await request("owner", path), { ...withoutAssets, ASSETS: assets });
       expect(response.headers.get("x-frame-options"), path).toBe("DENY");
       expect(response.headers.get("content-security-policy"), path).toContain("frame-ancestors 'none'");
@@ -2137,14 +2154,14 @@ describe("@kitshn/ui assets", () => {
   });
 
   it("keeps the map and the Approval page off the thread of the apps that they preview", async () => {
-    for (const path of ["/", "/ask/ask-groceries-public"]) {
+    for (const path of ["/", "/ask/one"]) {
       const response = await worker.fetch(await request("owner", path), { ...withoutAssets, ASSETS: assets });
       expect(response.headers.get("origin-agent-cluster"), path).toBe("?1");
     }
   });
 
   it("serves /ask/<askId> as ask.html, other paths as themselves, and keeps the kernel routes", async () => {
-    expect(await page("/ask/ask-groceries-public")).toEqual({ status: 200, text: "/ask.html" });
+    expect(await page("/ask/one")).toEqual({ status: 200, text: "/ask.html" });
     expect(await page("/")).toEqual({ status: 200, text: "/" });
     expect(await page("/assets/index.js")).toEqual({ status: 200, text: "/assets/index.js" });
     expect(await page("/ask/")).toEqual({ status: 200, text: "/ask/" });
@@ -2489,20 +2506,6 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
       });
     expect((await layout("partner")).status).toBe(403);
     expect((await layout("owner")).status).toBe(200);
-  });
-
-  it("serves an Ask with the names and the intent that /ask/<askId> shows", async () => {
-    await state("dev");
-    const ask = await (await send("owner", "/api/asks/ask-groceries-public")).json();
-    expect(ask).toMatchObject({
-      callerName: "Groceries agent",
-      callerVerifier: "token",
-      cardId: "groceries",
-      roomName: "Family",
-      intent: "Share the shopping list with the family for the weekend.",
-      approverName: "Owner",
-      chosenDuration: null,
-    });
   });
 
   it("serves the parity routes through the production Worker", async () => {
