@@ -1,3 +1,4 @@
+import { listenTo } from "../lib/map-requests.ts";
 import { ASKED } from "../lib/op.ts";
 import {
   canonicalJson,
@@ -258,7 +259,18 @@ export function useSharing(props: Props) {
   useHold((review !== null || intent !== null) && !kept);
   const [editor, setEditor] = useState<Level | Wire | null>(null);
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  /** `asked`: the request that `status` is about. It changes with that request. */
+  const [{ status, asked }, setSaid] = useState<{ status: string; asked?: AskId }>({ status: "" });
+  const setStatus = (status: string) => setSaid({ status });
+  useEffect(() => {
+    if (asked === undefined) return;
+    return listenTo(asked, {
+      waits: () => {},
+      ended: setStatus,
+      lost: () => setStatus(`${ASKED} Your Inbox shows how it goes on.`),
+      beside: true,
+    });
+  }, [asked]);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
@@ -297,13 +309,9 @@ export function useSharing(props: Props) {
       const given = edited && !("delete" in edited) ? edited.who : null;
       setInvitation(null);
       setCommitted(asked ? null : given);
-      setStatus(
-        asked
-          ? `${ASKED} Nothing changes before it. Your Inbox shows the request.`
-          : given
-            ? `Done. ${nameOf(graph, given)} has access.`
-            : "Done. That share is gone.",
-      );
+      if (asked)
+        setSaid({ status: `${ASKED} Nothing changes before it. Your Inbox shows the request.`, asked });
+      else setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
       refresh();
     },
     (proposal) => {

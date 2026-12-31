@@ -5,7 +5,7 @@ import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
-import type { OpName, OpResult } from "@kitshn/core/client";
+import type { AskId, OpName, OpResult } from "@kitshn/core/client";
 import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -30,8 +30,8 @@ const ENDED = "This change did not go ahead. Look at who has access before you s
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
-  /** `asked`: nothing changed yet, because kitshn asked for an approval or a passkey first. */
-  onCommitted: (edit: IdentityEdit, asked?: boolean) => void,
+  /** `asked`: the request of a change that waits for an approval or a passkey first, so nothing changed yet. */
+  onCommitted: (edit: IdentityEdit, asked?: AskId) => void,
   canConfirm: (proposal: Proposal) => boolean = () => true,
   /**
    * Sends the change as an ordinary call, which asks for a passkey or an approval by itself. null: it cannot say this
@@ -106,7 +106,7 @@ export function useIdentityReview(
       const result = await sent;
       if (result.ok || "askId" in result) {
         setStage({ kind: "editing" });
-        onCommitted(edit, !result.ok);
+        onCommitted(edit, result.ok ? undefined : result.askId);
       } else failed(result.error.message);
     } finally {
       lock.current = false;

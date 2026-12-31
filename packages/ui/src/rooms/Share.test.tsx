@@ -8,9 +8,9 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { watchMapRequests } from "../lib/map-requests.ts";
+import { mapRequestWatcher, watchMapRequests } from "../lib/map-requests.ts";
 import { NO_REPLY } from "../lib/op.ts";
-import { REQUEST_DENIED } from "../lib/waiting.ts";
+import { REQUEST_DENIED, REQUEST_TAKEN_BACK } from "../lib/waiting.ts";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -779,6 +779,62 @@ it("says that kitshn asked for an approval, and shows who has access again", asy
   expect(screen.queryByText("Review access")).toBeNull();
   expect(screen.queryByText(/bob has access/)).toBeNull();
   expect(identity.commit).not.toHaveBeenCalled();
+});
+describe("what the panel says of a share that waits", () => {
+  let count = 0;
+  const waits = async (listens = true) => {
+    const id = `panel-${++count}`;
+    const said: string[] = [];
+    const requests = listens ? watchMapRequests("sam", vi.fn(), (text) => said.push(text)) : null;
+    if (requests) mapRequestWatcher()!(id, { op: "wire.set", retry: vi.fn() });
+    const page = await answered({ ok: false, askId: id });
+    const tell = (state: string, more: object = {}) =>
+      act(async () =>
+        requests!.update([
+          {
+            id,
+            op: "wire.set",
+            caller: "sam",
+            state,
+            expiresAt: Date.now() + 60_000,
+            rows: [{ id: "row", kind: "approval", label: "Robin", answered: state !== "pending" }],
+            ...more,
+          } as never,
+        ]),
+      );
+    const line = () => document.querySelector(".share-note")?.textContent;
+    return { ...page, requests, said, tell, line };
+  };
+  it.each([
+    ["everybody approved", { state: "consumed" }, "Everybody approved, and it went ahead."],
+    ["it could not go ahead", { state: "consumed", ran: "refused" }, /^Everybody approved, but it could not/],
+    ["somebody said no", { state: "denied" }, REQUEST_DENIED],
+    ["somebody took it back", { state: "cancelled" }, REQUEST_TAKEN_BACK],
+    ["it ran out", { state: "expired" }, /^Not everybody answered in time, so nothing happened/],
+    ["it ran out just now", { state: "pending", expiresAt: 1 }, /^Not everybody answered in time/],
+    ["access changed first", { state: "stale" }, /^Something changed or a newer request took its place/],
+  ])("says what is true after %s, there and on the map", async (_, { state, ...more }, text) => {
+    const { requests, said, tell, line } = await waits();
+    await tell("pending");
+    expect(line()).toMatch(/^kitshn asked for an approval\. Nothing changes before it\./);
+    expect(said).toEqual([expect.stringMatching(/^Waiting for Robin/)]);
+    await tell(state, more);
+    expect(line()).toEqual(typeof text === "string" ? text : expect.stringMatching(text));
+    expect(said.at(-1)).toBe(line());
+    requests!.close();
+  });
+  it("promises nothing that this page would not hear of", async () => {
+    const page = await waits();
+    await page.tell("pending");
+    act(() => page.requests!.close());
+    expect(page.line()).toBe("kitshn asked for an approval. Your Inbox shows how it goes on.");
+  });
+  it("says so at once on a page that does not listen", async () => {
+    await waits(false);
+    expect(
+      await screen.findByText("kitshn asked for an approval. Your Inbox shows how it goes on."),
+    ).toBeTruthy();
+  });
 });
 it("keeps explicit empty Wires off legacy writes and refuses mismatched review", async () => {
   const identity = identityFixture();

@@ -1,4 +1,4 @@
-import { operationSet, wentAhead, type RequestView } from "@kitshn/core/client";
+import { operationSet, requestEnd, wentAhead, type RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
 import { REQUEST_CLOSED, REQUEST_DENIED, REQUEST_TAKEN_BACK, waitingChanges } from "./waiting.ts";
 
@@ -90,21 +90,22 @@ let lostOf: string | undefined;
 /** A place that shows how a change goes on, instead of the notice of the map. It only listens: the change waits without it. */
 export interface Listener {
   readonly waits: (text: string) => void;
-  readonly ended: () => void;
-  /** The page does not hear of the request any more, so its person has to press again. */
+  /** `how`: what is true now, in the words of the map. */
+  readonly ended: (how: string) => void;
+  /** The page does not hear of the request, or not any more. */
   readonly lost: () => void;
+  /** The place can be out of sight, so the notice of the map says it too. */
+  readonly beside?: true;
 }
 const listeners = new Map<string, Listener>();
-/** What this page heard of each request last, for a place that comes later. null: it is over. */
-const heard = new Map<string, string | null>();
+/** What this page heard of each request last, for a place that comes later. */
+const heard = new Map<string, readonly ["waits" | "ended", string]>();
 /** false: no place shows it, so the notice of the map does. */
-function tellPlace(id: string, text: string | null): boolean {
-  heard.set(id, text);
+function tellPlace(id: string, now: "waits" | "ended", text: string): boolean {
+  heard.set(id, [now, text]);
   const place = listeners.get(id);
-  if (!place) return false;
-  if (text === null) place.ended();
-  else place.waits(text);
-  return true;
+  place?.[now](text);
+  return place !== undefined && !place.beside;
 }
 /** Nothing that this page heard of it counts any more. */
 function loseTouch(id: string) {
@@ -113,9 +114,9 @@ function loseTouch(id: string) {
 }
 export function listenTo(id: string, listener: Listener): () => void {
   listeners.set(id, listener);
-  const text = heard.get(id);
-  if (text === null) listener.ended();
-  else if (text !== undefined) listener.waits(text);
+  const last = heard.get(id);
+  if (last) listener[last[0]](last[1]);
+  else if (!waiting.has(id)) listener.lost();
   return () => {
     if (listeners.get(id) === listener) listeners.delete(id);
   };
@@ -158,7 +159,8 @@ const endOf = (view: RequestView | undefined) =>
       ? REQUEST_TAKEN_BACK
       : view?.state === "consumed" && wentAhead(view.ran)
         ? "Everybody approved, and it went ahead."
-        : REQUEST_CLOSED;
+        : ((view && view.state !== "ready" && requestEnd(view, Date.now())) || REQUEST_CLOSED);
+const APPLIED = "Change applied.";
 const THEN = "It happens by itself after that, while this tab stays open.";
 /** The last approval of a share makes it, wherever its caller is then. */
 const SHARES = operationSet("wire.set", "wire.share", "wire.delete");
@@ -241,7 +243,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         }
         if (exact && view.state === "pending") {
           const text = waitingText(view, operation);
-          if (tellPlace(id, readerText(view))) continue;
+          if (tellPlace(id, "waits", readerText(view))) continue;
           // Once in one place: a notice would stay after Stop waiting.
           if (show(id, operation, text)) continue;
           if (!told.has(id)) finish(text);
@@ -250,9 +252,10 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         }
         if (!exact || view.state !== "ready") {
           mine.end(id);
-          if (tellPlace(id, null)) continue;
+          const how = endOf(view);
+          if (tellPlace(id, "ended", how)) continue;
           inDialog(operation, (dialog) => dialog.close());
-          finish(endOf(view));
+          finish(how);
           continue;
         }
         const { retry } = operation;
@@ -267,13 +270,13 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
           retry().then(
             (result) => {
               const { dialog } = operation;
-              if (result.ok && tellPlace(id, null)) return;
+              if (result.ok && tellPlace(id, "ended", APPLIED)) return;
               if (result.ok && dialog?.went && dialogs.includes(dialog)) dialog.went();
               else if (watch === register) {
                 if (!result.ok) loseTouch(id);
                 finish(
                   result.ok
-                    ? "Change applied."
+                    ? APPLIED
                     : "error" in result && result.error.code === "approval"
                       ? result.error.message
                       : "The change wasn’t confirmed. Check the map before trying again.",
