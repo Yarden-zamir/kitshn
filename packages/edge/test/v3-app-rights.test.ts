@@ -303,8 +303,8 @@ scenario("the review of a share speaks of a machine and a port only where the ca
     const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires };
     const { effects } = await f.identity<{ effects: string[] }>("owner", "sharing/review", proposal);
     const says = effects.join(" ");
-    expect(says).toContain("Who can open its address");
-    expect([says.includes("on its machine"), says.includes("its port")], says).toEqual([
+    expect(says).toContain("Anyone on the internet gets view on");
+    expect([says.includes("on its machine"), says.includes("the port of")], says).toEqual([
       onMachine,
       onMachine,
     ]);

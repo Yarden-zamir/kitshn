@@ -691,6 +691,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "submit the exact personal sharing review",
       },
       { name: "preview", only: ACCESS_CHANGES, about: "review a change without submitting it" },
+      { name: "names", only: ACCESS_CHANGES, about: "name everybody whom the review only counts" },
       ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ACCESS_CONDITIONS })),
       { ...serverFlag(WAIT_FLAG), only: ACCESS_CHANGES },
       { ...serverFlag("intent"), only: ACCESS_CHANGES },

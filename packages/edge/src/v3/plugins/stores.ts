@@ -38,6 +38,7 @@ import {
   timeText,
 } from "@kitshn/core";
 import { evaluateRule } from "../kernel/acting.ts";
+import { crowd, things, told } from "../kernel/crowd.ts";
 import { Schema } from "effect";
 import { previewProblem, type Asking } from "../kernel/preview-access.ts";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
@@ -330,15 +331,20 @@ export function previewKeyLines(
     const news = then.filter((id) => !had.has(id));
     const seen = news.flatMap((id) => card(id) ?? []);
     const hidden = news.length - seen.length;
-    const cards = [...seen, ...(hidden > 0 ? [said`${hidden} that you do not see`] : [])];
-    return cards.length === 0
-      ? []
-      : [
-          line.power(
-            said`The code of pull requests of ${member(each.id)} can also read keys of: ${cards}. A card can keep its keys out of previews.`
-              .text,
-          ),
-        ];
+    if (news.length === 0) return [];
+    const cards = crowd(
+      seen.map(({ text }) => text),
+      things("card"),
+    );
+    const which = [
+      ...(seen.length > 0 ? [cards.text] : []),
+      ...(hidden > 0 ? [`${hidden} that you do not see`] : []),
+    ].join(", ");
+    return told(
+      `${said`The code of pull requests of ${member(each.id)} can also read keys of`.text}: ${which}. A card can keep its keys out of previews.`,
+      [cards],
+      line.power,
+    );
   });
 }
 
