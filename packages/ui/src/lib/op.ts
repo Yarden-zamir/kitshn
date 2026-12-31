@@ -518,7 +518,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
   );
 
 /** Neither the answer nor its receipt came, so nobody can say what happened. */
-const NO_REPLY =
+export const NO_REPLY =
   "kitshn did not answer, so this may have happened or not. Look at it before you do it again.";
 
 /**

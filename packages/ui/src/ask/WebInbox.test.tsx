@@ -7,7 +7,7 @@ import { TRY_AGAIN_MS, useIdentity } from "./use-identity.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
-import { Identity } from "./identity.ts";
+import { Identity, MANY_READS } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { reloadView, resetReload } from "../lib/reload.ts";
 import { jsonBody } from "../lib/kernel-fixture.ts";
@@ -172,6 +172,30 @@ it("tries the login of a tab again after it failed, and then follows its request
     await act(() => vi.advanceTimersByTimeAsync(TRY_AGAIN_MS[0]!));
     await waitFor(() => expect(result.current?.count).toBe(1));
     expect(resultNotice(asked)).toContain("this happens by itself");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reads the Inbox only a few times, however often something asks for it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const calls = routes();
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    calls.mockClear();
+    const reads = () => calls.mock.calls.filter(([path]) => path === "/api/identity/inbox").length;
+    // Ten seconds of a fault, with a hundred reads a second.
+    for (let turn = 0; turn < 1_000; turn += 1) {
+      Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" }));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+    }
+    expect(reads()).toBeLessThanOrEqual(MANY_READS.most + MANY_READS.within / MANY_READS.gap + 1);
+    // Once it is calm, the next one goes out at once again, and nothing is missing.
+    await act(() => vi.advanceTimersByTimeAsync(MANY_READS.within + MANY_READS.gap));
+    const before = reads();
+    await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+    await waitFor(() => expect(reads()).toBe(before + 1), { timeout: 100 });
   } finally {
     vi.useRealTimers();
   }

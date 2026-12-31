@@ -522,10 +522,10 @@ describe("recovering a command", () => {
     // The approval made the Wire, without a second request, and the lost calls learn its ID.
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(2);
     expect((await read("app")).body.data?.wires).toHaveLength(1);
-    // Its request says so, and the same command again changes nothing.
+    // Its request says so. The same command again reads what it made and changes nothing, and a no stays one.
     expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed" });
-    for (const again of await Promise.all([write("app"), write("app"), write("worker")]))
-      expect(again.ok).toBe(false);
+    const again = await Promise.all([write("app"), write("app"), write("worker")]);
+    expect(again.map(({ ok }) => ok)).toEqual([true, true, false]);
     expect((await read("app")).body.data?.wires).toMatchObject([{ who: "bob", level: "use" }]);
     expect((await read("worker")).body.data?.wires).toEqual([]);
   });
