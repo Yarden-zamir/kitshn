@@ -5,6 +5,7 @@ import {
   buildGraph,
   localConnection,
   isGraphGated,
+  operationSet,
   type AskId,
   type Card,
   type CardId,
@@ -20,7 +21,16 @@ import {
   type MemberId,
   type Room,
 } from "@kitshn/core/client";
-import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
+import {
+  type RefObject,
+  startTransition,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useOptimistic,
+  useRef,
+  useState,
+} from "react";
 import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
@@ -288,6 +298,15 @@ export const undoable = (message: string, results: readonly OpResult<OpName>[]):
 });
 
 /** The session Undo stack after `call` answered `result`. */
+/** What takes a tile to another Room. */
+const CHANGES_ROOM = operationSet(
+  "card.move",
+  "room.move",
+  "room.turn_into_room",
+  "organize.createRoomAndMove",
+  "change.undo",
+);
+
 function undoAfter(
   stack: readonly ChangeId[],
   call: Call | undefined,
@@ -303,7 +322,15 @@ function undoAfter(
   return changeId === null || stack.includes(changeId) ? stack : [...stack, changeId];
 }
 
-export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
+/** Sends the places of tiles that wait on a page (`useSyncedLayout`). undefined: none waits. */
+export type PlacesFirst = RefObject<(() => Promise<void> | undefined) | null>;
+
+/** `placesFirst`: runs before a tile changes its Room. */
+export function useRooms(
+  source: RoomsSource,
+  onEvent: (event: LiveEvent) => void,
+  placesFirst?: PlacesFirst,
+) {
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
@@ -592,6 +619,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             });
           }
           const answered = answers.current;
+          const placing = calls.some(({ name }) => CHANGES_ROOM.has(name)) && placesFirst?.current?.();
+          if (placing) await placing;
           const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
             markPasskey(owner),
           );
@@ -826,6 +855,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
    * somebody just did something. Without that, kitshn asks nobody for it, and the view alone hears why it did not run.
    */
   const operate = async (name: PluginOpName, input: unknown, view: MemberId, pressed: boolean) => {
+    const placing = CHANGES_ROOM.has(name) && placesFirst?.current?.();
+    if (placing) await placing;
     const sent = source.operate?.(name, input, null, { view, interactive: pressed });
     const result = await holdWhile(
       (sent ?? Promise.reject(new Error("Nothing runs it here."))).catch(unreached),

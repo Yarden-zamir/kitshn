@@ -1,6 +1,7 @@
 // The changes that somebody makes on the pages of kitshn, each one once: do it, reload, look whether it stayed. The page
 // used to keep some of them to itself, or to say nothing after a no, and every test of one half was right. A new kind of
 // change gets a row here.
+import { PRIVATE_ROOM_ID } from "@kitshn/core";
 import { chromium, type Page } from "playwright";
 import { door, listen, secureServer } from "./door.fixture.ts";
 import type { LocalCloudflare } from "./local-cloudflare.fixture.ts";
@@ -66,33 +67,54 @@ export async function saysYes(page: Page, button: "Approve" | "Verify") {
     if (await more.isVisible()) await more.click();
   await yes.click();
 }
+/** Drags a tile to a point of a Room, counted from its right or left edge at the bottom. */
+async function drag(page: Page, tile: Named, room: string, across: number) {
+  const [from, to] = [
+    await tileOf(page, tile).boundingBox(),
+    await page.locator(`[data-grid="${room}"]`).boundingBox(),
+  ];
+  const [x, y] = [from!.x + from!.width / 2, from!.y + from!.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, y + 10, { steps: 4 });
+  await page.mouse.move(to!.x + (across < 0 ? to!.width : 0) + across, to!.y + to!.height - 40, {
+    steps: 12,
+  });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+}
+/** In the last column of the Room, and at rest: a tile that still flies there is not there. */
+const inLastColumn = (page: Page, { room, tile }: Things) =>
+  page
+    .locator(`[data-grid="${room.id}"] [data-card="${tile.id}"]`)
+    .first()
+    .evaluate((each) => {
+      const [its, all] = [each.getBoundingClientRect(), each.closest("[data-grid]")!.getBoundingClientRect()];
+      return all.right - its.right < its.width / 2 && each.closest(".ghost, .drag-active") === null;
+    });
+/** Whether somebody took back a change of this card. */
+const undone = (page: Page, { id }: Named) =>
+  page.evaluate(async (cardId) => {
+    const answer = await fetch(`/api/history?cardId=${cardId}`);
+    const { items } = await answer.json<{ items: { undoneBy?: string | null }[] }>();
+    return items.some(({ undoneBy }) => !!undoneBy);
+  }, id);
 const paused = (page: Page) => page.getByText("PAUSED", { exact: true }).isVisible();
 
 export const CHANGES: Readonly<Record<string, Change>> = {
   "move a tile": {
     owner: true,
-    async press(page, things) {
-      const [from, to] = [
-        await tileOf(page, things.tile).boundingBox(),
-        await gridOf(page, things).boundingBox(),
-      ];
-      const [x, y] = [from!.x + from!.width / 2, from!.y + from!.height / 2];
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.move(x + 20, y + 10, { steps: 4 });
-      await page.mouse.move(to!.x + to!.width - 40, to!.y + to!.height - 40, { steps: 12 });
-      await page.waitForTimeout(150);
-      await page.mouse.up();
+    press: (page, { room, tile }) => drag(page, tile, room.id, -40),
+    there: inLastColumn,
+  },
+  "move a card to another Room, and Undo": {
+    owner: true,
+    async press(page, { tile }) {
+      // It lands before the first tile there, and comes back to the last one here.
+      await drag(page, tile, PRIVATE_ROOM_ID, 8);
+      await page.getByRole("button", { name: "Undo", exact: true }).last().click();
     },
-    /** In the last column, and at rest: a tile that still flies there is not there. */
-    there: (page, { tile }) =>
-      tileOf(page, tile).evaluate((each) => {
-        const [its, room] = [
-          each.getBoundingClientRect(),
-          each.closest("[data-grid]")!.getBoundingClientRect(),
-        ];
-        return room.right - its.right < its.width / 2 && each.closest(".ghost, .drag-active") === null;
-      }),
+    there: async (page, things) => (await undone(page, things.tile)) && (await inLastColumn(page, things)),
   },
   "rename a Room": {
     async press(page, { room }) {
@@ -183,12 +205,7 @@ export const CHANGES: Readonly<Record<string, Change>> = {
     },
     async there(page, { bell }) {
       if ((await tileOf(page, bell).count()) === 0) return false;
-      const undone = await page.evaluate(async (cardId) => {
-        const answer = await fetch(`/api/history?cardId=${cardId}`);
-        const { items } = await answer.json<{ items: { undoneBy?: string | null }[] }>();
-        return items.some(({ undoneBy }) => !!undoneBy);
-      }, bell.id);
-      if (!undone) return false;
+      if (!(await undone(page, bell))) return false;
       await open(page, bell);
       const actions = page.getByRole("region", { name: "Actions" });
       return (await actions.getByText("Ring the bell").count()) > 0;

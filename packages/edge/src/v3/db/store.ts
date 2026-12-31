@@ -26,6 +26,8 @@ import {
   NEW_REQUESTS_AN_HOUR,
   OPEN_FOR_A_PAGE,
   type Refusal,
+  decodeTiles,
+  type ViewTiles,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
 import { HISTORY_KEPT, HISTORY_KEPT_MIN_DAYS, type HistoryKept } from "@kitshn/core/history";
@@ -1154,6 +1156,28 @@ export const putLayout = (sql: SqlStorage, scope: string, body: Json): void => {
     JSON.stringify(body),
   );
 };
+
+/** The cards and the Folders of a Room. */
+export const contentsOf = (sql: SqlStorage, roomId: string) =>
+  sql
+    .exec<{ kind: "cards" | "rooms"; id: string }>(
+      "SELECT 'cards' AS kind, id FROM cards WHERE room_id = ? UNION ALL SELECT 'rooms', id FROM rooms WHERE parent_room_id = ?",
+      roomId,
+      roomId,
+    )
+    .toArray();
+
+/** The places of every Screen that has some, that of the first one before the others. */
+export const allTiles = (sql: SqlStorage): Map<string, ViewTiles> =>
+  new Map(
+    sql
+      .exec<{ scope: string; body: string }>(
+        "SELECT scope, body FROM ui_layout ORDER BY scope <> ?, scope",
+        FIRST_TILES,
+      )
+      .toArray()
+      .map(({ scope, body }) => [scope, decodeTiles(parse(body))]),
+  );
 
 // ── changes (Undo and History) ────────────────────────────────────────────────
 

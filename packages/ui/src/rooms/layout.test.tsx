@@ -3,7 +3,7 @@ import type { ViewTilesPatch } from "@kitshn/core/client";
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
-import { useSyncedLayout } from "./layout.ts";
+import { NoAnswer, useSyncedLayout } from "./layout.ts";
 
 const at = (x: number): Layout => ({ ...EMPTY_LAYOUT, rooms: { garden: { x, y: 0, cols: 4 } } });
 
@@ -22,4 +22,35 @@ it("saves an edit to the Screen that it was made on, and shows the tiles of the 
   await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
   expect(saved).toEqual([["home", { rooms: { garden: { x: 7, y: 0, cols: 4 } } }]]);
   expect(result.current[0]).toEqual(at(50));
+});
+
+it("sends a place that waits before a move or an Undo, and then shows what kitshn says", async () => {
+  let answer = () => {};
+  const save = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
+  const { result, rerender } = renderHook(({ server }) => useSyncedLayout(server, save, vi.fn()), {
+    initialProps: { server: at(1) },
+  });
+  // Nothing waits, so nobody waits.
+  expect(result.current[2]()).toBeUndefined();
+  act(() => result.current[1](() => at(7)));
+  const settled = vi.fn();
+  await act(async () => void result.current[2]()!.then(settled));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => answer());
+  expect(settled).toHaveBeenCalledTimes(1);
+  expect(result.current[0]).toEqual(at(7));
+  // The Undo came first, so kitshn never shows the place in between.
+  rerender({ server: at(3) });
+  expect(result.current[0]).toEqual(at(3));
+});
+
+it("holds no move back while kitshn does not answer", async () => {
+  const save = () => Promise.reject(new NoAnswer());
+  const server = at(1);
+  const { result, unmount } = renderHook(() => useSyncedLayout(server, save, vi.fn()));
+  act(() => result.current[1](() => at(7)));
+  await act(() => result.current[2]()!);
+  expect(result.current[0]).toEqual(at(7));
+  unmount();
 });

@@ -24,12 +24,14 @@ import {
   getLayout,
   pruneHistory,
   putCard,
+  putLayout,
   putMember,
   putMeta,
+  putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { Writer } from "../src/v3/kernel/changes.ts";
+import { PLACES_KEPT, Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { arranges } from "../src/v3/kernel/screens.ts";
@@ -677,5 +679,157 @@ describe("the views that kitshn brings", () => {
       { id: "s", targetKind: "card", targetId: "secret", level: "view", who: "kim", requirements: [] },
     ]);
     expect(await read("kim")).toContain(name);
+  });
+});
+
+describe("Undo of a move", () => {
+  const tile = (col: number, row: number) => ({ col, row, w: 1, h: 1 });
+  const placer = (f: Fixture, screen: string) => (slots: object) =>
+    f.onPage("owner", null, "/api/layout", { screen, tiles: { slots } }, { method: "PUT" });
+  const slotsOf = (f: Fixture, scope = FIRST_TILES as string) =>
+    (getLayout(f.sql, scope) as { slots: Record<string, object> }).slots;
+  const done = async (answer: ReturnType<Fixture["op"]>) => {
+    const { ok, data, error } = await answer;
+    expect(error).toBeUndefined();
+    expect(ok).toBe(true);
+    return data.changeId as string;
+  };
+
+  scenario("brings a card back to its place on every Screen, and Undo of that again", async (f) => {
+    const place = placer(f, first(f));
+    const made = await f.op("owner", "card.create", {
+      name: "Wall",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { screen: {} },
+    });
+    const wall = made.data.cardId as string;
+    await place({ "card:api": tile(3, 2), "card:site": tile(0, 0) });
+    await placer(f, wall)({ "card:api": tile(1, 5) });
+    const move = await done(f.op("owner", "card.move", { cardId: "api", toRoomId: "shed" }));
+    await place({ "card:api": tile(0, 1) });
+    const undo = await done(f.op("owner", "change.undo", { changeId: move }));
+    expect(slotsOf(f)).toEqual({ "card:api": tile(3, 2), "card:site": tile(0, 0) });
+    expect(slotsOf(f, wall)).toEqual({ "card:api": tile(1, 5) });
+    await done(f.op("owner", "change.undo", { changeId: undo }));
+    expect(slotsOf(f)["card:api"]).toEqual(tile(0, 1));
+  });
+
+  scenario("leaves a card where it is that somebody put there meanwhile", async (f) => {
+    const place = placer(f, first(f));
+    await place({ "card:api": tile(3, 2) });
+    const move = await done(f.op("owner", "card.move", { cardId: "api", toRoomId: "shed" }));
+    await place({ "card:api": tile(0, 0), "card:site": tile(3, 2) });
+    await done(f.op("owner", "change.undo", { changeId: move }));
+    expect(slotsOf(f)).toEqual({ "card:site": tile(3, 2), "card:api": tile(3, 3) });
+  });
+
+  scenario("takes a place away from a card that had none", async (f) => {
+    const place = placer(f, first(f));
+    await place({ "card:site": tile(0, 0) });
+    const move = await done(f.op("owner", "card.move", { cardId: "api", toRoomId: "shed" }));
+    await place({ "card:api": tile(2, 2) });
+    await done(f.op("owner", "change.undo", { changeId: move }));
+    expect(slotsOf(f)).toEqual({ "card:site": tile(0, 0) });
+  });
+
+  scenario("needs no right on the Screen, and still gives none", async (f) => {
+    const place = placer(f, first(f));
+    f.shareAll([{ id: "jo-shed", targetId: "shed", who: "jo", level: "control", requirements: [] }]);
+    await place({ "card:site": tile(3, 2) });
+    const move = await done(f.op("jo", "card.move", { cardId: "site", toRoomId: "shed" }));
+    await place({ "card:site": tile(0, 0) });
+    await done(f.op("jo", "change.undo", { changeId: move }));
+    expect(slotsOf(f)["card:site"]).toEqual(tile(3, 2));
+    expect(arranges(f.sql, "jo" as MemberId, first(f), Date.now())).toBe(false);
+  });
+
+  scenario("brings several cards of one change back together, also into a Folder", async (f) => {
+    const place = placer(f, first(f));
+    const before = { "card:api": tile(3, 2), "card:site": tile(4, 2), "card:app": tile(0, 0) };
+    await place(before);
+    const cards = ["api", "site"].map((cardId) => ({ cardId, fromRoomId: "garden" }));
+    const made = await f.op("owner", "organize.createRoomAndMove", {
+      name: "Both",
+      parentRoomId: "garden",
+      cards,
+      wires: [],
+      promoteWireIds: [],
+      requestId: crypto.randomUUID(),
+    });
+    expect(made.error).toBeUndefined();
+    await place({ "card:api": tile(0, 0), "card:site": tile(0, 1) });
+    await done(f.op("owner", "change.undo", { changeId: made.data.changeId }));
+    expect(slotsOf(f)).toEqual(before);
+  });
+
+  scenario("brings a Folder back to its place", async (f) => {
+    const place = placer(f, first(f));
+    putRoom(f.sql, { id: "box-room", name: "Tools", parentRoomId: "garden" });
+    await place({ "room:box-room": tile(2, 1), "card:api": tile(0, 0) });
+    const move = await done(f.op("owner", "room.move", { roomId: "box-room", toParentRoomId: "shed" }));
+    await place({ "room:box-room": tile(0, 0) });
+    await done(f.op("owner", "change.undo", { changeId: move }));
+    expect(slotsOf(f)).toEqual({ "room:box-room": tile(2, 1), "card:api": tile(0, 0) });
+  });
+
+  scenario("leaves a Room as it was where two cards had one place before the move", async (f) => {
+    const place = placer(f, first(f));
+    const before = { "card:api": tile(1, 1), "card:site": tile(1, 1) };
+    await place(before);
+    const move = await done(f.op("owner", "card.move", { cardId: "site", toRoomId: "shed" }));
+    await place({ "card:site": tile(0, 0) });
+    await done(f.op("owner", "change.undo", { changeId: move }));
+    expect(slotsOf(f)).toEqual(before);
+  });
+
+  scenario(
+    "keeps the names of Screens and the places on them out of every answer about the change",
+    async (f) => {
+      const place = placer(f, first(f));
+      await place({ "card:api": tile(3, 2) });
+      const wall = await f.op("owner", "card.create", {
+        name: "Wall",
+        roomId: "shed",
+        placeId: null,
+        capabilities: { screen: {} },
+      });
+      const id = wall.data.cardId as string;
+      await placer(f, id)({ "card:api": tile(1, 5) });
+      const move = await f.op("jo", "card.move", { cardId: "api", toRoomId: "garden" });
+      expect(move.ok).toBe(true);
+      const sent = await f.op("owner", "card.move", { cardId: "api", toRoomId: "shed" });
+      const undo = await f.op("owner", "change.undo", { changeId: sent.data.changeId });
+      const told = [sent, undo];
+      for (const who of ["owner", "jo"])
+        for (const path of ["/api/history", ...told.map(({ data }) => `/api/changes/${data.changeId}`)]) {
+          const answer = await f.onPage(who, null, path, undefined, { method: "GET" });
+          const text = JSON.stringify(answer);
+          expect(text, path).not.toContain("places");
+          if (who === "jo") expect(text, path).not.toContain(id);
+        }
+      for (const answer of told) expect(JSON.stringify(answer)).not.toContain(id);
+    },
+  );
+
+  scenario("moves more than it can keep places for, and brings all of it back to the Room", async (f) => {
+    const place = placer(f, first(f));
+    await place({ "card:api": tile(3, 2), "card:site": tile(4, 2) });
+    // So many Screens that only one card fits.
+    for (let i = 1; i < PLACES_KEPT / 2 + 1; i++) putLayout(f.sql, `wall-${i}`, { version: 1 });
+    const cards = ["api", "site"].map((cardId) => ({ cardId, fromRoomId: "garden" }));
+    const made = await f.op("owner", "organize.createRoomAndMove", {
+      name: "Both",
+      parentRoomId: "garden",
+      cards,
+      wires: [],
+      promoteWireIds: [],
+      requestId: crypto.randomUUID(),
+    });
+    expect(made.error).toBeUndefined();
+    await place({ "card:api": tile(0, 0), "card:site": tile(0, 1) });
+    await done(f.op("owner", "change.undo", { changeId: made.data.changeId }));
+    expect(slotsOf(f)).toEqual({ "card:api": tile(3, 2), "card:site": tile(0, 1) });
+    for (const id of ["api", "site"]) expect(getCard(f.sql, id)!.roomId).toBe("garden");
   });
 });

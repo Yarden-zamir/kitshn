@@ -348,10 +348,13 @@ describe("Rooms map", () => {
     expect(ghostPill()).toBe("Nest as folder in Machines");
     expect(machines.classList.contains("over-combine")).toBe(true);
     release();
-    expect(call).toHaveBeenCalledWith(
-      "room.move",
-      { roomId: "games", toParentRoomId: "machines" },
-      { passkey: true, ...BY_MAP },
+    // The first drag above placed the Room, and that goes out before the move.
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        "room.move",
+        { roomId: "games", toParentRoomId: "machines" },
+        { passkey: true, ...BY_MAP },
+      ),
     );
     expect(await within(await room("Machines")).findByRole("button", { name: /^Folder Games/ })).toBeTruthy();
   });
