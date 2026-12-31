@@ -102,7 +102,7 @@ describe("a new address", () => {
     for (const input of [SHARE(other), SHARE(NEW, { level: "use" })])
       expect(await f.op("bot", "wire.share", input)).toMatchObject({ ok: false, askId: expect.any(String) });
     const add = { memberId: null, kind: "leaf", verifier: "person", externalId: "x@example.com", name: "X" };
-    refused(await f.op("bot", "member.set", add), "needs control on room:kitshn");
+    refused(await f.op("bot", "member.set", add), "needs control on the whole map");
   });
   scenario("is not lent by a group in which somebody may not add people", async (f) => {
     person(f, "lee");

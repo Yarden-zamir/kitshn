@@ -4992,7 +4992,8 @@ function targetLabel(
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : (target.unnamed ?? targetKey(target));
+    if (card && isZoneCard(card)) return "a domain that you do not see";
+    return target.unnamed ?? (target.targetId === KITSHN_ROOM_ID ? "the whole map" : targetKey(target));
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
@@ -5115,7 +5116,12 @@ export function refusal(
     asksPage ??
     limitedShare(sql, graph, viewer, missing, now, name, share) ??
     passkeyShare(graph, viewer, missing, now);
-  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
+  // Nothing else names somebody to go to.
+  const owner = missing.some(
+    (need) => need.targetId === KITSHN_ROOM_ID && !seesTarget(graph, viewer, need, now),
+  );
+  const next = limit ?? (owner ? "Ask an owner to do this." : null);
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${next === null ? "" : ` ${next}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────

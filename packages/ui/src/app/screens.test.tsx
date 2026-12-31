@@ -163,10 +163,13 @@ describe("two Screens", () => {
     await chooser();
     await userEvent.click(screen.getByRole("menuitem", { name: "New Screen…" }));
     const dialog = within(await screen.findByRole("dialog", { name: "New Screen" }));
+    // Another page changes the open Screen, and this one has not heard of it.
+    await source.saveTiles({ rooms: { games: { x: 710, y: 900, cols: 3 } } }, DEMO_SCREEN as CardId);
+    save.mockClear();
     await userEvent.type(dialog.getByLabelText("Name"), "Wall");
     await userEvent.click(dialog.getByRole("button", { name: "Make it" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0]).toMatchObject([{ rooms: { games: { x: 700, y: 900 } } }, expect.any(String)]);
+    expect(save.mock.calls[0]).toMatchObject([{ rooms: { games: { x: 710, y: 900 } } }, expect.any(String)]);
     const [[, wall]] = save.mock.calls as unknown as [[unknown, string]];
     // It is for another device, so this one stays where it is, and the link comes at once.
     const ready = within(await screen.findByRole("dialog", { name: "Wall is ready" }));

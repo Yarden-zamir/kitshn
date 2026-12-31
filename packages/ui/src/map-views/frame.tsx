@@ -134,6 +134,7 @@ import {
   targetOf,
   viewMayPart,
   viewRefusesOnly,
+  asksForBoth,
   leavesToPerson,
   viewRefusalOf,
   type Rights,
@@ -695,11 +696,12 @@ export function ViewFrame({
     drawnTiles.current = { graph, layout };
   });
   /** Saves the places of tiles that came into a Room, in the render that shows them there. */
-  const land = (roomId: RoomId, coming: readonly Coming[], what: string) => {
+  const land = (roomId: RoomId, coming: readonly Coming[], what: string, asked: boolean) => {
     const { graph: seen } = drawnTiles.current;
     facts.onLayout(
       (current) => landTiles(seen, current, roomId, coming),
-      by,
+      // The yes to the move was for this place, so the person puts it there and the view asks no second time.
+      asked ? undefined : by,
       undefined,
       `${what} now in ${nameOf(seen, { roomId }) ?? "the Room"}, at a free place.`,
     );
@@ -1014,6 +1016,7 @@ export function ViewFrame({
         if (leaving.length === 0) return "done";
         const coming = slots?.map(({ cardId, ...rect }) => ({ ...rect, key: targetKey(cardTarget(cardId)) }));
         const [first] = slots ?? NO_LIST;
+        const asked = asksForBoth(request, rights);
         const waitsThere =
           coming !== undefined &&
           first !== undefined &&
@@ -1035,6 +1038,7 @@ export function ViewFrame({
                 cards.length === 1
                   ? `${nameOf(graph, { cardId: cards[0]!.id }) ?? "The card"} is`
                   : `${cards.length} cards are`,
+                asked,
               )),
         });
         return ok ? "done" : waits ? "waits" : TOLD;
@@ -1043,6 +1047,7 @@ export function ViewFrame({
         const { roomId, toRoomId } = request;
         const slot = viewMayPart("move-room", "slots", rights) ? request.slot : undefined;
         if (graph.rooms.get(roomId)?.parentRoomId === toRoomId) return "done";
+        const asked = asksForBoth(request, rights);
         const [result] = await store.runBatch(
           [{ name: "room.move", input: { roomId, toParentRoomId: toRoomId } }],
           {
@@ -1054,6 +1059,7 @@ export function ViewFrame({
                   toRoomId,
                   [{ ...rectIn(slot), key: folderKey(roomId) }],
                   `${nameOf(graph, { roomId }) ?? "The Folder"} is`,
+                  asked,
                 );
             },
           },

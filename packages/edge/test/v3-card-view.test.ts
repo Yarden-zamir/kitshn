@@ -287,7 +287,7 @@ scenario("gets its shares back only from somebody who has them, after its Member
   await setView(f, [all]);
   expect(await f.op("owner", "member.delete", { memberId: memberOf(f)!.id })).toMatchObject({ ok: true });
   expect(await setView(f, [all], { name: "Mine" }, "jo")).toMatchObject({
-    error: { code: "refused", message: expect.stringContaining("needs control on room:kitshn") },
+    error: { code: "refused", message: expect.stringContaining("needs control on the whole map") },
   });
   expect(sharesOf(f)).toEqual([]);
   expect(await setView(f, [all], { name: "Mine" })).toMatchObject({ ok: true });
