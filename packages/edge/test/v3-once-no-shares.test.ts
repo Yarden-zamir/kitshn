@@ -249,6 +249,23 @@ scenario("the app that a computer deploys has it by who deploys and what they sa
   expect(await from({ key: "other" })).toMatchObject({ ok: true, data: { created: true, skipped: [] } });
 });
 
+scenario("a request that was open during the update goes on, and keeps its lines", async (f) => {
+  f.share(TWO);
+  const { askId } = await deploy(f);
+  // As kitshn wrote it before it noted what only a yes for good gives.
+  f.sql.exec("UPDATE request_parents SET frozen=json_remove(frozen,'$.forGood') WHERE id=?", askId!);
+  f.sql.exec(
+    "UPDATE request_operation_refs SET projection=json_remove(projection,'$.review.spec.forGood') WHERE parent=?",
+    askId!,
+  );
+  expect((await deploy(f)).askId).toBe(askId);
+  await f.approveOnce("jo", askId!);
+  expect((await f.view("owner", askId!))!.effects.join("\n")).toContain("for good");
+  await f.approve("owner", askId);
+  expect(await deploy(f)).toMatchObject({ ok: true });
+  expect(shared(f)).not.toContain("everyone");
+});
+
 scenario("the page then says what that yes gives, and nothing of a yes for good", async (f) => {
   f.share(TWO);
   const { askId } = await deploy(f);

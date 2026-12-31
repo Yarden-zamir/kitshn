@@ -1,7 +1,7 @@
 // The preview of a pull request whose app needs approvals, with combined approvals on. One yes covers the pull request, and
 // "once" covers one push.
 import { describe, expect } from "vitest";
-import { evaluateRule, type CardId, type JsonObject, type MemberId } from "@kitshn/core";
+import { evaluateRule, type CardId, type JsonObject, type MemberId, saidOnce } from "@kitshn/core";
 import { getCard, putCard, putMeta, putValue, putWire } from "../src/v3/db/store.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -566,3 +566,34 @@ scenario("a read that asks nobody after the start leaves the yes to an older one
   // It runs on its yes, and only then finds out that there is no such Job.
   expect(await job("a")).toMatchObject({ error: { code: "not-found" } });
 });
+
+scenario(
+  "a preview gets the shares of its recipe also from a yes for once, and nothing says otherwise",
+  async (f) => {
+    start(f);
+    const open = {
+      id: "open",
+      targetKind: "card",
+      targetId: "site",
+      who: "everyone",
+      level: "view",
+    } as const;
+    putWire(f.sql, { ...open, ops: null, needsPasskey: false, asks: null, endsAt: null } as never);
+    f.changed();
+    const send = () =>
+      ensure(f, push(1), {
+        suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      } as never);
+    const { askId } = await send();
+    await f.approveOnce("jo", askId!);
+    await f.approve("owner", askId);
+    expect(await send()).toMatchObject({ ok: true });
+    const who = f.sql.exec("SELECT who FROM wires WHERE target_id='site-pr-5'").toArray();
+    expect(who).toContainEqual({ who: "everyone" });
+    const view = (await f.view("owner", askId!))!;
+    expect(view.effects.join("\n")).toContain("may open the preview");
+    expect(saidOnce(view, true)).toBe(
+      "jo approved this once. So it was for one push. The next one asks again.",
+    );
+  },
+);
