@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { canonicalJson, targetKey, type Target } from "@kitshn/core/client";
 import { Identity } from "../ask/identity.ts";
-import type { IdentityState } from "../ask/use-identity.ts";
+import { LoginOver } from "../ask/LoginOver.tsx";
+import { loginOver, type IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
 import { AccessAnswer, OtherMap, SharingClient } from "../ask/sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
@@ -28,6 +29,7 @@ export function useMapSharing(
         map,
         openInbox,
         nextMap,
+        signIn: connection.signIn,
         signInAgain: connection.signInAgain,
       }
     : null;
@@ -160,7 +162,10 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
   if (!runtime) return null;
   const failed =
     loaded === "failed" || source?.wrong === "failed" || (login !== "loading" && !client && !runtime.trying);
-  const message = failed ? (
+  const over = loginOver(runtime.login);
+  const message = over ? (
+    <LoginOver connection={{ state: runtime.login!, signIn: runtime.signIn }} />
+  ) : failed ? (
     <div className="identity-stack">
       <p role="alert">Could not check sharing for this account.</p>
       {client ? (

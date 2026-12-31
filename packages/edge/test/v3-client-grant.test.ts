@@ -297,3 +297,48 @@ describe("a share that needs a passkey besides the approval", () => {
     expect(f.requests()).toEqual([]);
   });
 });
+
+describe("whoever connects an app holds what it gets, or their approver does", () => {
+  const start = async (f: Fixture, ops: readonly string[] | null) => {
+    const app = await begin(f, [approval("owner")]);
+    f.shareAll([
+      { id: "asks", delete: true },
+      { id: "z-asks", who: "kim", targetId: "garden", ops, requirements: [approval("owner")] },
+      {
+        id: "a-proves",
+        who: "kim",
+        targetId: "garden",
+        ops: ["client.grant"],
+        requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: null }],
+      },
+    ] as never);
+    f.changed();
+    const { data } = await f.own("kim", "client.preview", app.choice);
+    const sent = await f.own("kim", "client.grant", { ...app.choice, review: data.review });
+    expect(sent, JSON.stringify([data, sent])).toMatchObject({ ok: true });
+    return { ...app, askId: await app.askId() };
+  };
+  for (const ops of [null, ["client.grant"]])
+    scenario(`an owner is asked for an app beside a share for: ${ops?.join() ?? "all"}`, async (f) => {
+      const app = await start(f, ops);
+      const { rows } = (await f.view("kim", app.askId))!;
+      expect(rows.map(({ kind, label }) => [kind, label])).toEqual([["approval", "owner"]]);
+      expect(app.grants()).toEqual([]);
+      await f.approve("owner", app.askId);
+      await f.settle();
+      expect(app.grants()).toHaveLength(1);
+    });
+  scenario("whoever answers for an app is somebody who can give what it gets", async (f) => {
+    const app = await begin(f, [approval("jo")]);
+    f.sql.exec("UPDATE wires SET ops='[\"client.grant\"]' WHERE who='jo'");
+    f.changed();
+    const { data } = await f.op("kim", "client.preview", app.choice);
+    const sent = await f.op("kim", "client.grant", { ...app.choice, review: data?.review });
+    if (sent.ok) {
+      const askId = await app.askId();
+      await f.approve("jo", askId).catch(() => null);
+      await f.settle();
+    }
+    expect(app.grants(), JSON.stringify([data, sent])).toEqual([]);
+  });
+});

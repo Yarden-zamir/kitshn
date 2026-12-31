@@ -601,3 +601,29 @@ describe("a share with conditions of its own, by a call", () => {
     }
   });
 });
+
+for (const limited of [
+  { name: "only for some operations", share: () => ({ ops: ["wire.*"] }) },
+  { name: "for a while", share: () => ({ endsAt: Date.now() + 3_600_000 }) },
+])
+  scenario(`an owner is asked beside a share ${limited.name}`, async (f) => {
+    f.shareAll([
+      { id: "mine", targetId: "garden", who: "kim", requirements: [VERIFY], ...limited.share() },
+      // Beside it, an owner decides.
+      {
+        id: "asks",
+        targetId: KITSHN_ROOM_ID,
+        who: "kim",
+        ops: ["wire.set"],
+        requirements: [approval("owner")],
+      },
+    ]);
+    const { id: _, ...share } = filled({ level: "control", requirements: [] });
+    const { askId } = await f.own("kim", "wire.set", { ...share, wireId: null });
+    const rows = (await f.view("kim", askId!))!.rows.map(({ kind, label }) => [kind, label]);
+    expect(rows).toEqual([["approval", "owner"]]);
+    expect(made(f)).toBe(0);
+    expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+    await f.settle();
+    expect(made(f)).toBe(1);
+  });

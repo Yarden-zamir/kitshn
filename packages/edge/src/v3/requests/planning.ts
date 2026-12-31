@@ -346,6 +346,9 @@ export function index(source: Source, trustVersion: string) {
       cannotVerify: operation.cannotVerify,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire, approversGive: operation.approversGive } : {}),
+      ...(spec.client
+        ? { requestedGrants: spec.client.wires as readonly PolicyGrant[], approversGive: true }
+        : {}),
       verified: () => false,
       answerVerified: () => false,
       signedCheck: (row: SignedCheckRow) =>
@@ -509,10 +512,22 @@ export function index(source: Source, trustVersion: string) {
     cannotVerify?: boolean,
     /** `PolicyCall.approversProve` */
     approversProve?: VerificationRow,
+    /** `PolicyCall.requestedGrants` */
+    grants?: readonly PolicyGrant[],
   ) {
     const rule = instead ? asIf("", { caller, instead, needs: requirements }, now) : policy;
     if (!rule) return null;
-    const decision = probed(caller, requirements, now, gains, gives, rule, cannotVerify, approversProve);
+    const decision = probed(
+      caller,
+      requirements,
+      now,
+      gains,
+      gives,
+      rule,
+      cannotVerify,
+      approversProve,
+      grants,
+    );
     if (decision.verdict === "refuse")
       return decision.reason === "missing" || decision.reason === "no-page" ? null : [];
     return whoReads(decision, caller);
@@ -551,6 +566,7 @@ export function index(source: Source, trustVersion: string) {
     rule: Pick<typeof policy, "evaluate"> = policy,
     cannotVerify?: boolean,
     approversProve?: VerificationRow,
+    grants?: readonly PolicyGrant[],
   ) {
     const probe: Locator = {
       id: "",
@@ -572,6 +588,7 @@ export function index(source: Source, trustVersion: string) {
       cannotVerify,
       approversProve,
       ...(gives ? { requestedWire: gives, approversGive: true } : {}),
+      ...(grants ? { requestedGrants: grants, approversGive: true } : {}),
       verified: no,
       answerVerified: no,
       // A request has its own say (`plan`). Without any provider there is nobody to wait for.

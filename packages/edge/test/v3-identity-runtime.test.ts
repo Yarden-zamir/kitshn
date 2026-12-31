@@ -198,9 +198,7 @@ scenario("a review says what a share allows when only combined approvals can che
   expect(await effects([approval])).toEqual([]);
   expect(await effects([approval, verification])).toEqual([]);
   expect(await effects([second, approval])).toEqual([
-    expect.stringMatching(
-      /^With these requirements, kitshn refuses this without asking anyone: the live logs of a Worker/,
-    ),
+    "With these requirements, kitshn refuses a few things without asking anyone.",
   ]);
 });
 
@@ -208,20 +206,22 @@ scenario("a review says once who gets what, with the names of the approvers", as
   // A new member has a UUID, so an id alone says nothing to a person.
   const body = { name: "Alice" };
   putMember(f.sql, { kind: "leaf", id: "jo", verifier: "person", externalId: "jo@example.com", body });
-  const line = async (requirements: unknown[]) =>
-    ((await f.grant(requirements)).body as unknown as { effects: string[] }).effects.find((e) =>
-      e.startsWith("sam gets "),
+  const lines = async (requirements: unknown[]) =>
+    ((await f.grant(requirements)).body as unknown as { effects: string[] }).effects.filter((e) =>
+      e.startsWith("sam "),
     );
-  expect(await line([approval])).toBe("sam gets control on Room Garden · without an end · Approval by owner");
-  expect(await line([second, approval])).toBe(
-    "sam gets control on Room Garden · without an end · Approval by Alice + Approval by owner",
-  );
+  const gets = "sam gets control on the Room Garden and all in it, without an end.";
+  expect(await lines([approval])).toEqual([gets, "sam needs a yes of owner for it."]);
+  expect(await lines([second, approval])).toEqual([
+    gets,
+    "sam needs a yes of Alice and a yes of owner for it.",
+  ]);
 });
 
 scenario("a share with two approvals shares and removes a share, as its review says", async (f) => {
   putWire(f.sql, { ...owner, id: "second", who: "jo" });
   const { body } = await f.grant([second, approval]);
-  expect((body as unknown as { effects: string[] }).effects).toContainEqual(
+  expect(Object.values((body as unknown as { details: object }).details)).toContainEqual(
     expect.stringMatching(
       /^With these requirements, kitshn refuses this without asking anyone: the live logs of a Worker/,
     ),
@@ -384,7 +384,8 @@ scenario("a review of the default says when it limits the shares that follow it"
     const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), trust };
     const review = await browser.post("sharing/review", proposal);
     expect(review.status).toBe(200);
-    return (await review.json<{ effects: string[] }>()).effects;
+    const { effects, details = {} } = await review.json<{ effects: string[]; details?: object }>();
+    return [...effects, ...Object.values(details)];
   };
   expect(await effects(3_600_000)).not.toContainEqual(expect.stringContaining(COMBINED_LIMIT));
   expect(await effects(60_000)).toContainEqual(expect.stringContaining(COMBINED_LIMIT));

@@ -990,6 +990,46 @@ it("offers as approvers only people and their groups, and each of them once", as
   expect(names).not.toContain("everyone");
   expect(new Set(names).size).toBe(names.length);
 });
+it("names everybody behind a number of a review with one press", async () => {
+  const identity = identityFixture();
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: "k",
+    effects: ["12 people lose view on the Room Garden and all in it.", "Nothing else."],
+    details: { 0: "Ada, Ben, Cleo" },
+  }));
+  const { click } = fixture();
+  render(<IdentitySettings identity={{ ...identity, trust: { defaultAgeMs: 600000, providers: [] } }} />);
+  await click("1 hour");
+  await click("Review settings");
+  const line = await screen.findByText("12 people lose view on the Room Garden and all in it.");
+  const details = line.closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("Ada, Ben, Cleo");
+  expect(screen.getByText("Nothing else.").closest("details")).toBeNull();
+});
+it("says that access changed when only the names behind a number did", async () => {
+  const identity = identityFixture();
+  let names = "Ada, Ben, Cleo, Dan";
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: names,
+    effects: ["4 people lose view on the Room Garden and all in it."],
+    details: { 0: names },
+  }));
+  const { open, click, runCall } = fixture();
+  runCall.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: CHANGED_SINCE_READ } });
+  open(graph, identity);
+  await click("Share");
+  await click("bob", "Who");
+  await click("Review access");
+  await screen.findByText(/4 people lose view/);
+  expect(screen.queryByText(/changed access meanwhile/)).toBeNull();
+  names = "Ada, Ben, Cleo, Eve";
+  await click("Confirm changes");
+  await screen.findByText(/changed access meanwhile/);
+  expect(screen.getByText("New").closest("details")!.textContent).toContain("Eve");
+});
 it("reviews only public pin fields and checks independent proof refusal before saving", async () => {
   const identity = identityFixture();
   vi.mocked(identity.review).mockImplementation(async (proposal) => ({
@@ -1518,6 +1558,11 @@ describe("while the list of shares and the map of the page do not fit", () => {
       check,
       nextMap,
       signInAgain,
+      over: () => {
+        const signIn = vi.fn();
+        view.rerender(page(snapshot, { client: null, login: "ended", trying: false, signIn }));
+        return signIn;
+      },
       /** Its sign-in failed. `trying`: the page tries that again by itself. */
       noLogin: (trying: boolean) => view.rerender(page(snapshot, { client: null, login: "offline", trying })),
       /** Something changed, and the check that follows goes wrong like this. */
@@ -1625,6 +1670,15 @@ describe("while the list of shares and the map of the page do not fit", () => {
     noLogin(false);
     expect(screen.getByRole("alert").textContent).toBe(failed);
     expect(screen.getByRole("button", { name: "Reconnect in Inbox" })).toBeTruthy();
+  });
+
+  it("says that the login ended, with the button that signs in, and nothing about a failure", async () => {
+    const { over } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    const signIn = over();
+    expect(screen.getByRole("alert").textContent).toBe("Your login ended. Sign in again.");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("reads who has access again after a read that failed, and stops after the last try", () =>

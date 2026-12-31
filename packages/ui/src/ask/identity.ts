@@ -154,6 +154,17 @@ export class NotSent extends Error {
 }
 /** Cloudflare asks for a login before it lets the call through, so kitshn never got it. */
 class LoginNeeded extends NotSent {}
+/** Another account answered than the one that this page belongs to. */
+class OtherAccount extends Error {}
+/** Why this page has no login: it ended, this browser has another account now, or kitshn did not answer. */
+export type NoLogin = "ended" | "other-account" | "offline";
+export function noLogin(error: unknown): NoLogin {
+  const reason = error instanceof SignedOut ? error.reason : null;
+  if (error instanceof OtherAccount || reason === "another-account") return "other-account";
+  return error instanceof LoginNeeded || reason === "signed-out" ? "ended" : "offline";
+}
+/** Whether Cloudflare has to ask first, in a window of its own. */
+export const needsWindow = (error: unknown) => error instanceof LoginNeeded;
 /** Whether only a new passkey login helps, and the call with the old one recorded nothing. */
 export const needsPasskey = (error: unknown) =>
   error instanceof LoginNeeded ||
@@ -244,32 +255,42 @@ export class Identity {
   private expires: number;
   private readonly lifetime = new AbortController();
   private listeners = new Set<() => void>();
-  private readonly lost: () => void;
+  private readonly lost: (why: NoLogin, asksFirst?: boolean) => void;
   private timer?: ReturnType<typeof setTimeout>;
   private socket?: ReturnType<typeof connectLive>;
 
-  constructor(account: Person, expires: number, lost: () => void) {
+  constructor(account: Person, expires: number, lost: Identity["lost"]) {
     this.account = account;
     this.expires = expires;
     this.lost = lost;
   }
 
-  static async connect(signal: AbortSignal, lost: () => void, expected?: Person, viewer?: string) {
+  static async connect(signal: AbortSignal, lost: Identity["lost"], expected?: Person, viewer?: string) {
     check(identityEnabled());
     let login;
     try {
       login = await post(api + "refresh", {}, signal);
     } catch (error) {
       if (!(error instanceof SignedOut)) throw error;
-      login = await post(api + "capabilities", { version: 1 }, signal);
+      login = await post(api + "capabilities", { version: 1 }, signal).catch((refused: unknown) => {
+        if (noLogin(refused) !== "other-account") throw refused;
+        // Another tab signed this browser in meanwhile. If it was the same person, that login is theirs.
+        return post(api + "refresh", {}, signal);
+      });
     }
     const account = person(login.person);
-    check(
-      (!viewer || viewer === account.member) &&
-        (!expected || JSON.stringify(expected) === JSON.stringify(account)),
-    );
+    if (
+      (viewer && viewer !== account.member) ||
+      (expected && JSON.stringify(expected) !== JSON.stringify(account))
+    )
+      throw new OtherAccount();
     check(time(login.expiresAt) && login.expiresAt > Date.now());
     return new Identity(account, login.expiresAt, lost);
+  }
+
+  /** Ends the login that another account left in this browser, and begins one for the account of now. */
+  static async replace(signal: AbortSignal) {
+    person((await post(api + "capabilities", { version: 1, replace: true }, signal)).person);
   }
 
   start() {
@@ -293,7 +314,7 @@ export class Identity {
   };
   private schedule() {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.expire(), Math.max(0, this.expires - Date.now()));
+    this.timer = setTimeout(() => this.expire("ended"), Math.max(0, this.expires - Date.now()));
   }
   close() {
     window.removeEventListener("focus", this.renew);
@@ -302,10 +323,10 @@ export class Identity {
     this.socket?.close();
     this.listeners.clear();
   }
-  private expire() {
+  private expire(why: NoLogin, asksFirst = false) {
     if (this.lifetime.signal.aborted) return;
     this.close();
-    this.lost();
+    this.lost(why, asksFirst);
   }
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -317,20 +338,22 @@ export class Identity {
 
   private assertAccount(data: Record<string, unknown>) {
     try {
-      check(JSON.stringify(person(data.person)) === JSON.stringify(this.account));
+      if (JSON.stringify(person(data.person)) !== JSON.stringify(this.account)) throw new OtherAccount();
     } catch (error) {
-      this.expire();
+      this.expire(noLogin(error));
       throw error;
     }
   }
   async send(route: string, body: unknown, signal: AbortSignal, protectedRoute = false) {
-    if (this.expires <= Date.now()) this.expire();
+    if (this.expires <= Date.now()) this.expire("ended");
     const active = AbortSignal.any([this.lifetime.signal, signal]);
     try {
       return await holdWhile(post((protectedRoute ? protectedApi : api) + route, body, active));
     } catch (error) {
-      const says = route === "refresh" || route === "inbox" || route.startsWith("sharing/");
-      if (error instanceof SignedOut && !protectedRoute && says) this.expire();
+      const asksFirst = needsWindow(error);
+      const reads = route === "refresh" || route === "inbox" || route.startsWith("sharing/");
+      if (reads && !protectedRoute && (error instanceof SignedOut || asksFirst))
+        this.expire(noLogin(error) === "other-account" ? "other-account" : "ended", asksFirst);
       throw error;
     }
   }
@@ -340,6 +363,8 @@ export class Identity {
   /** Every answer that names its person says so again, and a page never goes on with that of somebody else. */
   signedIn(login: Record<string, unknown>) {
     this.lifetime.signal.throwIfAborted();
+    // An older kitshn names nobody here, for a moment during an update. That says nothing about the login.
+    check(isRecord(login.person));
     this.assertAccount(login);
     check(time(login.expiresAt) && login.expiresAt > Date.now());
     this.expires = login.expiresAt;

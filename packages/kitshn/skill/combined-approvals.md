@@ -128,6 +128,10 @@ You can also sign a login out without a request: in Kitshn Desktop, open **Manag
 
 If you do not know the login, somebody else may be able to sign in as you. Change the password of the account that you sign in with.
 
+## If another person uses the same browser
+
+The page says "This browser has another account now." Select **Sign in** to go on as that person. This signs the first person out of this browser, and their other browsers stay signed in. As after each sign-out, kitshn no longer makes a share that they sent from this browser and that still waits for a yes. They share it again.
+
 ## Remove a person or device
 
 kitshn refuses to remove a person or device while a share needs their approval, or when too few people would remain to give every approval. Change the approvers of that share first. You can always remove someone who only receives the share.

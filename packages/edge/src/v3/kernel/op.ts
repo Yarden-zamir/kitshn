@@ -493,7 +493,7 @@ import {
 } from "../db/identity-store.ts";
 import { explainTo, policyMap } from "../sharing/map.ts";
 import { checkKeys } from "../sharing/proposal.ts";
-import { easesTrust, sameTrust, trustAfter, trustLines } from "../sharing/trust.ts";
+import { easesTrust, sameTrust, trustAfter, trustLines, whatEnds } from "../sharing/trust.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   checkNewCard,
@@ -2334,7 +2334,13 @@ async function run(
     ...(spots.length > 0 ? { spots } : {}),
     named,
     ...(call.op === "verification.set"
-      ? { lines: trustLines(trustSettings(sql), trustAfter(trustSettings(sql), call.input)) }
+      ? {
+          lines: trustLines(
+            trustSettings(sql),
+            trustAfter(trustSettings(sql), call.input),
+            whatEnds(sql, now),
+          ),
+        }
       : {}),
     ...(restart
       ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }

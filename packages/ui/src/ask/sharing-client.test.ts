@@ -46,10 +46,11 @@ const signedInAs = (installation: string, member: string) => ({
   expiresAt: Date.now() + 60_000,
 });
 function setup(installation = "home", member = "alice") {
+  const lost = vi.fn();
   const identity = new Identity(
     { origin: location.origin, installation, member, email: "alice@example.test" },
     Date.now() + 60000,
-    vi.fn(),
+    lost,
   );
   const refresh = vi.spyOn(identity, "refresh").mockResolvedValue();
   const send = vi.spyOn(identity, "send");
@@ -57,7 +58,7 @@ function setup(installation = "home", member = "alice") {
   send.mockResolvedValue(says(source));
   const client = new SharingClient(identity);
   const editor = async () => client.editor(await client.snapshot(map, signal), signal);
-  return { identity, client, editor, refresh, send, says };
+  return { identity, client, editor, refresh, send, says, lost };
 }
 afterEach(() => {
   vi.restoreAllMocks();
@@ -158,7 +159,7 @@ it("names in the call for the settings only what is another than before", () => 
 
 /** The panel of one card, with each answer in the hands of the test. */
 function panel() {
-  const { identity, client, send, says } = setup();
+  const { identity, client, send, says, lost } = setup();
   const held = () => Promise.withResolvers<unknown>();
   const [shares, list] = [held(), held()];
   send.mockReturnValue(shares.promise as never);
@@ -177,6 +178,7 @@ function panel() {
     ...patch,
   });
   return {
+    lost,
     runtime,
     identity,
     send,
@@ -243,9 +245,18 @@ it("reads the list again when it is about an older map than the shares", async (
   expect(await asks()).toMatchObject({ kind: "unavailable", revision: "r1" });
 });
 
+it("reads again after an answer that names nobody, and keeps the login", async () => {
+  const { list, result, shares, lost } = panel();
+  await list();
+  await shares({ person: undefined });
+  expect(lost).not.toHaveBeenCalled();
+  expect(result.current!.message).toMatchObject({ props: { children: "Checking sharing…" } });
+});
+
 it("ends the login of the page when somebody else signed in before the shares", async () => {
-  const { list, shares, result } = panel();
+  const { list, shares, result, lost } = panel();
   await list();
   await shares(signedInAs("home", "bob"));
+  expect(lost).toHaveBeenCalledWith("other-account", false);
   expect(result.current!.identity).toBeNull();
 });
