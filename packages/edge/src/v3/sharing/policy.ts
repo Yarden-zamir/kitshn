@@ -123,7 +123,15 @@ export function mayChangeTrust({ source, snapshot }: State, member: MemberId, no
   ).grants.some((grant) => grant.leafId === member && covers(grant, need, true));
 }
 
-function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
+function recipients(
+  next: State,
+  graph: Graph,
+  w: PolicyWire,
+  h: SharingHooks,
+  /** Whether whoever gives this sees who is in a group. Else the group counts by its name alone. */
+  sees: boolean,
+) {
+  const closed = (id: MemberId) => !sees && graph.members.get(id)?.kind !== "leaf";
   const eligible = (id: MemberId, reason: "cannot-hold" | "cannot-approve") => {
     const member = graph.members.get(id);
     allow(
@@ -148,7 +156,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     switch (row.kind) {
       case "verification":
         // Whoever uses the view verifies, and nobody knows yet who that is.
-        if (view) break;
+        if (view || closed(w.who)) break;
         allow(leaves.length, { reason: "not-a-person", who: w.who });
         for (const who of leaves) {
           const leaf = graph.members.get(who);
@@ -178,7 +186,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
           reason: "cannot-approve",
           who: row.memberId,
         });
-        approvals.push(row);
+        if (!closed(row.memberId)) approvals.push(row);
         break;
       case "page":
         // The ordinary graph checks one approver, so a Wire that asks a Member too would give nothing.
@@ -201,11 +209,12 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
     }
   }
-  if (!answerable(graph, leaves, approvals)) {
+  const getting = closed(w.who) ? [] : leaves;
+  if (!answerable(graph, getting, approvals)) {
     // The choice alone can stand in the way, and then the advice is another one.
     const anyway = answerable(
       graph,
-      leaves,
+      getting,
       approvals.map((row) => ({ ...row, self: true })),
     );
     const theirs = approvals.filter(({ self }) => !anyway || !self);
@@ -293,7 +302,13 @@ export function checkConditions(
   checkNames(before, map, member, wire, now, asked);
   const wires = [...snapshot.wires.filter(({ id }) => id !== wire.id), sent];
   const after = current(s, h, { ...snapshot, wires });
-  recipients(after, reviewGraphs(after.source.input, snapshot.trust.defaultAgeMs).display, wire, h);
+  recipients(
+    after,
+    reviewGraphs(after.source.input, snapshot.trust.defaultAgeMs).display,
+    wire,
+    h,
+    map.admin,
+  );
   checkOwners(after, now);
 }
 
@@ -399,7 +414,7 @@ export function prepare(
     trust,
   });
   const proposed = reviewGraphs(after.source.input, trust.defaultAgeMs);
-  const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
+  const leaves = wire ? recipients(after, proposed.display, wire, h, map.admin) : [];
   const { owners, left } = checkOwners(after, now);
   const was = ordinaryGraph(snapshot, snapshot.trust.defaultAgeMs);
   lines.push(

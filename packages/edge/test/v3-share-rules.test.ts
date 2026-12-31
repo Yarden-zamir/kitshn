@@ -334,6 +334,41 @@ for (const [way, { review, why, reads }] of Object.entries(WAYS)) {
       expect(effects.join(" ")).toContain("You do not see who is in family. All of them get it.");
       expect(effects.join(" ")).not.toContain("hidden");
     });
+    scenario("a group that they see by its name alone counts by its name alone", async (f) => {
+      const groups = { kims: ["kim"], both: ["kim", "hidden"], bots: ["bot"], none: [] };
+      putMember(f.sql, person("hidden"));
+      for (const [id, inside] of Object.entries(groups)) {
+        putMember(f.sql, { kind: "set", id, body: { name: id } });
+        for (const each of inside) addMemberEdge(f.sql, id, each);
+      }
+      f.shareAll(
+        [...Object.keys(groups), "kim"].map((who) => ({
+          id: `sees-${who}`,
+          targetId: "garden",
+          who,
+          level: "view",
+          requirements: [],
+        })),
+      );
+      const told = async (group: string) => {
+        const said: unknown[] = [];
+        for (const what of [
+          { who: "jo", requirements: [approval(group), approval("kim")] },
+          { who: group, requirements: [approval("kim")] },
+          {
+            who: group,
+            requirements: [{ kind: "verification", methods: ["trusted-device"], maxAgeMs: null }],
+          },
+        ] as const) {
+          const review = await WAYS[way]!.review(f, "jo", { ...what, targetId: "app" });
+          const { said: answer, why } = await review.send();
+          said.push([answer, why?.replaceAll(group, "it")]);
+        }
+        return said;
+      };
+      const first = await told("kims");
+      for (const group of ["both", "bots", "none"]) expect(await told(group), group).toEqual(first);
+    });
     scenario("a guest approves nothing, and neither does whoever only signed in", async (f) => {
       putMember(f.sql, person("eli", { body: { name: "eli", guest: true } }));
       f.shareAll([{ id: "elis", targetId: "garden", who: "eli", requirements: [] }]);
