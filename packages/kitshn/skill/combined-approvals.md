@@ -99,7 +99,7 @@ If something that the request shows changes in the meantime, nothing runs, and t
 
 **Take a request back** with **Take back** on its page or `kitshn asks cancel <link>`, until it runs. An owner who controls that Card or Room alone can do it too. Every approval given so far ends with it.
 
-**Find a request again** in **History** on the map: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for as long as [History](infrastructure.md#keep-history-longer-or-shorter) after its end, which is 90 days if nobody chose another time. It stays longer while something still runs on its approvals, or while kitshn still needs it, such as for a share that it gave. A request that one person decided counts from the day on which somebody made it.
+**Find a request again** in **Activity**: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for as long as [History](infrastructure.md#keep-history-longer-or-shorter) after its end, which is 90 days if nobody chose another time. It stays longer while something still runs on its approvals, or while kitshn still needs it, such as for a share that it gave. A request that one person decided counts from the day on which somebody made it.
 
 **How many requests can be open.** Up to 256 in one kitshn, and up to 32 of one caller. Some places stay free for people and for a Pause. Each caller can also make 60 new requests in an hour, also counting those that they took back. What a page asks for you counts apart, with 5 open at once, and so do 10 requests for a Pause.
 
@@ -165,7 +165,7 @@ After the first start, kitshn takes a passkey login only from the last ten minut
 1. In the Cloudflare dashboard, open **Zero Trust → Access controls → Access settings**. Under **Allow multi-factor authentication (MFA)**, turn off **Use identity provider MFA**, and save.
 2. Wait a minute and open Health again. The entry is gone.
 3. A passkey login from before does not count, and Cloudflare hands out the same one for ten minutes. So each person waits until ten minutes after their last passkey login, and then confirms again.
-4. If the setting was on for a while, each person looks at their own trusted devices in Kitshn Desktop, under **Manage access**, and removes the ones that they do not know. Shares and lasting approvals that somebody gave meanwhile stay. An owner finds them in **History**.
+4. If the setting was on for a while, each person looks at their own trusted devices in Kitshn Desktop, under **Manage access**, and removes the ones that they do not know. Shares and lasting approvals that somebody gave meanwhile stay. An owner finds them in **Activity**.
 
 A Site or an app behind a passkey is not covered: there Cloudflare decides alone, so while the setting is on it can open without the passkey.
 

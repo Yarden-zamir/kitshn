@@ -115,7 +115,7 @@ The terminal gives the key only while [combined approvals](combined-approvals.md
 
 ## Keep History longer or shorter
 
-kitshn deletes what is over after some time. The end of **History** says for how long your kitshn keeps it:
+kitshn deletes what is over after some time. The end of **Activity** says for how long your kitshn keeps it:
 
 | What | Default |
 | --- | --- |

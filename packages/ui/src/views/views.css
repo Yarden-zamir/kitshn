@@ -65,6 +65,14 @@
   background: var(--coral);
   border-radius: var(--r-tag);
 }
+.view-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.view-filters .field {
+  flex: 1 1 14rem;
+}
 .view-scope {
   display: inline-flex;
   flex-wrap: wrap;
@@ -128,6 +136,7 @@
     flex: 1 1 auto;
   }
   .view-toolbar .seg {
+    flex-wrap: wrap;
     flex: 1 1 100%;
     order: 1;
   }
