@@ -1,5 +1,6 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { moveProblem } from "./workload-placement.ts";
 import {
   GONE,
@@ -732,8 +733,8 @@ const namesGrant = (value: JsonValue): boolean =>
 /**
  * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
  * that the caller may set it (`undoRequirements`). Any other capability comes back only with its whole card (Undo of
- * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
- * Actions that name one), which only its own op writes after its own checks.
+ * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`), which only
+ * its own op writes after its own checks. Actions and an Active Site get a new grant (`setUpAgain`).
  */
 function capabilityUndoProblem(
   sql: SqlStorage,
@@ -755,12 +756,10 @@ function capabilityUndoProblem(
       (each.before === null || store.getCard(sql, each.id) === null),
   );
   if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
-  if (entry.before === null) return null;
-  const spends =
-    entry.before.grantedBy !== null ||
-    namesGrant(entry.before.config) ||
-    (key === "actions" && Object.keys(entry.before.config).length > 0);
-  return spends
+  if (entry.before === null || key === "actions") return null;
+  if (key === "data" && activeConfigOf({ capabilities: { data: entry.before } as never }) !== null)
+    return null;
+  return entry.before.grantedBy !== null || namesGrant(entry.before.config)
     ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
     : null;
 }

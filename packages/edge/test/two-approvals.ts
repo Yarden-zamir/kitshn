@@ -1211,3 +1211,24 @@ export async function kimVerifies(f: Fixture, id: string) {
   });
   expect(await verified.json()).toMatchObject({ accepted: true });
 }
+
+/** Says yes as the page does: where the request wants a passkey for it, that comes first. */
+export async function approvesAsPage(f: Fixture, who: string, id: string) {
+  // As in `approve`.
+  vi.setSystemTime(Date.now() + 1500);
+  const row = (await f.view(who, id))!.rows.find((r) => r.actions.includes("approve"))!;
+  const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
+  const opened = await f.post(who, "/api/identity/capabilities", JSON.stringify({ version: 1 }), { origin });
+  const headers = { origin, cookie: opened.headers.get("set-cookie")!.split(";")[0]! };
+  const send = async (path: string, body: object, more: object = {}) =>
+    (await f.post(who, path, JSON.stringify(body), { ...headers, ...more })).json<any>();
+  const { requirements } = await send("/api/identity/requirements", { response });
+  if (requirements?.length > 0) {
+    const proof = { purpose: "access", response, requirement: requirements[0].id };
+    const { nonce } = await send("/api/identity/challenge", proof);
+    const step = await accessToken("step", { email: `${who}@example.com` });
+    await send("/op/passkey/identity/respond", { ...proof, nonce }, { "cf-access-jwt-assertion": step });
+  }
+  const answer = await send("/api/identity/respond", { response });
+  expect(answer, JSON.stringify(answer)).toMatchObject({ accepted: true });
+}

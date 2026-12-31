@@ -16,6 +16,8 @@ export interface Things {
   readonly card: Named;
   /** Another card of the Room, which moves and gets a share. */
   readonly tile: Named;
+  /** A card of the Room with the Action "Ring the bell", which goes and comes back. */
+  readonly bell: Named;
   readonly machine: Named;
   /** The name of the page that somebody drops on the Room. */
   readonly page: string;
@@ -170,6 +172,27 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       await page.getByRole("button", { name: "Deploy Site" }).click();
     },
     there: async (page, things) => (await texts(page, "[data-card]")).includes(things.page),
+  },
+  "delete a card with an Action, and Undo": {
+    owner: true,
+    async press(page, { bell }) {
+      await tileOf(page, bell).click({ button: "right" });
+      await page.getByRole("menuitem", { name: /^Delete card/ }).click();
+      await tileOf(page, bell).waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Undo", exact: true }).last().click();
+    },
+    async there(page, { bell }) {
+      if ((await tileOf(page, bell).count()) === 0) return false;
+      const undone = await page.evaluate(async (cardId) => {
+        const answer = await fetch(`/api/history?cardId=${cardId}`);
+        const { items } = await answer.json<{ items: { undoneBy?: string | null }[] }>();
+        return items.some(({ undoneBy }) => !!undoneBy);
+      }, bell.id);
+      if (!undone) return false;
+      await open(page, bell);
+      const actions = page.getByRole("region", { name: "Actions" });
+      return (await actions.getByText("Ring the bell").count()) > 0;
+    },
   },
   "set a schedule": {
     owner: true,

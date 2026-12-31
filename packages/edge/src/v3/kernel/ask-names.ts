@@ -276,12 +276,17 @@ export const startsOnceFinished = (
 const valueOf = (sql: SqlStorage, cardId: string, key: string, use: "app" | "previews") =>
   store.getValue(sql, cardId, use === "app" ? key : overrideKey(key));
 
-/** When nobody can answer, nobody reads it, and nothing shows. */
+/**
+ * When nobody can answer, nobody reads it, and nothing shows. Nobody sees a place that is not on the map, such as a card
+ * that an Undo brings back.
+ */
 export const allSee =
   (graph: Graph, approver: MemberId | readonly MemberId[], now: number) =>
   (target: Target): boolean => {
     const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
-    return readers.length > 0 && readers.every((leaf) => seesTarget(graph, leaf, target, now));
+    const there =
+      target.targetKind === "card" ? graph.cards.has(target.targetId) : graph.rooms.has(target.targetId);
+    return there && readers.length > 0 && readers.every((leaf) => seesTarget(graph, leaf, target, now));
   };
 
 function plainNames(

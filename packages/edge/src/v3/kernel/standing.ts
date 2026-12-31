@@ -52,10 +52,10 @@ export const approvalStands = (sql: SqlStorage, id: string | undefined, name: st
 /** The needs that the people of a request approved for this one of it, and whether they still stand by it. Two rows. */
 export function approvedFor(sql: SqlStorage, id: string, name: string): Approved {
   const projection = projectionOf(sql, id);
-  const own = new Set(projection?.stands?.find((each) => each.name === name)?.needs);
-  const asked = (projection?.review.spec.requirements ?? []).map((need) => canonicalJson(need));
+  const own = projection?.stands?.find((each) => each.name === name);
+  const asked = new Set((projection?.review.spec.requirements ?? []).map((need) => canonicalJson(need)));
   return {
-    needs: new Set(asked.filter((need) => own.has(need))),
+    needs: new Set(own?.needs?.filter((need) => asked.has(own.askedAs?.[need] ?? need))),
     stands: endIn(projection, name) === null,
   };
 }
@@ -93,14 +93,19 @@ export const holdsNeed = (
 /** From now on this request keeps these Actions running, and no sweep deletes it. */
 export const standsFor = (sql: SqlStorage, id: string, all: readonly StandingNeeds[]) =>
   write(sql, id, "$.stands", all.map(stored));
-const stored = ({ name, needs }: StandingNeeds) => ({
+const stored = ({ name, needs, askedAs }: StandingNeeds) => ({
   name,
   needs: needs.map((need) => canonicalJson(need)),
+  ...(askedAs && {
+    askedAs: Object.fromEntries(needs.map((need) => [canonicalJson(need), canonicalJson(askedAs(need))])),
+  }),
 });
 /** What runs by itself, and what each of its runs needs. */
 export interface StandingNeeds {
   readonly name: string;
   readonly needs: readonly Requirement[];
+  /** How the request named a need. A card that an Undo brings back was gone then, so it named the Room. */
+  readonly askedAs?: (need: Requirement) => Requirement;
 }
 
 /** More of them. They end with the request, also when that is over already. */
