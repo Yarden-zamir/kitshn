@@ -455,6 +455,31 @@ inside(
   },
 );
 
+inside("names them to an agent as to a person, and for no share that ended", async (storage) => {
+  const { sql } = storage;
+  const { share } = setup(storage);
+  putMember(sql, {
+    kind: "leaf",
+    id: "robot",
+    verifier: "token",
+    externalId: "robot-id",
+    body: { name: "Robot" },
+  });
+  for (const who of ["sam", "robot"]) {
+    const reader = who as MemberId;
+    const names = (at: number) => {
+      const map = policyMap(identitySnapshot(sql), reader, at);
+      return readState(sql, loadGraph(sql), reader, at, undefined, map).approvers?.["share"];
+    };
+    const plain = { id: "sees", who, targetKind: "room", targetId: "r1", level: "view" } as const;
+    putWire(sql, { ...plain, ops: null, endsAt: null, asks: null, needsPasskey: false } as never);
+    share(TWO, { targetId: "r1", who, endsAt: now + 1000 });
+    expect(names(now), who).toEqual(["jo", "owner"]);
+    // The next wake deletes it.
+    expect(names(now + 2000), who).not.toContain("owner");
+  }
+});
+
 inside("a page that only looks asks nobody, whatever it calls", async (storage) => {
   const { share } = setup(storage);
   share([approval("owner")]);

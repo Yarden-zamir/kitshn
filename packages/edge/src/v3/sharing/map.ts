@@ -78,13 +78,8 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
   );
   const authority = buildGraph({ ...entities, wires: wires.filter(({ id }) => opens.has(id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
-  const self = display.members.get(member);
-  // A person gives shares, and names the approvers there. A machine or a service only counts them.
-  const gives = self?.kind === "leaf" && self.verifier === "person";
   const approversOf = (id: Wire["id"]) =>
-    (gives ? (details.get(id)?.requirements ?? []) : []).flatMap((row) =>
-      row.kind === "approval" ? [row.memberId] : [],
-    );
+    (details.get(id)?.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
   const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority, approversOf);
   const visible = { ...seen, members: shownMembers(authority, seen.members, member, now, display) };
   const ids = new Set(visible.wires.map((w) => w.id));

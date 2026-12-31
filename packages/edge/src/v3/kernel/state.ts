@@ -22,6 +22,7 @@ import {
   hasFullControl,
   isJsonObject,
   withoutHiddenStores,
+  isActive,
   isMachineCard,
   isOwnView,
   isView,
@@ -243,7 +244,7 @@ export function visibleGraph(
     const asked = askedMember(wire.asks);
     if (asked !== null) memberIds.add(asked);
     // Each request of the viewer names them, and a share that the viewer gives has to name them too.
-    if (own(wire)) for (const id of approversOf(wire.id)) memberIds.add(id);
+    if (own(wire) && isActive(wire, now)) for (const id of approversOf(wire.id)) memberIds.add(id);
   }
   if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
   return {
