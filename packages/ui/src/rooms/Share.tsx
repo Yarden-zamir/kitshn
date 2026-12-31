@@ -1,3 +1,4 @@
+import { listenTo } from "../lib/map-requests.ts";
 import { ASKED } from "../lib/op.ts";
 import {
   canonicalJson,
@@ -15,6 +16,8 @@ import {
   cardTarget,
   normalizeWireRequirements,
   roomTarget,
+  describedConditions,
+  writtenConditions,
 } from "@kitshn/core/client";
 import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -256,7 +259,18 @@ export function useSharing(props: Props) {
   useHold((review !== null || intent !== null) && !kept);
   const [editor, setEditor] = useState<Level | Wire | null>(null);
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  /** `asked`: the request that `status` is about. It changes with that request. */
+  const [{ status, asked }, setSaid] = useState<{ status: string; asked?: AskId }>({ status: "" });
+  const setStatus = (status: string) => setSaid({ status });
+  useEffect(() => {
+    if (asked === undefined) return;
+    return listenTo(asked, {
+      waits: () => {},
+      ended: setStatus,
+      lost: () => setStatus(`${ASKED} Your Inbox shows how it goes on.`),
+      beside: true,
+    });
+  }, [asked]);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
@@ -295,13 +309,9 @@ export function useSharing(props: Props) {
       const given = edited && !("delete" in edited) ? edited.who : null;
       setInvitation(null);
       setCommitted(asked ? null : given);
-      setStatus(
-        asked
-          ? `${ASKED} Nothing changes before it. Your Inbox shows the request.`
-          : given
-            ? `Done. ${nameOf(graph, given)} has access.`
-            : "Done. That share is gone.",
-      );
+      if (asked)
+        setSaid({ status: `${ASKED} Nothing changes before it. Your Inbox shows the request.`, asked });
+      else setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
       refresh();
     },
     (proposal) => {
@@ -327,8 +337,9 @@ export function useSharing(props: Props) {
         (next.endsAt === null || next.endsAt > Date.now())
       );
     },
-    (edit) => {
-      const call = ordinaryCall(edit, "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined);
+    (edit, review) => {
+      const source = "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined;
+      const call = ordinaryCall(edit, source);
       if (call === null) return null;
       const { kind } = kernelGate(
         graph,
@@ -348,6 +359,8 @@ export function useSharing(props: Props) {
           reviewedWire: {
             viewerId: snapshot.viewer,
             expectedWire: before ? comparedWire(before as Wire) : null,
+            ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
+            ...(review && { review: { proposal: review.proposal, reviewKey: review.reviewKey } }),
           },
         },
       });
@@ -832,7 +845,7 @@ export function useSharing(props: Props) {
                   : "Remove access"}{" "}
                 ·{" "}
                 {request.call.name === "wire.set"
-                  ? conditions(graph, request.call.input)
+                  ? conditions(graph, { ...request.call.input, ...describedConditions(request.call.input) })
                   : nameOf(graph, request.before?.who ?? "")}
               </p>
               <div className="share-line">

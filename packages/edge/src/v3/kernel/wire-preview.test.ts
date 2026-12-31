@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGraph, UNSEEN_APPROVER, UNSEEN_RECIPIENT, type OpInput, type Wire } from "@kitshn/core";
+import { buildGraph, UNSEEN_APPROVER, UNSEEN_RECIPIENT, type PlainWireSet, type Wire } from "@kitshn/core";
 import { C, M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { previewWire } from "./wire-preview.ts";
 import { reviewKey, encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
@@ -37,7 +37,7 @@ const context = {
   pauseMode: "off",
   now: 100,
 } as const;
-const propose = (changes: Partial<OpInput<"wire.set">> = {}) => ({
+const propose = (changes: Partial<PlainWireSet> = {}) => ({
   op: "wire.set" as const,
   input: {
     ...onCard("first"),
@@ -49,7 +49,7 @@ const propose = (changes: Partial<OpInput<"wire.set">> = {}) => ({
     endsAt: null,
     needsPasskey: false,
     ...changes,
-  } as OpInput<"wire.set">,
+  } as PlainWireSet,
 });
 const withdraw = (id: string) => ({ op: "wire.delete" as const, input: { wireId: W(id) } });
 const spec: AskSpec = {
@@ -75,8 +75,7 @@ describe("read-only Wire preview", () => {
       }),
     );
     const bad = { kind: "blocked", reason: "invalid-wire" };
-    const at = (changes: Partial<OpInput<"wire.set">>) =>
-      previewWire(graph, propose({ who, ...changes }), context);
+    const at = (changes: Partial<PlainWireSet>) => previewWire(graph, propose({ who, ...changes }), context);
     expect(at({})).not.toMatchObject(bad);
     for (const changes of [
       { level: "control" },
@@ -86,7 +85,7 @@ describe("read-only Wire preview", () => {
       { who: M("bob"), asks: who },
       onCard("plain"),
       onRoom("work"),
-    ] as Partial<OpInput<"wire.set">>[])
+    ] as Partial<PlainWireSet>[])
       expect(at(changes), JSON.stringify(changes)).toMatchObject(bad);
   });
 

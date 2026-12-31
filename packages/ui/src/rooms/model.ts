@@ -26,12 +26,12 @@ import {
   type MemberId,
   isSelfReportedSet,
   KERNEL_SETS,
-  type OpInput,
   type Room,
   type RoomId,
   type Target,
   type Wire,
   cardLook,
+  type PlainWireSet,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
 import {
@@ -595,10 +595,7 @@ export function rollup(graph: Graph, roomId: RoomId) {
   return { wires: counts.reduce((sum, count) => sum + count, 0), targets: counts.length };
 }
 
-type WireFields = Omit<
-  Extract<OpInput<"wire.set">, { targetKind: "room" }>,
-  "wireId" | "targetKind" | "targetId"
->;
+type WireFields = Omit<Extract<PlainWireSet, { targetKind: "room" }>, "wireId" | "targetKind" | "targetId">;
 
 /** ⌘+Drag = Sum: the active Wires that rooms `a` and `b` grant, once each. */
 export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireFields[] {

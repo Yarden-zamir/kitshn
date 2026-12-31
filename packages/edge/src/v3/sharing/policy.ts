@@ -2,6 +2,7 @@ import { lostRights } from "../kernel/app-rights.ts";
 import {
   ACCESS_WINDOW_MS,
   ageLabel,
+  approversIn,
   atLeast,
   asTarget,
   type Graph,
@@ -41,7 +42,7 @@ import {
   type AskNames,
   utcTime,
 } from "@kitshn/core";
-import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
+import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
 import { askNames, targetText } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
@@ -340,6 +341,74 @@ function effects(
   return { lines, bound };
 }
 
+/** Whom and what a share names, for whoever gives it. Something hidden answers like something that is not there. */
+function checkNames(before: State, map: PolicyMap, member: MemberId, wire: PolicyWire, now: number) {
+  const { input } = before.source;
+  // An agent can hold the whole map, and owns nothing.
+  const owners = before.checkK105(now);
+  const owner = owners.ok && owners.owners.includes(member);
+  allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
+  if (!map.admin) {
+    // A gated owner may address a known leaf by exact ID without a passive directory.
+    const visibleLeaf = (id: MemberId) =>
+      map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
+      (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
+    allow(visibleLeaf(wire.who), { reason: "recipient-not-visible" });
+    for (const row of normalizeWireRequirements(wire)) {
+      if (row.kind === "approval") allow(visibleLeaf(row.memberId), { reason: "approver-not-visible" });
+      if (row.kind === "signed-check") allow(owner, { reason: "owners-only" });
+    }
+  }
+  const known = new Set(input.members.map((member) => member.id));
+  const approvers = approversIn(wire);
+  allow(
+    [wire.who, ...approvers].every((id) => known.has(id)),
+    { reason: "member-gone" },
+  );
+  // The same answer for a hidden target, so it confirms nothing. An owner may name any target.
+  const entities = owner ? input : map.visible;
+  const targets = wire.targetKind === "card" ? entities.cards : entities.rooms;
+  allow(
+    targets.some(({ id }) => id === wire.targetId),
+    { reason: "target-gone" },
+  );
+  const { id: _, ...scope } = wire;
+  const same = input.wires.find(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other));
+  // A share that the person cannot see stays unnamed.
+  allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
+}
+
+/** What stays true after each change of a share: somebody owns kitshn, also by the ordinary rules. */
+function checkOwners(after: State, now: number) {
+  const owners = after.checkK105(now);
+  allow(owners.ok, { reason: "last-owner" });
+  // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
+  const left = ordinaryGraph(after.snapshot, after.snapshot.trust.defaultAgeMs);
+  allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
+  return { owners, left };
+}
+
+/**
+ * What `wire.set` checks of a share with conditions of its own, like the review of the map: whom it names, and whether
+ * these people can meet them. The rule for the call itself says who may give it.
+ */
+export function checkConditions(
+  s: Sessions,
+  h: SharingHooks,
+  member: MemberId,
+  sent: PolicyWire,
+  now: number,
+) {
+  const before = current(s, h, identitySnapshot(s.sql));
+  const wire = toPolicyWire(sent);
+  const { snapshot } = before;
+  checkNames(before, policyMap(snapshot, member, now, before.source.input), member, wire, now);
+  const wires = [...snapshot.wires.filter(({ id }) => id !== wire.id), sent];
+  const after = current(s, h, { ...snapshot, wires });
+  recipients(after, reviewGraphs(after.source.input, snapshot.trust.defaultAgeMs).display, wire, h);
+  checkOwners(after, now);
+}
+
 export function prepare(
   s: Sessions,
   h: SharingHooks,
@@ -438,37 +507,7 @@ export function prepare(
       }
     }
     if (wire) {
-      allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
-      if (!map.admin) {
-        // A gated owner may address a known leaf by exact ID without a passive directory.
-        const visibleLeaf = (id: MemberId) =>
-          map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
-          (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
-        allow(visibleLeaf(wire.who), { reason: "recipient-not-visible" });
-        for (const row of normalizeWireRequirements(wire)) {
-          if (row.kind === "approval") allow(visibleLeaf(row.memberId), { reason: "approver-not-visible" });
-          if (row.kind === "signed-check") allow(owner, { reason: "owners-only" });
-        }
-      }
-      const known = new Set(input.members.map((member) => member.id));
-      const approvers = normalizeWireRequirements(wire).flatMap((row) =>
-        row.kind === "approval" ? [row.memberId] : [],
-      );
-      allow(
-        [wire.who, ...approvers].every((id) => known.has(id)),
-        { reason: "member-gone" },
-      );
-      // The same answer for a hidden target, so it confirms nothing. An owner may name any target.
-      const entities = owner ? input : map.visible;
-      const targets = wire.targetKind === "card" ? entities.cards : entities.rooms;
-      allow(
-        targets.some(({ id }) => id === wire.targetId),
-        { reason: "target-gone" },
-      );
-      const { id: _, ...scope } = wire;
-      const same = input.wires.find(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other));
-      // A share that the person cannot see stays unnamed.
-      allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
+      checkNames(before, map, p.viewer, wire, now);
       add(wire);
       say(
         old && old.who === wire.who && targetKey(old) === targetKey(wire)
@@ -477,6 +516,7 @@ export function prepare(
       );
       if (!old && wire.targetKind === "room")
         say(`This also covers what somebody puts into ${on(wire)} later.`);
+      const approvers = approversIn(wire);
       const isGroup = (id: MemberId) =>
         id !== KERNEL_SETS.signedIn.id &&
         input.members.some((member) => member.id === id && member.kind === "set");
@@ -495,11 +535,7 @@ export function prepare(
   });
   const proposed = reviewGraphs(after.source.input, trust.defaultAgeMs);
   const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
-  const owners = after.checkK105(now);
-  allow(owners.ok, { reason: "last-owner" });
-  // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
-  const left = ordinaryGraph(after.snapshot, trust.defaultAgeMs);
-  allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
+  const { owners, left } = checkOwners(after, now);
   const was = ordinaryGraph(snapshot, snapshot.trust.defaultAgeMs);
   lines.push(
     ...previewKeyLines(

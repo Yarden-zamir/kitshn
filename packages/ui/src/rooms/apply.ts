@@ -29,6 +29,7 @@ import {
   writeValuesMeta,
   type JsonObject,
   signedInWireProblem,
+  describedConditions,
 } from "@kitshn/core/client";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
@@ -96,7 +97,9 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
     }
     case "wire.set": {
       const { wireId, ...fields } = call.input;
-      const wire: Wire = { ...fields, id: wireId ?? (newId as WireId) };
+      const { requirements: _, ...conditions } = describedConditions(fields);
+      const { requirements: __, ...scope } = fields;
+      const wire: Wire = { ...scope, ...conditions, id: wireId ?? (newId as WireId) };
       const known = graph.wires.some((each) => each.id === wire.id);
       return withGraph({
         wires: known

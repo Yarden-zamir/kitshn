@@ -1,5 +1,12 @@
 import { createHmac } from "node:crypto";
-import { ASK_BINDING_KEY_BYTES, canonicalJson, RECEIPT_TTL, type MemberId, type Refusal } from "@kitshn/core";
+import {
+  ASK_BINDING_KEY_BYTES,
+  canonicalJson,
+  isRecord,
+  RECEIPT_TTL,
+  type MemberId,
+  type Refusal,
+} from "@kitshn/core";
 import { changeIdentity, identitySnapshot } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { allow, decoded, type Sessions, Refused, steady, wellFormed } from "../identity/session.ts";
@@ -27,6 +34,8 @@ type RecordRow = {
 type Ticket = {
   proposal: Proposal;
   session: string;
+  /** Only looks what the review says now, for a call that has its own login. It writes nothing. */
+  compares?: true;
   frozen?: { binding: string; revisionProof: string };
 };
 type Result = {
@@ -83,7 +92,7 @@ function pending(s: Sessions, parent: string) {
 function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const { proposal: p, session } = ticket;
   const now = s.now();
-  const active = live(s, session, p.viewer);
+  const active = ticket.compares === true || live(s, session, p.viewer);
   const reason = blocked(s, h, now);
   allow(reason === null, { reason: reason! });
   allow(active || ticket.frozen, { reason: "signed-out" });
@@ -124,6 +133,23 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const binding = fingerprint(subject, review);
   allow(!ticket.frozen || ticket.frozen.binding === binding, { reason: "changed" });
   return { before, after, operation, subject, call, review, binding };
+}
+
+/**
+ * Whether a review still says what its reader saw, with all that it binds: who is in a group, who can open something and
+ * who approves. The ordinary call for a share names the review, and the map can change until it arrives.
+ */
+export function readsSame(s: Sessions, h: SharingHooks, member: MemberId, read: unknown): boolean {
+  if (!isRecord(read)) return false;
+  try {
+    const { revision } = identitySnapshot(s.sql);
+    const proposal = { ...decodeProposal(read["proposal"]), revision };
+    const now = plan(s, h, { proposal, session: "", compares: true });
+    return proposal.viewer === member && now.review.reviewKey === read["reviewKey"];
+  } catch (error) {
+    if (error instanceof Refused) return false;
+    throw error;
+  }
 }
 
 function save(

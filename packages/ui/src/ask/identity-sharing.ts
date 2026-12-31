@@ -78,17 +78,19 @@ export function matchesSource(wire: Wire, source?: PolicyWire) {
 }
 
 /**
- * The ordinary call for this edit, which asks for a passkey or an approval by itself like every other change. null:
- * `wire.set` cannot say its conditions, or those that `before` has.
+ * The ordinary call for this edit, which asks for a passkey or an approval by itself like every other change. null: the
+ * settings for sharing, which have no call of their own yet.
  */
 export function ordinaryCall(edit: IdentityEdit, before: PolicyWire | undefined): Call | null {
   if ("trust" in edit) return null;
   const [wire] = edit.wires;
   if ("delete" in wire) return { name: "wire.delete", input: { wireId: wire.id } };
   const conditions = writtenConditions({ requirements: wire.requirements });
-  if (!conditions || (before && !writtenConditions(before))) return null;
-  const { id, requirements: _, ...scope } = wire;
-  return { name: "wire.set", input: { ...scope, ...conditions, wireId: before ? id : null } };
+  const { id, requirements, ...scope } = wire;
+  // Named in full where the plain fields cannot say them, or could not say those of the share that this one replaces.
+  const plain = conditions !== null && (!before || writtenConditions(before) !== null);
+  const input = { ...scope, ...(plain ? conditions : { requirements }), wireId: before ? id : null };
+  return { name: "wire.set", input } as Call;
 }
 
 export function requirementError(rows: readonly WireRequirement[], identity: IdentitySharing) {

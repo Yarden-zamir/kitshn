@@ -49,7 +49,7 @@ describe("kitshn ops <name>", () => {
 
   it("gives each form of an input that has several", () => {
     const text = operationText(toolOf("wire.set"), false);
-    expect(text).toContain("Input, form 2 of 2:");
+    expect(text).toContain("Input, form 2 of 4:");
     expect(text).toContain("level         view or use or control");
     expect(example(text)).toMatchObject({ wireId: null, targetKind: "room", level: "view" });
   });

@@ -249,6 +249,10 @@ describe("OpRegistry", () => {
     }>();
     expectTypeOf<OpInput<"wire.set">["who"]>().toEqualTypeOf<MemberId>();
     expectTypeOf<OpInput<"wire.set">["level"]>().toEqualTypeOf<Level>();
-    expectTypeOf<Omit<OpInput<"wire.set">, "wireId">>().toExtend<Omit<Wire, "id">>();
+    // Its conditions stand in one form or in the other.
+    type Conditions = "requirements" | "asks" | "needsPasskey";
+    expectTypeOf<Omit<OpInput<"wire.set">, "wireId" | Conditions>>().toExtend<
+      Omit<Wire, "id" | Conditions>
+    >();
   });
 });

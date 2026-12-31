@@ -18,6 +18,7 @@ import {
   type ViewTilesPatch,
 } from "@kitshn/core/client";
 import type {
+  WireRequirement,
   BuiltinInput,
   BuiltinOutput,
   Wire,
@@ -34,6 +35,7 @@ import type {
   OpResult,
   PauseMode,
 } from "@kitshn/core/client";
+import type { IdentityReview } from "../ask/identity-sharing.ts";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { decodeAsk, getJson } from "../lib/kernel.ts";
@@ -165,6 +167,10 @@ export type LiveEvent =
 export interface ReviewedWire {
   readonly viewerId: MemberId;
   readonly expectedWire: Wire | null;
+  /** The conditions of that share, where `asks` and `needsPasskey` say only a part of them. */
+  readonly expectedRequirements?: readonly WireRequirement[] | undefined;
+  /** What the person read. The Worker refuses the call when it would say something else now. */
+  readonly review?: Pick<IdentityReview, "proposal" | "reviewKey"> | undefined;
   /** Missing: the page read what the change does from the Worker's own review (`IdentityReview.tsx`). */
   readonly impactId?: string;
 }

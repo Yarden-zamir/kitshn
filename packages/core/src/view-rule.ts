@@ -93,6 +93,11 @@ function both(...verdicts: readonly (Run | Ask)[]): Run | Ask {
   };
 }
 
+const afterYesAtPage = (grant: WireGrant): WireGrant =>
+  grant.requirements === undefined
+    ? { ...grant, asks: AT_PAGE }
+    : { ...grant, requirements: [...grant.requirements, { kind: "page" }] };
+
 /** The same verdict for a call that also makes a Wire: `caller` holds all of it, at once or after a yes at the page. */
 function giving(
   graph: Graph,
@@ -106,7 +111,7 @@ function giving(
   const passkey = provesPasskey(graph, { ...one, page });
   if (holdsGrant(graph, caller, passkey, grant, now)) return rule;
   // What they hold only through a Wire that asks at the page, they pass on with that yes.
-  if (!holdsGrant(graph, caller, passkey, { ...grant, asks: AT_PAGE }, now))
+  if (!holdsGrant(graph, caller, passkey, afterYesAtPage(grant), now))
     return { verdict: "refuse", reason: "grant-above-caller" };
   if (saidYes(page)) return rule;
   const needs = (grant.ops ?? [null]).map((op) => ({ ...asTarget(grant), level: grant.level, op }));

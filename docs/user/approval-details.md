@@ -109,9 +109,33 @@ A command that a machine also starts while it is offline, and an event that star
 
 **When a press itself needs approvals,** the last approval starts it, once, also when the page is closed. A button that the page did not [prepare](active-sites.md#recover-an-edit-upload-queued-call-or-button-press) waits for its page, which sends the call again.
 
-## An agent shares something
+## Somebody shares something
 
-`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, and the same call again reads what it made. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If `wire.share` or `wire.set` goes through a share that asks one person, and nobody whom your shares name can give all of it, alone or together, one owner is asked in their place, and whoever asks reads only "an owner". If your shares only ask several people who hold less, it is refused. `wire.delete` is refused then, and so is a share by a login of kitshn whose own share needs a passkey besides. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
+`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, also when whoever asked is gone by then, and the same call again reads what it made. The map shares the same way. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If `wire.share` or `wire.set` goes through a share that asks one person, and nobody whom your shares name can give all of it, alone or together, one owner is asked in their place, and whoever asks reads only "an owner". If your shares only ask several people who hold less, it is refused. `wire.delete` is refused then, and so is a share by a login of kitshn whose own share needs a passkey besides. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
+
+**Conditions of its own.** A share can need what `asks` and `needsPasskey` cannot say, such as two approvers. Send `requirements` in place of both:
+
+```json
+{
+  "wireId": null,
+  "who": "kim",
+  "targetKind": "card",
+  "targetId": "menu",
+  "level": "use",
+  "ops": null,
+  "endsAt": null,
+  "requirements": [
+    { "kind": "approval", "memberId": "dana", "self": true },
+    { "kind": "approval", "memberId": "sam", "self": true }
+  ]
+}
+```
+
+- You see the person who gets the share and each approver on your map. Otherwise kitshn refuses it.
+- A new share can be easier than your own. Then everybody who approves for you decides, and the request says that not all of them approve later.
+- A share that is there keeps every condition that you are under yourself, or an owner changes it.
+- A change with `asks` and `needsPasskey` alone is refused if the share has more conditions, so none goes away unseen.
+- `wire.share` and a new Room with shares take no `requirements`.
 
 ## Machines
 

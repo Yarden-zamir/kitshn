@@ -1,11 +1,11 @@
 import { MapSharing } from "./MapSharing.tsx";
 import { RecoveryUnavailable } from "../ask/sharing-client.ts";
-import { canonicalJson } from "@kitshn/core/client";
+import { canonicalJson, CHANGED_SINCE_READ } from "@kitshn/core/client";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
-import type { OpName, OpResult } from "@kitshn/core/client";
+import type { AskId, OpName, OpResult } from "@kitshn/core/client";
 import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -20,6 +20,8 @@ type Stage =
       seen: readonly string[];
       added: readonly string[];
       changed: boolean;
+      /** kitshn has a newer state of access, which this page may not have yet. */
+      refused?: true;
     }
   | { kind: "pending" | "checking receipt"; proposal: Proposal }
   | { kind: "saving" };
@@ -30,14 +32,14 @@ const ENDED = "This change did not go ahead. Look at who has access before you s
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
-  /** `asked`: nothing changed yet, because kitshn asked for an approval or a passkey first. */
-  onCommitted: (edit: IdentityEdit, asked?: boolean) => void,
+  /** `asked`: the request of a change that waits for an approval or a passkey first, so nothing changed yet. */
+  onCommitted: (edit: IdentityEdit, asked?: AskId) => void,
   canConfirm: (proposal: Proposal) => boolean = () => true,
   /**
    * Sends the change as an ordinary call, which asks for a passkey or an approval by itself. null: it cannot say this
    * one. It runs on the stack of the click, so that the window of the passkey can open.
    */
-  ordinary: (edit: IdentityEdit) => Promise<OpResult<OpName>> | null = () => null,
+  ordinary: (edit: IdentityEdit, review?: IdentityReview) => Promise<OpResult<OpName>> | null = () => null,
 ) {
   const runtime = useContext(MapSharing);
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
@@ -96,9 +98,9 @@ export function useIdentityReview(
     if (!active && !(atOnce && (await send(edit)))) await check(edit, null, atOnce);
   };
   /** false: the ordinary call cannot say this change, and nothing is sent. */
-  const send = async (edit: IdentityEdit) => {
+  const send = async (edit: IdentityEdit, review?: IdentityReview) => {
     if (lock.current) return true;
-    const sent = ordinary(edit);
+    const sent = ordinary(edit, review);
     if (sent === null) return false;
     lock.current = true;
     setStage({ kind: "saving" });
@@ -106,8 +108,10 @@ export function useIdentityReview(
       const result = await sent;
       if (result.ok || "askId" in result) {
         setStage({ kind: "editing" });
-        onCommitted(edit, !result.ok);
-      } else failed(result.error.message);
+        onCommitted(edit, result.ok ? undefined : result.askId);
+      } else if (review && result.error.message === CHANGED_SINCE_READ)
+        setStage({ kind: "review", review, seen: review.effects, added: [], changed: false, refused: true });
+      else failed(result.error.message);
     } finally {
       lock.current = false;
     }
@@ -115,7 +119,8 @@ export function useIdentityReview(
   };
   const finish = async (proposal: Proposal, review?: IdentityReview) => {
     if (!identity || lock.current || identity.viewer !== proposal.viewer) return;
-    if (review && (!allowed(proposal) || review.blocked !== undefined || (await send(proposal)))) return;
+    if (review && (!allowed(proposal) || review.blocked !== undefined || (await send(proposal, review))))
+      return;
     lock.current = true;
     setStage(review ? { kind: "saving" } : { kind: "checking receipt", proposal });
     try {
@@ -168,6 +173,14 @@ export function useIdentityReview(
     // New lines count as read once the button was ready. Until then their marks stay.
     void check(review.proposal, news !== null && read !== news ? stage.seen : review.effects);
   }, [moved, identity?.revision, review]);
+  // The new state comes a moment after the refusal, and the effect above reads it. Not each change brings one.
+  const refused = stage.kind === "review" && stage.refused === true;
+  const readAnyway = useEffectEvent(() => void (review && check(review.proposal, review.effects)));
+  useEffect(() => {
+    if (!refused || moved) return;
+    const timer = setTimeout(readAnyway, 1000);
+    return () => clearTimeout(timer);
+  }, [refused, moved]);
   const controls = active && (
     <div className="identity-stack" aria-live="polite">
       {busy && (
@@ -215,10 +228,10 @@ export function useIdentityReview(
           ) : (
             <Button
               variant="primary"
-              disabled={stale || (news !== null && read !== news)}
+              disabled={stale || refused || (news !== null && read !== news)}
               onClick={() => void finish(review.proposal, review)}
             >
-              {stale ? "Checking again…" : "Confirm changes"}
+              {stale || refused ? "Checking again…" : "Confirm changes"}
             </Button>
           )}
         </>
