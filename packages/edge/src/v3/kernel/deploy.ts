@@ -6,7 +6,7 @@
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
 import type { ChangeSummary } from "@kitshn/core/history";
-import { askAgain } from "./noes.ts";
+import { askAgain, sharesLeftOut } from "./noes.ts";
 import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
@@ -169,6 +169,8 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
+import { READ_MAP } from "./top-room.ts";
+import { isPerson } from "./person-gate.ts";
 import { NEW_DOMAIN, domainNeed } from "./domain-needs.ts";
 import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
 import { cannotAdd, newDomainLines, type InfrastructureManager, within } from "./infrastructure.ts";
@@ -189,7 +191,7 @@ import { keepApprovals } from "./ask-keep.ts";
 import { appWires } from "./app-rights.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import type { RunsOn } from "./passes.ts";
-import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
+import { cardTitle, loadGraph, readingGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import {
   withoutButtons as leavesButtons,
   keepPreview,
@@ -1101,19 +1103,45 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       now,
     ).verdict === "run";
   /**
+   * `sees` for a read of names. Whoever holds the top Room with their passkey needs none here, as for the map
+   * (`access/reads-without-proof`). `content`: it reads more than names, so nobody goes without. For the rest, `complete` asks for it: an answer never leaves out quietly what it opens.
+   */
+  const readsNames = (
+    { caller, now }: { readonly caller: PluginCaller; readonly now: number },
+    content = false,
+  ) => {
+    const all = loadGraph(sql);
+    const { memberId } = caller;
+    const person = isPerson(all, memberId);
+    const names = person && !content;
+    const graph = names ? readingGraph(sql, all) : all;
+    const passkey = !!caller.passkey || (names && holdsTopRoom(graph, memberId, READ_MAP, now));
+    const hidden: Requirement[] = [];
+    return {
+      graph,
+      seen: (target: Target) => {
+        const shown = sees(graph, memberId, target, now, passkey);
+        if (!shown && person && sees(graph, memberId, target, now, true))
+          hidden.push({ ...target, level: "view", op: "deploy.context" });
+        return shown;
+      },
+      complete: () => {
+        if (hidden.length > 0)
+          throw new PluginError("passkey", "Confirm with your passkey.", hidden.slice(0, 1));
+      },
+    };
+  };
+  /**
    * A stored recipe as the caller may read it: only the apps whose cards it sees, in both snapshots, with no `suggest`
    * (it names people and Rooms that the map owns now). Null when it sees none of the current cards.
    */
   const recipeFor = (
-    graph: Graph,
+    { graph, seen: sees }: Pick<ReturnType<typeof readsNames>, "graph" | "seen">,
     memberId: MemberId,
     stored: StoredRecipe,
-    now: number,
-    passkey = false,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
-    const seen = (cardId: string) =>
-      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now, passkey);
+    const seen = (cardId: string) => graph.cards.has(cardId as CardId) && sees(cardTarget(cardId as CardId));
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(
@@ -1392,6 +1420,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const claim = caller.oidcRepoId || input.cardId ? undefined : input.claim;
           const repo = claim ? claimedName(claim) : callerRepo(graph, caller.memberId);
           const repoRun = repoRunOf(graph, caller);
+          /** Whose app it is, whatever ID its card gets. A computer has no repository, so its app belongs to who deploys. */
+          const sharesOf = caller.oidcRepoId
+            ? appOf(caller.oidcRepoId, input.key)
+            : `${caller.memberId}:${claim ? claimText(claim) + " " : ""}${input.cardId ?? input.key}`;
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
           const onEdge =
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
@@ -2357,6 +2389,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
+            const shares = made.wires.length > 0 ? sharesOf : undefined;
             const place = candidates.find(({ id }) => id === placeId);
             const known = ownerAsks && repoRun ? knownRepo(graph, repoRun) : null;
             const hash = await askBinding(key, ENSURE_OP, {
@@ -2375,7 +2408,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead, newApp },
+              deploys: { cardId, lent, place: placeId, instead, newApp, shares },
               ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
@@ -2597,6 +2630,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               writeTime,
               skipped,
             ).map(({ wire }) => wire);
+            if (wires.length > 0 && sharesLeftOut(sql, sharesOf)) {
+              wires = [];
+              skipped.push("the shares: an approver approved this once");
+            }
           }
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);
@@ -3145,17 +3182,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // The zones and the trusted owners describe this kitshn, so a visitor with no login gets none of them.
           if (memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Sign in to read what a recipe may use on this kitshn.");
-          const graph = loadGraph(sql);
+          const reads = readsNames(context);
+          const { graph, seen } = reads;
           const facts = config.context?.() ?? { zone: null, zones: [], host: null, trustedOwners: [] };
-          const passkey = context.caller.passkey;
           const rooms = cardRooms(graph)
-            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now, passkey))
+            .filter((room) => seen(roomTarget(room.id)))
             .map((room) => ({ id: room.id, name: room.name }));
           // The names of the identities and Member sets are part of the map, so a caller that does not see the Room
           // kitshn gets only everyone.
           const members = [
             { id: EVERYONE_MEMBER_ID, name: "everyone" },
-            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now, passkey)
+            ...(seen(roomTarget(KITSHN_ROOM_ID))
               ? [...graph.members.values()]
                   .filter((member) => member.kind !== "leaf")
                   .map(({ id }) => ({ id, name: publicName(graph, id) }))
@@ -3165,7 +3202,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const stores: Record<string, { title: string; secrets: string[]; values: string[] }> = {};
           const plugins: Record<string, { schema: unknown; env: boolean; backup: boolean }> = {};
           for (const card of graph.cards.values()) {
-            if (!sees(graph, memberId, cardTarget(card.id), context.now, passkey)) continue;
+            if (!seen(cardTarget(card.id))) continue;
             const keys = values.keys(card.id).filter((key) => !key.startsWith("preview:"));
             if (keys.length > 0)
               stores[card.id] = {
@@ -3186,6 +3223,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               };
             }
           }
+          reads.complete();
           return {
             zone: facts.zone,
             zones: seenZones(graph, memberId, facts, context.now),
@@ -3302,28 +3340,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         read: "caller",
         requires: () => [],
         async run(context, input) {
-          const graph = loadGraph(sql);
           const stored =
             "cardId" in input
               ? recipeByCard(sql, input.cardId)
               : "repoId" in input
                 ? recipeByRepoId(sql, input.repoId)
                 : recipeByRepo(sql, input.repo);
-          const visible = (passkey?: boolean) =>
-            stored && recipeFor(graph, context.caller.memberId, stored, context.now, passkey);
-          const recipe = visible(context.caller.passkey);
+          const reads = readsNames(context, true);
+          const recipe = stored && recipeFor(reads, context.caller.memberId, stored);
+          reads.complete();
           if (recipe !== null) return recipe;
-          const proved = visible(true);
-          if (proved !== null)
-            throw new PluginError(
-              "passkey",
-              "Confirm with your passkey.",
-              Object.values(proved.current.cards).map((id) => ({
-                ...cardTarget(id as CardId),
-                level: "view",
-                op: "deploy.context",
-              })),
-            );
           // A recipe that the caller may not read answers as one that does not exist.
           throw new PluginError("not-found", "No stored recipe.");
         },
@@ -3339,16 +3365,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         read: "caller",
         requires: () => [],
         async run(context) {
-          const graph = loadGraph(sql);
+          const reads = readsNames(context);
           const recipes = sql
             .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
             .toArray()
             .flatMap((row) => {
               const stored = recipeByRepoId(sql, row.scope_key);
-              const visible =
-                stored === null
-                  ? null
-                  : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
+              const visible = stored && recipeFor(reads, context.caller.memberId, stored);
               return visible === null ? [] : [visible];
             })
             .map((stored) => ({
@@ -3359,6 +3382,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               sha256: stored.current.source.sha256,
               at: stored.current.at,
             }));
+          reads.complete();
           return { recipes };
         },
       }),

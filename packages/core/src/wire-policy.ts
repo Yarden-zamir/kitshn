@@ -5,8 +5,11 @@ import {
   targetKey,
   EVERYONE_MEMBER_ID,
   callerLeaves,
+  isView,
+  type Graph,
   canUsePasskey,
   getLeaf,
+  leavesOf,
   principalOf,
   type GraphInput,
   type MemberId,
@@ -37,12 +40,18 @@ export interface VerificationSettings {
   readonly defaultAgeMs: number;
   /** Enabled, enrolled and trusted for this leaf on the current route. */
   readonly methods: (leaf: MemberId) => readonly VerificationMethod[];
+  /** The proof of the person at the page counts for a view. No request waits for one, so only the rule for a call says so. */
+  readonly views?: true;
 }
 export interface PolicyCall {
   readonly caller: MemberId;
+  /** Who asks, where that is not the caller: the person who uses a view. */
+  readonly asker?: MemberId | undefined;
   readonly requirements: readonly Requirement[];
   /** Who gets more by it, so nobody of them approves it. */
   readonly gains?: readonly MemberId[] | undefined;
+  /** Whom the shares name, also where nobody of them holds what they would approve. The answer checks that. */
+  readonly named?: true;
   readonly requestedWire?: PolicyGrant;
   /** The approvers give `requestedWire`, so each of them holds all of it. Else the caller gives it, and holds it too. */
   readonly approversGive?: boolean | undefined;
@@ -105,7 +114,18 @@ export function buildWirePolicy(
     const { requirements: _, ...scope } = wire;
     return { ...scope, asks: null, needsPasskey: rows.some((row) => row.kind === "verification") };
   });
-  const graph = buildGraph({ ...input, wires });
+  return policyOn(buildGraph({ ...input, wires }), conditions, settings);
+}
+
+/** The one rule on a graph that is there already. `conditions` has each Wire of the graph. */
+export function policyOn(
+  graph: Graph,
+  conditions: {
+    get(id: WireId): readonly WireRequirement[] | undefined;
+    values(): Iterable<readonly WireRequirement[]>;
+  },
+  settings: VerificationSettings,
+) {
   for (const rows of conditions.values())
     for (const row of rows) {
       if (row.kind === "approval" && !graph.members.has(row.memberId))
@@ -116,11 +136,22 @@ export function buildWirePolicy(
     .map((member) => member.id)
     .sort();
   const capable = (leaf: MemberId, row: VerificationRow) =>
-    canUsePasskey(getLeaf(graph, leaf).verifier)
+    canUsePasskey(getLeaf(graph, leaf).verifier) || (settings.views === true && isView(getLeaf(graph, leaf)))
       ? settings.methods(leaf).filter((method) => supportsVerification(row, method, settings.defaultAgeMs))
       : [];
   const verifiedBy = (leaf: MemberId, row: VerificationRow, proof: PolicyCall["verified"]) =>
     capable(leaf, row).some((method) => proof(leaf, row, method));
+  /** What a request of each Wire waits for, in one order. A map answers thousands of calls, so each Wire is read once. */
+  const waitsFor = new Map<WireId, readonly RequestRow[]>();
+  const rowsOf = (id: WireId) => {
+    const known =
+      waitsFor.get(id) ?? unionRequirements(conditions.get(id)!.filter((row) => row.kind !== "page"));
+    waitsFor.set(id, known);
+    return known;
+  };
+  /** The rows of one share are in order already. */
+  const union = (lists: readonly (readonly RequestRow[])[]) =>
+    lists.length === 1 ? lists[0]! : unionRequirements(lists.flat());
   const asksPage = (id: WireId) => conditions.get(id)!.some((row) => row.kind === "page");
   const viable = (leaf: MemberId, id: WireId, proof: PolicyCall["verified"] = () => true) =>
     conditions.get(id)!.every((row) => row.kind === "verification" && verifiedBy(leaf, row, proof));
@@ -154,7 +185,7 @@ export function buildWirePolicy(
       for (const wireId of ids) {
         // The person at the page says yes there, and no page waits with a request (`PageOfCall`).
         if (asksPage(wireId)) continue;
-        const rows = unionRequirements(conditions.get(wireId)!.filter((row) => row.kind !== "page"));
+        const rows = rowsOf(wireId);
         if (call.alone && ordinaryConditions({ requirements: rows }, settings.defaultAgeMs)?.asks !== null)
           continue;
         const pending: RequestRow[] = [];
@@ -172,6 +203,7 @@ export function buildWirePolicy(
         }
         if (available) choices.push({ wireId, rows, pending });
       }
+      if (call.named) return choices;
       const targets = [...ids].map((id) => targetKey(graph.wires.get(id)!));
       const near = ({ wireId }: WirePath) => targets.indexOf(targetKey(graph.wires.get(wireId)!));
       return choices.sort(
@@ -193,6 +225,7 @@ export function buildWirePolicy(
     >();
     /** `needs`: the positions of the needs that this login would approve. */
     function canAnswer(leaf: MemberId, needs: readonly number[]) {
+      if (call.named) return true;
       // A potential approver may still step up. Recorded answers require actual current proof.
       const proof = reservedLeaves.has(leaf) || call.denier === leaf ? call.answerVerified : () => true;
       // Whoever says no has to prove nothing for it.
@@ -217,11 +250,12 @@ export function buildWirePolicy(
       );
     }
     const principal = (leaf: MemberId) => principalOf(graph, leaf).id;
-    const callerPrincipal = principal(caller);
+    const asker = call.asker ?? caller;
+    const callerPrincipal = principal(asker);
     const independent = (leaf: MemberId) => principal(leaf) !== callerPrincipal;
     /** `first`: the position of the need of the first path. */
     function decide(selected: WirePath[], partial = false, first = 0) {
-      const rows = unionRequirements(selected.flatMap((path) => path.rows));
+      const rows = union(selected.map((path) => path.rows));
       const approvals = rows.filter((row) => row.kind === "approval");
       const singleApproval = rows.length === 1 && approvals.length === 1;
       if (!partial && call.answerGrants?.length && (!singleApproval || answers.size !== 1)) return null;
@@ -232,18 +266,22 @@ export function buildWirePolicy(
         const needs = selected.flatMap(({ rows }, i) =>
           rows.some((row) => row.kind === "approval" && row.memberId === memberId) ? [first + i] : [],
         );
-        const members = answers.has(memberId) ? [answers.get(memberId)!] : approvers;
+        const members = call.named
+          ? [...leavesOf(graph, memberId)]
+          : answers.has(memberId)
+            ? [answers.get(memberId)!]
+            : approvers;
         return members.filter(
           (leaf) =>
-            leaf !== EVERYONE_MEMBER_ID &&
-            isApprover(graph, leaf, memberId, caller, self, call.gains) &&
+            (call.named || leaf !== EVERYONE_MEMBER_ID) &&
+            isApprover(graph, leaf, memberId, asker, self, call.gains) &&
             canAnswer(leaf, needs),
         );
       });
       const choices = options.map((list) => [...new Set(list.map(principal))]);
       if (!distinctAssignment(choices)) return null;
       if (partial) return true;
-      const pending = unionRequirements(selected.flatMap((path) => path.pending));
+      const pending = union(selected.map((path) => path.pending));
       const eligible = new Map<MemberId, MemberId[]>();
       const deniers = new Map<MemberId, MemberId[]>();
       approvals.forEach(({ memberId }, i) => {
@@ -353,5 +391,19 @@ export function buildWirePolicy(
       fallback ?? { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" }
     );
   }
-  return { evaluate, holds, checkK105: (now: number) => checkK105(graph, now, viable) };
+  /** Whether a share asks the person at the page for this, and nothing else is missing. */
+  const pageAsks = (caller: MemberId, need: Requirement, now: number, verified: PolicyCall["verified"]) =>
+    ruleScope(graph, [need], now, "defer")
+      .candidates(caller)[0]!
+      .some(
+        ({ source }) =>
+          asksPage(source.wireId) &&
+          conditions
+            .get(source.wireId)!
+            .every(
+              (row) =>
+                row.kind === "page" || (row.kind === "verification" && verifiedBy(caller, row, verified)),
+            ),
+      );
+  return { evaluate, holds, pageAsks, checkK105: (now: number) => checkK105(graph, now, viable) };
 }

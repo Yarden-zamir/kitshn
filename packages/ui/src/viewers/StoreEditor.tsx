@@ -4,6 +4,7 @@
 // Actions, whose health `actions.schedules` answers. A one-click test writes a hidden `http` Action (`actions.configure`).
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
+import { ASKED } from "../lib/op.ts";
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
 import { capabilityConfig, previewOf, steeringKeyNote, steersPrograms } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
@@ -268,7 +269,7 @@ export function StoreEditor({
       if (!result.ok)
         setNotice(
           "askId" in result && !("identityRequest" in result && result.identityRequest)
-            ? "This change waits for an approval. Once somebody approved it, do the same again here."
+            ? `${ASKED} Once somebody approved it, do the same again here.`
             : (resultNotice(result) ?? `kitshn refused ${action.title}.`),
         );
       else {

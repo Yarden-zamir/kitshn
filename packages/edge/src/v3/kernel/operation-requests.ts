@@ -97,7 +97,7 @@ import { hasStart } from "./starts.ts";
 import { resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks, endOf } from "./looks.ts";
-import { noteNo } from "./noes.ts";
+import { noteNo, noteShares } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
 import { saidYesNow } from "./acting.ts";
 import { viewStillMay } from "./through-view.ts";
@@ -360,6 +360,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         noteNo(s.sql, change.requestId);
       }
       const saved = change.ready ? stored(change.requestId) : undefined;
+      if (saved?.shares)
+        noteShares(s.sql, saved.shares, change.requestId, { caller: saved.identity.memberId, at: s.now() });
       if (change.closed) saidNo(s.sql, change.requestId, s.now());
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
@@ -579,6 +581,7 @@ export type SeveralCall = Describing & {
         readonly cardId: CardId;
         readonly newApp?: AskedApp | undefined;
         readonly gives?: CardId | undefined;
+        readonly shares?: string | undefined;
       })
     | undefined;
 };
@@ -928,6 +931,7 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(newApp ? { newApp } : {}),
+    ...(deploys?.shares ? { shares: deploys.shares } : {}),
     ...(starts
       ? {
           start: {

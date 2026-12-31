@@ -1,3 +1,5 @@
+import { actingView } from "../kernel/acting.ts";
+import { viewHolds } from "../kernel/through-view.ts";
 import {
   canonicalJson,
   cardTarget,
@@ -6,7 +8,9 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  KITSHN_ROOM_ID,
   type Requirement,
+  roomTarget,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -85,6 +89,8 @@ export function refuseBorrowedHookGrants(
   for (const [key, entry] of after) {
     const old = before.get(key);
     if (entry.kind === "hook" || keptOf(old, entry)) continue;
+    // Nobody is asked for what the view does not get by it.
+    if (old?.same !== entry.same && !viewMayPress(graph, entry, now)) throw beyondView(entry);
     const lacks = entry.needs(graph)?.find((need) => !entryCovers(graph, memberId, [need], now));
     if (lacks) keepsWorking(old, entry, lacks);
   }
@@ -127,6 +133,22 @@ function keepsWorking(old: SiteEntry | undefined, entry: SiteEntry, lacks: Requi
     `${called} ${entry.name} needs ${what} without an Ask or passkey.${instead}`,
   );
 }
+
+/**
+ * Each press works in the name of who set the button up. So a view that sets one up needs all that a press does, and
+ * everything where only the press says what that is. What an operation needs can depend on its input, such as the rule of
+ * a row, so the view needs each of them at `control`.
+ */
+function viewMayPress(graph: Graph, entry: SiteEntry, now: number): boolean {
+  const through = actingView();
+  if (through === null || entry.kind !== "button") return true;
+  const all: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null };
+  // Whether the person proved a passkey is no matter of the view.
+  const needs = (entry.needs(graph) ?? [all]).map((need) => ({ ...need, level: "control" as const }));
+  return viewHolds(graph, { ...through, passkey: true }, needs, now, { looks: false });
+}
+const beyondView = ({ name }: SiteEntry) =>
+  new PluginError("refused", `The button ${name} does more than this view may do.`);
 
 /** How a write of the config rests on several people. */
 export interface OnApprovals {
@@ -179,6 +201,11 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       const lacks = (entry.needs(graph()) ?? []).filter(
         (need) => !entryCovers(graph(), memberId, [need], now),
       );
+      if (!viewMayPress(graph(), entry, now)) {
+        if (again !== key && old?.same === entry.same && old.config.grantedBy !== undefined)
+          return { grantedBy: old.config.grantedBy };
+        throw beyondView(entry);
+      }
       // What waited for it on approvals does not go out because one person starts it alone.
       const since = old?.config.approval === undefined ? sinceOf(old) : at;
       const alone = {
