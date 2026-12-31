@@ -289,6 +289,41 @@ describe("somebody who does not see every share", () => {
   });
 });
 
+describe("a request that brings a share back", () => {
+  const GARDEN = "the Room Garden and all in it";
+  /** What ann has beside the share that comes back, and the line that says so. */
+  const BESIDE = {
+    nothing: [{}, null, `ann gains use on ${GARDEN}.`],
+    "the same": [{}, {}, "ann can use Garden, with no end."],
+    more: [{}, { level: "control" }, "ann can use Garden, with no end."],
+    "the same after a yes": [
+      {},
+      { asks: "owner" },
+      `ann has use on ${GARDEN} already, but only after a yes. That limit goes.`,
+    ],
+    "the same with another condition": [
+      { asks: "owner" },
+      { needsPasskey: true },
+      "ann can use Garden, with approval from owner, with no end.",
+    ],
+    "the same operations": [
+      { ops: ["secrets.read"] },
+      { ops: ["secrets.read"] },
+      "ann can use Garden, only secrets.read, with no end.",
+    ],
+  } as const;
+  for (const [name, [share, beside, text]] of Object.entries(BESIDE))
+    scenario(`always says who gets what: beside ${name}`, async (f) => {
+      start(f);
+      has(f, "back", "ann", "garden", { level: "use", ...share });
+      if (beside) has(f, "beside", "ann", "garden", { level: "use", ...beside });
+      const gone = await f.admin.op("wire.delete", { wireId: "back" }, undefined, crypto.randomUUID());
+      const { data } = await gone.json<{ data: { changeId: string } }>();
+      const page = await says(f, "change.undo", { changeId: data.changeId });
+      expect(page.filter((line) => /^ann (can use|gains|has) /.test(line))).toEqual([text]);
+    });
+});
+
 describe("a request that waits", () => {
   const own = (f: Fixture, op: string, input: object) =>
     f.admin.op(op, input, undefined, crypto.randomUUID());

@@ -1723,6 +1723,8 @@ function mapEffects(
   const changed = [...new Map(places.map((on) => [targetKey(on), on])).values()].filter(
     (on) => access(allBefore, on) !== access(allAfter, on),
   );
+  /** The shares that a line of its own names, here or on another part of the page. */
+  const ownLine = new Set<string>();
   const affected = sharesTouched(allBefore, allAfter, changed);
   const [before, after] = [allBefore, allAfter].map(asSeen(real, affected)) as [Graph, Graph];
   // A Wire that is new or gets other terms says its terms below. One whose time is over gives nothing.
@@ -1774,6 +1776,7 @@ function mapEffects(
     for (const grant of without(next, held)) {
       if (!widens(before, held, after, grant)) continue;
       gained.push(grant);
+      if (saidElsewhere(grant) || grant.ops !== null) ownLine.add(grant.source.wireId);
       if (saidElsewhere(grant)) continue;
       const text = `${WHO} can ${was ? "now " : ""}${doesWith(after, grant, on, HERE)}`;
       // Each place that opens to strangers has a line of its own.
@@ -1819,6 +1822,7 @@ function mapEffects(
     lines: impact,
     loses,
     addresses,
+    says,
   } = mapImpact([before, after], real, changed, affected, now, namesOn(before, after), saidElsewhere);
   if (real.sees !== undefined && (loses || [...does.values()].some(({ rank }) => rank < 0)))
     lines.push(MAY_STILL);
@@ -1848,8 +1852,8 @@ function mapEffects(
   for (const wire of written) {
     const was = before.wires.get(wire.id);
     if (was) add(previousWireEffect(before, was, "Replace"));
-    // The lines about people name everybody but a group, which can get more of them later.
-    if (after.members.get(wire.who)?.kind !== "leaf")
+    // A group can get more people later. For one person this stays out only where another line says what they get.
+    if (after.members.get(wire.who)?.kind !== "leaf" || !(says(wire) || ownLine.has(wire.id)))
       lines.push(
         ...requestedWireEffects(after, wire, sees, combinedRequirements(after, wire.id), impact).lines,
       );

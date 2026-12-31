@@ -20,6 +20,7 @@ import {
   normalizeWireRequirements,
   type PolicyWire,
   type Target,
+  type Wire,
   targetKey,
   utcTime,
 } from "@kitshn/core";
@@ -326,6 +327,12 @@ export function impactOf(
   type Group = { readonly does: Does; readonly on: Set<string>; readonly ids: Set<MemberId> };
   const groups = new Map<string, Group>();
   const still = new Map<MemberId, Map<string, Exclude<Has, null>>>();
+  /** The most that a line says somebody gets at a place, or gets without a limit. */
+  const mostTold = new Map<string, Has>();
+  const tell = (id: MemberId, on: string, has: Has) => {
+    const key = canonicalJson([id, on]);
+    if (!covers(mostTold.get(key) ?? null, has)) mostTold.set(key, has);
+  };
   const put = (does: Does, on: string, id: MemberId) => {
     // Those who get the same at the same place stand together, and so do the places of one person.
     const key = canonicalJson([does.was, does.is, how(does), top.has(on) ? on : id]);
@@ -358,6 +365,7 @@ export function impactOf(
           gains(each) === gains(does) &&
           how(each) === how(does),
       );
+      if (gains(does)) tell(id, on, does.is);
       if (top.has(on) || !same) put(does, on, id);
     }
   }
@@ -442,6 +450,7 @@ export function impactOf(
       const group = freer.get(key) ?? { has, limit, on, ids: new Set() };
       group.ids.add(id);
       freer.set(key, group);
+      tell(id, on, has);
     }
   const ends = [...freer.values()].map(({ has, limit, on, ids }) => {
     const them = who(ids);
@@ -593,5 +602,8 @@ export function impactOf(
       ([id, row]) =>
         id === EVERYONE_MEMBER_ID || [...row.values()].some((does) => nothing(does) || does.stays),
     );
-  return { lines, bound, loses, addresses };
+  /** Whether a line says that the one whom this share names gets it. */
+  const says = (wire: Wire) =>
+    covers(mostTold.get(canonicalJson([wire.who, targetKey(wire)])) ?? null, givesOf(wire));
+  return { lines, bound, loses, addresses, says };
 }
