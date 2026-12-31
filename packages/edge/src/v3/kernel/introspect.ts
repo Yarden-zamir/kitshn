@@ -350,7 +350,7 @@ function cardView(
     ...(connecting && cardHostnames(card).length > 0 ? { connecting } : {}),
     ...(head === ""
       ? {
-          empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
+          empty: mayPublish(scope.map?.display ?? scope.graph, scope.viewer, card.id, scope.now)
             ? ("publish" as const)
             : ("view" as const),
         }

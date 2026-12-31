@@ -2,6 +2,7 @@
 import type { MemberId } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { END_OLDER_REQUESTS } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { type Answer, FILES, type Fixture, approval, byRun, scenario } from "./two-approvals.ts";
@@ -9,6 +10,8 @@ import { type Answer, FILES, type Fixture, approval, byRun, scenario } from "./t
 const turn = (f: Fixture, on: boolean) => {
   putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
   f.flags.enabled = on;
+  // As the change-over does (`turnOn`).
+  if (on) f.sql.exec(END_OLDER_REQUESTS);
   f.changed();
 };
 const ensure = (f: Fixture, driver = "site", more: object = {}, who = "bot") =>
@@ -195,18 +198,23 @@ describe("a new app that somebody asked for before the start", () => {
   for (const who of ["bot", "kim"])
     for (const [what, more] of Object.entries(CALLS))
       for (const approved of [false, true])
-        scenario(`${who}, ${what}: ${approved ? "goes on" : "is the same request"}`, async (f) => {
-          f.unshare();
-          f.grant("garden", who, { asks: "owner" });
-          turn(f, false);
-          const { askId } = await ensure(f, "site", more, who);
-          if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
-          f.advance(1000);
-          turn(f, true);
-          const again = await ensure(f, "site", more, who);
-          if (approved) expect(again).toMatchObject({ ok: true, data: { created: true } });
-          else expect([again.askId, again.identityRequest]).toEqual([askId, undefined]);
-        });
+        scenario(
+          `${who}, ${what}: asks once more after the start, ${approved ? "also with a yes from before" : "and goes on"}`,
+          async (f) => {
+            f.unshare();
+            f.grant("garden", who, { asks: "owner" });
+            turn(f, false);
+            const { askId } = await ensure(f, "site", more, who);
+            if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+            f.advance(1000);
+            turn(f, true);
+            const again = await ensure(f, "site", more, who);
+            expect(again).toMatchObject({ ok: false, identityRequest: true });
+            expect(again.askId).not.toBe(askId);
+            expect(await yes(f, "owner", again.askId)).toMatchObject({ ok: true });
+            expect(await ensure(f, "site", more, who)).toMatchObject({ ok: true, data: { created: true } });
+          },
+        );
   scenario("another app asks for itself", async (f) => {
     f.unshare();
     f.grant("garden", "bot", { asks: "owner" });
@@ -263,11 +271,6 @@ describe("a repeated call whose older request ended with the start", () => {
       expect(old.askId, JSON.stringify(old)).toBeDefined();
       expect((await send()).askId).toBe(old.askId);
       turn(f, true);
-      expect((await send()).askId).toBe(old.askId);
-      // Something that the older request names is another one now.
-      await f.op("owner", "card.set_data", { cardId: "app", name: "Other" });
-      f.grant("garden", "kim", { id: "kims", level: "view" });
-      f.changed();
       const next = await send();
       expect(next, JSON.stringify(next)).toMatchObject({ ok: false, askId: expect.any(String) });
       expect(next.askId).not.toBe(old.askId);
@@ -284,23 +287,6 @@ describe("a repeated call whose older request ended with the start", () => {
       expect(open()).toBe(1);
     });
 });
-for (const approved of [false, true])
-  scenario(
-    `another new app of the same Room leaves a request alone${approved ? " that has its yes" : ""}`,
-    async (f) => {
-      f.unshare();
-      f.grant("garden", "bot", { asks: "owner" });
-      turn(f, false);
-      const { askId } = await ensure(f);
-      if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
-      f.advance(1000);
-      turn(f, true);
-      const other = await ensure(f, "site", { cardId: "other", key: "other" });
-      expect(other).toMatchObject({ identityRequest: true });
-      if (!approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
-      expect(await ensure(f)).toMatchObject({ ok: true, data: { created: true } });
-    },
-  );
 describe("a request from before, and a newer push", () => {
   const TWO_FILES = { "index.html": "two" };
   const worker = async (f: Fixture, id: string, files = FILES) =>
@@ -342,38 +328,23 @@ describe("a request from before, and a newer push", () => {
           expect(f.github.started).toEqual([]);
           if (!start) return;
           expect(second).toMatchObject({ identityRequest: true });
-          const page = await (await f.page("owner", first.askId!)).json<{ state: string; newer: string }>();
-          expect(page).toMatchObject({ state: "expired", newer: second.askId });
+          expect(await (await f.page("owner", first.askId!)).json()).toMatchObject({ changed: true });
           expect(await yes(f, "owner", second.askId)).toMatchObject({ ok: true });
           await f.settle();
           expect(f.github.started).toEqual(["2"]);
         },
       );
-  for (const [what, [old, next]] of Object.entries(KINDS))
-    byRun(
-      `${what}: an older run does not end the request of a newer one from before the start`,
-      async (f) => {
-        f.unshare();
-        f.grant("garden", "shop", { asks: "owner" });
-        turn(f, false);
-        const newer = await next(f);
-        turn(f, true);
-        const late = await old(f);
-        expect(late, JSON.stringify(late)).toMatchObject({ ok: false, error: { code: "refused" } });
-        expect(await yes(f, "owner", newer.askId)).toMatchObject({ ok: true });
-        await f.settle();
-        expect(f.github.started).toEqual(["2"]);
-        expect((await next(f)).askId).toBeUndefined();
-      },
-    );
   for (const what of Object.keys(KINDS))
-    byRun(`${what}: an older request goes on by itself after the start`, async (f) => {
+    byRun(`${what}: the same run asks once more after the start, and goes on by itself`, async (f) => {
       f.unshare();
       f.grant("garden", "shop", { asks: "owner" });
       turn(f, false);
       const [old] = KINDS[what]!;
-      const first = await old(f);
+      const before = await old(f);
       turn(f, true);
+      expect(await yes(f, "owner", before.askId)).toMatchObject({ ok: false });
+      const first = await old(f);
+      expect(first, JSON.stringify(first)).toMatchObject({ identityRequest: true });
       expect(await yes(f, "owner", first.askId)).toMatchObject({ ok: true });
       await f.settle();
       const done = await old(f);
@@ -381,7 +352,7 @@ describe("a request from before, and a newer push", () => {
       expect(done.askId).toBeUndefined();
     });
   for (const what of Object.keys(KINDS))
-    byRun(`${what}: asks once with the system on, goes on by itself, and a newer push ends it`, async (f) => {
+    byRun(`${what}: asks once with the system on, and only the newest push goes on by itself`, async (f) => {
       f.unshare();
       f.grant("garden", "shop", { asks: "owner" });
       f.changed();
@@ -389,8 +360,9 @@ describe("a request from before, and a newer push", () => {
       const first = await old(f);
       expect(first).toMatchObject({ identityRequest: true });
       const second = await next(f);
-      expect(second.askId).not.toBe(first.askId);
-      expect(await yes(f, "owner", first.askId)).toMatchObject({ ok: false });
+      // Whoever approves a new app decides about its settings. Those of a newer push are the same.
+      if (what === "a new app") expect(second.askId).toBe(first.askId);
+      else expect(await yes(f, "owner", first.askId)).toMatchObject({ ok: false });
       expect(await yes(f, "owner", second.askId)).toMatchObject({ ok: true });
       await f.settle();
       const done = await next(f);

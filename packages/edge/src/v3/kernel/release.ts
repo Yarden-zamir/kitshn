@@ -758,7 +758,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const old = planOf(move);
     const plan = { ...old, requirements: removalNeeds(card, old.retire!, old.placeId) };
     const own = started(caller, move, plan, graph);
-    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now))) return true;
+    const { combinedId } = old;
+    const stands = () => !combinedId || config.combined?.()?.approversStay(combinedId, now) === true;
+    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now)) && stands())
+      return true;
     const { memberId, passkey = false } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
     return (own || callerRepo(graph, memberId) === null) && rule.verdict === "run";
@@ -1268,7 +1271,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         .map((requirement) => ({ requirement, conferredBy: [] }));
       if (missing.length === 0) changed();
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
-      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
+      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now(), undefined, [cardId, manifest]);
     }
     if (library && manifest.files.length > 1)
       throw new PluginError(
@@ -1986,7 +1989,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         return outcome(rowOf(input));
       }
     }
-    reach("confirmed", row);
+    // Its own move is not finished while the app from before is there, whoever may remove it.
+    const left =
+      plan.retire !== null && openMoves(sql, card.id).some(({ revision }) => revision === row.revision);
+    reach(left ? "cleanup" : "confirmed", row);
     return outcome(rowOf(input));
   }
 

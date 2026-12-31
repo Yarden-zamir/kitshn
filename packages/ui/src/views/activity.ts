@@ -28,7 +28,7 @@ import { BACKGROUND } from "../lib/plugin-op.ts";
 import { type JobsSource, summarySaysWhy } from "../rooms/jobs.ts";
 
 /** The lanes of the view. `recovery`: failed and lost Jobs, refused Asks: what someone should look at. */
-export const ACTIVITY_LANES = ["recovery", "all", "deploys", "access", "map"] as const;
+export const ACTIVITY_LANES = ["recovery", "all", "deploys", "access", "map", "executions"] as const;
 export type ActivityLane = (typeof ACTIVITY_LANES)[number];
 
 export const LANE_LABEL: Readonly<Record<ActivityLane, string>> = {
@@ -37,6 +37,7 @@ export const LANE_LABEL: Readonly<Record<ActivityLane, string>> = {
   deploys: "Deploys",
   access: "Access",
   map: "Map",
+  executions: "Runs",
 };
 
 const LANE_CATEGORY: Readonly<Record<ActivityLane, HistoryCategory>> = {
@@ -45,15 +46,24 @@ const LANE_CATEGORY: Readonly<Record<ActivityLane, HistoryCategory>> = {
   deploys: "deploys",
   access: "access",
   map: "map",
+  executions: "executions",
 };
 
 export const ACTIVITY_PAGE = 50;
 
+/** What narrows the view beside its lane. */
+export type ActivityFilter = Pick<HistoryQuery, "status" | "roomId" | "actor" | "q">;
+
 /** The History query of a lane, on one card or on all of them. */
-export const laneQuery = (lane: ActivityLane, cardId: string | null): HistoryQuery => ({
+export const laneQuery = (
+  lane: ActivityLane,
+  cardId: string | null,
+  filter: ActivityFilter = {},
+): HistoryQuery => ({
   limit: ACTIVITY_PAGE,
   category: LANE_CATEGORY[lane],
   cardId,
+  ...filter,
 });
 
 /** A piece of a sentence: plain words, the name of a thing, or a command. */
