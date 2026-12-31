@@ -80,7 +80,7 @@ export default defineApp(
 );
 ```
 
-For Node, start from `FROM node:24-slim` with `CMD ["node", "server.js"]`, and copy `package.json` and run `npm ci` before `COPY . .` if it has packages. `kitshn check` reads the recipe, and `kitshn deploy` starts the app.
+For Node, start from `FROM node:24-slim` with `CMD ["node", "server.js"]`, and if it has packages, put `COPY package.json package-lock.json ./` and `RUN npm ci` before `COPY . .`. `npm ci` needs the lockfile: `npm install` makes it, and it belongs into the repository. `kitshn check` reads the recipe, and `kitshn deploy` starts the app.
 
 `runsOn` selects a machine from Deploy machines for the first deploy, such as `"place:os-linux"`. Later deploys keep that card and machine. A Site at Cloudflare is the exception: a later `runsOn` [moves it to that machine](places.md#move-a-live-site-to-your-machine) with its data.
 

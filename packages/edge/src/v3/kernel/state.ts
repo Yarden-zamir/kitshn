@@ -361,26 +361,19 @@ export function viewsFor(
 const isOutright = (authority: Graph) => (grant: Grant) =>
   authority.wires.has(grant.source.wireId) && hasFullControl(grant) && grant.asks === null;
 
-/** Whether a viewer controls a card or a Room in full, as `visibleGraph` reads it to show who else has access. */
-export function controlsTarget(
-  graph: Graph,
-  viewer: MemberId,
-  target: Target,
-  now: number,
-  authority = graph,
-): boolean {
-  const leaves = callerLeaves(graph, viewer);
-  return effectiveAudience(graph, target, now)
-    .grants.filter((grant) => leaves.has(grant.leafId))
-    .some(isOutright(authority));
-}
-export const controlsCard = (
+/** Whether a viewer controls a card in full, as `visibleGraph` reads it to show who else has access. */
+export function controlsCard(
   graph: Graph,
   viewer: MemberId,
   cardId: CardId,
   now: number,
   authority = graph,
-): boolean => controlsTarget(graph, viewer, cardTarget(cardId), now, authority);
+): boolean {
+  const leaves = callerLeaves(graph, viewer);
+  return effectiveAudience(graph, cardTarget(cardId), now)
+    .grants.filter((grant) => leaves.has(grant.leafId))
+    .some(isOutright(authority));
+}
 
 /**
  * Whether a viewer runs an op of `control` on a card outright (no Ask), as `shownCard` reads key names. A write passes

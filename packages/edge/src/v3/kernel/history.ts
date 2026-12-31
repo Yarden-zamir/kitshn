@@ -9,14 +9,12 @@ import {
   cardTarget,
   isPlaceCard,
   jobExecution,
+  type Card,
   type CardId,
   type Graph,
   type Member,
   type MemberId,
   type RoomId,
-  roomTarget,
-  type Target,
-  targetKey,
   type WireId,
   type RequestView,
 } from "@kitshn/core";
@@ -57,8 +55,8 @@ import {
 } from "./asks.ts";
 import { askState, endOf } from "./ask-state.ts";
 import {
-  createdGuest,
   decodePatch,
+  movedLogin,
   rowKey,
   touchedLater,
   undoesNothing,
@@ -72,7 +70,7 @@ import { changeText } from "@kitshn/core/change-text";
 import { TIMES } from "./member-page.ts";
 import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
-import { controlsTarget, seesTarget } from "./state.ts";
+import { seesTarget, shownCard } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { safely } from "../plan-limit.ts";
@@ -84,7 +82,7 @@ export interface HistoryContext {
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
-  /** The viewer holds `change.read` on the top Room: it reads every change and Ask. Else `changeReader` decides. */
+  /** The viewer holds `change.read` on the top Room: it reads every change and Ask. Else only its own (`isOwn`). */
   readonly includeChanges: boolean;
   /** Which Jobs and cards the viewer sees. */
   readonly reader: JobReader;
@@ -290,69 +288,29 @@ function inScope(
 // ── Changes ─────────────────────────────────────────────────────────────────
 
 /**
- * Which changes a viewer reads who does not read all of them (`history/who`): what they did themselves, and what
- * touched only cards and Rooms that they control in full, where they see every share too. The map of now decides.
+ * `map` for the texts of own changes: only the cards and Rooms that this viewer sees, also through a share that asks
+ * several people. Without shares, because a text would say what others made of one since.
  */
-function changeReader({ sql, graph, viewer, now }: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now">) {
-  const known = new Map<string, boolean>();
-  const controls = (target: Target) => {
-    const key = targetKey(target);
-    const held = known.get(key) ?? controlsTarget(graph, viewer, target, now);
-    known.set(key, held);
-    return held;
-  };
-  /** The cards and Rooms of a row that are still there. One that moved or is gone also stands for the Room of before. */
-  const targetsOf = (entry: RowPatch, patch: readonly RowPatch[]): readonly Target[] => {
-    const card = (id: string): readonly Target[] => {
-      const was = patch.find((each) => each.table === "cards" && each.id === id);
-      const from = was?.table === "cards" ? was.before?.roomId : undefined;
-      const here = from === undefined || graph.cards.get(id as CardId)?.roomId === from;
-      return [cardTarget(id as CardId), ...(here ? [] : [roomTarget(from as RoomId)])];
-    };
-    const all = (): readonly Target[] => {
-      switch (entry.table) {
-        case "rooms":
-          return [roomTarget(entry.id as RoomId)];
-        case "cards":
-          return card(entry.id);
-        case "card_capabilities":
-          return card(entry.cardId);
-        case "wires":
-          return [entry.before, store.recordedWire(sql, entry.id)].flatMap((wire) =>
-            wire === null
-              ? []
-              : wire.targetKind === "room"
-                ? [roomTarget(wire.targetId as RoomId)]
-                : card(wire.targetId),
-          );
-        case "members":
-          return [];
-      }
-    };
-    return all().filter(({ targetKind, targetId }) =>
-      targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId),
-    );
-  };
-  /** A guest comes and goes with their share. */
-  const ofGuest = (entry: RowPatch) =>
-    entry.table === "members" &&
-    (createdGuest(entry) || (entry.before !== null && store.isGuestBody(entry.before.member.body)));
-  const inFull = (entry: RowPatch, patch: readonly RowPatch[]) => {
-    const targets = targetsOf(entry, patch);
-    return targets.length > 0 && targets.every(controls);
-  };
+function seenOn(map: Graph, { sql, viewer, now }: Pick<HistoryContext, "sql" | "viewer" | "now">): Graph {
+  const { visible } = policyMap(identitySnapshot(sql), viewer, now);
   return {
-    reads(member: string, patch: readonly RowPatch[]) {
-      if (member === viewer) return true;
-      const rows = patch.filter((entry) => !ofGuest(entry));
-      return rows.length > 0 && rows.every((entry) => inFull(entry, patch));
-    },
-    /** Settings can name keys that only full control shows. The other rows show where the viewer still sees the thing. */
-    shows: (entry: RowPatch, patch: readonly RowPatch[]) =>
-      entry.table === "card_capabilities"
-        ? inFull(entry, patch)
-        : targetsOf(entry, patch).every((target) => seesTarget(graph, viewer, target, now)),
+    ...map,
+    wires: new Map(),
+    cards: new Map(visible.cards.flatMap(({ id }) => (map.cards.has(id) ? [[id, map.cards.get(id)!]] : []))),
+    rooms: new Map(visible.rooms.flatMap(({ id }) => (map.rooms.has(id) ? [[id, map.rooms.get(id)!]] : []))),
   };
+}
+/** Whether the viewer made this change (`history/who`). Somebody else can have their Member since, with another login. */
+function isOwn(
+  { graph, viewer }: Pick<HistoryContext, "graph" | "viewer">,
+  member: string,
+  next: ReadonlyMap<string, RowPatch>,
+): boolean {
+  const then = next.get(rowKey({ table: "members", id: viewer }));
+  return (
+    member === viewer &&
+    !(then?.table === "members" && movedLogin(then.before?.member, graph.members.get(viewer)))
+  );
 }
 
 type ChangeRow = {
@@ -370,7 +328,18 @@ const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,c.und
   (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by`;
 
 /** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and now. */
-function patchTouches(graph: Graph, patch: readonly RowPatch[], named: (id: string) => string) {
+/** A Wire as a change left it: before the `next` change of it, else as it is now. */
+function wireAfter(graph: Graph, id: string, next?: ReadonlyMap<string, RowPatch>) {
+  const then = next?.get(rowKey({ table: "wires", id }));
+  return then?.table === "wires" ? then.before : reviewGraph(graph).wires.get(id as WireId);
+}
+
+function patchTouches(
+  graph: Graph,
+  patch: readonly RowPatch[],
+  named: (id: string) => string,
+  next?: ReadonlyMap<string, RowPatch>,
+) {
   const cards: string[] = [];
   const rooms: string[] = [];
   /** Who a Wire names and its level, as the panel shows a grant: `Granted sam CONTROL on minecraft`. */
@@ -389,8 +358,8 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[], named: (id: stri
         rooms.push(entry.id);
         break;
       case "wires":
-        for (const wire of [entry.before, reviewGraph(graph).wires.get(entry.id as never) ?? null])
-          if (wire !== null) {
+        for (const wire of [entry.before, wireAfter(graph, entry.id, next)])
+          if (wire) {
             (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
             words.push(named(wire.who), wire.level);
           }
@@ -407,12 +376,11 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[], named: (id: stri
  * serves the whole page; a change out of that order reads `touchedLater` itself.
  */
 function laterTouches(sql: SqlStorage) {
-  /** The Wire as it was before the next change of it. A row of another table only says that it changed. */
-  type Next = store.Wire | null | undefined;
-  const all = new Map<string, Next>();
+  /** The next change of each row. Its `before` is what the change left. */
+  const all = new Map<string, RowPatch>();
   /** `all` holds the rows of every change whose id is above `low`. */
   let low: number | null = null;
-  const read = (into: Map<string, Next>, above: number, to: number | null) => {
+  const read = (into: Map<string, RowPatch>, above: number, to: number | null) => {
     const later =
       to === null
         ? sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id DESC", above)
@@ -423,7 +391,7 @@ function laterTouches(sql: SqlStorage) {
           );
     for (const row of later)
       for (const entry of safely(() => decodePatch(row.patch), [], "a later change"))
-        into.set(rowKey(entry), entry.table === "wires" ? entry.before : undefined);
+        into.set(rowKey(entry), entry);
     return into;
   };
   return (change: StoredChange) => {
@@ -515,12 +483,11 @@ function shareOf(
   { graph, named }: Reading,
   op: string,
   patch: readonly RowPatch[],
-  next: ReadonlyMap<string, store.Wire | null | undefined>,
+  next: ReadonlyMap<string, RowPatch>,
 ): ShareChange | undefined {
   const entry = patch.find((each) => each.table === "wires");
   if ((op !== "wire.set" && op !== "wire.delete") || entry === undefined) return undefined;
-  const key = rowKey(entry);
-  const after = next.has(key) ? next.get(key) : reviewGraph(graph).wires.get(entry.id as WireId);
+  const after = wireAfter(graph, entry.id, next);
   const wire = after ?? entry.before;
   return wire
     ? {
@@ -536,7 +503,8 @@ function shareOf(
 function changeItems(context: Reading, scope: Scope, filter: Filter, need: number, cursor: Cursor | null) {
   const { sql, graph } = context;
   const later = laterTouches(sql);
-  const reader = context.includeChanges ? null : changeReader(context);
+  const own = context.includeChanges ? null : seenOn(context.shown, context);
+  const names = own ?? context.shown;
   // Match changeOp even when an old summary has no text after the op.
   const deploys = filter.category === "deploys";
   return scan<ChangeRow>(
@@ -555,10 +523,12 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
     },
     (row): HistoryChangeItem | null => {
       // An answer and what somebody took back stand in their list as requests.
-      if (reader && /^(ask|request)\./.test(row.summary)) return null;
+      if (own && (row.member !== context.viewer || /^(ask|request)\./.test(row.summary))) return null;
       const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
-      if (reader && !reader.reads(row.member, patch)) return null;
-      const { cards, rooms, words } = patchTouches(graph, patch, context.named);
+      const change = { id: row.id, patch };
+      const known = own ? later(change) : undefined;
+      if (known && !isOwn(context, row.member, known.next)) return null;
+      const { cards, rooms, words } = patchTouches(graph, patch, context.named, known?.next);
       const actorName = context.named(row.member);
       const op = changeOp(row.summary);
       if (op === "request.cancel" || op === "request.disown") {
@@ -573,7 +543,8 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
         if (id) (kind === "room" ? rooms : cards).push(id);
       }
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
-      const touches = touchesOf(graph, cards, rooms, [
+      const there = (map: ReadonlyMap<string, unknown>) => (id: string) => !own || map.has(id);
+      const touches = touchesOf(names, cards.filter(there(names.cards)), rooms.filter(there(names.rooms)), [
         ...words,
         row.undone_by === null ? "" : "undone",
         linkedAsk?.text ?? "",
@@ -581,20 +552,15 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
       ]);
       const summary = shownText(
         graph,
-        displaySummary(context.shown, row.summary, patch),
+        displaySummary(names, row.summary, patch),
         context.viewer,
         context.now,
       );
       if (
-        !inScope(
-          scope,
-          row.member,
-          touches,
-          `${summary} ${changeText(summary, context.shown, TIMES)} ${actorName}`,
-        )
+        !inScope(scope, row.member, touches, `${summary} ${changeText(summary, names, TIMES)} ${actorName}`)
       )
         return null;
-      const { touched, next } = later({ id: row.id, patch });
+      const { touched, next } = known ?? later(change);
       const share = shareOf(context, op, patch, next);
       return {
         kind: "change",
@@ -1133,6 +1099,31 @@ function graphRow(entry: RowPatch, shown: ShownMember): ChangePatchDiff["before"
 }
 
 /**
+ * The states of one row of an own change as its viewer reads them on the map (`own`), or null: they do not see what it
+ * is about any more. What is gone shows, except its settings.
+ */
+function asSeen(
+  own: Graph,
+  { graph, viewer, now }: Pick<HistoryContext, "graph" | "viewer" | "now">,
+  entry: RowPatch,
+  next: ReadonlyMap<string, RowPatch>,
+  states: readonly ChangePatchDiff["before"][],
+): readonly ChangePatchDiff["before"][] | null {
+  const { cards, rooms } = patchTouches(graph, [entry], String, next);
+  const hides = (all: ReadonlyMap<string, unknown>, seen: ReadonlyMap<string, unknown>) => (id: string) =>
+    all.has(id) && !seen.has(id);
+  if (cards.some(hides(graph.cards, own.cards)) || rooms.some(hides(graph.rooms, own.rooms))) return null;
+  if (entry.table !== "card_capabilities") return states;
+  const card = own.cards.get(entry.cardId as CardId);
+  if (!card) return null;
+  const key = entry.capability as CapabilityKey;
+  const seen = new Set(own.cards.keys());
+  const shown = (capabilities: Card["capabilities"]) =>
+    shownCard(graph, viewer, { ...card, capabilities }, now, seen).capabilities[key] ?? null;
+  return states.map((state) => state && shown({ [key]: state } as Card["capabilities"]));
+}
+
+/**
  * One change with the state of each row before and after it. `after` is the `before` of the next change that touched
  * the row, else the live row. Only rows of `rooms`, `cards`, `card_capabilities`, `wires` and `members` are ever in a
  * patch, never a value of a card, so never a secret.
@@ -1152,26 +1143,29 @@ export async function changeDetail(
     ? sql.exec<ChangeRow>(`SELECT ${CHANGE_COLUMNS} FROM changes c WHERE c.id = ?`, id).toArray()
     : [];
   const patch = row && decodePatch(row.patch);
-  const reader = context.includeChanges ? null : changeReader(context);
-  if (!row || !patch || (reader && !reader.reads(row.member, patch)))
+  const later = patch && laterTouches(sql)({ id, patch });
+  if (!row || !later || !(context.includeChanges || isOwn(context, row.member, later.next)))
     return error(404, "not-found", `No change ${rawId}.`);
-  const keys = new Set(patch.map(rowKey));
-  const next = new Map<string, RowPatch>();
-  for (const later of sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id", id))
-    for (const entry of decodePatch(later.patch)) {
-      const key = rowKey(entry);
-      if (keys.has(key) && !next.has(key)) next.set(key, entry);
-    }
-  const visible = patch.filter((entry) => reader?.shows(entry, patch) ?? true);
-  const entries = visible.map((entry) => {
-    const later = next.get(rowKey(entry));
-    return {
-      table: entry.table,
-      id: entry.id,
-      ...(entry.table === "card_capabilities" ? { cardId: entry.cardId, capability: entry.capability } : {}),
-      before: graphRow(entry, shown),
-      after: later === undefined ? liveRow(sql, entry, shown) : graphRow(later, shown),
-    } as ChangePatchDiff;
+  const own = context.includeChanges ? null : seenOn(graph, context);
+  const entries = patch.flatMap((entry): ChangePatchDiff[] => {
+    const then = later.next.get(rowKey(entry));
+    const both = [
+      graphRow(entry, shown),
+      then === undefined ? liveRow(sql, entry, shown) : graphRow(then, shown),
+    ];
+    const states = own ? asSeen(own, context, entry, later.next, both) : both;
+    if (states === null) return [];
+    return [
+      {
+        table: entry.table,
+        id: entry.id,
+        ...(entry.table === "card_capabilities"
+          ? { cardId: entry.cardId, capability: entry.capability }
+          : {}),
+        before: states[0],
+        after: states[1],
+      } as ChangePatchDiff,
+    ];
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
   // The Undo itself says it. A passkey is no reason: the page asks for it.
@@ -1197,7 +1191,7 @@ export async function changeDetail(
     undoneBy,
     undoable: blocked === null,
     undoBlockedReason: blocked,
-    isLatestForRows: next.size === 0,
+    isLatestForRows: !later.touched,
     entries,
   };
   return Response.json(detail);
