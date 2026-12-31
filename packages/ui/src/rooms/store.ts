@@ -432,6 +432,8 @@ export function useRooms(
   const batchSeq = useRef(0);
   /** The number of the last snapshot load that started. A load that ends after a newer one started is stale. */
   const loadSeq = useRef(0);
+  /** How many loads are under way. */
+  const loading = useRef(0);
   /** Monotonic sequence of live `place.status` events so a mid-load event is not clobbered by `/api/state`. */
   const liveSeq = useRef(0);
   const liveEvents = useRef(new Map<string, { readonly seq: number; readonly status: PlaceLive | null }>());
@@ -478,11 +480,15 @@ export function useRooms(
     | { readonly status: "error"; readonly error: unknown }
   > => {
     loadSeq.current += 1;
+    loading.current += 1;
     const seq = loadSeq.current;
     const startedLiveSeq = liveSeq.current;
     let next: RoomsSnapshot;
     try {
-      next = await source.load();
+      // No `finally` block: the React Compiler skips the whole hook then.
+      next = await source.load().finally(() => {
+        loading.current -= 1;
+      });
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
     }
@@ -555,6 +561,16 @@ export function useRooms(
   };
   /** Reads the state again for a change that this tab only heard of. A hidden tab reads once, when it is visible. */
   const reread = useRef<VisibleWork | null>(null);
+  /** For a view that this map does not fit. A load that is under way answers it too. Whether a new map comes. */
+  const nextMap = async () => {
+    if (loading.current === 0) {
+      const before = loadSeq.current;
+      reread.current?.run();
+      // Not in the middle of a run, which loads the map at its end.
+      if (loadSeq.current === before) return false;
+    }
+    return newestLoad();
+  };
   /**
    * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
    * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
@@ -986,6 +1002,7 @@ export function useRooms(
     load,
     live,
     refresh,
+    nextMap,
     reload,
     run,
     runCall,

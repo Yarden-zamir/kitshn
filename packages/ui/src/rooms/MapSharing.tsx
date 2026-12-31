@@ -2,9 +2,10 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Identity } from "../ask/identity.ts";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
-import { OtherMap, SharingClient } from "../ask/sharing-client.ts";
+import { AccessAnswer, OtherMap, SharingClient } from "../ask/sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
+import { TryAgain } from "../lib/try-again.ts";
 import { whenVisible } from "../lib/visible.ts";
 
 export const MapSharing = createContext<ReturnType<typeof useMapSharing>>(null);
@@ -12,32 +13,49 @@ export const MapSharing = createContext<ReturnType<typeof useMapSharing>>(null);
 export function useMapSharing(
   connection: IdentityState | null,
   map: RoomsSnapshot | null,
-  refresh: () => unknown,
+  /** Asks for a map that is newer than this one. Whether one comes. */
+  nextMap: () => Promise<boolean>,
   openInbox: () => void,
 ) {
   const login = connection?.state;
   const client = useMemo(() => (login instanceof Identity ? new SharingClient(login) : null), [login]);
   return connection && map
-    ? { client, login, map, openInbox, refresh, signInAgain: connection.signInAgain }
+    ? {
+        client,
+        login,
+        trying: connection.trying,
+        map,
+        openInbox,
+        nextMap,
+        signInAgain: connection.signInAgain,
+      }
     : null;
 }
 
-/** If no map that fits comes within this time, something is wrong, and the person can load it again. */
-export const OTHER_MAP_MS = 5_000;
+/** A read went wrong, and the view that wanted it reads again by itself. */
+export class ReadsAgain extends Error {}
+
+/**
+ * What kitshn says about the shares of this map. It asks for what it misses: the same read again, or the next map if this
+ * one does not fit. It says that something failed only once no try is left (`TryAgain`).
+ */
 export function useSharingSurface(read?: ReadAccess) {
   const runtime = useContext(MapSharing);
   const client = runtime?.client;
   const login = runtime?.login;
   const map = runtime?.map;
   const [attempt, reload] = useState(0);
+  const [tries] = useState(() => new TryAgain());
   const [loaded, setLoaded] = useState<
     | {
         client: SharingClient;
         map: RoomsSnapshot;
         snapshot: Awaited<ReturnType<SharingClient["snapshot"]>>;
         signal: AbortSignal;
-        /** How a later check went wrong. The view over it stays as it is, out of sight, so nothing in it is lost. */
-        wrong?: "other-map" | "failed";
+        /** Hears of a read of the view that went wrong. */
+        missed: (error: unknown) => void;
+        /** A later check went wrong. The view over it stays as it is, out of sight, so nothing in it is lost. */
+        wrong?: "again" | "failed";
       }
     | "failed"
   >();
@@ -46,29 +64,35 @@ export function useSharingSurface(read?: ReadAccess) {
     const controller = new AbortController();
     const { signal } = controller;
     let sequence = 0;
-    let waits: ReturnType<typeof setTimeout> | undefined;
-    const fails = () => {
+    const missed = (error: unknown) => {
+      if (signal.aborted) return;
+      const again = async () => {
+        if (!(error instanceof OtherMap)) return load();
+        // The new map starts this effect again.
+        if (!(await runtime.nextMap())) missed(error);
+      };
+      const wrong = tries.failed(() => void again()) ? "again" : "failed";
       setLoaded((last) =>
-        last && last !== "failed" && last.client === client ? { ...last, wrong: "failed" } : "failed",
+        last && last !== "failed" && last.client === client
+          ? { ...last, wrong }
+          : wrong === "failed"
+            ? wrong
+            : undefined,
       );
     };
     const load = async () => {
       sequence += 1;
       const token = sequence;
-      const snapshot = await client
-        .snapshot(map, signal)
-        .catch((error: unknown) => (error instanceof OtherMap ? "other-map" : null));
-      if (signal.aborted || sequence !== token) return;
-      if (snapshot === "other-map") {
-        // Right after a change of access kitshn has the new shares, and the map of this page comes a moment later.
-        waits ??= setTimeout(fails, OTHER_MAP_MS);
-        setLoaded((last) => (last && last !== "failed" && !last.wrong ? { ...last, wrong: snapshot } : last));
-        return;
+      try {
+        const snapshot = await client.snapshot(map, signal);
+        if (signal.aborted || sequence !== token) return;
+        // With a list of who has access, all of it worked only once that list is there.
+        if (read) tries.stop();
+        else tries.worked();
+        setLoaded({ client, map, snapshot, signal, missed });
+      } catch (error) {
+        if (sequence === token) missed(error);
       }
-      clearTimeout(waits);
-      waits = undefined;
-      if (snapshot) setLoaded({ client, map, snapshot, signal });
-      else fails();
     };
     const unseen = whenVisible(() => void load());
     const stop = login.subscribe(unseen.run);
@@ -76,7 +100,7 @@ export function useSharingSurface(read?: ReadAccess) {
     unseen.run();
     return () => {
       controller.abort();
-      clearTimeout(waits);
+      tries.stop();
       unseen.cancel();
       stop();
       window.removeEventListener("focus", load);
@@ -86,19 +110,34 @@ export function useSharingSurface(read?: ReadAccess) {
     loaded && loaded !== "failed" && loaded.client === client && loaded.snapshot.viewer === map?.viewer
       ? loaded
       : null;
-  const access = useMemo(
-    () => (source && read ? source.client.access(read, source.map, source.snapshot, source.signal) : read),
-    [source, read],
-  );
+  const access = useMemo(() => {
+    if (!source || !read) return read;
+    const { signal, missed } = source;
+    const checked = source.client.access(read, source.map, source.snapshot, signal);
+    return async (input) => {
+      try {
+        const answer = await checked(input);
+        tries.worked();
+        return answer;
+      } catch (error) {
+        if (error instanceof AccessAnswer) throw error;
+        missed(error);
+        throw new ReadsAgain("The view reads this again", { cause: error });
+      }
+    };
+  }, [source, read]);
   if (!runtime) return null;
-  const failed = loaded === "failed" || source?.wrong === "failed" || (login !== "loading" && !client);
+  const failed =
+    loaded === "failed" || source?.wrong === "failed" || (login !== "loading" && !client && !runtime.trying);
   const message = failed ? (
     <div className="identity-stack">
       <p role="alert">Could not check sharing for this account.</p>
       {client ? (
         <Button
           onClick={() => {
-            void runtime.refresh();
+            tries.worked();
+            setLoaded((last) => (last && last !== "failed" ? { ...last, wrong: "again" } : undefined));
+            void runtime.nextMap();
             reload((n) => n + 1);
           }}
         >
