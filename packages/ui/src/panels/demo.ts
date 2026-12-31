@@ -213,7 +213,6 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     state: "pending",
     approverId: "admins",
     approverName: "admins",
-    requestedDuration: "1h",
     expiresAt: now + 12 * MINUTE,
   }),
   pastAsk("ask-cache", now - 3 * HOUR, {
@@ -248,7 +247,6 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     text: "values.set config FEED_LIMIT=200",
     intent: "CI sets the feed limit of the release.",
     state: "expired",
-    requestedDuration: "24h",
     expiresAt: now - 6 * HOUR,
   }),
 ];

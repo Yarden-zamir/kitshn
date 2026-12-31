@@ -4,7 +4,7 @@ import { shellLine } from "./help.ts";
 
 type Schema = Readonly<Record<string, unknown>>;
 /** Every tool takes these for its request. `kitshn op` has flags for them. */
-const FLAGS: ReadonlySet<string> = new Set(["_requestId", "_intent", "_duration", "_passive"]);
+const FLAGS: ReadonlySet<string> = new Set(["_requestId", "_intent", "_passive"]);
 /** A schema can name itself, so an example ends somewhere. */
 const MAX_DEPTH = 6;
 
