@@ -22,7 +22,7 @@ async function listSubscriptions(client: OpClient) {
 /** The specs of one app of the recipe, or why kitshn cannot take them. */
 function specsOf(
   app: Pick<Apps[string], "subscriptions">,
-  at: { readonly appCard: string; readonly machine: string | null },
+  at: { readonly appCard: string },
   recipe: RecipeId,
   env: CliIo["env"],
 ): SubscriptionSpec[] | { readonly problem: string } {
@@ -46,12 +46,11 @@ function specsOf(
  */
 export function broughtBy(
   app: Pick<Apps[string], "subscriptions">,
-  at: { readonly appCard: string; readonly machine: string | null },
+  at: { readonly appCard: string },
   recipe: RecipeId,
   env: CliIo["env"],
 ): { readonly subscriptions?: RecipeEvents } {
-  // `kitshn apply` marks its own with the machine, and a deploy never touches those.
-  const specs = at.machine === null ? specsOf(app, at, recipe, env) : [];
+  const specs = specsOf(app, at, recipe, env);
   return "problem" in specs || specs.length === 0 ? {} : { subscriptions: { source: recipe.source, specs } };
 }
 
@@ -65,8 +64,7 @@ export interface RecipeId {
 
 /**
  * Keeps the subscriptions of `apps` in step. `cards`: the card of each app that this run deployed; the subscriptions
- * of the other apps stay as they are. `machine`: the machine card of a local `kitshn apply`, which marks its
- * subscriptions, because two machines can apply one recipe. Prints changes only after a successful commit.
+ * of the other apps stay as they are. Prints changes only after a successful commit.
  */
 export async function syncSubscriptions(
   client: OpClient,
@@ -74,11 +72,10 @@ export async function syncSubscriptions(
   apps: Apps,
   cards: Readonly<Record<string, string>>,
   recipe: RecipeId,
-  machine: string | null,
 ): Promise<SyncResult> {
   const held = new Set(Object.values(apps).flatMap((app) => Object.keys(app.subscriptions ?? {})));
   try {
-    return await sync(client, io, apps, cards, recipe, machine, held);
+    return await sync(client, io, apps, cards, recipe, held);
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
     const asked = error instanceof AskedError;
@@ -97,7 +94,6 @@ async function sync(
   apps: Apps,
   cards: Readonly<Record<string, string>>,
   recipe: RecipeId,
-  machine: string | null,
   held: ReadonlySet<string>,
 ): Promise<SyncResult> {
   let listed: Awaited<ReturnType<typeof listSubscriptions>> | null = null;
@@ -116,7 +112,7 @@ async function sync(
   for (const [appKey, app] of Object.entries(apps)) {
     const appCard = cards[appKey];
     if (appCard === undefined) continue;
-    const own = specsOf(app, { appCard, machine }, recipe, io.env);
+    const own = specsOf(app, { appCard }, recipe, io.env);
     if ("problem" in own) {
       io.err(`kitshn: subscription ${own.problem}`);
       return "failed";
@@ -127,8 +123,7 @@ async function sync(
     }
   }
   listed ??= await listSubscriptions(client);
-  const scope = { ...(machine === null ? {} : { repo: machine }), source: recipe.source };
-  const mine = recipeSubscriptions(listed.subscriptions, state.viewerId, scope);
+  const mine = recipeSubscriptions(listed.subscriptions, state.viewerId, { source: recipe.source });
   // GitHub shows only the newest check of a name, so a red build could hide behind a green one of another recipe here.
   const [repo] = recipe.source.split(":");
   for (const { spec } of listed.subscriptions) {
@@ -163,7 +158,7 @@ async function sync(
     return "ok";
   }
   const replaced = await client.call("subscriptions.replace", {
-    ...scope,
+    source: recipe.source,
     expected: mine.map(({ id, version }) => ({ id, version })),
     keep,
     specs,

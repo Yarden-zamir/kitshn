@@ -19,10 +19,10 @@ import { ACCESS_KIND } from "../kernel/kinds.ts";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
-  ACCOUNTS_GONE,
   AUTO_SETS,
   BUILT_IN_CAPABILITIES,
   FIRST_TILES,
+  GONE,
   firstViewWire,
   MADE_VIEWS,
   CARD_TAGS,
@@ -93,15 +93,6 @@ const cardCapabilitiesTable = (name: string) =>
 
 /** Each table of section 5 with its definition. `TABLE_FATES` (moves.ts) says what a copy of kitshn takes along. */
 export const TABLES = {
-  // Approval is independent of card state. Copy and Undo can never recreate it.
-  gateway_routes: `CREATE TABLE IF NOT EXISTS gateway_routes (
-        gateway_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-        place_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-        routes TEXT NOT NULL CHECK(json_valid(routes) AND json_type(routes)='array'),
-        serve_offline INTEGER NOT NULL CHECK(serve_offline IN (0,1)),
-        PRIMARY KEY(gateway_id,card_id)
-      ) STRICT`,
   ...OAUTH_TABLES,
   client_connections: `CREATE TABLE IF NOT EXISTS client_connections (
     id TEXT PRIMARY KEY, entry TEXT NOT NULL, initiator TEXT NOT NULL,
@@ -672,8 +663,9 @@ const GUEST_ADDITIONS = [
    BEGIN ${fail("a guest joins no set or identity")}; END`,
 ];
 
-const goneOp = (value: string) =>
-  `(${value} GLOB '${ACCOUNTS_GONE}.*' OR ${value} GLOB 'event:${ACCOUNTS_GONE}.*')`;
+const anyGone = (value: string, before = "") =>
+  `(${GONE.map((name) => `${value} GLOB '${before}${name}.*'`).join(" OR ")})`;
+const goneOp = (value: string) => `(${anyGone(value)} OR ${anyGone(value, "event:")})`;
 /** A list with at least one entry, and every one is gone. An empty list never turns into null, which names every op. */
 const onlyGone = (ops: string) =>
   `(json_array_length(${ops})>0 AND NOT EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE NOT ${goneOp("e.value")}))`;
@@ -692,17 +684,30 @@ const guestsOfGone = (gone: string, asked = "") =>
 const isIdentityTable = (table: string) => IDENTITY_TABLES.some((each) => each === table);
 const COMBINED = `SELECT 1 WHERE ${there("wire_requirements")}`;
 
+/** The additions of the last start that knows `lanCards`. Another value than `v3_additions`: an older kitshn ran since. */
+const LAN_MARKED = "lan-marked";
+/** What a card says that was a proxy. It keeps the rest of its notes. */
+const WAS_PROXY =
+  "This card was a proxy. kitshn has no proxies any more, so it does nothing now. You can delete it.";
+export const noteWasProxy = (cards: string) =>
+  `UPDATE cards SET notes=trim(notes||char(10,10)||'${WAS_PROXY}',char(10))
+    WHERE id IN (${cards}) AND instr(notes,'${WAS_PROXY}')=0`;
+
 /**
- * What accounts left behind (#909). A Wire that named only their rights goes. Another Wire keeps the rest of its list.
+ * What accounts (#909) and proxies left behind. A Wire that named only their rights goes. Another Wire keeps the rest of its list.
  * `card-issue` needs nothing here: the next report of the machine replaces it.
  */
-const ACCOUNTS_LEAVE: readonly Addition[] = [
-  `DELETE FROM capability_sync WHERE capability='${ACCOUNTS_GONE}'`,
-  `DELETE FROM event_subscriptions WHERE event_type GLOB '${ACCOUNTS_GONE}.*'`,
-  `UPDATE asks SET state='expired' WHERE state='pending' AND json_extract(spec,'$.op') GLOB '${ACCOUNTS_GONE}.*'`,
+const GONE_LEAVE: readonly Addition[] = [
+  `DELETE FROM capability_sync WHERE capability IN (${sqlList(GONE)})`,
+  "DELETE FROM card_links WHERE relation='uses'",
+  "DELETE FROM members WHERE verifier='proxy_token'",
+  "DROP TRIGGER IF EXISTS member_edges_no_proxy_token",
+  "DROP TRIGGER IF EXISTS members_no_proxy_token_conversion",
+  `DELETE FROM event_subscriptions WHERE ${anyGone("event_type")}`,
+  `UPDATE asks SET state='expired' WHERE state='pending' AND ${anyGone("json_extract(spec,'$.op')")}`,
   `UPDATE meta SET value=(SELECT json_group_object(m.key,m.value) FROM json_each(meta.value) m
-      WHERE m.key NOT GLOB '${ACCOUNTS_GONE}.*')
-    WHERE key GLOB 'notify_mutes:*' AND instr(value,'"${ACCOUNTS_GONE}.')>0`,
+      WHERE NOT ${anyGone("m.key")})
+    WHERE key GLOB 'notify_mutes:*' AND EXISTS (SELECT 1 FROM json_each(meta.value) m WHERE ${anyGone("m.key")})`,
   { when: `SELECT 1 WHERE NOT ${there("wire_requirements")}`, run: [guestsOfGone(onlyGone("w.ops"))] },
   {
     when: COMBINED,
@@ -725,12 +730,19 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
       withoutGone("wire_requirements", "scoped_ops"),
       IMMUTABLE_REQUIREMENTS,
       `DELETE FROM request_prompts WHERE parent IN (SELECT id FROM request_parents
-        WHERE closed IS NULL AND json_extract(frozen,'$.op') GLOB '${ACCOUNTS_GONE}.*')`,
+        WHERE closed IS NULL AND ${anyGone("json_extract(frozen,'$.op')")})`,
       `UPDATE request_parents SET closed='stale',closed_at=CAST(unixepoch('subsec')*1000 AS INTEGER),attempt=NULL
-        WHERE closed IS NULL AND json_extract(frozen,'$.op') GLOB '${ACCOUNTS_GONE}.*'`,
+        WHERE closed IS NULL AND ${anyGone("json_extract(frozen,'$.op')")}`,
     ],
   },
 ];
+
+/**
+ * Ends each open request that asks one person in the way from before combined approvals. Its end reads as one whose call
+ * changed, so whoever asked is told to send the call again.
+ */
+export const END_OLDER_REQUESTS = `UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json('true'))
+  WHERE state='pending'`;
 
 const NO_SCREEN = "NOT EXISTS (SELECT 1 FROM card_capabilities WHERE capability='screen')";
 /** `layout.set` was the right to place the tiles. Its name stays beside the new one, so that an update can go back. */
@@ -886,8 +898,6 @@ function checkIdentitySchema(sql: SqlStorage) {
   }
 }
 
-export const RUNNING_SERVICE =
-  "state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))";
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
     AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL AND state IN ('running','queued','succeeded')`;
 
@@ -921,6 +931,10 @@ export const UNAPPROVED_ASKS = "state IN ('pending', 'denied', 'expired')";
 const inPlan = (name: string) => `CASE WHEN json_valid(plan) THEN json_extract(plan,'$.${name}') END`;
 export const RELEASE_REQUEST = inPlan("combinedId");
 export const APPROVED_PAGES = `current=1 AND ${inPlan("page")} AND ${RELEASE_REQUEST} IS NOT NULL`;
+/** A move whose app from before is still there. Whoever finishes it needs its approval, also after weeks. */
+export const APPROVED_MOVES = `state IN ('routing','cleanup') AND ${inPlan("retire")} IS NOT NULL AND ${RELEASE_REQUEST} IS NOT NULL`;
+/** A machine that left the map took its app along, and that ends the move. */
+export const OLD_MACHINE_STAYS = `ifnull(${inPlan("retire.placeId")} IN (SELECT id FROM cards), 1)`;
 
 export const DELETED_SITES_KIND = "deleted-sites";
 export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -933,7 +947,6 @@ export const DELETED_SITES = `plugin_kind='${DELETED_SITES_KIND}'`;
 const BUDGET_INDEXES = [
   "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
-  `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
   "jobs_card_created ON jobs(card_id,created_at DESC)",
   "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
   `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
@@ -957,6 +970,7 @@ const BUDGET_INDEXES = [
   `site_goes ON plugin_kv(${SITE_GOES_AT}) WHERE ${DELETED_SITES}`,
   // Each plan of the alarm asks which requests stay. Without this it reads every live Site.
   `site_page_request ON site_releases(${RELEASE_REQUEST}) WHERE ${APPROVED_PAGES}`,
+  `site_move_request ON site_releases(${RELEASE_REQUEST}) WHERE ${APPROVED_MOVES}`,
   "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
   // The requests for one new app of a repository, the requests of one run (kernel/first-deploy.ts),
   // and the restarts that wait (kernel/run-restarts.ts).
@@ -972,7 +986,6 @@ function policyEpoch(): string[] {
   const statements = ["INSERT OR REPLACE INTO meta(key,value) VALUES ('policy_epoch',hex(randomblob(16)))"];
   const filters = {
     cf_objects: "",
-    gateway_routes: "",
     client_connections: "",
     event_subscriptions: "",
     capability_sync: "",
@@ -1052,6 +1065,19 @@ export type Addition =
 export const ADDITIONS: readonly Addition[] = [
   // First, because the statements below are compiled with the triggers that are there.
   ...META_TRIGGERS,
+  // The routes of an own nginx or Caddy (`routes.configure`).
+  ...[
+    "gateway_review_delete",
+    "routes_move",
+    "routes_preview",
+    "routes_DELETE",
+    "routes_UPDATE",
+    "routes_place_config",
+    "routes_workload_config",
+    "routes_place_ingress",
+    "routes_place_client",
+  ].map((name) => `DROP TRIGGER IF EXISTS ${name}`),
+  "DROP TABLE IF EXISTS gateway_routes",
   OLD_OAUTH_TABLES,
   ...FIRST_NOES,
   ...Object.values(TABLES),
@@ -1143,13 +1169,6 @@ export const ADDITIONS: readonly Addition[] = [
     WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("OAuth Members cannot change identity")}; END`,
-  `CREATE TRIGGER IF NOT EXISTS member_edges_no_proxy_token BEFORE INSERT ON member_edges
-    WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'proxy_token'
-    BEGIN ${fail("Proxy token Members cannot join sets or identities")}; END`,
-  `CREATE TRIGGER IF NOT EXISTS members_no_proxy_token_conversion BEFORE UPDATE OF verifier, external_id ON members
-    WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
-      AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
-    BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
   // A view is nobody (`access/view`): it joins no set and no account, and nothing turns into one or back.
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_view BEFORE INSERT ON member_edges
     WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'view'
@@ -1159,15 +1178,16 @@ export const ADDITIONS: readonly Addition[] = [
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("a view cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
-  // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
-  // kitshn that comes back widens the table again by itself. The table takes `screen` and `view` too, which came later.
+  // Accounts left kitshn (#909), and so did proxies. The table no longer takes them, as in a new kitshn, and their rows go. An
+  // older kitshn that comes back finds the narrow table, so proxies stay gone there too. The table takes `screen` and `view` too, which came later.
   {
     when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities'
-      AND (instr(sql,'''${ACCOUNTS_GONE}''')>0 OR instr(sql,'''screen''')=0 OR instr(sql,'''view''')=0)`,
+      AND (${GONE.map((name) => `instr(sql,'''${name}''')>0`).join(" OR ")} OR instr(sql,'''screen''')=0 OR instr(sql,'''view''')=0)`,
     run: [
+      noteWasProxy("SELECT card_id FROM card_capabilities WHERE capability='proxy'"),
       cardCapabilitiesTable("card_capabilities_next"),
       `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
-       SELECT card_id, capability, version, config, granted_by FROM card_capabilities WHERE capability!='${ACCOUNTS_GONE}'`,
+       SELECT card_id, capability, version, config, granted_by FROM card_capabilities WHERE capability NOT IN (${sqlList(GONE)})`,
       // This guard on cards references the table being rebuilt. It comes back below, after the rename.
       "DROP TRIGGER IF EXISTS workload_lan_move_edge",
       "DROP TABLE card_capabilities",
@@ -1176,50 +1196,11 @@ export const ADDITIONS: readonly Addition[] = [
       ...PLACE_EDGE_CAPABILITY_TRIGGERS,
     ],
   },
-  ...ACCOUNTS_LEAVE,
-  // Earlier preview databases have route cleanup triggers without review invalidation.
-  // Replace them once, in the same transaction that installs the new guards.
-  {
-    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='gateway_review_delete')",
-    run: ["routes_move", "routes_preview", "routes_DELETE", "routes_UPDATE"].map(
-      (name) => `DROP TRIGGER IF EXISTS ${name}`,
-    ),
-  },
-  `CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
-    BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
-    WHEN OLD.place_id IS NOT NEW.place_id BEGIN
-      DELETE FROM gateway_routes WHERE card_id=OLD.id;
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
-    WHEN NEW.relation='preview_of' BEGIN
-      DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
-      DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
-      WHEN OLD.capability IN ('workload','place')
-      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
-  // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes, also when
-  // another computer takes its place: only an approval that nobody used yet ends then. A gateway that leaves LAN
-  // ingress drops every binding. `routeSource` still checks each delivery.
-  "DROP TRIGGER IF EXISTS routes_UPDATE",
-  "DROP TRIGGER IF EXISTS routes_place_config",
-  `CREATE TRIGGER IF NOT EXISTS routes_workload_config AFTER UPDATE OF config ON card_capabilities
-      WHEN OLD.capability='workload'
-        AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
-          OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
-      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_place_ingress AFTER UPDATE OF config ON card_capabilities
-      WHEN OLD.capability='place' AND json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
-      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
-        OR (place_id=OLD.card_id AND NOT EXISTS (SELECT 1 FROM card_capabilities w
-          WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
-            AND json_extract(w.config,'$.ingress') IS 'lan'));
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_place_client AFTER UPDATE OF config ON card_capabilities
-      WHEN OLD.capability='place' AND json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')
-      BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
+  ...GONE_LEAVE,
+  // Of the apps without Docker (`service()`). No machine ever sent this event.
+  "DELETE FROM event_subscriptions WHERE event_type='service.crashed'",
+  "DROP INDEX IF EXISTS jobs_running_service",
+  "DELETE FROM meta WHERE key GLOB 'gateway-review:*'",
   // `missing-app` says that another computer took over the machine of an app (`markMissing`).
   `CREATE TRIGGER IF NOT EXISTS missing_app_delete AFTER DELETE ON cards
       BEGIN DELETE FROM plugin_kv WHERE plugin_kind='missing-app' AND scope_key=OLD.id; END`,
@@ -1227,6 +1208,20 @@ export const ADDITIONS: readonly Addition[] = [
   "DELETE FROM plugin_kv WHERE plugin_kind='rekey'",
   // The output that `deploy.job_status` read. A machine keeps the output of its Jobs.
   "DELETE FROM plugin_kv WHERE plugin_kind='job-output'",
+  // A machine could be only on its local network. Its cards from then stay without an address, and new ones are ordinary
+  // (`lanCardsOfMachine`). `ingress` stays for the Worker from before, if the update goes back. That one can add cards there,
+  // so its machine is read again when the last start was not one of these (`LAN_MARKED`). An Undo can bring a card back
+  // from before, so the cards of History count too.
+  `UPDATE card_capabilities SET config=json_set(config,'$.lanCards',json((SELECT json_group_array(id) FROM (
+      SELECT c.id FROM cards c
+        WHERE c.place_id=card_capabilities.card_id OR (c.id=card_capabilities.card_id AND EXISTS (SELECT 1
+          FROM card_capabilities a WHERE a.card_id=c.id AND (a.capability='workload' OR a.capability LIKE '${EXTERNAL_PREFIX}%')))
+      UNION SELECT json_extract(e.value,'$.id') FROM changes, json_each(changes.patch) e
+        WHERE json_extract(e.value,'$.table')='cards'
+          AND json_extract(e.value,'$.before.placeId')=card_capabilities.card_id))))
+    WHERE capability='place' AND json_extract(config,'$.ingress')='lan' AND (json_extract(config,'$.lanCards') IS NULL
+      OR EXISTS (SELECT 1 FROM meta WHERE key='v3_additions'
+        AND value IS NOT (SELECT value FROM meta WHERE key='${LAN_MARKED}')))`,
   // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
   ...["INSERT", "UPDATE OF config"].map(
     (
@@ -1286,6 +1281,10 @@ export const ADDITIONS: readonly Addition[] = [
   },
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
+  {
+    when: `SELECT 1 FROM meta WHERE key='${IDENTITY_SWITCH_KEY}' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')='on' END`,
+    run: [END_OLDER_REQUESTS],
+  },
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
   {
     when: `SELECT 1 WHERE ${there("worker_storage")}`,
@@ -1441,7 +1440,10 @@ export function migrateV3(
       )
         installed = V3_BASE_SCHEMA_VERSION;
       runAdditions(sql, ADDITIONS);
-      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS_STAMP);
+      sql.exec(
+        `INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?1),('${LAN_MARKED}',?1)`,
+        ADDITIONS_STAMP,
+      );
       // Only now, because an addition can bring what the check looks for. If it fails, nothing of this update stays.
       if (active) checkIdentitySchema(sql);
     }

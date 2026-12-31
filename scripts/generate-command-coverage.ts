@@ -33,11 +33,6 @@ const coverage: Record<string, Coverage> = {
     "Match each intended revision to the active target. Check Site Releases or the Worker deployment and test the route.",
     "An upload or a healthy previous revision cannot confirm activation.",
   ],
-  "app:apply": [
-    "Creates or updates machine cards, services, Actions and subscriptions.",
-    "Check the machine, running service, Action definitions and subscriptions on each card.",
-    "Only service and card Actions apps qualify.",
-  ],
   "app:redeploy": [
     "Restarts a release with current values or requests a workflow.",
     "Follow the Job or workflow and verify the active release on the card.",

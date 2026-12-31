@@ -182,12 +182,6 @@ export interface DeployPart {
   }[];
   /** Exact Compose host-access settings that the recipe asks for (`K-818`). */
   readonly hostAccess?: readonly string[];
-  /** Linked API proxies that the recipe calls (`compose({ proxies })`). */
-  readonly proxies?: readonly {
-    readonly cardId: string;
-    readonly name: string;
-    readonly publicSpend: boolean;
-  }[];
   readonly approvedWires?: readonly ApprovedWire[] | null;
   readonly approvedRoom: ApprovedRoom | null;
   /** An existing card that moves to a Site (`release.deploy`), or null for a first deploy. */
@@ -274,8 +268,6 @@ export interface AskView {
   readonly state: AskState;
   /** The `runsOn` of the deploy as text, such as `Docker`; null: the Ask does not pick a machine. */
   readonly placeRunsOn: string | null;
-  /** Only a machine that finished its join can take the app. */
-  readonly lan?: boolean;
   /** The new app is a Site, which no Windows machine can run. */
   readonly site?: boolean;
   /** The matching machines; null: the Ask does not pick a machine. An empty list: no machine matches yet. */

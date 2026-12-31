@@ -18,6 +18,7 @@ import {
   resetReload,
   RETURN_MS,
   rulesChanged,
+  RULES_IDLE_MS,
   rulesFit,
   SETTLE_MS,
   watchPage,
@@ -287,9 +288,9 @@ describe("a change of combined approvals", () => {
     loginExpired(false);
     loginWorks();
     expect(reloadView()).toEqual({ reason: "rules", held: false, asked: false });
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1000);
+    await vi.advanceTimersByTimeAsync(RULES_IDLE_MS - 1000);
     touch();
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1000);
+    await vi.advanceTimersByTimeAsync(RULES_IDLE_MS - 1000);
     // Somebody still uses it.
     expect(reload).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1000);
@@ -336,7 +337,7 @@ const NO_HOLD = {
     "rooms/StartDialog.tsx",
     "rooms/drop/DropDialog.tsx",
   ],
-  filter: ["panels/HistoryPanel.tsx", "panels/LibraryPanel.tsx", "panels/WhoDirectory.tsx"],
+  filter: ["panels/LibraryPanel.tsx", "panels/WhoDirectory.tsx", "views/ActivityView.tsx"],
   // The parent keeps the value and holds the page.
   parent: [
     "primitives/Field.tsx",

@@ -7,7 +7,7 @@ import {
   PLACE_EDGE_ID,
   SCREEN_LEVELS,
   viewMay,
-  withoutHiddenStores,
+  withoutHiddenCards,
   type Card,
   type CardId,
   type Graph,
@@ -46,7 +46,7 @@ export function cutGraph(graph: Graph, reads: ViewReads, viewer: MemberId): Grap
       cards!.has(card.id) && rooms!.has(card.roomId)
         ? [
             {
-              ...withoutHiddenStores(card, cards!),
+              ...withoutHiddenCards(card, cards!),
               placeId: placeOf(card),
               links: card.links.filter(({ toCardId }) => cards!.has(toCardId)),
             },
@@ -250,7 +250,6 @@ export function useCut(
       cards: state.found.cards.filter(seen),
       rooms: state.found.rooms.filter(seen),
     },
-    spotlight: state.spotlight !== null && seen(state.spotlight) ? state.spotlight : null,
     moved: state.moved && { ...state.moved, cardIds: state.moved.cardIds.filter(seen) },
     made: state.made && seen(state.made.roomId) ? state.made : null,
     // What somebody has open and selected is a right of its own, and so is what they typed.

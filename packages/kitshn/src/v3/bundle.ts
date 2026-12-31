@@ -11,7 +11,7 @@ interface Pack {
   readonly args: readonly string[];
   readonly input?: string;
 }
-/** How each deploy packs its files. A service takes only what is committed. */
+/** How each deploy packs its files. */
 const PACK = {
   // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run. A named
   // file can be a link, and the machine gets nothing that it could point to.
@@ -35,20 +35,6 @@ const PACK = {
     command: "tar",
     args: ["-czf", "-", "-C", folder, "--null", "-T", "-"],
     input: paths.map((path) => "./" + path + "\0").join(""),
-  }),
-  service: (folder: string) => ({
-    command: "git",
-    args: [
-      "-C",
-      folder,
-      "archive",
-      "--format=tar.gz",
-      "HEAD",
-      "--",
-      ".",
-      ":(exclude,glob)**/.env",
-      ":(exclude,glob)**/.env.*",
-    ],
   }),
 };
 export interface Bundle {

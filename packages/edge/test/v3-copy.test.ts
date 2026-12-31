@@ -489,14 +489,18 @@ describe("a stored copy", () => {
           { kind: "approval", memberId: "ana", self: !stored[file]!.includes(String.raw`\"self\":false`) },
         ]);
       }
-      // Nothing of it was lost on the way.
+      // Nothing of it was lost on the way, but the links that only proxies had.
+      const goes = (table: string, row: unknown) =>
+        table === "card_links" && JSON.stringify(row).includes('"uses"');
       const before = rowsOf(stored[file]!);
       const after = copiedRows(sql) as Record<string, unknown[]>;
       // It says nothing of the tables that kitshn 2 had for itself.
       for (const table of LEFT_TABLES) expect(store.hasTable(sql, table), table).toBe(false);
-      expect(LEFT_TABLES.every((table) => table in before)).toBe(file.includes("kitshn-2"));
+      expect("worker_storage" in before).toBe(file.includes("kitshn-2"));
       for (const [table, rows] of Object.entries(before).filter(([table]) => !LEFT_TABLES.includes(table)))
-        expect(after[table]!.length, table).toBeGreaterThanOrEqual(rows.length);
+        expect(after[table]!.length, table).toBeGreaterThanOrEqual(
+          rows.filter((row) => !goes(table, row)).length,
+        );
     }),
   );
 

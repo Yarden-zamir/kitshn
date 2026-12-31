@@ -1,4 +1,4 @@
-// Pure helpers of the History panel: day groups, times and durations, the tag and icon of each entry, the search over
+// Pure helpers of Activity and of the detail of an entry: day groups, times and durations, the tag and icon of each entry, the search over
 // loaded entries, and the access diff of one change for `MatrixDiff`.
 import {
   GraphError,
@@ -51,18 +51,6 @@ export function requestHref({ askId, several }: Pick<HistoryAskItem, "askId" | "
   const page = askHref(askId, search);
   return several ? page + (page.includes("?") ? "&" : "?") + "request=1" : page;
 }
-/** What a row says of a request beyond its state: where it came from, and why it ended. */
-export const requestNotes = ({
-  from,
-  takenBackBy,
-  disowned,
-  endedByPause,
-}: HistoryAskItem): readonly string[] => [
-  ...(from === undefined ? [] : [`from ${from}`]),
-  ...(takenBackBy === undefined ? [] : [`taken back by ${takenBackBy}`]),
-  ...(disowned ? ["not sent by them"] : []),
-  ...(endedByPause ? ["ended with a Pause"] : []),
-];
 
 export interface DayGroup {
   readonly label: string;
@@ -371,21 +359,6 @@ export function fieldChanges(
   });
 }
 
-export const JOB_VERB: Readonly<Record<string, string>> = {
-  "exec.run": "Ran a command on",
-  action: "Ran an Action on",
-  deploy: "Deployed",
-  rollback: "Rolled back",
-  restart: "Restarted",
-  teardown: "Tore down",
-  backup: "Backed up",
-  restore: "Restored",
-  "exec.ssh": "Opened SSH on",
-  "exec.forward": "Forwarded a port on",
-  "ports.connect": "Connected to",
-  session: "Opened a Session on",
-};
-
-/** The end of History and of Activity: what kitshn does not keep any longer. */
+/** The end of Activity: what kitshn does not keep any longer. */
 export const keptLine = ({ days, jobDays, changes }: HistoryKept) =>
   `kitshn keeps changes and requests for ${days} days, Jobs for ${jobDays}, and at most the newest ${changes.toLocaleString("en")} changes. An owner can change that in Settings.`;

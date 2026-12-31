@@ -99,10 +99,7 @@ describe("one call", () => {
   const plain = { cardId: "app", command: ["run"] };
   it.each([
     ["ports.set", plain, "committed", true],
-    ["service.apply", plain, "committed", true],
     // The deploy then sets the Actions up by itself or not, and only the answer says which.
-    ["service.apply", { ...plain, actions: {} }, "committed", false],
-    ["service.apply", plain, "unknown", false],
     ["exec.run", plain, "committed", false],
   ])("counts %s with %o as done after the receipt says %s: %s", async (name, input, outcome, done) => {
     let first = true;

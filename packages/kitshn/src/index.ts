@@ -313,7 +313,6 @@ export type EventPayloads = {
     readonly branch?: string;
     readonly pr?: number;
   };
-  readonly "service.crashed": { readonly exitCode: number | null; readonly restarts: number };
   readonly "github.pushed": {
     readonly repo: string;
     readonly repoId: string;
@@ -536,8 +535,7 @@ export type Healthcheck = {
 
 export type DeployStrategy = "recreate" | "blue-green";
 
-export type RecipeField =
-  "compose" | "cf-app" | "site" | "file" | "ports" | "service" | "card-actions" | "plugin";
+export type RecipeField = "compose" | "cf-app" | "site" | "file" | "ports" | "card-actions" | "plugin";
 export type EventType = keyof EventPayloads;
 export type LocalEventType = "place.login" | "place.wake" | "place.boot";
 export type PayloadField<E extends EventType> = keyof EventPayloads[E] & string;
@@ -795,7 +793,10 @@ export interface SuggestedWire {
  * Ask of the first deploy; after that the map owns placement and access.
  */
 export interface Suggest {
-  /** A Room that does not exist yet becomes the Owner's default choice to create. */
+  /**
+   * The name of a Room. An approval makes none: if it does not exist, the app goes to Deployments, and the page and the
+   * answer say so. Make the Room, then move the app.
+   */
   readonly room?: RoomName;
   readonly wires?: readonly SuggestedWire[];
 }
@@ -835,35 +836,6 @@ interface ComposePreviews extends Previews {
   readonly limits?: PreviewLimits;
 }
 
-/** The gateway owner chooses listeners, certificates and upstream addresses. */
-export interface Gateway {
-  readonly gatewayId: string;
-  /** Only anonymous LAN routes can outlive the control connection. Revocation can be delayed until reconnect. */
-  readonly serveOffline?: boolean;
-  /** An empty list removes this Card's routes. */
-  readonly routes: readonly (
-    | {
-        readonly kind: "http";
-        readonly hostname: string;
-        readonly protocols: readonly ("http" | "https")[];
-        readonly pathPrefix?: string;
-        readonly stripPrefix?: boolean;
-        readonly streaming?: boolean;
-      }
-    | { readonly kind: "tcp"; readonly port: number }
-  )[];
-}
-/** A machine app that serves only on the LAN. */
-interface Routed {
-  /**
-   * `"lan"`: kitshn makes no Cloudflare DNS record, Tunnel route or Access application for the card, so a full hostname
-   * outside the zones of this kitshn works. The first deploy asks for it; a later deploy refuses a card it cannot verify
-   * on the LAN. A LAN app has no previews.
-   */
-  readonly ingress?: "lan";
-  /** A gateway serves only LAN workloads, so it implies `ingress: "lan"`. */
-  readonly gateway?: Gateway;
-}
 interface AppCommon {
   /** The card id. Leave it out: kitshn then finds or creates the card of this repo and key. */
   readonly card?: string;
@@ -926,7 +898,6 @@ const app = (field: RecipeField, options: object): AppSpec => ({ [APP]: { field,
 /** A Docker Compose app on a machine of the set Deploy machines that `runsOn` names. */
 export const compose = (
   options: AppCommon &
-    Routed &
     WithEnv &
     CardSecrets &
     Viewed &
@@ -952,13 +923,6 @@ export const compose = (
       /** A dump command that runs in `service` before each backup; kitshn backs up every named volume. */
       readonly backup?: { readonly service: ComposeService; readonly dump: readonly string[] };
       readonly actions?: { readonly [name: string]: Action };
-      /**
-       * The proxy cards (at most 10) that the app calls on its proxy bridge (`KITSHN_MESH_URL` / `$KITSHN_MESH_SOCKET`).
-       * Accepts either an array of proxy card ids or an `{ alias: cardId }` map (exposing `KITSHN_MESH_PROXY_<ALIAS>`).
-       * Each deploy links the card to them, and the deployer must call each one itself (`use` with `proxy.call`).
-       * A preview reaches none. Dropping a proxy unlinks it.
-       */
-      readonly proxies?: readonly string[] | Readonly<Record<string, string>>;
       /** Exact Compose host-access risk strings (`K-818`) that this app requests owner approval for. */
       readonly hostAccess?: readonly string[];
     } = {},
@@ -1017,7 +981,6 @@ export type ActiveSite = Omit<SiteConfig, "hooks"> & {
  */
 export const site = (
   options: AppCommon &
-    Routed &
     Placed &
     Viewed &
     ActiveSite & {
@@ -1061,26 +1024,6 @@ export const ports = (
  * The Actions of a card that already runs on a machine: the machine itself, or a card placed on one. `card` defaults to
  * the app key. `kitshn deploy` sends them with `actions.configure`, so an Action that the recipe drops goes.
  */
-/**
- * One process that the daemon of a machine keeps running (`kitshn apply` on this machine, `kitshn deploy` on its card):
- * `command` is its argv; `restart` is `on-failure` by default; `port` and `hostname` when it serves HTTP.
- */
-export const service = (
-  options: AppCommon &
-    Routed &
-    Viewed &
-    WithEnv & {
-      readonly command: readonly [string, ...string[]];
-      /** Deploy committed files from the recipe directory over a direct Session. */
-      readonly source?: boolean;
-      readonly runsOn?: RunOn;
-      readonly actions?: { readonly [name: string]: Action };
-      readonly cwd?: string;
-      readonly restart?: "always" | "on-failure" | "never";
-      readonly port?: number;
-      readonly hostname?: Hostname | readonly Hostname[];
-    },
-): AppSpec => app("service", options);
 
 export const cardActions = (
   options: AppCommon & { readonly actions: { readonly [name: string]: Action } },
@@ -1176,7 +1119,6 @@ function compileApps(
       previews,
       backup,
       actions,
-      gateway,
       view,
       ...config
     } = options as Record<string, unknown>;
@@ -1211,16 +1153,6 @@ function compileApps(
         };
         break;
       }
-      case "service":
-        out["service"] = {
-          ...config,
-          ...(config["hostname"] === undefined
-            ? {}
-            : {
-                hostname: hosts(config["hostname"]),
-              }),
-        };
-        break;
       case "ports":
         out["ports"] = { ...config, hostname: host(config["hostname"]) };
         break;
@@ -1265,12 +1197,6 @@ function compileApps(
     }
     // Also where an app takes none, so that the check says so instead of nobody.
     if (backup !== undefined) out["backup"] ??= backup;
-    if (gateway !== undefined) {
-      out["gateway"] = gateway;
-      // A gateway serves only LAN workloads, so the first deploy already asks for a LAN card.
-      if (field === "compose" || field === "site" || field === "service")
-        (out[field] as Record<string, unknown>)["ingress"] = "lan";
-    }
     if (card !== undefined) out["card"] = card;
     if (branch !== undefined) out["branch"] = branch;
     if (needs !== undefined) {

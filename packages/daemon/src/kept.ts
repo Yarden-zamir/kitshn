@@ -234,7 +234,7 @@ function reap(children: Set<number>) {
 }
 
 /** A pipe that no child gets by itself. Null where nothing can go along. */
-export function openPipe() {
+function openPipe() {
   const ends = new Int32Array(2);
   if (libc()?.pipe(ends) !== 0) return null;
   ends.forEach(keepPrivate);
@@ -270,7 +270,6 @@ export function childOf(pid: number, code?: number | null) {
   };
   return { pid, ended, exited: wait(), kill };
 }
-export type Child = ReturnType<typeof childOf>;
 
 /** Whether the old version left this place open. */
 export const holds = (place: Place) => listeners.has(keyOf(place));

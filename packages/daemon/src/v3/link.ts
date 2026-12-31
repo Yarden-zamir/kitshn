@@ -97,22 +97,7 @@ export interface LinkFound {
    * never carries the machine token.
    */
   readonly local?: { readonly unix?: string };
-  /** A `proxy` peer: the caller's `Authorization` and `Cookie` never reach it (the proxy adds its own secrets). */
-  readonly proxy?: true;
-  /**
-   * Headers that kitshn adds after the caller's, such as the signed `X-Kitshn-Card-Call` of a Compose card's own proxy
-   * bridge (mesh.ts). A caller's header of the same name never goes on.
-   */
-  readonly extraHeaders?: ExtraHeaders;
 }
-
-/** Headers of a forward that kitshn adds itself, or a function that signs them for each request. */
-export type ExtraHeaders =
-  | Readonly<Record<string, string>>
-  | (() => Promise<Readonly<Record<string, string>>> | Readonly<Record<string, string>>);
-
-const extraHeadersOf = async (extra: ExtraHeaders | undefined): Promise<Readonly<Record<string, string>>> =>
-  extra === undefined ? {} : typeof extra === "function" ? await extra() : extra;
 
 /** Why a link request goes nowhere: the HTTP status and the error text of the answer. */
 export interface LinkRefusal {
@@ -145,32 +130,13 @@ export function linkTarget(
   return peerTarget(peer, `/${rest.join("/")}${url.search}`, scheme);
 }
 
-/** The kitshn route of an `endpoint` card on the admin host (packages/edge/src/v3/plugins/proxy.ts). */
-export const proxyBase = (cardId: string) => `/proxy/${cardId}`;
-
-/**
- * The host and the base path of a peer address, or null. A card's own exposure is a bare `host`; only an `endpoint`
- * card has `<admin host>/endpoint/<its card id>`, and no other path counts. `http` is for tests only
- * (`LinkOptions.scheme`): their peers listen on a loopback port.
- */
-export function peerAddress(
-  peer: Peer,
-  scheme: "https" | "http",
-): { readonly host: string; readonly base: string } | null {
-  const slash = peer.address.indexOf("/");
-  const host = slash < 0 ? peer.address : peer.address.slice(0, slash);
-  const base = slash < 0 ? "" : peer.address.slice(slash);
-  const testPeer = scheme === "http" && host.startsWith("127.0.0.1:");
-  if (!HOSTNAME.test(host) && !testPeer) return null;
-  return base === "" || ((peer.capabilities ?? []).includes("proxy") && base === proxyBase(peer.cardId))
-    ? { host, base }
-    : null;
-}
+/** Whether the address of a peer is a bare hostname. `http` is for tests only: their peers listen on a loopback port. */
+export const peerAnswers = ({ address }: Peer, scheme: "https" | "http"): boolean =>
+  HOSTNAME.test(address) || (scheme === "http" && address.startsWith("127.0.0.1:"));
 
 /**
  * The URL of `pathAndSearch` on the address of `peer`. The address must be a bare hostname (no scheme, port, user or
- * space), or the endpoint route of an `endpoint` card (`peerAddress`), and the path can change neither the host nor
- * leave that route, so the machine's credentials reach only the card's own address.
+ * space), and the path cannot change the host, so the machine's credentials reach only the card's own address.
  */
 export function peerTarget(
   peer: Peer,
@@ -179,27 +145,19 @@ export function peerTarget(
 ): LinkFound | LinkRefusal {
   if (peer.capabilities?.includes("place") && pathAndSearch.split("?")[0] !== SESSION_PATH)
     return { error: "A machine endpoint accepts only Sessions.", status: 403 };
-  const address = peerAddress(peer, scheme);
-  if (address === null)
+  if (!peerAnswers(peer, scheme))
     return {
       error: `the card ${peer.cardId} has the address ${peer.address}, which is no hostname.`,
       status: 502,
     };
-  const { host, base } = address;
   let target: URL;
   try {
-    target = new URL(`${scheme}://${host}${base}${pathAndSearch}`);
+    target = new URL(`${scheme}://${peer.address}${pathAndSearch}`);
   } catch {
     return { error: `${pathAndSearch} makes no URL.`, status: 400 };
   }
-  const inside = base === "" || target.pathname === base || target.pathname.startsWith(`${base}/`);
-  if (target.host !== host || !inside)
-    return { error: `${pathAndSearch} leaves ${peer.address}.`, status: 400 };
-  return {
-    cardId: peer.cardId,
-    target,
-    ...((peer.capabilities ?? []).includes("proxy") ? { proxy: true } : {}),
-  };
+  if (target.host !== peer.address) return { error: `${pathAndSearch} leaves ${peer.address}.`, status: 400 };
+  return { cardId: peer.cardId, target };
 }
 
 /** K-1610: a tool name for History: one word of at most 100 characters, else none. */
@@ -223,37 +181,21 @@ export function withoutAccessCookie(cookie: string): string | null {
   return kept.length > 0 ? kept.join("; ") : null;
 }
 
-/** Request headers that a `proxy` peer never gets from the caller: the proxy injects its own credentials. */
-const PROXY_DROPPED: ReadonlySet<string> = new Set(["authorization", "cookie"]);
-
 /**
- * The headers that go on: never the caller's own Access headers or session cookie, nor the headers of one hop. A
- * `proxy` peer gets no `Authorization` or `Cookie` of the caller. The extra headers of kitshn (`extraHeaders`) replace
- * any of the caller's of the same name, and the machine token goes last, so the peer sees this machine and nothing else.
+ * The headers that go on: never the caller's own Access headers or session cookie, nor the headers of one hop. The
+ * machine token goes last, so the peer sees this machine and nothing else.
  */
 export function linkHeaders(
   rawHeaders: readonly string[],
   token: LinkToken | null,
   origin?: string,
-  drop?: (lowerName: string) => boolean,
-  options: { readonly proxy?: boolean; readonly extraHeaders?: Readonly<Record<string, string>> } = {},
 ): Array<[string, string]> {
   const headers: Array<[string, string]> = [];
-  const extra = Object.entries(options.extraHeaders ?? {});
-  const replaced = new Set(extra.map(([name]) => name.toLowerCase()));
   for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
     const name = rawHeaders[index]!;
     const value = rawHeaders[index + 1]!;
     const lower = name.toLowerCase();
-    if (
-      lower.startsWith("cf-access-") ||
-      lower === AUDIT_HEADER ||
-      HOP_HEADERS.has(lower) ||
-      replaced.has(lower) ||
-      (options.proxy === true && PROXY_DROPPED.has(lower)) ||
-      drop?.(lower) === true
-    )
-      continue;
+    if (lower.startsWith("cf-access-") || lower === AUDIT_HEADER || HOP_HEADERS.has(lower)) continue;
     if (lower === "cookie") {
       const kept = withoutAccessCookie(value);
       if (kept) headers.push([name, kept]);
@@ -261,7 +203,6 @@ export function linkHeaders(
     }
     headers.push([name, lower === "origin" && origin !== undefined ? origin : value]);
   }
-  for (const [name, value] of extra) headers.push([name, value]);
   if (token !== null)
     headers.push(["CF-Access-Client-Id", token.clientId], ["CF-Access-Client-Secret", token.clientSecret]);
   return headers;
@@ -287,8 +228,6 @@ export interface LinkOptions {
   readonly silentMs?: number;
   /** `http` only in tests. */
   readonly scheme?: "https" | "http";
-  /** More request headers that never go on, by their lowercase name (a card's own mesh socket drops `cf-*`). */
-  readonly dropHeader?: (lowerName: string) => boolean;
   /**
    * K-701: whether a new connection may talk to the listener at all, or why not. A refused connection gets HTTP 403 and
    * closes before any byte of it is read (the loopback mesh checks the OS user of the caller on Linux).
@@ -444,9 +383,9 @@ export function linkListener(
    * #964: ends a request that gets no answer, once its machine gives none either, twice in a row. An app may think for
    * minutes, so silence alone ends nothing. Returns what stops the watch: the first byte of the answer, or the end.
    */
-  const whileSilent = ({ cardId, target, proxy, local }: LinkFound, giveUp: () => void) => {
+  const whileSilent = ({ cardId, target, local }: LinkFound, giveUp: () => void) => {
     const { through, silentMs = SILENT_MS } = options;
-    const machineId = cardId === null || proxy || local ? undefined : options.reach.get(cardId)?.machineId;
+    const machineId = cardId === null || local ? undefined : options.reach.get(cardId)?.machineId;
     if (through === undefined || machineId === undefined) return () => {};
     const began = performance.now();
     let over = false;
@@ -503,8 +442,8 @@ export function linkListener(
     if (found.local === undefined && !token) return refuse(response, 503, "the daemon has no machine token.");
     const method = request.method ?? "GET";
     // A call without a valid tool name goes to History under its method and path, never its query.
-    const rawAudit = options.dropHeader?.(AUDIT_HEADER) === true ? undefined : request.headers[AUDIT_HEADER];
-    const name = auditName(rawAudit) ?? `${method}:${found.target.pathname}`.slice(0, 100);
+    const name =
+      auditName(request.headers[AUDIT_HEADER]) ?? `${method}:${found.target.pathname}`.slice(0, 100);
     const audit = (status: number) => {
       if (found.cardId !== null) options.audit?.(found.cardId, name, status);
     };
@@ -525,11 +464,7 @@ export function linkListener(
     });
     response.once("close", cancel);
     try {
-      const extraHeaders = await extraHeadersOf(found.extraHeaders);
-      const reqHeaders = linkHeaders(request.rawHeaders, token, found.origin, options.dropHeader, {
-        proxy: found.proxy === true,
-        extraHeaders,
-      });
+      const reqHeaders = linkHeaders(request.rawHeaders, token, found.origin);
       // The whole body goes on as it is, and an upload to a Site must say its length.
       const length = request.headers["content-length"];
       if (length !== undefined && method !== "GET" && method !== "HEAD")
@@ -649,14 +584,6 @@ export function linkListener(
     found: LinkFound,
     token: LinkToken | null,
   ) => {
-    let extraHeaders: Readonly<Record<string, string>>;
-    try {
-      extraHeaders = await extraHeadersOf(found.extraHeaders);
-    } catch (error) {
-      options.log(`link: ${found.target.host} refused: ${errorText(error)}`);
-      client.end("HTTP/1.1 503 Refused\r\nConnection: close\r\n\r\n");
-      return;
-    }
     const { target } = found;
     const tls = target.protocol === "https:";
     const port = Number(target.port || (tls ? 443 : 80));
@@ -707,10 +634,7 @@ export function linkListener(
         `Host: ${target.host}`,
         "Connection: Upgrade",
       ];
-      for (const [header, value] of linkHeaders(request.rawHeaders, token, found.origin, options.dropHeader, {
-        proxy: found.proxy === true,
-        extraHeaders,
-      }))
+      for (const [header, value] of linkHeaders(request.rawHeaders, token, found.origin))
         lines.push(`${header}: ${value}`);
       upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (head.length > 0) upstream.write(head);

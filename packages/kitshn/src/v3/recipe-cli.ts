@@ -17,7 +17,6 @@ import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, recipeSource, re
 import {
   cardOf,
   composeFileIssue,
-  normalizeComposeProxies,
   pluginKindOf,
   validateRecipe,
   queryLevel,
@@ -137,33 +136,17 @@ export async function warnUntrusted(dir: string, io: CliIo, context: DeployConte
 
 // ── check ────────────────────────────────────────────────────────────────────
 
-/** The env variable of a proxy alias in a Compose container (`compose({ proxies: { alias: cardId } })`). */
-export const proxyAliasEnv = (alias: string) => `KITSHN_MESH_PROXY_${alias.toUpperCase()}`;
-
 /**
- * What `kitshn check` says about the proxies and host access of a Compose app: each proxy card and how the container
- * names it, and each exact host-access setting (K-818) that its deploy asks the machine owner to allow.
+ * What `kitshn check` says about the host access of a Compose app: each exact setting (K-818) that its deploy asks the
+ * machine owner to allow.
  */
-export function composeAccessLines(key: string, app: Apps[string]): string[] {
-  const compose = app.compose;
-  if (compose === undefined) return [];
-  const lines = normalizeComposeProxies(compose.proxies).map((each) =>
-    each.alias === null
-      ? `${key}.proxies: ${each.cardId} (KITSHN_MESH_URL, by its slug or card id)`
-      : `${key}.proxies.${each.alias}: ${each.cardId} (${proxyAliasEnv(each.alias)})`,
-  );
-  if (lines.length > 0)
-    lines.push(
-      `${key}.proxies: the deployer and the machine each need use with proxy.call, without an approval or passkey. Previews reach no proxy.`,
-    );
-  const hostAccess = compose.hostAccess ?? [];
-  if (hostAccess.length > 0) {
-    lines.push(
-      `${key}.hostAccess: asks control on the machine to allow ${hostAccess.length === 1 ? "this exact setting" : `these ${hostAccess.length} exact settings`}. Previews never get them:`,
-    );
-    for (const each of hostAccess) lines.push(`  ${each}`);
-  }
-  return lines;
+export function composeAccessLines(key: string, { compose }: Apps[string]): string[] {
+  const hostAccess = compose?.hostAccess ?? [];
+  if (hostAccess.length === 0) return [];
+  return [
+    `${key}.hostAccess: asks control on the machine to allow ${hostAccess.length === 1 ? "this exact setting" : `these ${hostAccess.length} exact settings`}. Previews never get them:`,
+    ...hostAccess.map((each) => `  ${each}`),
+  ];
 }
 
 /** Each line of a JSON diff, `+`/`-` for lines that differ, with up to 3 lines of context. */

@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { describe, expect, it } from "vitest";
 import { deleteCard, deleteCfObject, getCfObject } from "../src/v3/db/store.ts";
 import { CfApiError } from "../src/v3/reconcile/engine.ts";

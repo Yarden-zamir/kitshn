@@ -6,11 +6,9 @@ import {
   compose,
   defineApp,
   defineApps,
-  file,
   param,
   plugin,
   secret,
-  service,
   site,
   value,
   type Inputs,
@@ -39,38 +37,6 @@ describe("recipe constructors (K-801, K-804)", () => {
     const key = "a".repeat(100);
     expect(check(key).map((issue) => issue.path)).toEqual([key + ".compose.hostname"]);
     expect(check(key, "short")).toEqual([]);
-  });
-
-  it("compiles LAN ingress on machine apps, implies it with a gateway and keeps hostnames outside the zones", () => {
-    const gateway = { gatewayId: "front", routes: [{ kind: "tcp" as const, port: 9494 }] };
-    const apps = compile(
-      defineApps({
-        web: compose({ ingress: "lan", hostname: "tools.corp.internal" }),
-        docs: site({ output: "dist", runsOn: "office", gateway }),
-        sync: service({ card: "sync", command: ["sync"], gateway }),
-        plain: service({ card: "plain", command: ["plain"] }),
-      }),
-    );
-    expect(apps).toMatchObject({
-      web: { compose: { ingress: "lan", hostname: "tools.corp.internal" } },
-      docs: { site: { ingress: "lan", runsOn: "office" }, gateway },
-      sync: { service: { ingress: "lan" }, gateway },
-    });
-    // A recipe without LAN ingress or a gateway compiles as before.
-    expect(apps).toMatchObject({ plain: { service: { command: ["plain"] } } });
-    expect((apps as { plain: { service: object } }).plain.service).not.toHaveProperty("ingress");
-    expect(validateRecipe(apps)).toEqual([]);
-
-    const issues = (recipe: Recipe) => validateRecipe(compile(recipe)).map((issue) => issue.path);
-    // An edge Site, a Worker, a file and a LAN preview have no LAN placement.
-    expect(issues(defineApp(site({ output: "dist", ingress: "lan" })))).toEqual(["app.site.runsOn"]);
-    expect(issues(defineApp(site({ output: "dist", gateway })))).toEqual(["app.site.runsOn"]);
-    // @ts-expect-error A Worker runs on the Cloudflare edge only.
-    const worker = cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", ingress: "lan" });
-    expect(issues(defineApp(worker))).toEqual(["app.cf-app.ingress"]);
-    // @ts-expect-error A file card has no ingress or gateway.
-    expect(issues(defineApp(file({ path: "a.pdf", gateway })))).toEqual(["app.gateway"]);
-    expect(issues(defineApp(compose({ ingress: "lan", previews: true })))).toEqual(["app.previews"]);
   });
 
   it("fills the conventions: Compose file, hostnames from the repo slug, and preview addresses", () => {
@@ -234,16 +200,6 @@ describe("recipe constructors (K-801, K-804)", () => {
     ).toEqual([]);
   });
 
-  it("compiles the proxies of compose() into its compose field, at most 10 unique cards", () => {
-    const compiled = compile(defineApps({ app: compose({ proxies: ["llm", "maps"] }) }));
-    expect(compiled).toMatchObject({ app: { compose: { file: "compose.yml", proxies: ["llm", "maps"] } } });
-    expect(validateRecipe(compiled)).toEqual([]);
-    const compose11 = { file: "c.yml", hostname: "w.example.com" };
-    const many = Array.from({ length: 11 }, (_, index) => `proxy-${index}`);
-    expect(validateRecipe({ web: { compose: { ...compose11, proxies: many } } })).not.toEqual([]);
-    expect(validateRecipe({ web: { compose: { ...compose11, proxies: ["llm", "llm"] } } })).not.toEqual([]);
-  });
-
   it("moves the Active Site fields of site() under active, and leaves a plain site without one", () => {
     expect(compile(defineApp(site({ output: "dist" })))).toEqual({ app: { site: { output: "dist" } } });
     const board = site({
@@ -301,11 +257,10 @@ describe("recipe constructors (K-801, K-804)", () => {
       page: site({ output: "dist", view }),
       worker: cfApp({ main: "w.ts", compatibilityDate: "2026-12-01", hostname: true, view }),
       stack: compose({ file: "c.yml", view }),
-      tool: service({ command: ["tool"], port: 8080, view }),
       gone: site({ output: "old", view: false }),
     });
     const compiled = compile(apps) as Record<string, { view: unknown }>;
-    expect(Object.values(compiled).map((each) => each.view)).toEqual([view, view, view, view, false]);
+    expect(Object.values(compiled).map((each) => each.view)).toEqual([view, view, view, false]);
     expect(validateRecipe(compiled)).toEqual([]);
     const problem = (may: string) =>
       validateRecipe(

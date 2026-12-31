@@ -608,7 +608,7 @@ describe("a machine that somebody else controls", () => {
     await joins();
     const answer = await plan();
     expect(answer["askId"], JSON.stringify(answer)).toBeUndefined();
-    expect(answer["error"]?.message).toContain("do not have all of the access that you want to give");
+    expect(answer["error"]?.message).toContain("needs approvals that nobody can give now");
   });
   it("takes one that an owner approved for somebody who holds less", async () => {
     const { site, box, deployer, joins, plan } = await shared("mv-approved");

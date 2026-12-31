@@ -6,10 +6,17 @@ import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
-import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { type Asks, lastsAnHour, type NextStep, noRequest, writtenConditions } from "@kitshn/core";
+import {
+  type Asks,
+  isMachineCard,
+  lastsAnHour,
+  type NextStep,
+  noRequest,
+  passOn,
+  writtenConditions,
+} from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -18,13 +25,15 @@ import {
   type Gift,
   type Giver,
   approversOfGifts,
+  giftsNeed,
   moreThanHeld,
+  wireNeeds,
   OWN_RULES,
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
-import { switchedOnAt } from "./identity-switch.ts";
-import { nameOldRequest } from "./old-requests.ts";
+import { changesOver } from "./identity-move.ts";
+import { identitySwitchState, switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import {
@@ -49,7 +58,6 @@ import {
   ONLY_GAINERS,
   requestedAt,
 } from "./operation-requests.ts";
-import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import {
   memberGains,
   memberHeadline,
@@ -79,13 +87,7 @@ import {
   removesOwnPreview,
   runOf,
 } from "./preview-access.ts";
-import {
-  SERVICE_STARTS,
-  teardownProblem,
-  moveProblem,
-  checkSiteMoves,
-  type CheckSiteFiles,
-} from "./workload-placement.ts";
+import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
@@ -139,6 +141,8 @@ import {
   addressChange,
   hostnamesElsewhere,
   capabilityConfig,
+  LAN_STAYS_ON_MACHINE,
+  lanCardsOfMachine,
   ownWorkloadIngress,
   workloadIngress,
   canonicalJson,
@@ -199,7 +203,6 @@ import {
   type Level,
   looksIntoData,
   type LookOp,
-  isRestrictedVerifier,
   roomTarget,
   targetKey,
   holdsGrant,
@@ -335,6 +338,7 @@ import {
   keepRepoLine,
   recordAnswer,
   requirementsText,
+  rightWords,
   repoRunOf,
   ranOnApproval,
   unusedApproval,
@@ -409,7 +413,7 @@ import {
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
@@ -438,7 +442,7 @@ import {
   type Says,
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
-import { digest } from "../identity/session.ts";
+import { digest, Refused } from "../identity/session.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
@@ -453,6 +457,9 @@ import {
   nameOf,
   serviceTokenIdOf,
   wholeGraph,
+  type Titles,
+  titlesIn,
+  withTitles,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
@@ -901,6 +908,8 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** Only a passkey of the caller is missing, so nobody else can answer. */
+        readonly onlyCaller?: true;
         /** The last approval starts the call, so nobody has to send it again. */
         readonly startsItself?: true;
         /** The client offered input only because it always does, and the command will get none. */
@@ -1019,7 +1028,12 @@ type AnyCall =
 /** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
 export class OpFailure extends Error {
   readonly code: OpError["code"];
-  /** `verify`: what a passkey would open, or that only a person on the spot may do it. */
+  /**
+   * `verify`: what a passkey would open, or that only a person on the spot may do it. Whoever asks for a passkey says
+   * it, because `verifyFirst` makes the link from it.
+   */
+  constructor(code: OpError["code"], message: string, verify: Verifying | undefined, needs?: NextStep);
+  constructor(code: Exclude<OpError["code"], "passkey">, message: string);
   constructor(
     code: OpError["code"],
     message: string,
@@ -1043,7 +1057,12 @@ export class MoreThanHeld extends OpFailure {
     super("refused", refusalSentence({ reason: "gives-more-than-held" }));
   }
 }
-type Verifying = SeveralCall | readonly Requirement[] | "in person";
+/** Without a `text`, the page behind the link says which rights the call needs. */
+type Verifying =
+  | SeveralCall
+  | readonly Requirement[]
+  | { readonly text: string; readonly requirements: readonly Requirement[] }
+  | "in person";
 
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
@@ -1097,6 +1116,7 @@ export function toOpError(error: unknown): OpError {
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
+  if (error instanceof Refused) return toOpError(refused(error.refusal));
   if (dailyLimit(error)) throw error;
   console.error("kernel op failed", error);
   return { code: "internal", message: "The op failed inside kitshn." };
@@ -1253,17 +1273,12 @@ async function runUnshown(
 }
 
 /**
- * Whether this caller can ask for a look. A proxy token has what its owner gave, and a run of a repository asks for
- * each read by itself, so that no other run reads on its approvals.
+ * Whether this caller can ask for a look. A run of a repository asks for each read by itself, so that no other run
+ * reads on its approvals.
  */
 const mayLook = (graph: Graph, id: MemberId) => {
   const leaf = graph.members.get(id);
-  return (
-    id !== EVERYONE_MEMBER_ID &&
-    leaf?.kind === "leaf" &&
-    leaf.verifier !== "repo" &&
-    !isRestrictedVerifier(leaf.verifier)
-  );
+  return id !== EVERYONE_MEMBER_ID && leaf?.kind === "leaf" && leaf.verifier !== "repo";
 };
 
 /** Whether somebody has to approve before this caller gets what `need` asks for. */
@@ -1511,21 +1526,22 @@ async function verifyFirst(
   const inMap = `${name} needs you in person, with your passkey. Do it in the map.`;
   const refusal = { result: { ok: false, error: { code: "refused", message: inMap } }, events: [] } as const;
   const { op } = plugins.registry.ops.get(name) ?? {};
-  const cardId = isRecord(rawInput) ? rawInput["cardId"] : undefined;
-  const onCard =
-    op && typeof cardId === "string"
-      ? [{ ...cardTarget(cardId as CardId), level: op.level, op: gateOf(name) }]
-      : null;
-  const needs = failed.verify ?? onCard;
+  const needs = failed.verify;
   if (!needs || needs === "in person" || decides(name)) return refusal;
-  const describe = async (requirements: readonly Requirement[]): Promise<SeveralCall> => {
-    const text = op
-      ? pluginAskText(loadGraph(storage.sql), { name, op, requirements }, rawInput).text
-      : requirementsText(name, requirements);
+  const describe = async (requirements: readonly Requirement[], said?: string): Promise<SeveralCall> => {
+    const graph = loadGraph(storage.sql);
+    const text =
+      said ??
+      (op?.ask
+        ? pluginAskText(graph, { name, op, requirements }, rawInput).text
+        : [...new Set(requirements.map((need) => rightWords(graph, need)))].join(", "));
     const hash = await askBinding(plugins.askKey, text, rawInput);
     return { op: name, text, hash, requirements, after: UNSTATED };
   };
-  const call = "op" in needs ? needs : await describe(needs);
+  const call =
+    "op" in needs
+      ? needs
+      : await ("text" in needs ? describe(needs.requirements, needs.text) : describe(needs));
   const now = Date.now();
   const proved = { caller: caller.memberId, passkey: true };
   // Somebody else would have to approve it after that, and the map asks both at once.
@@ -1788,7 +1804,7 @@ async function run(
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
-  // `card.set_capability` never write the Actions, Active Site, proxy, place or zone of a card.
+  // `card.set_capability` never write the Actions, Active Site, place or zone of a card.
   const owned = writtenCapabilities(call).find((key) => !opWritesCapability(key, call.op));
   if (owned !== undefined)
     throw invalid(
@@ -1807,12 +1823,6 @@ async function run(
     );
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
-  if (
-    call.op === "routes.configure" &&
-    (caller.preview || caller.plugin !== null || caller.memberId === EVERYONE_MEMBER_ID)
-  )
-    throw new OpFailure("refused", "Gateway routes need a signed-in caller outside pull request previews.");
-  const route = call.op === "routes.configure" ? routeApproval(storage.sql, call.input) : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
     binding = planOrganization(storage.sql, call.input, now);
@@ -1852,11 +1862,9 @@ async function run(
     askBinding(
       plugins.askKey,
       text,
-      route
-        ? { input: call.input, generations: route.generations }
-        : (reviewed ??
-            // The request ID in the input of a new Room belongs to the command, so another one is the same change.
-            (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding })),
+      reviewed ??
+        // The request ID in the input of a new Room belongs to the command, so another one is the same change.
+        (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding }),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
@@ -1895,8 +1903,6 @@ async function run(
   }
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
   const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
-  if (route && route.revision !== store.getMeta(sql, "graph_revision"))
-    throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
     audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
@@ -1941,7 +1947,9 @@ async function run(
   if (call.op === "organize.createRoomAndMove") {
     if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
       throw invalid("Access changed. Check the map again.");
-    for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
+    // With combined approvals, whoever says yes can hold what the caller does not. `check` has the call without a yes.
+    if (!identitySwitchedOn(sql))
+      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
   }
   const share = call.op === "wire.share" ? call.input : undefined;
   if (share && caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in to share.");
@@ -2005,7 +2013,8 @@ async function run(
     await several?.prepare();
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
-      if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
+      if (taken !== null && taken !== true && "requirements" in taken)
+        throw new OpFailure("passkey", "Confirm with your passkey.", taken);
       if (taken !== null && taken !== true) throw takeBackRefused(sql, taken, askId);
       const outcome: OpOutcome =
         taken === true
@@ -2076,7 +2085,10 @@ async function run(
       now,
     );
     if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
-      throw new OpFailure("passkey", "Confirm with your passkey.");
+      throw new OpFailure("passkey", "Confirm with your passkey.", {
+        text: `publish the page ${JSON.stringify(draft.name)}${address.map((host) => ` at ${host}`).join("")}`,
+        requirements,
+      });
     if (verdict.verdict === "refuse" && !pageShare?.requirements) {
       const limit =
         verdict.reason === "missing"
@@ -2134,25 +2146,6 @@ async function run(
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
-  // Confirm an exact match without requesting gateway control. Never use this narrower
-  // requirement for a write, even after a retry or a change to the graph.
-  if (call.op === "routes.configure") {
-    const workload = [
-      { ...cardTarget(call.input.cardId), level: "control", op: null },
-    ] satisfies Requirement[];
-    if (
-      evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements: workload }, now)
-        .verdict === "run" &&
-      routesMatch(sql, graph, call.input)
-    ) {
-      const scoped = siteButtonRefusal(graph, caller, workload, now);
-      if (scoped !== null) throw scoped;
-      plugins.command?.requireExactAsk(undefined);
-      const data = { changeId: null };
-      plugins.command?.confirm(data);
-      return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
-    }
-  }
   if (share && !caller.preview && !plugins.command?.asked) {
     const wires = sharedAlready(graph, share);
     const verdict = askableVerdict(
@@ -2247,16 +2240,6 @@ async function run(
     beforeAsk: () => checkMetadata(sql, call),
     ...(spots.length > 0 ? { spots } : {}),
     named,
-    ...(call.op === "routes.configure" && route
-      ? {
-          onAsk: route.remember,
-          oneTimeReview: () => {
-            const lines = routeReview(sql, graph, call.input);
-            if (typeof lines === "string") throw invalid(lines);
-            return lines;
-          },
-        }
-      : {}),
     ...(restart
       ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
       : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
@@ -2309,6 +2292,7 @@ async function run(
       ? { oneUse: true }
       : {}),
     ...(requestedWire ? { requestedWire } : {}),
+    givesTooMuch: () => capShares({ ...caller, passkey: true }),
     ...(share
       ? {
           share,
@@ -2337,6 +2321,13 @@ async function run(
         }
       : {}),
   };
+  /** The shares that it makes give no more than `giver` holds. */
+  const capShares = (giver: Caller) => {
+    if (requestedWire) capWire(graph, giver, requestedWire, now);
+    if (call.op === "organize.createRoomAndMove")
+      for (const wire of organizeGrants(call.input)) capWire(graph, giver, wire, now, call.op);
+    if (share) capWire(graph, giver, shareGrant(share), now, "wire.share");
+  };
   /** What no approval can grant. Before the write, and before several people are asked. */
   const check = (approved: boolean) => {
     if (call.op === "card.look") checkLook(graph, caller, call.input, now, plugins);
@@ -2347,11 +2338,8 @@ async function run(
       checkApprover(graph, call.input.asks);
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
-    if (requestedWire && !approved) capWire(graph, caller, requestedWire, now);
-    if (share) {
-      checkShare(graph, share, now);
-      if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
-    }
+    if (share) checkShare(graph, share, now);
+    if (!approved) capShares(caller);
     // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
     if (call.op === "card.delete") {
       zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
@@ -2421,12 +2409,11 @@ async function run(
       { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
       trial ? null : behind(sql, caller, used?.id ?? request),
+      request,
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
-    // Gateway consent is audited with an empty patch. Routes live outside the graph,
-    // so publish unknown impact to push the new bindings.
-    const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+    const changeId = "changeId" in data ? data.changeId : null;
     // An ordinary approval has an ID too, and keeps nothing.
     if (request && !used && isShareCall(call.op)) plugins.combined!()!.keepMade(request, data);
     const events: Broadcast[] =
@@ -2439,16 +2426,8 @@ async function run(
       });
     return { result: { ok: true, data }, events };
   };
-  // Undo that brings a share back is sharing, as a new Room with shares is. Both ask one person, and never several.
-  const oneOnly =
-    (call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) ||
-    (call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
   // A page that brings its files has a gate of its own.
-  const asks =
-    // Cutting off a stolen computer cannot wait for anybody.
-    (call.op === "machine.join" && call.input.cutOff !== true) ||
-    !!pageShare?.requirements ||
-    (isLocalCall(call) && !draft);
+  const asks = call.op === "machine.join" || !!pageShare?.requirements || (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   let left: Graph | null = null;
   const attempt =
@@ -2481,13 +2460,20 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const receivers =
     planned?.wires.map(({ who }) => who) ??
-    undoes?.patch.flatMap(({ table, before }) =>
-      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
-    );
+    undoes?.patch.flatMap(({ table, before }) => {
+      if (table === "wires") return before?.who ?? [];
+      if (table !== "members" || before === null) return [];
+      const { member, memberIds } = before;
+      // An agent that comes back has no Member until then, and the one of its machine is always there.
+      const machine =
+        member.kind === "leaf" && member.verifier === "place"
+          ? findLeaf(graph, "place", member.externalId.split("/")[0]!)
+          : null;
+      return machine === null ? memberIds : [...memberIds, machine];
+    });
   const asked = {
     ...request,
     receivers,
-    ...(oneOnly ? { oneOnly } : {}),
     // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
@@ -2534,9 +2520,6 @@ async function run(
             : null,
         );
   if (gated.kind === "ask") {
-    const { result: asked } = gated.outcome;
-    // The page of the drop follows its request from here on.
-    if (save && !asked.ok && "askId" in asked && "identityRequest" in asked) save(null, asked.askId);
     // Whoever asks for a new code of this machine ends the one before. An older request that is sent again ends none.
     const { result } = gated.outcome;
     if (call.op === "machine.join" && "askId" in result && codeRequests(sql).length > 0) {
@@ -2627,7 +2610,7 @@ async function run(
       const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
-        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql));
+        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql), spec.titles);
         // This throws inside the transaction, so nothing of it stays.
         if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
@@ -2642,11 +2625,6 @@ async function run(
     throw refused({ reason: "request-closed", state: "stale" });
   }
 }
-
-const bringsAccessBack = (sql: SqlStorage, changeId: ChangeId) =>
-  readChange(sql, changeNumber(changeId))?.patch.some(
-    ({ table }) => table !== "cards" && table !== "rooms" && table !== "card_capabilities",
-  ) === true;
 
 /** The capabilities that a kernel op writes a config of. */
 const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
@@ -2780,7 +2758,9 @@ function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, n
   if (sees(caller.passkey ?? false)) return;
   const member = graph.members.get(caller.memberId);
   if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
-    throw new OpFailure("passkey", "Confirm with your passkey.");
+    throw new OpFailure("passkey", "Confirm with your passkey.", [
+      { ...cardTarget(card.id), level: "control", op: "secrets.list" },
+    ]);
   throw new OpFailure(
     "refused",
     `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
@@ -3008,8 +2988,8 @@ export const withPage = (
     try {
       const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
       if (asked || !give(call.requirements)) return asked;
-      // The operation knows what its caller may not see. A service leaves the right that is missing to the line below.
-      if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
+      // The operation knows what its caller may not see.
+      call.beforeAsk?.(true);
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
       throw new OpFailure(
@@ -3219,8 +3199,8 @@ const pageOfSeveral = (
     : several;
 
 /**
- * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more, except what
- * `old-requests.ts` names. A request from before is still answered there.
+ * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more. A request from
+ * before is still answered there.
  */
 function asksNoOne(
   sql: SqlStorage,
@@ -3411,7 +3391,6 @@ function decideCall(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
-    oneOnly?: SeveralCall["oneOnly"];
     reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
@@ -3438,6 +3417,8 @@ function decideCall(
     brings?: AskSpec["brings"];
     gained?: Proposal["gained"] | null;
     wire?: string;
+    /** Throws where the shares of this call give more than its caller holds, once they give their passkey. */
+    givesTooMuch?: () => void;
     requestedWire?: OpInput<"wire.set">;
     share?: Share;
     wireChange?: OpInput<"wire.set">;
@@ -3502,7 +3483,7 @@ function decideCall(
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
     // Direct value reads (`secrets.read`, `values.read`, `secrets.inject`) need `control` only to name the key: the
     // secrets plugin applies the preview rules of each key itself (`allowInPreviews`, preview values), so a preview
-    // may read where its Wires reach without letting `site.configure` / `proxy.configure` bind blocked keys.
+    // may read where its Wires reach without letting `site.configure` bind blocked keys.
     const isDirectValueReadCall =
       call.op === "secrets.read" || call.op === "values.read" || call.op === "secrets.inject";
     const controlNeeds = call.requirements.filter(
@@ -3651,8 +3632,14 @@ function decideCall(
   const ruled = owner ?? rule;
   if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
-    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share);
+    if (ruled.reason === "missing" && ruled.passkeyHelps) {
+      call.beforeAsk?.(false);
+      // Nobody gives their passkey just to hear that they give too much. Whoever can ask somebody else did so above.
+      const proved = { ...asker, passkey: true };
+      if (askableVerdict(graph, proved, call.requirements, call.askable ?? [], now, gives).verdict === "run")
+        call.givesTooMuch?.();
+    }
+    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share, call.typed);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
@@ -3663,12 +3650,6 @@ function decideCall(
     if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
-  const wire = call.wireChange;
-  if (
-    wire &&
-    !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
-  )
-    throw invalid(PROXY_TOKEN_REFUSAL);
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
@@ -4081,7 +4062,7 @@ function capWire(
   const request = { caller: caller.memberId, passkey: caller.passkey, wire };
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
   if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
-    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`);
+    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`, wireNeeds(wire));
   throw refused({ reason: "more-than-you-hold" });
 }
 
@@ -4101,7 +4082,6 @@ async function runPlugin(
     // Before anybody is asked for a part of it, such as its computer.
     checkCaller(loadGraph(storage.sql), caller, { requirements }, now);
   }
-  await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
   const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
@@ -4861,7 +4841,7 @@ async function withJob(
     caller: caller.memberId,
     state: "running",
     progress: context,
-    summary: call.name === "service.apply" || call.name === "service.remove" ? call.name : null,
+    summary: null,
     createdAt: now,
   };
   const save = (next: store.Job) => {
@@ -4885,11 +4865,6 @@ async function withJob(
       const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id, removedRelease);
       if (problem) throw new PluginError("refused", problem);
       output = null;
-    }
-    // A removal succeeds only when it clears the recorded service, never as a no-op on another machine.
-    if (call.name === "service.remove" && cardId !== null) {
-      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id);
-      if (problem) throw new PluginError("refused", problem);
     }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
@@ -4982,7 +4957,8 @@ function targetLabel(
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : (target.unnamed ?? targetKey(target));
+    if (card && isZoneCard(card)) return "a domain that you do not see";
+    return target.unnamed ?? (target.targetId === KITSHN_ROOM_ID ? "the whole map" : targetKey(target));
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
@@ -5048,7 +5024,6 @@ function firstWithoutDomain(
       : op === "card.set_capability" && input["config"];
   // Where an outside address works, it is not what is missing.
   const outsideWorks =
-    (op === "deploy.ensure_card" && input["ingress"] === "lan") ||
     (card !== undefined && workloadIngress(graph, card) === "lan") ||
     (isRecord(workload) && workload["driver"] !== "site");
   return namedHosts(input).find((host) => {
@@ -5064,6 +5039,10 @@ function firstWithoutDomain(
   });
 }
 
+const holdsText = (value: unknown, text: string): boolean =>
+  value === text ||
+  (typeof value === "object" && value !== null && Object.values(value).some((each) => holdsText(each, text)));
+
 export function refusal(
   sql: SqlStorage,
   graph: Graph,
@@ -5072,6 +5051,8 @@ export function refusal(
   name: string,
   now: number,
   share?: Share,
+  /** What the caller typed. A machine that they do not see and did not name stays unnamed. */
+  typed?: unknown,
 ): OpFailure {
   if (verdict.reason !== "missing")
     return refused({
@@ -5095,7 +5076,19 @@ export function refusal(
     (missing.length === 0 || (identitySwitchedOn(sql) && holdsLimited(graph, viewer, missing, now)))
   )
     throw new HiddenDomain(hidden.targetId as CardId);
-  const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
+  const unnamed = (need: Requirement) => {
+    const card = typed === undefined ? undefined : graph.cards.get(need.targetId as CardId);
+    return (
+      card &&
+      isMachineCard(card) &&
+      !seesTarget(reviewGraph(graph), viewer, need, now) &&
+      !holdsText(typed, card.id)
+    );
+  };
+  const needs = missing.map(
+    (need) =>
+      `${need.level} on ${unnamed(need) ? "a machine that you do not see" : targetLabel(graph, viewer, need, now)}`,
+  );
   const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
     ? refusalSentence({
         reason: verdict.missing.some(({ atPage }) => atPage === "none") ? "no-page" : "page-cannot",
@@ -5105,7 +5098,12 @@ export function refusal(
     asksPage ??
     limitedShare(sql, graph, viewer, missing, now, name, share) ??
     passkeyShare(graph, viewer, missing, now);
-  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
+  // Nothing else names somebody to go to.
+  const owner = missing.some(
+    (need) => need.targetId === KITSHN_ROOM_ID && !seesTarget(graph, viewer, need, now),
+  );
+  const next = limit ?? (owner ? "Ask an owner to do this." : null);
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${next === null ? "" : ` ${next}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
@@ -5327,15 +5325,19 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
 export function describeAsk(
   sql: SqlStorage,
-  graph: Graph,
+  today: Graph,
   caller: Caller,
   call: Describing,
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
   /** The map with the change in it (`COMPARES_MAP`). */
-  finished?: Graph,
+  after?: Graph,
+  /** Of an open request, to say what its page would say now. */
+  titles?: Titles,
 ): AskSpec & Classified {
+  const graph = withTitles(today, titles);
+  const finished = after && withTitles(after, titles);
   const approver = typeof readers === "string" ? readers : null;
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
   // Whoever approves a share reads who gets it, as one approver does. Without the name it would only be an ID.
@@ -5356,7 +5358,9 @@ export function describeAsk(
   const createsRoom =
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID);
-  const creator = createsRoom ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver) : null;
+  const creator = createsRoom
+    ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, typeof readers === "string" ? [readers] : readers)
+    : null;
   const [first] = ask.requirements;
   const release =
     ask.release ??
@@ -5498,7 +5502,7 @@ export function describeAsk(
     (words !== null
       ? said`Undo: ${words}`.text
       : typeof ask.headline === "function"
-        ? ask.headline(names, (map) => reads().shown(map))
+        ? ask.headline(names, (map) => reads().shown(withTitles(map, titles)))
         : ask.headline) ?? proposal.headline;
   const stated = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
@@ -5507,9 +5511,11 @@ export function describeAsk(
     access: unknown ? null : access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
+  const written = titlesIn(finished ?? graph, [base.text, review]);
   return {
     ...base,
     ...review,
+    ...(Object.keys(written).length > 0 ? { titles: written } : {}),
     ...(ask.brings ? { brings: ask.brings } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
@@ -5560,6 +5566,8 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
   ];
 }
 
+/** Only for tests: a request as a kitshn from before the update left it. What somebody approved there still counts. */
+export const olderKitshn = { asks: false };
 export function createAsk(
   storage: Storage,
   graph: Graph,
@@ -5577,6 +5585,9 @@ export function createAsk(
   // A deploy and a connected app come here without `gate`.
   const noOne = asksNoOne(storage.sql, graph, caller, ask, now);
   if (noOne) throw noOne;
+  // Nothing asks in the way from before any more.
+  if (identitySwitchState(storage.sql) !== "on" && !olderKitshn.asks)
+    throw refused({ reason: "not-changed-over", starting: changesOver(storage.sql, now) });
   const op = ask.op;
   const argsHash = ask.hash;
   const openRequest = () =>
@@ -5735,7 +5746,10 @@ export function createAsk(
       const asks = older.map((id) => store.getAsk(storage.sql, id)!);
       const audience = asks.flatMap((each) => askAudience(graph, each, now));
       endOlder(storage.sql, older);
-      if (older.length > 0) return new AsksAnew(asks, [...new Set(audience)]);
+      // Also a call that comes again with the ID of a request that ended.
+      if (older.length > 0 || command?.legacyAsk()) return new AsksAnew(asks, [...new Set(audience)]);
+      // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
+      throw refused({ reason: "approvals-missing" });
     }
     const id = same ?? crypto.randomUUID();
     if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
@@ -5785,7 +5799,6 @@ export function createAsk(
       endOver();
       result = store.createAsk(storage.sql, row, now);
     }
-    if (result.kind === "created" && identitySwitchedOn(storage.sql)) nameOldRequest(ask, caller);
     // Inside the transaction, so that no older request ends without a newer one.
     if (result.kind === "capped")
       throw new OpFailure(
@@ -6041,7 +6054,8 @@ export async function gateDeployEnsure(
     verdict = { verdict: "ask", pending: asked.pending };
     newApp = { owner: asked.owner, asked: app.asked, text: app.text };
   }
-  if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
+  if (verdict.verdict === "refuse")
+    throw refusal(sql, graph, memberId, verdict, options.op, options.now, undefined, {});
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("approval", NO_ASK_MESSAGE);
   const changed = options.first
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
@@ -6530,7 +6544,7 @@ function revokeApproval(
     const wire = wires.get(id)!;
     if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
       if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
-        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");
+        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.", wireNeeds(wire));
       throw refused({ reason: "revoke-lacks-level" });
     }
   }
@@ -6631,7 +6645,11 @@ async function answer(
   if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
     throw refused({ reason: "person-only" });
   if ((spec.personPasskey || spec.provers?.includes(caller.memberId)) && !caller.passkey)
-    throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+    throw new OpFailure(
+      "passkey",
+      "This answer needs a passkey: retry on /op/passkey/ask.answer.",
+      "in person",
+    );
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
@@ -6792,7 +6810,11 @@ async function answer(
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
-      throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+      throw new OpFailure(
+        "passkey",
+        "This answer needs a passkey: retry on /op/passkey/ask.answer.",
+        "in person",
+      );
     throw refusal(storage.sql, graph, caller.memberId, verdict, "ask.answer", now);
   }
   // After the rule, so nobody else learns from these messages which Members are guests.
@@ -6816,6 +6838,7 @@ async function answer(
         throw new OpFailure(
           "passkey",
           "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
+          "in person",
         );
       const share = "memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId;
       throw refused({ reason: "grant-above-approver", share });
@@ -7070,7 +7093,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
-      return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
+      return step(`Waiting for approval. ${passOn("askUrl", null)} Then read this Ask again.`, {
         kind: "wait",
         onApproval: spec.run ? "startJob" : spec.applies ? "takesEffect" : "returnToClient",
       });
@@ -7297,8 +7320,6 @@ function undoRequirements(
         add(cardTarget(entry.id as CardId));
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
-        // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
-        // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
           // K-2006: a port that comes back to a machine needs there what a new one needs.
@@ -7323,19 +7344,6 @@ function undoRequirements(
               level: "control",
               op: "card.set_place",
             });
-          const linkKey = (link: { toCardId: string; config: JsonObject }) =>
-            `${link.toCardId} ${canonicalJson(link.config)}`;
-          const currentUses = new Set(
-            currentCard === undefined
-              ? []
-              : currentCard.links.filter((link) => link.relation === "uses").map(linkKey),
-          );
-          for (const link of entry.before.links) {
-            if (link.relation !== "uses" || currentUses.has(linkKey(link))) continue;
-            const target = graph.cards.get(link.toCardId as CardId);
-            if (target !== undefined && target.capabilities.proxy !== undefined)
-              again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
-          }
         }
         break;
       }
@@ -7501,7 +7509,7 @@ function giveNoMore(before: Graph, after: Graph, givers: readonly Giver[], back:
   if (gifts.length === 0) return;
   const proved = givers.map((giver) => ({ ...giver, passkey: true }));
   if (moreThanHeld(before, after, proved, back, now).length === 0)
-    throw new OpFailure("passkey", "Confirm with your passkey.");
+    throw new OpFailure("passkey", "Confirm with your passkey.", giftsNeed(gifts));
   throw new MoreThanHeld(gifts);
 }
 /** The changes that can give somebody access. `commit` checks every change, so this only finds the right approver sooner. */
@@ -7552,6 +7560,27 @@ function screenStays(sql: SqlStorage, writer: Writer): void {
 }
 
 /**
+ * A card that was only on the local network before 3.0 stays without an address wherever it moves, because the move does
+ * not say that it would open it. Its machine holds the mark (`lanCardsOfMachine`), so the next one gets it.
+ */
+function lanStays(sql: SqlStorage, writer: Writer): void {
+  for (const entry of writer.patch) {
+    if (entry.table !== "cards" || entry.before === null) continue;
+    const from = entry.before.placeId;
+    const to = store.getCard(sql, entry.id)?.placeId;
+    if (from === null || to === undefined || to === from) continue;
+    const id = entry.id as CardId;
+    if (!lanCardsOfMachine(store.getCard(sql, from) ?? undefined).includes(id)) continue;
+    const place =
+      to === null || to === PLACE_EDGE_ID ? undefined : store.getCard(sql, to)?.capabilities.place;
+    if (place === undefined) throw invalid(LAN_STAYS_ON_MACHINE);
+    // No part of the change, because an Undo does not take it back: the machine from before still has it.
+    const lanCards = [...new Set([...lanCardsOfMachine({ capabilities: { place } }), id])];
+    store.patchCapabilityConfig(sql, to!, "place", (config) => ({ ...config, lanCards }));
+  }
+}
+
+/**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
  */
@@ -7571,6 +7600,7 @@ export function commit(
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
   screenStays(sql, writer);
+  lanStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
@@ -7760,8 +7790,8 @@ type CreatorWire = Pick<Wire, "needsPasskey" | "endsAt" | "asks"> & {
 /**
  * The direct `control` Wire that the creator of a new top-level Room gets, or null. It is capped to one grant that
  * actually covered `room.create` in this session: its approver, `needsPasskey` and `endsAt` all come from that grant, so
- * mixed grants never add up to more than one of them gives. A grant that asks nobody wins. Else it is one that asks
- * `approver`, who gets the request.
+ * mixed grants never add up to more than one of them gives. Without a request it is one that asks nobody, and
+ * with one it asks whom the request asks.
  *
  * The Wire keeps every condition of that grant, also one that only combined requirements can say.
  *
@@ -7773,13 +7803,17 @@ function creatorWire(
   caller: Caller,
   roomId: RoomId,
   now: number,
-  approver: MemberId | null,
+  /** Whom the request asks. A login verifies in it, so a share that needs a passkey counts too. null: there is none. */
+  asked: readonly MemberId[] | null,
 ): CreatorWire | null {
-  const mine = creatorGrants(graph, caller, roomId, now);
+  const mine = creatorGrants(asked ? reviewGraph(graph) : graph, caller, roomId, now);
   const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
-  const authorizing = mine.filter((grant) => covers(grant, create, caller.passkey));
-  const direct = authorizing.filter((grant) => grant.asks === null);
-  const used = direct.length > 0 ? direct : authorizing.filter((grant) => grant.asks === approver);
+  const authorizing = mine.filter((grant) =>
+    covers(grant, create, caller.passkey || (asked !== null && !!caller.login)),
+  );
+  const used = authorizing.filter((grant) =>
+    asked ? grant.asks !== null && asked.some((id) => id === grant.asks) : grant.asks === null,
+  );
   if (used.length === 0) return null;
   const best = used.reduce((a, b) => {
     if (a.endsAt === null && b.endsAt !== null) return a;
@@ -7807,8 +7841,10 @@ function creatorWire(
   };
 }
 
-function approvedCreatorWire(sql: SqlStorage, approvalId: AskId): ReturnType<typeof creatorWire> {
-  const { creatorWire: wire } = decodeSpec(found(store.getAsk(sql, approvalId), "Ask", approvalId).spec);
+function approvedCreatorWire(sql: SqlStorage, approvalId: string): ReturnType<typeof creatorWire> {
+  const spec = operationReference(sql, approvalId)?.review.spec;
+  const { creatorWire: wire } =
+    spec ?? decodeSpec(found(store.getAsk(sql, approvalId), "Ask", approvalId).spec);
   if (wire === undefined) return null;
   const { requirements, ...rest } = wire;
   return {
@@ -7825,34 +7861,27 @@ function creatorEffects(
   extra: ReturnType<typeof creatorWire>,
   now: number,
 ): AskLine[] {
-  const lines: AskLine[] = [];
+  if (extra === null) return [];
+  const rows =
+    extra.requirements ?? normalizeWireRequirements({ asks: extra.asks, needsPasskey: extra.needsPasskey });
   // A new Room is never made on a page alone, so its creator asks a Member.
-  const asks = extra && askedMember(extra.asks);
-  if (extra !== null && asks !== null) {
-    const approver = showValue(nameOf(graph, asks));
-    const self = !extra.requirements?.some((row) => row.kind === "approval" && !row.self);
-    const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
-    lines.push(
-      line.change(
-        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approverText(approver, self)}.`,
-      ),
-    );
-    if (!answersEveryOp(graph, caller, asks, self, now))
-      lines.push(
+  const asks = rows.flatMap((row) => (row.kind === "approval" ? [row] : []));
+  if (asks.length === 0) return [];
+  const name = (id: MemberId) => showValue(nameOf(graph, id));
+  const from = asks.map(({ memberId, self }) => approverText(name(memberId), self)).join(" and one from ");
+  const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
+  return [
+    line.change(
+      `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${from}.`,
+    ),
+    ...asks
+      .filter(({ memberId, self }) => !answersEveryOp(graph, caller, memberId, self, now))
+      .map(({ memberId }) =>
         line.change(
-          `${approver} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
+          `${name(memberId)} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
         ),
-      );
-  }
-  // A longer answer is a Wire for `room.create` that asks nobody, so the Rooms made with it ask nobody either.
-  const mine = creatorGrants(graph, caller, KITSHN_ROOM_ID, now);
-  if (mine.length > 0 && !mine.some((grant) => grant.asks === null && runsEveryOp(grant)))
-    lines.push(
-      line.change(
-        "If you approve for longer than once, the creator controls the Rooms that it makes in that time without asking.",
       ),
-    );
-  return lines;
+  ];
 }
 
 /** Whether anybody can answer for `approver` whatever `caller` asks in a new top-level Room, which only inherits. */
@@ -7970,6 +7999,8 @@ function execute(
   approvalId?: AskId,
   /** Who stands behind what it gives. null: a trial. */
   givers: readonly Giver[] | null = [callerSession],
+  /** The request that several people approved. */
+  request: string | null = null,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
@@ -8000,26 +8031,6 @@ function execute(
       const warning = missedIn(sql, graph, { ...getCard(graph, cardId), roomId: toRoomId });
       return { changeId, ...(warning && { warning }) };
     }
-    case "routes.configure": {
-      const placeId = routeSource(graph, call.input);
-      if (!placeId)
-        throw invalid(
-          "Choose a non-preview LAN workload on a joined machine and a gateway on a joined LAN machine.",
-        );
-      writeRoutes(sql, call.input, placeId);
-      if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
-      return {
-        changeId: commit(
-          sql,
-          writer,
-          caller,
-          `routes.configure ${call.input.cardId} ${call.input.gatewayId}`,
-          now,
-          null,
-          "Configure gateway routes again to change them.",
-        ),
-      };
-    }
     case "card.set_place": {
       const { cardId, placeId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
@@ -8047,23 +8058,13 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
-      // Only `proxy.configure` writes a real proxy config: it records who reads the key (`grantedBy`) and checks the
-      // upstream, which `card.create` does not.
-      const proxyConfig = capabilities["proxy"];
-      if (proxyConfig !== undefined && Object.keys(proxyConfig).length > 0)
-        throw invalid(
-          "card.create makes a proxy card only with an empty proxy config ({}). Configure it with proxy.configure.",
-        );
       // K-818: hostAccess is approved only through deploy with full machine control, never through card.create.
       if (
         Array.isArray(capabilities["workload"]?.["hostAccess"]) &&
         capabilities["workload"]["hostAccess"].length > 0
       )
         throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
-      if (capabilities["workload"]?.["ingress"] !== undefined)
-        throw invalid(
-          "card.create sets no ingress: opt in to LAN ingress through deploy.ensure_card instead.",
-        );
+      if (capabilities["workload"]?.["ingress"] !== undefined) throw invalid("card.create sets no ingress.");
       for (const [key, config] of Object.entries(capabilities)) keepsDeployer(key, null, config);
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
@@ -8130,11 +8131,11 @@ function execute(
             "refused",
             "hostAccess changes only through deploy with full machine control (K-818).",
           );
-        // A LAN opt-in binds its own consent, and leaving LAN would open the workload through Cloudflare.
+        // Leaving the local network would open the workload through Cloudflare.
         if ((card?.capabilities.workload?.config["ingress"] ?? null) !== (config["ingress"] ?? null))
           throw new OpFailure(
             "refused",
-            "Workload ingress changes only through deploy.ensure_card with ingress lan. A LAN workload stays LAN.",
+            "No call changes the ingress of a card. One from before 3.0 that is only on the local network stays off the internet.",
           );
       }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
@@ -8157,25 +8158,12 @@ function execute(
       if (capability === "workload" && card && ownWorkloadIngress(card) === "lan")
         throw new OpFailure(
           "refused",
-          "Removing this workload would discard LAN protection. Delete the Card to retire it.",
+          "This app was only on the local network, and without its workload the card would forget that. Delete the card instead.",
         );
       if (capability === "workload" && hasPendingRetirement(sql, cardId))
         throw invalid("Finish Site cleanup before removing the workload.");
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
-    }
-    case "place.set_ingress": {
-      const { placeId, ingress } = call.input;
-      if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: its ingress stays tunnel.");
-      const card = found(store.getCard(sql, placeId), "card", placeId);
-      const place = card.capabilities.place;
-      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
-      writer.capability(placeId, "place", {
-        config: { ...place.config, ingress },
-        grantedBy: place.grantedBy,
-      });
-      return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
     case "place.set_mesh":
     case "place.set_local_network":
@@ -8215,8 +8203,8 @@ function execute(
       const extra =
         parentRoomId !== null
           ? null
-          : approvalId
-            ? approvedCreatorWire(sql, approvalId)
+          : (approvalId ?? request)
+            ? approvedCreatorWire(sql, (approvalId ?? request)!)
             : creatorWire(loadGraph(sql), callerSession, roomId, now, null);
       if (extra !== null) {
         const wireId = crypto.randomUUID() as WireId;
@@ -8369,11 +8357,6 @@ function memberSet(
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
   if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
-  if (existing?.kind === "leaf" && existing.verifier === "proxy_token")
-    throw new OpFailure(
-      "refused",
-      "A proxy token Member cannot be edited here: revoke it with proxy.revoke_token and issue a new one.",
-    );
   if (isView(existing))
     throw invalid("A view is neither a person nor a login, so member.set does not change it.");
   if (existing !== undefined && existing.kind !== input.kind)
@@ -8597,39 +8580,4 @@ function tokenBody(
     ...(kept === null ? {} : { serviceTokenId: kept }),
     ...(stored !== null && madeByInvite(stored) ? { device: true as const } : {}),
   };
-}
-
-const PROXY_TOKEN_REFUSAL =
-  "A proxy token's Wire can only be shortened or removed here: issue a new token with proxy.issue_token.";
-
-const isProxyToken = (graph: Graph, id: string | null) => {
-  if (id === null) return false;
-  const member = graph.members.get(id as MemberId);
-  return member?.kind === "leaf" && member.verifier === "proxy_token";
-};
-
-/**
- * Whether `wire.set` may write `next` over `before`: a Wire of a `proxy_token` Member only ends sooner, and no Wire
- * names one as its approver. Only `proxy.issue_token` gives a token its Wire, so no edit outlives its lifetime cap.
- */
-function allowsProxyTokenWireEdit(
-  graph: Graph,
-  before: Omit<Wire, "id"> | null | undefined,
-  next: Omit<Wire, "id">,
-): boolean {
-  if (isProxyToken(graph, next.asks)) return false;
-  if (!isProxyToken(graph, next.who)) return !before || !isProxyToken(graph, before.who);
-  return (
-    !!before &&
-    before.who === next.who &&
-    before.targetKind === next.targetKind &&
-    before.targetId === next.targetId &&
-    next.level === before.level &&
-    JSON.stringify(next.ops) === JSON.stringify(before.ops) &&
-    next.needsPasskey === before.needsPasskey &&
-    next.asks === before.asks &&
-    next.endsAt !== null &&
-    before.endsAt !== null &&
-    next.endsAt <= before.endsAt
-  );
 }

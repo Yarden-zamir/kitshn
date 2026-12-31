@@ -13,7 +13,6 @@ import {
   inheritanceChain,
   isActive,
   isApprover,
-  isRestrictedVerifier,
   KERNEL_SETS,
   leavesOf,
   loginAlone,
@@ -44,6 +43,16 @@ export interface Gift {
   readonly on: Target;
   readonly to: readonly MemberId[];
 }
+
+/** What somebody needs who may give this access. */
+export const giftsNeed = (gifts: readonly Gift[]): readonly Requirement[] =>
+  gifts.flatMap(({ wire, on }) => wireNeeds({ ...wire, ...on }));
+export const wireNeeds = ({
+  ops,
+  level,
+  ...wire
+}: Target & Pick<Wire, "level" | "ops">): readonly Requirement[] =>
+  (ops ?? [null]).map((op) => ({ ...asTarget(wire), level, op }));
 
 /** What gives access by a rule of its own, with the reason. Anything else goes through `moreThanHeld`. */
 export const OWN_RULES = {
@@ -122,9 +131,7 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
     [...reached(after, wire.who)].filter((id) => {
       if (id === signedIn) return true;
       const leaf = after.members.get(id);
-      return (
-        leaf?.kind === "leaf" && !isRestrictedVerifier(leaf.verifier) && receivesWire(wire, leaf.verifier)
-      );
+      return leaf?.kind === "leaf" && receivesWire(wire, leaf.verifier);
     });
   const gifts: (Gift & { readonly at: Target })[] = [];
   const give = (wire: Wire, on: Target, to: readonly MemberId[]) => {
@@ -178,7 +185,7 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
   return { gifts, holds };
 }
 /**
- * Each of these lets somebody choose what runs there as the user of kitshn. The service of an app is code too, and
+ * Each of these lets somebody choose what runs there as the user of kitshn. A build of an app is code too, and
  * `exec.forward` opens any port, also of a database that asks for no password.
  */
 const COMMANDS = ["exec.run", "exec.ssh", "exec.ssh_key", "exec.forward", EVENTS_RUN, "app.run"];

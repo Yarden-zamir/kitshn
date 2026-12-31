@@ -58,17 +58,23 @@ import {
 } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { audiencesFor, isFor } from "../requests/history-index.ts";
-import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
+import { recordDeployment } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
 import {
   completeIdentitySwitch,
-  offByInstaller,
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
-import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
+import {
+  moveAtOnce,
+  moveByItself,
+  movedFor,
+  moveWaits,
+  passkeyOnly,
+  sharesSinceMove,
+} from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { Copies, within } from "./copies.ts";
@@ -115,8 +121,6 @@ import {
   type EventOpOutput,
   type OpOutput,
   eventOps,
-  proxySetupProblem,
-  secretReadOp,
   type AskId,
   type ChangeId,
   type Card,
@@ -166,10 +170,6 @@ import {
   type EventPayload,
   type Printed,
   type EventType,
-  evaluateProxyTokenRule,
-  holdsGrant,
-  type Member,
-  type Wire,
   signedInOpen,
   previewOf,
   withHostnames,
@@ -184,13 +184,11 @@ import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
-  CARD_CALL_HEADER,
   PLUGIN_HEADER,
   attestedExternalId,
   attestedGroupName,
   verifyAttestation,
   verifyPluginCall,
-  verifyCardCall,
   type AttestPayload,
 } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
@@ -264,7 +262,6 @@ import {
 } from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
-  beginBringing,
   endOldStarts,
   endStart,
   landingOf,
@@ -363,14 +360,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { broughtEvents, landEvents, type BroughtEvent } from "./brought-events.ts";
-import {
-  approveBrought,
-  deployPlugin,
-  endedActions,
-  liveOf,
-  writeActions,
-  type DeployPluginConfig,
-} from "./deploy.ts";
+import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -433,33 +423,10 @@ import {
   type SecretRef,
   type SiteOpAnswer,
   nextCronTime,
-  grantRuns,
   MAX_INPUT_DEPTH,
   nestsDeeper,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
-import {
-  notAllowed,
-  proxyCallRefusal,
-  proxyTarget,
-  resolveProxy,
-  type ProxyCall,
-  type ProxyResolveDeps,
-  type ProxyTarget,
-  type ProxyTokenClaim,
-} from "./proxy.ts";
-import { newProxyTokenNonce, signProxyGrant } from "./proxy-tokens.ts";
-import {
-  PROXY_CALL_OP,
-  decodeProxyTokenBody,
-  proxyConfigOf,
-  proxyPlugin,
-  type IssueProxyToken,
-  type IssuerOf,
-  type IssuedProxyToken,
-  type ProxyConfig,
-  type ProxyTokenView,
-} from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { builtInServes, capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
@@ -474,7 +441,6 @@ import {
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
-  ofService,
   actionKindOf,
   BACKUP_SCHEDULE,
   hasScheduleRow,
@@ -502,11 +468,9 @@ import {
   ConnectBridge,
   DAEMON_TAG,
   OFFLINE,
-  machineMember,
   placeKey,
   isSessionHost,
   placeOfClient,
-  linkedProxyCalls,
   tunnelHostProblem,
   type ConnectConfig,
 } from "./connect.ts";
@@ -951,6 +915,15 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
 const unsized = (request: Request) => request.body === null || request.headers.get("content-length") === null;
 const UNSIZED = "An upload needs a body with a Content-Length.";
 
+/** A call that ended without an answer. A refusal says why, and nobody knows how far anything else came. */
+function failedCall(cause: unknown): OpOutcome {
+  const error = toOpError(cause);
+  const message =
+    error.code === "internal"
+      ? "kitshn failed at this call and does not know how far it came. Check the map before you send it again."
+      : error.message;
+  return { result: { ok: false, error: { ...error, message } }, events: [] };
+}
 /** No cache keeps an answer: one can hold a secret or the recovery key. */
 const answer = (outcome: OpOutcome) =>
   Response.json(outcome.result, {
@@ -958,6 +931,7 @@ const answer = (outcome: OpOutcome) =>
     headers: { "cache-control": "no-store" },
   });
 
+const noSuchCall = () => error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.");
 /**
  * The answer of an op that a visitor with no login called on `/public/op` as `everyone`. A refusal names no Room,
  * Wire or Member, so a probe learns nothing about the map, and says where a signed-in caller goes instead.
@@ -968,7 +942,7 @@ const anonymousAnswer = (outcome: OpOutcome) =>
   (outcome.result.error.code === "refused" ||
     outcome.result.error.code === "passkey" ||
     outcome.result.error.code === "not-found")
-    ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
+    ? noSuchCall()
     : answer(outcome);
 
 /** The answer of `actionWebhook`: a started Job, or why none started. */
@@ -993,25 +967,6 @@ const NAMES_ADDRESS = operationSet(
   "deploy.preview_ensure",
   "release.deploy",
 );
-
-function checkIssuer(graph: Graph, { cardId, issuer, endsAt, now }: IssuerOf): void {
-  const call = { level: "use", ops: [PROXY_CALL_OP], needsPasskey: false, asks: null, endsAt } as const;
-  if (!holdsGrant(graph, issuer, false, { ...cardTarget(cardId), ...call }, now))
-    throw new PluginError(
-      "refused",
-      `A token calls ${cardId} as you do: you need use with ${PROXY_CALL_OP} on it with no Ask or passkey, until the token ends. Ask for a shorter expiresInDays, or for that Wire.`,
-    );
-}
-
-/** What `proxyTarget` asks on each call. */
-function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: string): void {
-  const op = secretReadOp(key);
-  if (!grantRuns(graph, memberId, vaultId, "control", op, Date.now()))
-    throw new PluginError(
-      "refused",
-      `The proxy reads ${key} of ${vaultId} as you on each call: you need control with ${op} there with no Ask or passkey. Ask for that Wire first.`,
-    );
-}
 
 /** The reconciler runs again after this time with the next alarm, also when nothing changed here. */
 const RECONCILE_AGAIN_MS = 60 * 60_000;
@@ -1243,7 +1198,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           actor.member !== caller.memberId ||
           (parentId !== undefined && (isSharing(name) || IN_ITS_STATE.has(name)))
         )
-          throw new Error("Invalid identity dispatch");
+          throw refused({ reason: "malformed" });
 
         if (name === READ_MAP || name === "state.access") {
           // Before the map is read, because it can wait for the login settings.
@@ -1255,7 +1210,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             !isJsonObject(input) ||
             (name === READ_MAP && Object.keys(input).some((k) => k !== "_passive" || input[k] !== true))
           )
-            throw new Error("Invalid map read");
+            throw refused({ reason: "malformed" });
           const data =
             name === READ_MAP
               ? readStateSummary(
@@ -1275,8 +1230,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : policyAccess(s.sql, caller, now, input, map);
           return { result: { ok: true, data }, events: [] };
         }
-        // Never translate a reviewed Wire edit into an unreviewed legacy write.
-        if (isSharing(name)) throw new Error("Unsupported identity operation");
         // It reads what is there and asks nobody.
         if (requestsPassive(input, name)) return this.op(caller, name, input, body, requestId);
         return this.runOperation(caller, name, input, body, requestId, identity);
@@ -1372,10 +1325,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   /** The request of the installer to bring a copy back, `KITSHN_IMPORT`. */
   protected importSetting(): string | undefined {
-    return undefined;
-  }
-  /** The installer turns combined approvals off, `KITSHN_APPROVALS_OFF`: another value for each time. */
-  protected offSetting(): string | undefined {
     return undefined;
   }
   /** The recovery key of the kitshn that made that copy, `KITSHN_IMPORT_KEY`. */
@@ -1502,37 +1451,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             keepCopy = this.copies.beforeUpdate();
           });
           (keepCopy as (() => void) | null)?.();
-          recoverServiceCalls(sql, Date.now());
           const returned = this.returns.started();
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
           dueDefaultShares(ctx.storage, Date.now());
-          this.turnedOff = this.offAsked();
         }),
       0,
     );
     return before;
   }
 
-  private turnedOff = false;
-  /** A failure here must not keep kitshn from starting. The next start tries again. */
-  private offAsked(): boolean {
-    try {
-      return offByInstaller(this.ctx.storage, this.offSetting(), Date.now());
-    } catch (offError) {
-      console.error("v3 combined approvals not turned off for the installer", offError);
-      return false;
-    }
-  }
-
   private async arm(before: number): Promise<void> {
     this.tellTabs();
-    // Machines and open tabs hear of it as after the button.
-    if (this.turnedOff)
-      await this.identitySwitch()
-        .changed()
-        .catch(() => this.planInBackground(Date.now()));
     try {
       await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
     } catch (alarmError) {
@@ -2401,7 +2332,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (job.cardId === null) return;
     const { sql } = this.ctx.storage;
     try {
-      const brings = job.summary === COMPOSE_BUNDLE_OP || job.summary === SERVICE_PUBLISH_OP;
+      const brings = job.summary === COMPOSE_BUNDLE_OP;
       const start = job.state === "succeeded" && brings ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
       const { says } = landingOf(start);
@@ -2931,12 +2862,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ):
     | { readonly ok: true; readonly caller: AdmittedCaller }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
-    // Recognizing a stored connection or proxy token must never admit it to generic routes or RPCs.
-    if (caller.verifier === "oauth" || caller.verifier === "proxy_token")
+    // Recognizing a stored connection must never admit it to generic routes or RPCs.
+    if (caller.verifier === "oauth")
       return {
         ok: false,
         status: 403,
-        message: `${caller.verifier === "oauth" ? "OAuth connections" : "Proxy tokens"} cannot use this route.`,
+        message: "OAuth connections cannot use this route.",
       };
     if (caller.verifier === "person" && (caller.issuedAt ?? 0) * 1000 < signedOutAt(sql))
       return {
@@ -3003,7 +2934,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From
    * the identity storage version on, a Wire can ask for the bounds that `ordinaryConditions` takes as given: a login of
    * the last ten minutes, by the policy that kitshn expects.
-   * Pause and turning identity off must work without that proof, or a broken Access app would lock its owner out.
+   * Pause must work without that proof, or a broken Access app would lock its owner out.
    */
   private async passkeyRefusal(
     caller: typeof ForwardedCaller.Type,
@@ -3012,10 +2943,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     const enabled = store.identityEnabled(sql);
-    const recovers =
-      op === "identity.status" ||
-      pausesNow(sql, op, input) ||
-      (op === "identity.set" && isJsonObject(input) && input["enabled"] === false);
+    const recovers = op === "identity.status" || pausesNow(sql, op, input);
     if (recovers) return enabled ? "unchecked" : null;
     // While the account let a sign-in provider stand in for the passkey, this login proved none.
     const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
@@ -3299,7 +3227,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     hostnames: readonly string[],
     claimant?: HostClaimant,
     siteRelease = false,
-    lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
@@ -3311,7 +3238,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
-    const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
+    // One that goes to the edge gets a Cloudflare address, wherever it is now.
+    const external = edge !== true && existing !== undefined && workloadIngress(graph, existing) === "lan";
     const page =
       edge ??
       (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
@@ -4277,8 +4205,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge, adds) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge, adds),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge, adds) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer, edge, adds),
       domains: this.infrastructure,
       unknownDomain: (host) => this.unknownDomain(host),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
@@ -4310,8 +4238,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const release = (this.release = releasePlugin({
       ...deployConfig,
       landEvents: (...landed) => void this.landEvents(...landed),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -4333,23 +4261,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       deviceApp: () => this.deviceApp(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-    });
-    const endpoint = proxyPlugin({
-      cards: sqlCards(sql),
-      reservedHosts: () => this.reservedEndpointHosts(),
-      reservedZones: () => this.managedZones(),
-      configure: (cardId, config, memberId, vaultId) =>
-        this.configureProxy(cardId, config, memberId, vaultId),
-      checkReader: (memberId, vaultId, key) => checkReader(loadGraph(sql), memberId, vaultId, key),
-      ...(this.masterKey() === null
-        ? {}
-        : {
-            issueToken: (issue: IssueProxyToken) => this.issueProxyToken(issue),
-            checkIssuer: (issue: IssuerOf) => checkIssuer(loadGraph(sql), issue),
-            revokeToken: (cardId: CardId, memberId: MemberId, caller: MemberId) =>
-              this.revokeProxyToken(cardId, memberId, caller),
-          }),
-      listTokens: (cardId, now) => proxyTokenViews(sql, loadGraph(sql), cardId, now),
     });
     const screen = screenPlugin({
       graph: () => loadGraph(sql),
@@ -4403,7 +4314,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       deploy,
       release,
       device,
-      endpoint,
       screen,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
@@ -4530,30 +4440,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
                 reservedTargets: () => this.reservedTargets(),
-                brings: {
-                  begin: (start, actions, events) => {
-                    const { sql } = this.ctx.storage;
-                    const card = store.getCard(sql, start.card_id)!;
-                    const before = actionsOf(card);
-                    approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
-                    const ended = endedActions(sql, before);
-                    const landing = {
-                      actions: actions && JSON.stringify(actions),
-                      before,
-                      ended,
-                      events,
-                      ...(ofService(loadGraph(sql), card, start.caller, Date.now())
-                        ? { ofApp: true as const }
-                        : {}),
-                    };
-                    beginBringing(sql, start, landing, Date.now());
-                  },
-                  events: (caller, events) => this.brought(caller, events),
-                  land: (job) => void this.landStart(endStart(this.ctx.storage.sql, job)),
-                  end: (job) => void endStart(this.ctx.storage.sql, job),
-                },
                 validateHostnames: (cardId, hostnames, viewer) =>
-                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, viewer),
               },
               (events) => this.publish(events),
               () =>
@@ -5654,40 +5542,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private formerHost?: string | null;
 
-  /** The hosts that no endpoint calls: the admin host of kitshn, and the old one during a host move (K-1209). */
+  /** The hosts that no `http` Action calls: the admin host of kitshn, and the old one during a host move (K-1209). */
   private reservedEndpointHosts(): readonly string[] {
     const host = this.deployment()?.host ?? null;
     return [...(host === null ? [] : [host]), ...(this.createConnect()?.hosts ?? [])];
-  }
-
-  /**
-   * `proxy.configure`: the `proxy` capability of the card with the caller as `grantedBy`, and its `uses` link to the
-   * vault (none: the card reads its own secret), written as a recorded change (History, Undo).
-   */
-  private async configureProxy(
-    cardId: CardId,
-    proxy: ProxyConfig,
-    memberId: MemberId,
-    vaultId: CardId | null,
-  ): Promise<string> {
-    const sql = this.ctx.storage.sql;
-    const changeId = this.ctx.storage.transactionSync(() => {
-      const card = store.getCard(sql, cardId);
-      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      const problem = proxySetupProblem(card);
-      if (problem) throw new PluginError("invalid", problem);
-      const writer = new Writer(sql);
-      const others = card.links.filter((link) => link.relation !== "uses");
-      writer.cardRow(cardId, {
-        ...card,
-        links: vaultId === null ? others : [...others, { relation: "uses", toCardId: vaultId, config: {} }],
-      });
-      setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
-      if (!writer.patch.length) return NO_CHANGE;
-      return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
-    });
-    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-    return changeId;
   }
 
   /**
@@ -5906,256 +5764,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.planInBackground(null);
   }
 
-  /** What `resolveProxy` and `proxyTarget` read of the kernel for one call. */
-  private proxyDeps(sql: SqlStorage, graph: Graph, now: number): ProxyResolveDeps {
-    return {
-      graph,
-      pauseMode: pauseModeOf(sql),
-      now,
-      reservedHosts: this.reservedEndpointHosts(),
-      reservedZones: this.managedZones(),
-      readSecret: (grantor, ref) => this.readSecret(grantor, ref),
-    };
-  }
-
-  /**
-   * RPC of the Worker: where a call of the endpoint `cardId` goes now and the headers that it adds (kernel/proxy.ts),
-   * for a signed-in person, token leaf or machine. A machine's own service token may also call as an attested subject
-   * (`ATTEST_HEADER`, K-701) or for one of its Compose cards (`CARD_CALL_HEADER`); then it acts only as that subject or
-   * card, never as its own place leaf. The store key leaves the kernel only toward the upstream.
-   */
-  endpointProxy(verified: typeof ForwardedCaller.Type, call: ProxyCall): Promise<ProxyTarget> {
-    return this.usage.run("proxy", { card: call.cardId }, () => this.endpointProxyServed(verified, call));
-  }
-
-  private async endpointProxyServed(
-    verified: typeof ForwardedCaller.Type,
-    call: ProxyCall,
-  ): Promise<ProxyTarget> {
-    const sql = this.ctx.storage.sql;
-    const admission = this.admit(sql, verified);
-    if (!admission.ok)
-      return { ok: false, status: admission.status, code: "refused", message: admission.message };
-    const identity = admission.caller;
-    // A pull request run never spends a key of the map.
-    if (identity.preview)
-      return { ok: false, status: 403, code: "refused", message: "A pull request run calls no endpoint." };
-    const graph = loadGraph(sql);
-    const now = Date.now();
-    const deps = this.proxyDeps(sql, graph, now);
-    const { cardId, method, route } = call;
-    if (call.attest !== null || call.cardCall !== null) {
-      if (call.attest !== null && call.cardCall !== null)
-        return {
-          ok: false,
-          status: 400,
-          code: "invalid",
-          message: `Send ${ATTEST_HEADER} or ${CARD_CALL_HEADER}, not both.`,
-        };
-      const own = findLeaf(graph, identity.verifier, identity.externalId);
-      const client =
-        identity.verifier === "token" && own === null ? placeOfClient(graph, identity.externalId) : null;
-      const placeLeaf =
-        client === null || client.key === null ? null : findLeaf(graph, "place", client.placeId);
-      if (client === null || client.key === null || placeLeaf === null)
-        return {
-          ok: false,
-          status: 403,
-          code: "refused",
-          message: `Only a machine's own service token, of a machine with a key, sends ${ATTEST_HEADER} or ${CARD_CALL_HEADER}.`,
-        };
-      if (deps.pauseMode !== "off")
-        return { ok: false, status: 503, code: "paused", message: "kitshn is paused, so no proxy answers." };
-      const keyOf = (placeId: string) => placeKey(graph, placeId as CardId)?.publicKey ?? null;
-      if (call.attest !== null) {
-        const check = await verifyAttestation(call.attest, keyOf, now);
-        if (!check.ok)
-          return {
-            ok: false,
-            status: 403,
-            code: "refused",
-            message: `The attestation is not valid: ${check.reason}.`,
-          };
-        const { payload } = check;
-        if (payload.placeId !== client.placeId)
-          return {
-            ok: false,
-            status: 403,
-            code: "refused",
-            message: "The attestation names another machine than its service token.",
-          };
-        const subject = await this.attestedSubject(graph, payload);
-        const card = graph.cards.get(cardId as CardId);
-        if (subject === null || card === undefined) return notAllowed(cardId);
-        const refused = proxyCallRefusal(subject.graph, subject.memberId, cardId, now);
-        return refused ?? proxyTarget(deps, card, method, route, null);
-      }
-      const check = await verifyCardCall(call.cardCall!, keyOf, now);
-      if (!check.ok)
-        return {
-          ok: false,
-          status: 403,
-          code: "refused",
-          message: `The card call is not valid: ${check.reason}.`,
-        };
-      const refusal = cardCallRefusal(graph, check.payload, client.placeId, placeLeaf, cardId, now);
-      if (refusal !== null) return refusal;
-      return proxyTarget(deps, graph.cards.get(cardId as CardId)!, method, route, null);
-    }
-    const memberId =
-      findLeaf(graph, identity.verifier, identity.externalId) ??
-      (identity.verifier === "token" ? machineMember(graph, identity.externalId) : null);
-    if (memberId === null || memberId === EVERYONE_MEMBER_ID)
-      return { ok: false, status: 403, code: "refused", message: noMemberMessage(identity) };
-    return resolveProxy(deps, memberId, cardId, method, route);
-  }
-
-  /**
-   * The caller of an attested subject on a read path, which makes no Member: its leaf when it has one, else a virtual
-   * leaf in the Member set of its `group` (`<placeId>/<plugin>:<group>`), so a new subject already gets the Wires of
-   * its group. null: no leaf and no group set yet.
-   */
-  private async attestedSubject(
-    graph: Graph,
-    payload: AttestPayload,
-  ): Promise<{ readonly graph: Graph; readonly memberId: MemberId } | null> {
-    const leaf = await this.attestedLeaf(payload, false);
-    if (leaf === "paused") return null;
-    if (leaf !== null) return { graph, memberId: leaf };
-    const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
-    if (payload.group === undefined || isRemovedAgent(this.ctx.storage.sql, externalId)) return null;
-    const groupId = await attestedGroupId(payload.placeId, payload.plugin, payload.group);
-    return withVirtualLeaf(graph, groupId, externalId);
-  }
-
-  /**
-   * RPC of the Worker (`/join/proxy/<proxyCardId>/*`), after it checked the MAC of the token: whether its
-   * `proxy_token` Member still calls the proxy now, and where. Every refusal reads the same (K-418), so a token tells
-   * nothing about cards, Members or Wires.
-   */
-  proxyTokenCall(...args: Parameters<KitshnV3["proxyTokenCallServed"]>) {
-    return this.usage.run("proxy", { card: args[1].cardId }, () => this.proxyTokenCallServed(...args));
-  }
-
-  private async proxyTokenCallServed(
-    claim: ProxyTokenClaim,
-    call: Omit<ProxyCall, "attest" | "cardCall">,
-  ): Promise<ProxyTarget> {
-    const denied: ProxyTarget = { ok: false, status: 403, code: "refused", message: "Refused." };
-    const sql = this.ctx.storage.sql;
-    if (pauseModeOf(sql) !== "off" || call.cardId !== claim.proxyCardId) return denied;
-    const graph = loadGraph(sql);
-    const now = Date.now();
-    const memberId = claim.memberId as MemberId;
-    const member = graph.members.get(memberId);
-    if (
-      member?.kind !== "leaf" ||
-      member.verifier !== "proxy_token" ||
-      member.externalId !== `${claim.proxyCardId}:${claim.nonce}`
-    )
-      return denied;
-    // A direct, expiring `use` (`proxy.call`) Wire of the token on the proxy, with no Ask or passkey.
-    if (!evaluateProxyTokenRule(graph, memberId, claim.proxyCardId as CardId, now)) return denied;
-    const body = Option.getOrNull(decodeProxyTokenBody(store.getMember(sql, memberId)?.body));
-    if (body === null || body.proxyCardId !== claim.proxyCardId) return denied;
-    // The token spends its issuer's call of the proxy, so it stops when the issuer may no longer call it.
-    if (graph.members.get(body.issuedBy as MemberId)?.kind !== "leaf") return denied;
-    if (proxyCallRefusal(graph, body.issuedBy as MemberId, claim.proxyCardId, now) !== null) return denied;
-    const card = graph.cards.get(claim.proxyCardId as CardId);
-    if (card === undefined) return denied;
-    const target = await proxyTarget(
-      this.proxyDeps(sql, graph, now),
-      card,
-      call.method,
-      call.route,
-      body.rules ?? null,
-    );
-    return target.ok ? target : denied;
-  }
-
-  /**
-   * `proxy.issue_token`: a `proxy_token` leaf and its `use` (`proxy.call`) Wire on the proxy, ending at `endsAt`, in one
-   * recorded change, and the token, which only the issuer's answer holds. The issuer must hold that call itself with no
-   * Ask or passkey until `endsAt`, as for any Wire that one passes on.
-   */
-  private async issueProxyToken(issue: IssueProxyToken): Promise<IssuedProxyToken> {
-    const masterKey = this.masterKey();
-    if (masterKey === null)
-      throw new PluginError("refused", "This kitshn has no KITSHN_STORES_KEY, so it issues no proxy token.");
-    const sql = this.ctx.storage.sql;
-    const memberId = crypto.randomUUID() as MemberId;
-    const wireId = crypto.randomUUID();
-    const nonce = newProxyTokenNonce();
-    const { cardId, issuer, endsAt, now } = issue;
-    const changeId = this.ctx.storage.transactionSync(() => {
-      if (pauseModeOf(sql) !== "off")
-        throw new PluginError("refused", "kitshn is paused, so it issues no proxy token.");
-      const graph = loadGraph(sql);
-      const card = graph.cards.get(cardId);
-      if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
-      if (proxyConfigOf(card) === null)
-        throw new PluginError("invalid", `The proxy ${cardId} has no config: run proxy.configure first.`);
-      checkIssuer(graph, issue);
-      const writer = new Writer(sql);
-      writer.member(memberId, {
-        member: {
-          id: memberId,
-          kind: "leaf",
-          verifier: "proxy_token",
-          externalId: `${cardId}:${nonce}`,
-          body: {
-            name: issue.name,
-            proxyCardId: cardId,
-            issuedBy: issuer,
-            ...(issue.rules === null ? {} : { rules: issue.rules as unknown as JsonObject[] }),
-          },
-        },
-        memberIds: [],
-      });
-      writer.wire(wireId, {
-        id: wireId,
-        targetKind: "card",
-        targetId: cardId,
-        who: memberId,
-        level: "use",
-        ops: [PROXY_CALL_OP],
-        needsPasskey: false,
-        asks: null,
-        endsAt,
-      });
-      return commit(sql, writer, issuer, `proxy.issue_token ${cardId} ${issue.name}`, now, null);
-    });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-    return { memberId, wireId, changeId, token: await signProxyGrant(masterKey, cardId, memberId, nonce) };
-  }
-
-  /** `proxy.revoke_token`: deletes one token leaf of the proxy and its Wires in one recorded change. */
-  private async revokeProxyToken(cardId: CardId, memberId: MemberId, caller: MemberId): Promise<string> {
-    const sql = this.ctx.storage.sql;
-    const changeId = this.ctx.storage.transactionSync(() => {
-      const graph = loadGraph(sql);
-      const member = graph.members.get(memberId);
-      if (
-        member?.kind !== "leaf" ||
-        member.verifier !== "proxy_token" ||
-        !member.externalId.startsWith(`${cardId}:`)
-      )
-        throw new PluginError("not-found", `No token ${memberId} of the proxy ${cardId}.`);
-      const writer = new Writer(sql);
-      writer.member(memberId, null);
-      return commit(sql, writer, caller, `proxy.revoke_token ${cardId} ${member.name}`, Date.now(), null);
-    });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-    return changeId;
-  }
-
   /** Whether kitshn exposes `host` for the card, in its zone or one of its extra zones (K-1111). */
   private managedHost(sql: SqlStorage, cardId: CardId, host: string): boolean {
     if (!this.managedZones().some((zone) => host === zone || host.endsWith(`.${zone}`))) return false;
     return claimedHostnames(sql, loadGraph(sql)).get(host) === cardId;
   }
 
-  /** One secret through `secrets.read` as the Member that granted a hook or a proxy; the caller checked the rule. */
+  /** One secret through `secrets.read` as the Member that granted a hook; the caller checked the rule. */
   private readSecret(memberId: MemberId, ref: SecretRef): Promise<string> {
     return this.readKey(memberId, ref.storeId as CardId, { kind: "secret", key: ref.key });
   }
@@ -6479,12 +6094,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
   protected firstOwner = false;
+  /** This start filled the map with the examples of local development. */
+  protected demo = false;
   /** The first request waits for it, so that nobody sees the map change its rules a moment later. */
   private async freshOwner(): Promise<void> {
     if (!this.firstOwner) return;
     this.firstOwner = false;
-    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
-    await this.moveStep(Date.now());
+    const now = Date.now();
+    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, now));
+    await this.moveStep(now);
     await completeIdentitySwitch(this.identitySwitch(), Date.now()).catch((error: unknown) =>
       console.error("v3 identity start not completed", error),
     );
@@ -6497,6 +6115,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           ...this.identitySwitch(),
           bookmark: async () => storage.getCurrentBookmark(),
+          demo: this.demo,
         },
         now,
       );
@@ -6557,8 +6176,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
       return json({
         ...state,
-        // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
-        canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
         ...((noes) => (noes.length > 0 ? { noes } : {}))(noesFor(sql, graph, memberId, state.members, now)),
         ...((changedOver) => (changedOver === null ? {} : { changedOver }))(movedFor(sql, memberId, now)),
@@ -6797,7 +6414,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ![
         ATTEST_HEADER,
         PLUGIN_HEADER,
-        CARD_CALL_HEADER,
         "Kitshn-Identity",
         "Kitshn-Login",
         "x-kitshn-request-parent",
@@ -6929,7 +6545,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       !forwarded.value.passkey &&
       !passive &&
       parentId === undefined &&
-      ![ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h)) &&
+      ![ATTEST_HEADER, PLUGIN_HEADER].some((h) => request.headers.has(h)) &&
       store.identityEnabled(sql) &&
       this.identityRuntime()?.bindings.runtime?.enabled() === true;
     const automated =
@@ -7022,66 +6638,101 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (
         request.headers.get("Kitshn-Identity") !== "1" ||
         !runtime?.bindings.dispatch ||
-        !postOp ||
-        url.pathname !== "/op/" + opName ||
+        !(postOp ? url.pathname === "/op/" + opName : mcpBody !== null) ||
         joinToken ||
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
         !member ||
-        [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h)) ||
+        [ATTEST_HEADER, PLUGIN_HEADER].some((h) => request.headers.has(h)) ||
         (parentId !== undefined && !uuid(parentId))
       )
         return error(403, "refused", "Verified dispatch unavailable.");
       const hint = askHint(request);
       if (typeof hint === "string") return error(400, "invalid", hint);
-      if (Option.isNone(input)) return error(400, "invalid", NO_JSON);
+      if (postOp && Option.isNone(input)) return error(400, "invalid", NO_JSON);
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
+      const dispatch = runtime.bindings.dispatch.bind(runtime.bindings);
+      const asLogin = async (
+        name: string,
+        given: unknown,
+        ask: AskHint,
+        body: ReadableStream<Uint8Array> | null,
+        requestId: string | undefined,
+      ): Promise<OpOutcome> => {
+        try {
+          const actor = await operationSession(request, runtime, member);
+          const pauses = {
+            caller: member as MemberId,
+            passkey: false,
+            requirements: [onTopRoom("pause.set")],
+          };
+          // A command that waits for its approval asks again and again, and only looks.
+          if (name === "ask.read") runtime.sessions.lookAhead();
+          // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
+          else if (name !== "pause.set") await prepareCall(runtime.sessions, name);
+          // A verification counts only next to login settings that kitshn read within the last minute.
+          else if (
+            hasProof(runtime.sessions, actor.id) &&
+            evaluateRule(loadGraph(sql), pauses, Date.now()).verdict !== "run"
+          )
+            await inTime(runtime.sessions.preparePlanning());
+          const caller: Caller = {
+            memberId: member as MemberId,
+            login: runtime.sessions.starter(actor.id),
+            ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
+            preview: false,
+            passkey: false,
+            plugin: null,
+            ask,
+            ...callView(request),
+            ...callPage(request, loadGraph(sql), member as MemberId),
+          };
+          const outcome = await dispatch(
+            runtime.sessions,
+            actor,
+            caller,
+            name,
+            given,
+            body,
+            requestId,
+            parentId,
+          );
+          try {
+            runtime.sessions.current(actor.id);
+          } catch {
+            throw refused({ reason: "signed-out-meanwhile" });
+          }
+          return outcome;
+        } catch (cause) {
+          return failedCall(cause);
+        }
+      };
       try {
-        const actor = await operationSession(request, runtime, member);
-        const pauses = {
-          caller: member as MemberId,
-          passkey: false,
-          requirements: [onTopRoom("pause.set")],
-        };
-        // A command that waits for its approval asks again and again, and only looks.
-        if (opName === "ask.read") runtime.sessions.lookAhead();
-        // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        else if (opName !== "pause.set") await prepareCall(runtime.sessions, opName);
-        // A verification counts only next to login settings that kitshn read within the last minute.
-        else if (
-          hasProof(runtime.sessions, actor.id) &&
-          evaluateRule(loadGraph(sql), pauses, Date.now()).verdict !== "run"
-        )
-          await inTime(runtime.sessions.preparePlanning());
-        const caller: Caller = {
-          memberId: member as MemberId,
-          login: runtime.sessions.starter(actor.id),
-          ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
-          preview: false,
-          passkey: false,
-          plugin: null,
-          ask: hint,
-          ...callView(request),
-          ...callPage(request, loadGraph(sql), member as MemberId),
-        };
-        const outcome = await runtime.bindings.dispatch(
-          runtime.sessions,
-          actor,
-          caller,
-          opName,
-          input.value,
-          bytes ? request.body : null,
-          request.headers.get(REQUEST_HEADER) ?? undefined,
-          parentId,
+        if (mcpBody !== null) {
+          const reply = await handleMcp(mcpBody, mcpTools(this.registry()), {
+            discoveryScope: () =>
+              pauseModeOf(sql) === "off"
+                ? discoveryScope(loadGraph(sql), member as MemberId, Date.now())
+                : null,
+            rawBodyTools: () => rawBodyTools(this.registry()),
+            call: (name, given, { requestId, ...ask }) =>
+              asLogin(name, given, { ...ask, labels: null, noAsk: passive }, null, requestId),
+            askUrl: (askId) => askUrl(this.adminHost(url), askId),
+          });
+          return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
+        }
+        const response = answer(
+          await asLogin(
+            opName,
+            Option.getOrNull(input),
+            hint,
+            bytes ? request.body : null,
+            request.headers.get(REQUEST_HEADER) ?? undefined,
+          ),
         );
-        runtime.sessions.current(actor.id);
-        const response = answer(outcome);
         response.headers.set("cache-control", "no-store");
         return response;
-      } catch (cause) {
-        if (dailyLimit(cause)) throw cause;
-        return error(403, "refused", "Could not confirm this operation.");
       } finally {
         this.announceRequests(runtime);
         await this.scheduleAlarm(null);
@@ -7104,7 +6755,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
-        [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h))
+        [ATTEST_HEADER, PLUGIN_HEADER].some((h) => request.headers.has(h))
       )
         return error(403, "refused", "The map requires a signed-in person.");
       if (!member) return noMember(forwardedCaller);
@@ -7124,7 +6775,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         !["token", "repo", "everyone"].includes(forwardedCaller.verifier) ||
         path !== "/op/" + opName ||
         request.headers.has(PLUGIN_HEADER) ||
-        request.headers.has(CARD_CALL_HEADER) ||
         (parentId !== undefined && !uuid(parentId)))
     )
       return error(403, "refused", "Unsupported automated request.");
@@ -7147,7 +6797,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const old = error(
           403,
           "refused",
-          "Your login is from before combined approvals. Run kitshn login, or reload the page.",
+          // A page reloads itself then (`rulesChanged`), and has no use for a command.
+          request.headers.has(CLIENT_HEADER)
+            ? "Your login is from before combined approvals. Run kitshn login."
+            : "The rules of kitshn changed. Reload the page.",
         );
         // A command line gets a new login by itself then.
         old.headers.set("Kitshn-Identity", "on");
@@ -7324,8 +6977,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           response.headers.set("cache-control", "no-store");
           return response;
         } catch (cause) {
-          if (dailyLimit(cause)) throw cause;
-          return error(403, "refused", "Could not confirm this operation.");
+          // The log says why. Somebody without a login hears the same for each failure.
+          const failed = answer(failedCall(cause));
+          return publicOp ? noSuchCall() : failed;
         } finally {
           this.announceRequests(automated);
           await this.scheduleAlarm(null);
@@ -7477,6 +7131,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
       const newest = path === INSTALLATION_PATH ? await this.newestVersion(now) : null;
+      // These name shares, so only somebody who sees the whole map reads them.
+      const all = holdsTopRoom(reads, memberId, READ_MAP, now);
       const read =
         path === USAGE_PATH
           ? this.usageRead(now, await planView(sql, this.planBucket()))
@@ -7488,8 +7144,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               github: await this.githubHook.missing(),
               newest: newest?.version ?? null,
               ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
-              approvalsWait: moveWaits(sql, now),
+              approvalsWait: all ? moveWaits(sql, now) : null,
               passkeyLogin: await this.passkeyLogin(),
+              passkeyOnly: passkeyOnly(loadGraph(sql), now),
+              sharesSinceMove: all ? sharesSinceMove(sql, now) : [],
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
@@ -8112,7 +7770,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // It asks nobody, so it needs no login.
     if (requestsPassive(input, name)) return undefined;
     const { headers } = request;
-    const machine = [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => headers.has(h));
+    const machine = [ATTEST_HEADER, PLUGIN_HEADER].some((h) => headers.has(h));
     if (machine || caller.plugin || caller.preview || !hasLoginCookie(headers)) return undefined;
     const runtime = this.identityRuntime();
     const policy = runtime?.bindings.runtime;
@@ -9398,6 +9056,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
       this.alarmOwed = "unknown";
+      // Without a next wake, nothing would run by itself any more, also once the cause is gone.
+      try {
+        const { storage } = this.ctx;
+        if ((await storage.getAlarm()) === null) await storage.setAlarm(Date.now() + ALARM_RETRY_MS);
+      } catch (planError) {
+        console.error("v3 next wake not planned", planError);
+      }
     }
   }
 
@@ -9430,91 +9095,4 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   override async webSocketError(socket: WebSocket): Promise<void> {
     if (this.isDaemon(socket)) this.bridge()?.closed(socket);
   }
-}
-
-/**
- * Why a signed card call (`CARD_CALL_HEADER`) may not spend the proxy `proxyCardId`, or null. The daemon of `placeId`
- * signs it for one of its Compose cards, and the card must call the proxy by delegation as the lease says
- * (`linkedProxyCalls` of connect.ts): its own `uses` link with a `grantedBy` who still calls the proxy and who
- * controls the machine, or a machine that calls the proxy itself. A preview card never calls one.
- */
-function cardCallRefusal(
-  graph: Graph,
-  token: { readonly placeId: string; readonly cardId: string; readonly proxyId: string },
-  placeId: CardId,
-  placeLeaf: MemberId,
-  proxyCardId: string,
-  now: number,
-): ProxyTarget | null {
-  const refuse = (message: string): ProxyTarget => ({ ok: false, status: 403, code: "refused", message });
-  if (token.placeId !== placeId) return refuse("The card call names another machine than its service token.");
-  if (token.proxyId !== proxyCardId) return refuse("The card call names another proxy.");
-  const card = graph.cards.get(token.cardId as CardId);
-  if (card === undefined || !graph.cards.has(proxyCardId as CardId)) return notAllowed(proxyCardId);
-  return linkedProxyCalls(graph, card, proxyCardId as CardId, placeId, placeLeaf, now)
-    ? null
-    : notAllowed(proxyCardId);
-}
-
-/**
- * The graph with one more `place` leaf in the Member set `groupId` and in every set that holds it, for the rule of a
- * read that makes no Member (an attested subject's first proxy call). null: no such set.
- */
-export function withVirtualLeaf(
-  graph: Graph,
-  groupId: MemberId,
-  externalId: string,
-): { readonly graph: Graph; readonly memberId: MemberId } | null {
-  if (graph.members.get(groupId)?.kind !== "set") return null;
-  const memberId = `virtual:${externalId}` as MemberId;
-  if (graph.members.has(memberId)) return null;
-  const holders = new Set<MemberId>([groupId]);
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const member of graph.members.values())
-      if (
-        member.kind === "set" &&
-        !holders.has(member.id) &&
-        member.memberIds.some((id) => holders.has(id))
-      ) {
-        holders.add(member.id);
-        grew = true;
-      }
-  }
-  const members = new Map<MemberId, Member>(graph.members);
-  members.set(memberId, { kind: "leaf", id: memberId, name: externalId, verifier: "place", externalId });
-  const leavesOf = new Map(graph.leavesOf);
-  leavesOf.set(memberId, new Set([memberId]));
-  for (const id of holders) leavesOf.set(id, new Set([...(graph.leavesOf.get(id) ?? []), memberId]));
-  return { graph: { ...graph, members, leavesOf }, memberId };
-}
-
-/** The tokens issued for one proxy card, as `proxy.list_tokens` shows them: never a nonce or a token. */
-function proxyTokenViews(sql: SqlStorage, graph: Graph, cardId: CardId, now: number): ProxyTokenView[] {
-  const views: ProxyTokenView[] = [];
-  for (const member of graph.members.values()) {
-    if (
-      member.kind !== "leaf" ||
-      member.verifier !== "proxy_token" ||
-      !member.externalId.startsWith(`${cardId}:`)
-    )
-      continue;
-    const body = Option.getOrNull(decodeProxyTokenBody(store.getMember(sql, member.id)?.body));
-    const wires = [...graph.wires.values()].filter(
-      (wire: Wire) => wire.who === member.id && wire.targetKind === "card" && wire.targetId === cardId,
-    );
-    const endsAt = wires.reduce<number | null>(
-      (latest, wire) => (wire.endsAt === null ? latest : Math.max(latest ?? 0, wire.endsAt)),
-      null,
-    );
-    views.push({
-      memberId: member.id,
-      name: body?.name ?? member.name,
-      issuedBy: body?.issuedBy ?? "",
-      endsAt,
-      active: evaluateProxyTokenRule(graph, member.id, cardId, now),
-      rules: body?.rules ?? null,
-    });
-  }
-  return views.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }

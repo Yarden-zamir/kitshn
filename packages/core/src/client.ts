@@ -1,5 +1,4 @@
 // The browser entry: the pure core and the op types, with no runtime import of `effect` (client.test.ts checks it).
-export * from "./routing.ts";
 export * from "./commands.ts";
 export * from "./discovery.ts";
 export * from "./do-draft.ts";
@@ -38,6 +37,7 @@ export { nextPlainTime } from "./schedule-words.ts";
 export * from "./new-app.ts";
 export * from "./code-change.ts";
 export * from "./k105.ts";
+export * from "./own-origin.ts";
 export * from "./ask.ts";
 export * from "./script.ts";
 export * from "./command-page.ts";
@@ -57,7 +57,6 @@ export * from "./machine-copies.ts";
 export * from "./returned.ts";
 export * from "./http-rules.ts";
 export * from "./key-meta.ts";
-export * from "./proxy-rules.ts";
 export type {
   ActionOpInput,
   ExecOpInput,
@@ -127,7 +126,7 @@ export { readinessOperations } from "./readiness.generated.ts";
 export * from "./readiness.ts";
 export type { RequestAction, RequestResponse, RequestState, RequestView } from "./request-contract.ts";
 export * from "./view-contract.ts";
-export * from "./view-message.ts";
+export * from "./view-asks.ts";
 export * from "./view-script.ts";
 export * from "./view-facts.ts";
 export { readOperations } from "./receipts.generated.ts";

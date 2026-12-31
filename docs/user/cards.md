@@ -1,6 +1,6 @@
 # Cards and their capabilities
 
-A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a service, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a proxy, a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
+A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
 
 ## Find a change
 
@@ -33,9 +33,9 @@ When a change requires a passkey, Kitshn tries to open confirmation from the act
 
 Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it. Select a dashed Wire to see who inherits access and where it comes from. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
 
-Choose **Share** and type a name or an email address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** without an end. Choose an end under **Expiry**, or **Until…** for a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
+Choose **Share** and type a name or an email address. If your control needs a passkey, a name shows only for a whole address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** without an end. Choose an end under **Expiry**, or **Until…** for a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
-**Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email. After you share with a new address, **Copy message** has the text to send. For anybody else, **Copy link** or **Copy address** in Share has the link of the Card. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
+**Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email. After you share with a new address, **Copy message** has the text to send. For anybody else, **Copy link** or **Copy address** in Share has the link of the Card. A Card link shows that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
 For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. A private page opens to a Wire that needs a passkey after one passkey login, which lasts 24 hours. Choose **Review access** to check the effects. **Back** returns to your draft.
 
@@ -44,9 +44,9 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 - Sharing a Card does not share its machine. Somebody who may not see the machine reads that the app runs **on a machine that you can't see**.
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without one has **Copy link**, which opens it on the map.
-- To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
+- To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Press **Confirm changes**. Review the affected Cards and Site data. Try the address as its audience before you announce it.
 
-Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
+Select a direct Wire and choose **Review removal** to see which grants remain. **Confirm changes** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
 ### You can give only what you have
 
@@ -167,12 +167,14 @@ The panel starts with the name and notes of the card. With `control` on the card
 
 kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. When anybody else moves a tile, it goes back and the page says why. You can rename the card or move it to another Room, but the only Screen stays.
 
+The List shows the website of a large tile below its row. **Previews** at the top hides them on this device.
+
 ### Several Screens
 
 Another Screen shows the same Rooms and cards with places and views of its own, such as for a display in the kitchen. Open the first tab, **Map** or **List**, and choose **New Screen…**. It can start with the places of the one that is open. Your device stays on its own Screen unless you say otherwise, and the link for a display comes right after. With two or more, the first tab says which one this device shows. A phone has room for one name there: **Map** or **List** on the Screen that new devices show, and the name of the Screen on any other.
 
 - **Which one a device shows:** open the first tab and choose it under **Screen of this device**. The device remembers it. You see a Screen there if you see its card.
-- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**.
+- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**. Exactly one Screen does. Whoever chooses another one needs **Control** of both, and the one before keeps its settings.
 - **A display on the wall:** choose **Copy link for a display** on its card and open that link there. It shows nothing around the view. **Show the bars** brings them back, and **Hide the bars** takes them away again.
 
 ### Let an agent open something in front of you
@@ -209,7 +211,7 @@ Any other share can ask the person at the page too: choose **The person at the p
 
 **Delete card** in the menu of a card takes the card and its direct Wires off the map. If an app of the card is on a machine, the map names the machine and the folder and gives you two buttons:
 
-- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in History can bring the card back, and the app is still there.
+- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in Activity can bring the card back, and the app is still there.
 - **Remove app and delete card** first checks that the card may go. A card that holds secrets or values, or that another card links to, has to stay. The dialog then says why, and nothing was removed. Else it removes the app, and deletes the card only once that worked. If the machine is offline, refuses it or gives no answer, the card stays and the dialog says what is known. **Undo** then brings back only the card, not the app. You see this button if you may do both. Each of the two asks for the passkey or the approval that it needs. If the removal waits for an approval, delete the card after the app is gone.
 
 A request to delete a card says what stays on the machine.
@@ -219,14 +221,13 @@ A request to delete a card says what stays on the machine.
 | App on a machine | What goes | What stays |
 | --- | --- | --- |
 | Compose | The containers, the images that kitshn built and the kept versions. With a tick also the volumes and the data. | The volumes and the data in `apps/<cardId>`, without the tick. Images that Docker pulled from a registry. |
-| Service | The process, its settings and its source. | The data and the logs in `apps/<cardId>`. Delete that folder yourself. |
 | Site | The files, the earlier versions and the data in `sites/<cardId>`. kitshn asks for a tick, because a Site goes only together with its data. | Nothing. |
 
-In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'`, `service.remove` or `site.remove`. The last two take only the `cardId`, and `site.remove` deletes the data without another question.
+In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'` or `site.remove`. The second one takes only the `cardId`, and deletes the data without another question.
 
 These folders are in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine. The ID of the card is in `kitshn show <card>`.
 
-If you deleted only the card, bring it back with **Undo** in History and remove the app then. If Undo cannot do that any more, look on the machine: `docker ps -a`, `docker volume ls` and `docker image ls` show what a Compose app left. Its names start with the ID of the card, and the images of kept versions with `kitshn-rel/<cardId>`. Copy the data that you need before you delete anything.
+If you deleted only the card, bring it back with **Undo** in Activity and remove the app then. If Undo cannot do that any more, look on the machine: `docker ps -a`, `docker volume ls` and `docker image ls` show what a Compose app left. Its names start with the ID of the card, and the images of kept versions with `kitshn-rel/<cardId>`. Copy the data that you need before you delete anything.
 
 While an app is in use, kitshn keeps its last five versions with their images (`KITSHN_KEEP_RELEASES` on the machine), and a deploy removes older ones. Nothing cleans up after a card that is gone.
 
@@ -258,7 +259,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 | Group | What you can do |
 | --- | --- |
 | Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
-| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. Its card then shows [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy). |
+| Connect | Link a GitHub repository, or connect a local or shared port on a machine. Linking a repository also requires control of the top Room. Its card then shows [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy). |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
 | Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card. |
@@ -272,7 +273,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure` or `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
@@ -302,7 +303,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
+A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` of the card. If settings went by mistake, open the change in Activity: it shows what was there before, and **Undo** brings it back while no later change touched them.
 
 ### Keys of an app card in its deploy
 
@@ -315,13 +316,9 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
 - **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
 - Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
-- If a service launch loses its confirmation, Kitshn keeps the configured place reserved. Retry the deployment there or remove the service there before changing place.
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
 - Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.
 - A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
-- A workload can use [LAN ingress](places.md#a-single-lan-workload-on-a-shared-machine) while other Cards on the same machine keep their tunnel routes.
-- A machine card has an ingress control: `Tunnel` (the default, through Cloudflare) or `LAN` (`place.set_ingress`).
-- A card on a `LAN` machine that `everyone` can view shows a `LAN · Everyone` badge with its `lanPort` in its panel, and a `LAN` pill on its tile: that port is open to the network of the machine. Lockdown closes it.
 
-[Where a card runs](places.md) explains places, sites on a machine and the LAN.
+[Where a card runs](places.md) explains places and sites on a machine.

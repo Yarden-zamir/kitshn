@@ -323,8 +323,6 @@ const LIVE_STEPS = [
   "compose.logs",
   "compose.stats",
   "cf-app.logs",
-  "service.logs",
-  "service.status",
 ];
 const LIVE_MS = 15 * 60_000;
 const onceWireId = (cardId: CardId, memberId: MemberId) => `w:${cardId}:once:${safe(memberId)}`;
@@ -335,7 +333,7 @@ export const onceWire = (cardId: CardId, memberId: MemberId, now: number): Wire 
   targetId: cardId,
   who: memberId,
   level: "control",
-  ops: ["app.deploy", ...DEPLOYS, "service.publish", "service.apply", "service.logs", "service.status"],
+  ops: ["app.deploy", ...DEPLOYS],
   needsPasskey: false,
   asks: null,
   endsAt: now + APPROVED_MS,
@@ -391,7 +389,11 @@ export function previewProblem(
       : refuse(`Only its pull request removes the preview ${id} like this. deploy.preview_remove asks.`);
   const rule = ruleOf(graph, caller, app, now);
   if (rule?.verdict === "refuse" && rule.reason === "missing" && rule.passkeyHelps)
-    return new PluginError("passkey", "Confirm with your passkey.");
+    return new PluginError(
+      "passkey",
+      "Confirm with your passkey.",
+      rule.missing.map(({ requirement }) => requirement),
+    );
   const config = previewLink(card)?.config ?? {};
   const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
   const approved =

@@ -45,9 +45,9 @@ const names = new Proxy(
     get: (_all, key) =>
       ["card", "room", "member"].includes(String(key))
         ? (id: string) => said`${id}`
-        : ["open", "uses", "spends", "onMachine", "preview"].includes(String(key))
+        : ["open", "uses", "onMachine", "preview"].includes(String(key))
           ? () => false
-          : ["hostnames", "hostnamesElsewhere", "proxies", "starts"].includes(String(key))
+          : ["hostnames", "hostnamesElsewhere", "starts"].includes(String(key))
             ? () => []
             : () => null,
   },

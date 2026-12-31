@@ -7,15 +7,11 @@ An Action is a named command of a card. People and agents run it with one click 
 An Action is one of two kinds:
 
 - A **command** Action (the default) runs a program on the machine of its card: the machine card itself (`place`), a `compose-app` card (in one of its services, or on the host), or any other card placed on a machine. Only an Action of a `compose-app` card names a `service`.
-- An **`http`** Action (`kind: "http"`) is an HTTPS call that kitshn makes itself, from the Worker. It needs no machine, so any card takes one: a vault, a proxy, a site, a machine. It also runs on a kitshn with no machines at all.
+- An **`http`** Action (`kind: "http"`) is an HTTPS call that kitshn makes itself, from the Worker. It needs no machine, so any card takes one: a vault, a site, a machine. It also runs on a kitshn with no machines at all.
 
 ## Define Actions in a recipe
 
-Both `compose` and `service` apps take `actions`. A supervised service runs host commands in its working directory by default. Each command shares `KITSHN_DATA_DIR` and `KITSHN_LOG_DIR`. Declare the Action’s own `secrets` to read stores. The service environment stays private to its process.
-
-To use another directory, set `cwd` in the Action definition. Callers cannot override the directory.
-
-A queued or running command on a supervised service blocks a second manual run of the same Action. A tick skips an active manual run. With `replace`, a tick can stop an earlier scheduled run and wait for its exit.
+A `compose` app takes `actions`. With `service`, a command runs in that container. Without it, the command runs on the machine itself, in the home folder of the daemon, or in the `cwd` of the Action. Declare the Action’s own `secrets` to read stores.
 
 For a card that the recipe does not deploy, such as a machine, use `cardActions`:
 

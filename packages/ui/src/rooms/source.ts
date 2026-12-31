@@ -48,7 +48,6 @@ import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpSites, type SitesSource } from "../viewers/active-site.ts";
-import { httpEndpoints, type EndpointsSource } from "../viewers/endpoint.ts";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpActionSchedules, httpRunAction, type ActionSchedulesSource, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
@@ -75,8 +74,6 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 export interface RoomsSnapshot {
   readonly connections?: Readonly<Record<string, MachineConnection>>;
   readonly siteStorageBound?: boolean;
-  /** The viewer may turn combined approvals on or off (`identity.set`), perhaps with a passkey. */
-  readonly canSwitchIdentity?: boolean;
   readonly changedOver?: number;
   readonly graph: GraphInput;
   /** The Sites without a file. */
@@ -228,8 +225,6 @@ export interface RoomsSource {
   readonly devices: DevicesSource;
   /** The `site` plugin ops of `site` cards: the Active Site config, data and hook deliveries. */
   readonly sites: SitesSource;
-  /** `proxy.configure` of the cards with a `proxy` capability. */
-  readonly endpoints: EndpointsSource;
   /** A setting that is left out stays as it is. A new link takes the default branch of the repository. */
   readonly linkRepo: (
     cardId: CardId,
@@ -307,7 +302,6 @@ const partsOf = (state: KernelState): Omit<RoomsSnapshot, "screen" | "screens" |
   ...(state.returned ? { returned: state.returned } : {}),
   viewer: state.viewer,
   admin: state.admin,
-  canSwitchIdentity: state.canSwitchIdentity === true,
   ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   recipeNeeds: state.recipeNeeds,
@@ -481,7 +475,6 @@ export const httpRoomsSource: RoomsSource = {
   siteMeta: httpSiteMeta,
   devices: httpDevices,
   sites: httpSites,
-  endpoints: httpEndpoints,
   async linkRepo(cardId, repo, settings, expectedRepoId) {
     pluginData(
       await callPluginOp("github.link_repo", {

@@ -104,18 +104,11 @@ You can download a copy in a terminal too. Sign in with `kitshn login`, then run
 kitshn export > kitshn.json
 ```
 
-Each export asks for your passkey in the browser. Approve it only if you started it yourself. The recovery key is `KITSHN_STORES_KEY`:
-
-```sh
-kitshn login --passkey
-kitshn op copies.recovery_key '{}' --passkey
-```
-
-The terminal gives the key only while [combined approvals](combined-approvals.md) are off.
+Each export asks for your passkey in the browser. Approve it only if you started it yourself. The recovery key is `KITSHN_STORES_KEY`. The map shows it under **Settings → Copies**.
 
 ## Keep History longer or shorter
 
-kitshn deletes what is over after some time. The end of **History** says for how long your kitshn keeps it:
+kitshn deletes what is over after some time. The end of **Activity** says for how long your kitshn keeps it:
 
 | What | Default |
 | --- | --- |
@@ -191,7 +184,6 @@ On Linux, `XDG_DATA_HOME` of the service moves the folder. Inside is one folder 
    | A webhook without a token | Choose **New token** and give the address and the token to the service that calls the Action. The token shows only once. |
    | A secret without a value | Open the card and type it again. `(preview)` stands behind a value for previews. |
    | A Site without files | Publish it again. |
-   | Combined approvals are off | kitshn [turns them on](combined-approvals.md) by itself about a day after Resume, unless somebody turned them off before. If the copy has shares that need them, those give nothing, and an owner turns them on. |
 
 7. This kitshn has a recovery key of its own. Save it under **Settings → Copies**, and [export a new copy](#keep-a-copy-of-kitshn). Keep the earlier key as long as you keep an earlier copy. The machine that kept the copies goes on in the same folder once it is connected again.
 

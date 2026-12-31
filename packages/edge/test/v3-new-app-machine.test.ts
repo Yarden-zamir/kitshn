@@ -1,5 +1,5 @@
-// A new app that runs as a service: whoever may start it on its machine counts too. And a new app of a person without a
-// login of kitshn, whose shares can need a passkey.
+// Which machine the open request of a new app keeps. And a new app of a person without a login of kitshn, whose shares
+// can need a passkey.
 import { describe, expect } from "vitest";
 import { addMemberEdge, putCard, putMember } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -31,7 +31,7 @@ const start = (f: Fixture, ...machines: string[]) => {
   for (const id of machines) machine(f, id);
   for (const who of ["jo", "kim"]) f.grant("garden", who, { id: who });
 };
-const ask = async (f: Fixture, driver = "service", who = "bot") => {
+const ask = async (f: Fixture, driver = "compose", who = "bot") => {
   f.changed();
   const hostnames = driver === "site" ? ["web.example.com"] : [];
   const answer = await f.op(who, "deploy.ensure_card", {
@@ -50,19 +50,19 @@ const ask = async (f: Fixture, driver = "service", who = "bot") => {
     .toArray()
     .map(({ l }) => l);
 };
-describe("whom a service asks", () => {
-  scenario("who approves what the service starts lends its machine", async (f) => {
+describe("whom a new app asks", () => {
+  scenario("who approves the machine of a new app lends its machine", async (f) => {
     start(f, "attic");
     f.grant("garden", "bot", { id: "alone", asks: "ann" });
     f.grant("attic", "ann", { id: "ann-attic", targetKind: "card" });
-    f.grant("attic", "bot", { id: "exec", targetKind: "card", ops: ["exec.*"], asks: "ann" });
+    f.grant("attic", "bot", { id: "exec", targetKind: "card", ops: ["deploy.*"], asks: "ann" });
     f.shareAll([{ id: "both", targetKind: "room", targetId: "garden", requirements: both }]);
     expect(await ask(f)).toEqual(["Ann", "jo", "kim"]);
   });
   for (const alone of [false, true])
     for (const machines of [["attic"], ["attic", "zoo"]])
       scenario(
-        `several hold a whole service, ${machines.join()}${alone ? ", beside a share that asks one" : ""}`,
+        `several hold a whole app, ${machines.join()}${alone ? ", beside a share that asks one" : ""}`,
         async (f) => {
           start(f, ...machines);
           for (const who of ["jo", "kim"]) f.grant("attic", who, { id: who + "a", targetKind: "card" });
@@ -76,11 +76,11 @@ describe("whom a service asks", () => {
           expect(await ask(f)).toEqual(["jo", "kim"]);
         },
       );
-  scenario("nobody can say yes to what the service starts: refused, and no owner", async (f) => {
+  scenario("nobody can say yes to its machine: refused, and no owner", async (f) => {
     start(f, "attic");
-    f.grant("garden", "bot", { id: "alone", asks: "ann" });
     f.shareAll([{ id: "both", targetKind: "room", targetId: "garden", requirements: both }]);
-    expect(await ask(f)).toContain("needs control on card:attic");
+    expect(await ask(f)).toContain("needs control on a machine that you do not see");
+    expect(await ask(f)).not.toContain("attic");
   });
   scenario("a caller who needs nobody makes it at once", async (f) => {
     start(f, "attic");
@@ -89,14 +89,6 @@ describe("whom a service asks", () => {
     expect(await ask(f)).toBeUndefined();
     expect(f.sql.exec("SELECT place_id p FROM cards WHERE id='web'").one()).toEqual({ p: "attic" });
     expect(f.requests()).toEqual([]);
-  });
-  scenario("the refusal names the machine where nobody may start it", async (f) => {
-    start(f, "attic", "zoo");
-    f.grant("garden", "bot", { id: "room" });
-    f.grant("attic", "bot", { id: "deploys", targetKind: "card", ops: ["deploy.*"], asks: "ann" });
-    f.grant("attic", "ann", { id: "ann-attic", targetKind: "card" });
-    f.grant("zoo", "bot", { id: "starts", targetKind: "card", ops: ["exec.*"] });
-    expect(await ask(f)).toContain("needs control on card:attic");
   });
   scenario("an open request keeps its machine when another one could take the app", async (f) => {
     start(f, "zoo");

@@ -171,7 +171,7 @@ describe("the inputs of a call", () => {
     line.detail("Starts again: always"),
     line.change("The app gets an address."),
   ];
-  const bare = { op: "service.apply", command: "service.apply control on card:riffle" };
+  const bare = { op: "compose.rollback", command: "compose.rollback control on card:riffle" };
 
   it("stand among what must be read, in full and apart from what kitshn found", () => {
     const many = Array.from({ length: 12 }, (_, at) => line.decides(`Command ${at}: ${"x".repeat(400)}`));
@@ -196,7 +196,7 @@ describe("the inputs of a call", () => {
     expect(titles(decided({ lines: inputs }, look))).toEqual(["What it asks for"]);
     const site = { ...bare, op: "site.configure", command: "set the Active Site features of Shop" };
     expect(titles(decided({ lines: inputs }, site))).toEqual(["What it asks for"]);
-    const text = `service.apply ${"y".repeat(120)}`;
+    const text = `compose.rollback ${"y".repeat(120)}`;
     expect(titles(decided({ lines: inputs }, { ...bare, command: text }))).toEqual([
       "Exactly this",
       "What it asks for",

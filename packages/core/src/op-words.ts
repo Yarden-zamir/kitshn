@@ -22,7 +22,6 @@ const READ_VALUES: OpWords = ["read the values in", "read the values in"];
 const CONNECT: OpWords = ["connect to", "connected to"];
 const PORT: OpWords = ["open a port of", "opened a port of"];
 const LOGS: OpWords = ["read the logs of", "read the logs of"];
-const STATUS: OpWords = ["read the status of", "read the status of"];
 const DATA: OpWords = ["change the data of", "changed the data of"];
 const READ_DATA: OpWords = ["read the data of", "read the data of"];
 const COMMAND: OpWords = ["run a command on", "ran a command on", "run a command with the values in"];
@@ -78,13 +77,10 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "deploy.preview_remove": ["remove the preview of", "removed the preview of"],
   "deploy.recipe_save": ["save the recipe of", "saved the recipe of", "save the recipe of"],
   "deploy.ask_again": ["let a repository ask again in", "let a repository ask again in"],
-  "service.apply": DEPLOY,
-  "service.publish": DEPLOY,
   "github.rerun_on_allow": DEPLOY,
   teardown: REMOVE,
   "compose.remove": REMOVE,
   "cf-app.teardown": REMOVE,
-  "service.remove": REMOVE,
   "site.remove": REMOVE,
   "localhost.stop": REMOVE,
   restart: RESTART,
@@ -97,10 +93,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "backup.list": ["read the backups of", "read the backups of"],
   restore: RESTORE,
   "backup.restore": RESTORE,
-  "service.start": ["start", "started"],
-  "service.stop": ["stop", "stopped"],
-  "service.status": STATUS,
-  "service.logs": LOGS,
   "compose.logs": LOGS,
   "compose.stats": ["read the metrics of", "read the metrics of"],
   "place.stats": ["read the metrics of", "read the metrics of"],
@@ -158,13 +150,10 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "card.set_tags": ["change the tags of", "changed the tags of"],
   "card.set_capability": SETTINGS,
   "card.remove_capability": SETTINGS,
-  "routes.configure": ["change the addresses of", "changed the addresses of"],
   "actions.configure": SETTINGS,
   "actions.schedules": ["read the schedules of", "read the schedules of"],
   "actions.webhook_token": ["read the webhook key of", "read the webhook key of"],
-  "proxy.configure": SETTINGS,
   "site.configure": SETTINGS,
-  "place.set_ingress": SETTINGS,
   "place.set_mesh": SETTINGS,
   "place.set_local_network": SETTINGS,
   "place.set_build_cache": SETTINGS,
@@ -191,9 +180,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "site.kv_set": DATA,
   "site.kv_patch": DATA,
   "site.kv_delete": DATA,
-  "proxy.issue_token": ["make a key for", "made a key for"],
-  "proxy.revoke_token": ["end a key of", "ended a key of"],
-  "proxy.list_tokens": ["list the keys of", "listed the keys of"],
   "github.link_repo": ["link a repository to", "linked a repository to", "link a repository to"],
   "github.mint_token": ["get a GitHub key for", "got a GitHub key for"],
   "github.set_check_run": CHECK_RUN,
@@ -231,7 +217,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "storage.test": ["test the Site storage of", "tested the Site storage of"],
   "diagnostics.set_plan": ["set the Cloudflare plan of", "set the Cloudflare plan of"],
   "diagnostics.set_history": ["change how long History stays in", "changed how long History stays in"],
-  "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
   "oauth.review": ["read what an app asks for in", "read what an app asked for in"],
   "oauth.grant": ["connect an app to", "connected an app to"],

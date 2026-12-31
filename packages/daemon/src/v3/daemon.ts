@@ -64,19 +64,17 @@ import {
 } from "./connect.ts";
 import { BuildCacheKeeper } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
-import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
 import { withLastingPort } from "./lasting-port.ts";
 import { ReachTable, serveLinks } from "./link.ts";
-import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
+import { CardMeshSockets, meshCards, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
-import { configuredGateway } from "./gateway.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { recoverReleases, setComposeContainment } from "./plugins/compose-release.ts";
 import { sitePlugin } from "./plugins/site.ts";
-import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
+import { oldServices } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { holds } from "../kept.ts";
 import { opening } from "./opening.ts";
@@ -585,26 +583,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
   const placeId = identity.machineId as CardId;
-  const gateway = configuredGateway(
-    process.env["KITSHN_GATEWAY_CONFIG"],
-    placeId,
-    data,
-    () => grants.policyTime(),
-    (id) => host.localService(id),
-    log,
-  );
 
   const until = opening(options.openingMs);
   /** Another card of this machine that has the port. The record of a deleted card holds nothing. */
   const portHolder = (port: number, cardId: CardId) =>
     host.portHolder(port, (id) => id !== cardId && grants.has(id));
-  const lanDoors = new LanDoors({
-    allows: (id, port) => grants.get(id)?.lanPort === port,
-    holder: (port, id) => portHolder(port, id),
-    localService: (cardId) => host.localService(cardId),
-    log,
-    until,
-  });
   grants.validUntil = 0;
   const access = new AccessTable();
   const reach = new ReachTable();
@@ -659,16 +642,17 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   /** What every command of a person starts with. The daemon itself keeps its own PATH, also to choose a runtime. */
   const { commandPath } = options;
   const commandEnv = () => commandPath?.env() ?? daemonEnv();
-  const service = servicePlugin({
+  const service = oldServices({
     data,
-    get baseEnv() {
-      return commandEnv();
+    onEnd: () => {
+      nameOldServices();
+      host.refreshExposures();
     },
-    access,
-    log,
-    onPublished: () => host.refreshExposures(),
-    inUse: (folder) => jobs.uses(folder),
   });
+  const nameOldServices = () => {
+    for (const [cardId, issue] of service.issues(placeId))
+      cardIssues.report("kitshn-services", cardId, [issue]);
+  };
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const sites = sitePlugin({
     data,
@@ -762,7 +746,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       return commandEnv();
     },
     projectOf: (cardId) => activeProjectOf(data, cardId),
-    serviceContext: (cardId) => serviceActionContext(data, cardId),
   });
   sessions.listen(listen);
 
@@ -1029,7 +1012,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             composeGuard: true,
             localRoute: true,
             otherKitshn: commandPath?.other() ?? null,
-            lanDoors: lanDoors.list(),
           };
         },
       },
@@ -1113,6 +1095,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     cardIssues.report("kitshn-backups", placeId, issues);
   };
   checkMarkers();
+  nameOldServices();
   const markerTimer = setInterval(checkMarkers, METRICS_INTERVAL_MS);
   markerTimer.unref?.();
   factsTimer.unref?.();
@@ -1128,22 +1111,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
     env: commandEnv,
   });
-  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder, reaches only the proxies of its card, and
-  // sends the signals of its app as events of that card.
+  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder and sends the
+  // signals of its app as events of its card.
   const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
   const cardMesh = new CardMeshSockets({
     ...linkOptions,
     data,
     grants,
     appEvents,
-    // Each forward of a card names it to the proxy, signed by this machine, so the machine needs no Wire on the proxy.
-    cardCall: { placeId, key: () => identity.attestKey() },
   });
-  // K-818: the rollouts of this data folder read the signed approvals and the proxy bridge of each card.
+  // K-818: the rollouts of this data folder read the signed approvals of each card.
   const dropContainment = setComposeContainment(data, {
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
-    meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
-    bridge: (cardId) => cardMesh.bridgeInfo(cardId),
     portHolder,
     sees: (cardId, { verifier, externalId }) =>
       (verifier === "person" || verifier === "token" || verifier === "place") &&
@@ -1178,7 +1157,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   );
   policy = new MachinePolicy({
-    gateway,
     grants,
     reach,
     access,
@@ -1201,27 +1179,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       cardIssues.pruneCards(grants, placeId);
       // Without a lease nothing is open, and that says nothing about the approvals.
       if (policy?.fresh() && localhost.closeEnded(grants)) host.refreshExposures();
-      const wanted = wantedDoors(grants.all());
       void tellLocal();
       buildCache.settingChanged();
-      await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
-      // One that stays closed because its port belongs to another card is no failure of the policy.
-      if (lanDoors.list().some((door) => door.problem !== null && !door.held))
-        throw new Error("A LAN door did not open.");
+      await Promise.all([cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (
         process.platform !== "win32" &&
-        grants
-          .all()
-          .some((table) => table.meshProxies !== undefined && !cardMesh.cards().includes(table.cardId))
+        meshCards(grants).some((cardId) => !cardMesh.cards().includes(cardId))
       )
         throw new Error("A mesh socket did not open.");
-      if (
-        process.platform !== "linux" &&
-        grants
-          .all()
-          .some((table) => (table.meshProxies ?? []).length > 0 && !cardMesh.bridges().includes(table.cardId))
-      )
-        throw new Error("A proxy bridge did not open.");
     },
   });
   policy.clear();
@@ -1287,7 +1252,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         get env() {
           return commandEnv();
         },
-        serviceContext: (cardId) => serviceActionContext(data, cardId),
       }),
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
@@ -1331,7 +1295,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   endsDaemon("The connection to kitshn", connected, stopping.signal);
   return async () => {
     stopping.abort();
-    gateway?.stop();
     current?.close();
     clearInterval(factsTimer);
     clearInterval(markerTimer);
@@ -1349,7 +1312,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     gate.stop();
     cardMesh.stop();
     dropContainment();
-    lanDoors.stop();
     cardIssues.stop();
     plugins.stop();
     stopSessions();

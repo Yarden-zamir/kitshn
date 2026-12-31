@@ -30,9 +30,9 @@ The script goes to a Linux or macOS machine as it is, so you quote nothing. Its 
 
 ### What a command finds
 
-On Linux and macOS a command, an Action on the machine itself, a service and an event find the programs of your login shell. Its folders come after those of the system, so a program that the system has too stays the one of the system, such as the old `bash` of macOS. `kitshn` is always the program of the daemon.
+On Linux and macOS a command, an Action on the machine itself and an event find the programs of your login shell. Its folders come after those of the system, so a program that the system has too stays the one of the system, such as the old `bash` of macOS. `kitshn` is always the program of the daemon.
 
-- **You installed something.** A command finds its folder after `kitshn service restart` on the machine, or at once with the full path of the program. Without that, kitshn asks your shell again once a day. A running service gets it at its next start.
+- **You installed something.** A command finds its folder after `kitshn service restart` on the machine, or at once with the full path of the program. Without that, kitshn asks your shell again once a day.
 - **A folder is missing.** Only you and root may be able to write to it. kitshn leaves out a folder that others can write to.
 - **Slow shell files.** After 10 seconds kitshn stops and keeps the last folders. Leave out slow parts while `KITSHN_READS_PATH` is set, for example `[ -n "$KITSHN_READS_PATH" ] || start-slow-things`.
 - **Another `kitshn` in your terminal.** `kitshn status` names an old copy that your terminal finds first, and how to remove it.
@@ -116,7 +116,7 @@ The command prints the request link and exits 3. Run the same command again afte
 
 - **Lost connection or stopped command.** Run the same command again. It continues with the same page.
 - **Declined request.** The same command sends a new request.
-- **No file arrived.** The Card, `kitshn show` and the address say "No file has arrived yet." If you may publish to it, they also say how. A new page that never got its files leaves the map once every request and approval for it is over. Each one lasts a day. Undo in History brings the Card back. kitshn keeps a Card that somebody changed, and one that needed no approval.
+- **No file arrived.** The Card, `kitshn show` and the address say "No file has arrived yet." If you may publish to it, they also say how. A new page that never got its files leaves the map once every request and approval for it is over. Each one lasts a day. Undo in Activity brings the Card back. kitshn keeps a Card that somebody changed, and one that needed no approval.
 - **The page is gone.** Somebody deleted its Card after it was live, or you can no longer see it. Make another one with `--new`.
 - **A workflow run.** It remembers no page, so name one with `--to`.
 
@@ -255,9 +255,9 @@ kitshn ssh-agent list --target home                                # the keys th
 
 Each signature is the op `ssh-agent.sign` on the place card of `home`, at level `control` (so broad `use` Wires never gain SSH signing by surprise). For a VPS that should sign with approval and have no shell access, give it two narrow Wires to `home`: `view` with `ops: ["ssh-agent.identities"]` (silent key listing) and `control` with `ops: ["ssh-agent.sign"]` plus an approver (and optional passkey).
 
-With combined approvals on, kitshn asks once before it starts the command, whether the share asks one person or several, and then signs for 15 minutes. If it cannot tell what the key is for, such as with `--socket`, add `--for login` or `--for sign`. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). See [combined approvals](combined-approvals.md).
+kitshn asks once before it starts the command, whether the share asks one person or several, and then signs for 15 minutes. If it cannot tell what the key is for, such as with `--socket`, add `--for login` or `--for sign`. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). See [combined approvals](combined-approvals.md).
 
-With combined approvals off, each signature can ask by itself. Then the agent prints the `/ask` link and a short `#digest` tag and waits (`--ask-timeout`, default 120 seconds); if the client disconnects or times out, the pending Ask is cancelled. The approver reads what the bytes sign—such as `SSH login as deploy on host SHA256:... (#a1b2c3d4)` or `SSHSIG git (#a1b2c3d4)`—and can match the `#digest` tag against the terminal. Approving **Once** binds that exact payload; timed approvals (`10m`, `forever`, etc.) grant `ssh-agent.sign` for any payload during that window. Blind/raw payloads are refused unless the signer daemon sets `KITSHN_SSH_AGENT_ALLOW_RAW=1`. The daemon re-parses the bytes and refuses any mismatch. The agent never adds, removes, or locks keys. The socket is `0600`, in a folder that only you can enter; it requires a Unix socket (Linux and macOS, not Windows).
+Blind/raw payloads are refused unless the signer daemon sets `KITSHN_SSH_AGENT_ALLOW_RAW=1`. The daemon re-parses the bytes and refuses any mismatch. The agent never adds, removes, or locks keys. The socket is `0600`, in a folder that only you can enter; it requires a Unix socket (Linux and macOS, not Windows).
 
 ## Reach your cards from local tools: `kitshn mesh`
 
@@ -288,4 +288,4 @@ kitshn mesh
 curl http://photos.kitshn.localhost:4783/
 ```
 
-Each card is at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of its hostname (or its card id, when two cards share that label). A [proxy card](proxies.md) has no hostname: its name is its slug, such as `anthropic-api-7f3a1b`, so a local SDK calls an outside API with no key on your disk. Every `*.localhost` name points to your own machine with no DNS or hosts file. The mesh listens on `127.0.0.1` and `::1` only, checks the Wires on each request, enforces Linux peer-UID checks when available, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites. You can also turn the loopback mesh off remotely per machine with `place.set_mesh` (`off`). A Compose container does not use this port: it calls its linked proxy cards through its per-card bridge (`$KITSHN_MESH_PROXY_<ALIAS>`, `$KITSHN_MESH_URL`, or `$KITSHN_MESH_SOCKET` — see [proxy cards](proxies.md#call-it-from-a-compose-container)).
+Each card is at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of its hostname (or its card id, when two cards share that label). Every `*.localhost` name points to your own machine with no DNS or hosts file. The mesh listens on `127.0.0.1` and `::1` only, checks the Wires on each request, enforces Linux peer-UID checks when available, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites. You can also turn the loopback mesh off remotely per machine with `place.set_mesh` (`off`).

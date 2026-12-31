@@ -159,32 +159,4 @@ describe("the request", () => {
     seen.push(await count());
     expect(seen.map(([, writes]) => writes)).toEqual([0, 0]);
   });
-  scenario("off: the old way, and switched on or off in between", async (f) => {
-    setUp(f, "owner");
-    f.flags.enabled = false;
-    const app = await begin(f);
-    await app.grant((await app.preview()).review);
-    const askId = await app.askId();
-    expect(f.requests()).toEqual([]);
-    f.flags.enabled = true;
-    const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    await f.op("owner", "ask.answer", yes);
-    const first = (await app.status()).state;
-    const next = await begin(f);
-    await next.grant((await next.preview()).review);
-    f.flags.enabled = false;
-    const during = (await next.status()).state;
-    await plugin(f, "client.disconnect", next.ref);
-    const after = (await next.status()).state;
-    f.flags.enabled = true;
-    const again = await next.askId();
-    await f.approve("owner", again).catch(() => {});
-    await f.settle();
-    expect([first, during, after, (await next.status()).state]).toEqual([
-      "approved",
-      "pending",
-      "denied",
-      "denied",
-    ]);
-  });
 });

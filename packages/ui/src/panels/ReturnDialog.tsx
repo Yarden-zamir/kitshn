@@ -78,7 +78,6 @@ export interface ReturnDialogProps {
   readonly liveOf: (cardId: CardId) => PlaceLive | undefined;
   readonly onConnectAgain: (cardId: CardId) => (() => void) | undefined;
   readonly onOpenCard: (cardId: CardId) => void;
-  readonly onOpenSettings: () => void;
   readonly onOpenCopies: () => void;
   readonly onClose: () => void;
 }
@@ -589,16 +588,6 @@ function Work({
             ))}
           </Group>
         )}
-        {copy?.combinedApprovals === "on" && (
-          <Row
-            icon="lock"
-            tone={after ? "warning" : "stone"}
-            name="Combined approvals are off"
-            text="They were on. Settings says how they come on again."
-            now={props.now}
-            {...(after && { action: button("Settings", "combined approvals", props.onOpenSettings) })}
-          />
-        )}
       </ul>
       {!after && count > 0 && <p className="muted">You find this list in Health afterwards.</p>}
     </section>
@@ -606,11 +595,11 @@ function Work({
 }
 
 /** What is no work: the way back to the state before, what kitshn could not tell, and what it closed. */
-function GoodToKnow({ copy, returned, now, onOpenCopies, onOpenSettings }: PartProps) {
+function GoodToKnow({ copy, returned, now, onOpenCopies }: PartProps) {
   const waits = returned === "waits";
   const { unknown, state } = copy.addresses;
   const before = waits && copy.before !== null;
-  const approvals = copy.combinedApprovals === "unknown";
+  const approvals = waits && copy.combinedApprovals !== "off";
   if (!before && !approvals && unknown.length === 0) return null;
   return (
     <section aria-labelledby="return-know">
@@ -634,16 +623,9 @@ function GoodToKnow({ copy, returned, now, onOpenCopies, onOpenSettings }: PartP
           <Row
             icon="lock"
             tone="stone"
-            name="Combined approvals are off"
-            text={"If you used them, Settings says how they come on again."}
+            name="Combined approvals"
+            text="kitshn turns them on by itself after Resume. Until then, shares that need them give nothing."
             now={now}
-            {...(!waits && {
-              action: (
-                <Button size="sm" onClick={onOpenSettings}>
-                  Settings
-                </Button>
-              ),
-            })}
           />
         )}
         {unknown.length > 0 && (

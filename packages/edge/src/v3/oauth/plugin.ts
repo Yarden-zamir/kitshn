@@ -230,7 +230,7 @@ export function oauthPlugin(source: OAuthSource): Plugin {
           // The passkey login of a terminal counts, because its person confirmed there what this computer can do with it.
           // What they verified for a request of a program does not.
           if (caller.passkey !== true || caller.lately || now - (caller.passkeyAt ?? 0) > ACCESS_WINDOW_MS)
-            throw new PluginError("passkey", "Confirm with your passkey.");
+            throw new PluginError("passkey", "Confirm with your passkey.", "in person");
           const person = caller.memberId;
           const choice = { cardIds, mode, endsAt: now + days * DAY_MS };
           const giving = mayGive(loadGraph(sql), person, appWires(choice, person), true, now);

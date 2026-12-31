@@ -258,12 +258,10 @@ export async function receiveBundle(
   {
     maxBytes = MAX_BUNDLE_BYTES,
     idleMs = BUNDLE_IDLE_MS,
-    requireSecretKeys = false,
     envNames,
   }: {
     maxBytes?: number;
     idleMs?: number;
-    requireSecretKeys?: boolean;
     /** The names in the request, which an approver read. */
     envNames?: readonly string[] | undefined;
   } = {},
@@ -322,7 +320,6 @@ export async function receiveBundle(
       JSON.stringify(names.toSorted()),
     );
     if (same[0] !== same[1]) throw new Error(OTHER_ENV);
-    if (requireSecretKeys && header.secretKeys === undefined) throw new Error("Missing secret key metadata.");
     received = true;
     return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
   } finally {

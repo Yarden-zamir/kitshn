@@ -7,7 +7,7 @@ import type { Part } from "../requests/authority.ts";
 import { canonicalJson, scheduleWords, type Graph, type MemberId, type Requirement } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { APPROVED_PAGES, RELEASE_REQUEST } from "../db/schema.ts";
+import { APPROVED_MOVES, APPROVED_PAGES, OLD_MACHINE_STAYS, RELEASE_REQUEST } from "../db/schema.ts";
 import { identityEnabled } from "../db/store.ts";
 import { changeReference, operationReference, readOnce, type Projection } from "./operation-references.ts";
 
@@ -147,7 +147,11 @@ export const keptRequests = (sql: SqlStorage): readonly string[] =>
     ? [
         ...standingRequests(sql),
         ...sql
-          .exec<{ id: string }>(`SELECT ${RELEASE_REQUEST} AS id FROM site_releases WHERE ${APPROVED_PAGES}`)
+          .exec<{ id: string }>(
+            `SELECT ${RELEASE_REQUEST} AS id FROM site_releases WHERE ${APPROVED_PAGES}
+             UNION ALL SELECT ${RELEASE_REQUEST} FROM site_releases WHERE ${APPROVED_MOVES}
+               AND ${OLD_MACHINE_STAYS}`,
+          )
           .toArray()
           .map(({ id }) => id),
       ]
@@ -253,6 +257,14 @@ export function approvalView(sql: SqlStorage, request: string, name: string): Ap
   const dropped = projection?.stands?.find((each) => each.name === name)?.dropped;
   return { request, ...by, people: by.by.length, ended: ended ?? null, ...(dropped ? { dropped } : {}) };
 }
+/** It needs approvals and never had any: whoever set it up does not hold alone what its runs need. */
+export const NEVER_APPROVED: ApprovalView = {
+  request: "",
+  at: 0,
+  by: [],
+  people: 0,
+  ended: { at: 0, why: "share" },
+};
 /** The same for somebody who sees only these Members. */
 export function approvalSeen(view: ApprovalView, seen: ReadonlySet<string>): ApprovalView {
   const { ended } = view;

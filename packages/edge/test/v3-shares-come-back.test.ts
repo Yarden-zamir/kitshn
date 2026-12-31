@@ -1,4 +1,5 @@
-// An Undo that brings a share back, and a new Room that comes with shares: both give access, and both ask one person.
+// An Undo that brings a share back, and a new Room that comes with shares: both give access, and both ask
+// everybody whom the share of the caller names.
 import { describe, expect } from "vitest";
 import { getWire, putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -45,12 +46,14 @@ describe("Undo of a share", () => {
       expect((await send()).ok).toBe(false);
       expect(back(f)).toBe(false);
     });
-  scenario("asks nobody where several have to approve", async (f) => {
+  scenario("asks both where two have to approve, and one of them is not enough", async (f) => {
     const send = await undone(f, TWO);
-    const answer = await send();
-    expect([answer.ok, answer.askId]).toEqual([false, undefined]);
-    expect(answer.error?.message).toContain("Ask an owner");
-    expect(f.requests()).toEqual([]);
+    const { askId } = await send();
+    await f.approve("jo", askId);
+    expect([(await send()).askId, back(f)]).toEqual([askId, false]);
+    await f.approve("owner", askId);
+    expect(await send()).toMatchObject({ ok: true });
+    expect(back(f)).toBe(true);
   });
 });
 
@@ -103,10 +106,39 @@ describe("a new Room with shares", () => {
     expect(other.askId).not.toBe(askId);
     expect(labs(f)).toEqual([]);
   });
-  scenario("asks nobody where several have to approve", async (f) => {
+  scenario("asks both where two have to approve, and one of them is not enough", async (f) => {
     setUp(f, TWO);
-    const answer = await f.op("bot", "organize.createRoomAndMove", room("one"));
-    expect([answer.ok, answer.askId]).toEqual([false, undefined]);
-    expect(f.requests()).toEqual([]);
+    const send = () => f.op("bot", "organize.createRoomAndMove", room("one"));
+    const { askId } = await send();
+    await f.approve("jo", askId);
+    expect([(await send()).askId, labs(f)]).toEqual([askId, []]);
+    await f.approve("owner", askId);
+    expect(await send()).toMatchObject({ ok: true });
+    expect(labs(f)).toHaveLength(1);
   });
+  scenario("gives nobody more than whoever approves holds", async (f) => {
+    setUp(f, [approval("jo")]);
+    f.grant("kitshn", "jo", { id: "jo", level: "control", ops: ["room.create", "card.move"] });
+    f.changed();
+    const plan = room("one");
+    const wires = plan.wires.map((wire) => ({ ...wire, level: "control", asks: null }));
+    const asked = await f.op("bot", "organize.createRoomAndMove", { ...plan, wires });
+    expect([asked.ok, asked.askId]).toEqual([false, undefined]);
+    expect(labs(f)).toEqual([]);
+  });
+  for (const [who, level, ok] of [
+    ["may give what they hold", "view", true],
+    ["gives themselves nothing more than they hold", "control", false],
+  ] as const)
+    scenario(`whoever needs no approval ${who}`, async (f) => {
+      f.unshare();
+      const ops = ["room.create", "card.move", "wire.set", "wire.delete", "room.delete"];
+      f.grant("kitshn", "kim", { id: "kims", level: "control", ops });
+      if (ok) f.grant("kitshn", "kim", { id: "sees", level: "view" });
+      f.changed();
+      const plan = room("one");
+      const wires = plan.wires.map((wire) => ({ ...wire, who: "kim", level, asks: null }));
+      expect((await f.op("kim", "organize.createRoomAndMove", { ...plan, wires })).ok).toBe(ok);
+      expect(labs(f)).toHaveLength(ok ? 1 : 0);
+    });
 });

@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  machinePolicy,
-  compileAccess,
-  daemonGrants,
-  lanDoorPort,
-  placeGrantTable,
-  workloadIngress,
-} from "./compile.ts";
-import { dropsWorkloadLan } from "./card.ts";
+import { machinePolicy, compileAccess, daemonGrants, placeGrantTable, workloadIngress } from "./compile.ts";
+import { dropsWorkloadLan, type JsonObject } from "./card.ts";
 import { buildGraph } from "./build.ts";
 import { isActive } from "./audience.ts";
 import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
@@ -147,57 +140,20 @@ describe("daemon grant tables", () => {
     expect(daemonGrants(graph, C("p"), 0, "lockdown").public).toBe(false);
   });
 
-  it("opens a LAN door only for a card that everyone views on a lan machine and that names a lanPort", () => {
-    const lanWorld = (ingress: "tunnel" | "lan", lanPort: number | undefined, wires: readonly Wire[]) =>
-      buildGraph({
-        ...world(wires),
-        cards: [
-          card("box", "home", {
-            capabilities: { place: { version: 1, config: { kind: "machine", ingress }, grantedBy: null } },
-          }),
-          card("web", "proj", {
-            placeId: "box",
-            capabilities: {
-              workload: {
-                version: 1,
-                config: { driver: "compose", ...(lanPort === undefined ? {} : { lanPort }) },
-                grantedBy: null,
-              },
-            },
-          }),
-        ],
-      });
-    const everyone = [wire("open", onCard("web"), "everyone")];
-    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0).lanPort).toBe(8080);
-    // Lockdown closes the door, as it drops every Bypass (K-1504); a plain pause keeps it.
-    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0, "lockdown").lanPort).toBeUndefined();
-    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0, "pause").lanPort).toBe(8080);
-    // The kernel takes only a real port.
-    const workload = capabilitySpec("workload");
-    expect(capabilityConfigProblem(workload, { driver: "compose", lanPort: 8080 })).toBeNull();
-    for (const lanPort of [0, 65_536, 80.5, "8080"])
-      expect(capabilityConfigProblem(workload, { driver: "compose", lanPort })).not.toBeNull();
-    // No everyone Wire: the card stays on loopback and the mesh.
-    expect(daemonGrants(lanWorld("lan", 8080, []), C("web"), 0).lanPort).toBeUndefined();
-    // A tunnel machine serves it through Cloudflare, and a card with no lanPort has no door.
-    expect(daemonGrants(lanWorld("tunnel", 8080, everyone), C("web"), 0).lanPort).toBeUndefined();
-    expect(daemonGrants(lanWorld("lan", undefined, everyone), C("web"), 0).lanPort).toBeUndefined();
-  });
-
-  it("keeps machine LAN as the ceiling and lets one workload of a shared tunnel machine be LAN", () => {
-    const shared = (own: "lan" | undefined, placeId = "box", ingress: "tunnel" | "lan" = "tunnel") =>
+  it("keeps the old cards of a LAN machine and a LAN workload off the internet, and no other card", () => {
+    const shared = (own: "lan" | undefined, placeId = "box", place: JsonObject = {}) =>
       buildGraph({
         ...world([wire("open", onCard("web"), "everyone"), wire("open-n", onCard("neighbour"), "everyone")]),
         cards: [
           card("box", "home", {
-            capabilities: { place: { version: 1, config: { kind: "machine", ingress }, grantedBy: null } },
+            capabilities: { place: { version: 1, config: { kind: "machine", ...place }, grantedBy: null } },
           }),
           card("web", "proj", {
             placeId,
             capabilities: {
               workload: {
                 version: 1,
-                config: { driver: "compose", lanPort: 8080, ...(own === undefined ? {} : { ingress: own }) },
+                config: { driver: "compose", ...(own === undefined ? {} : { ingress: own }) },
                 grantedBy: null,
               },
             },
@@ -205,7 +161,7 @@ describe("daemon grant tables", () => {
           card("neighbour", "proj", {
             placeId: "box",
             capabilities: {
-              workload: { version: 1, config: { driver: "compose", lanPort: 9090 }, grantedBy: null },
+              workload: { version: 1, config: { driver: "compose" }, grantedBy: null },
             },
           }),
           {
@@ -226,19 +182,13 @@ describe("daemon grant tables", () => {
       "lan",
       "tunnel",
     ]);
-    // Only the LAN workload opens its door on the shared machine.
-    expect(daemonGrants(lan, C("web"), 0).lanPort).toBe(8080);
-    expect(daemonGrants(lan, C("neighbour"), 0).lanPort).toBeUndefined();
-    expect(daemonGrants(lan, C("web"), 0, "lockdown").lanPort).toBeUndefined();
-    expect(daemonGrants(shared(undefined), C("web"), 0).lanPort).toBeUndefined();
-    // A LAN machine makes every card LAN, whatever the workload says.
-    const ceiling = shared(undefined, "box", "lan");
-    expect([of(ceiling, "web"), of(ceiling, "neighbour")]).toEqual(["lan", "lan"]);
+    // Of a machine that was only on its local network, the cards from then stay so, with their previews.
+    const old = shared(undefined, "box", { ingress: "lan", lanCards: ["web"] });
+    expect([of(old, "web"), of(old, "pr"), of(old, "neighbour")]).toEqual(["lan", "lan", "tunnel"]);
     // On the edge a workload opens no LAN door.
     const onEdge = { ...lan.cards.get(C("web"))!, placeId: C("place-edge") };
     // Writes refuse that state; if it existed, the card would still get no Cloudflare object, and no door either.
     expect(workloadIngress(lan, onEdge)).toBe("lan");
-    expect(lanDoorPort(lan, onEdge)).toBeNull();
     // The kernel takes ingress lan on machine drivers only, and a write may not drop it.
     const workload = capabilitySpec("workload");
     expect(capabilityConfigProblem(workload, { driver: "site", ingress: "lan" })).toBeNull();

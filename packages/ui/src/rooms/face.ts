@@ -45,7 +45,6 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   site: { icon: "globe", label: "Static site" },
   zone: { icon: "globe", label: "DNS zone" },
   vault: { icon: "lock", label: "Vault" },
-  proxy: { icon: "plug", label: "API proxy" },
   "local-port": { icon: "plug", label: "Local port" },
   port: { icon: "game", label: "Port" },
   repo: { icon: "branch", label: "Repository" },

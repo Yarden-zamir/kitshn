@@ -31,7 +31,7 @@ import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { beginProjectionDrain, externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, readingGraph } from "../src/v3/kernel/graph.ts";
 import { linkedFor } from "../src/v3/kernel/state.ts";
-import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { olderKitshn, PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { type Holds, type RunsOn, allOf } from "../src/v3/kernel/passes.ts";
 import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { readsAddresses } from "../src/v3/kernel/shown-members.ts";
@@ -117,6 +117,7 @@ export async function fixture(
   const background = new Background(state);
   beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  olderKitshn.asks = false;
   for (const id of ["owner", "jo", "kim"])
     putMember(sql, {
       kind: "leaf",
@@ -159,6 +160,8 @@ export async function fixture(
       const state = next ? "on" : "off";
       const stored = JSON.parse(getMeta(sql, IDENTITY_SWITCH_KEY) ?? "{}") as { state?: string };
       if (stored.state !== state) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
+      // As a kitshn from before the update asked.
+      olderKitshn.asks = !next;
       on = next;
     },
   };
@@ -236,7 +239,7 @@ export async function fixture(
         noteTail: (caller, tail) => noteOutside(sql, caller, { tail }, Date.now() + TAIL_MS, Date.now()),
         cards: sqlCards(sql),
         validateHostnames: (cardId, hostnames, claimant, viewer) =>
-          this.validateDeployHostnames(cardId, hostnames, claimant, false, undefined, viewer),
+          this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer),
         zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
         brought: (caller, events) => this.brought(caller, events),
@@ -1121,7 +1124,6 @@ export const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused" 
   // Nobody can answer a visitor later, and a connected client has no commands.
   everyone: { who: "everyone", outcome: "refused", as: { verifier: "everyone", externalId: "everyone" } },
   oauth: { who: "client", outcome: "refused", as: { verifier: "oauth", externalId: "client" } },
-  proxy_token: { who: "proxy", outcome: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
   // Its page sends it again (`v3-buttons-ask.test.ts`), so it does not start without its button.
   "site button": {
     who: "kim",

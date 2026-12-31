@@ -2,7 +2,6 @@
 // with `{field}` placeholders. The Worker fills it from the op input, hides the secret fields, and binds an approval to
 // an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
 // Pure and free of `effect`: the UI, the CLI and the daemon import it.
-import { operationSet } from "./builtin-client.ts";
 import type { AskNames } from "./ask-inputs.ts";
 import type { Level, MemberId, Target, WireId } from "./model.ts";
 import type { RequestView } from "./request-contract.ts";
@@ -573,12 +572,19 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
 export const givesAccess = (access: Access | null | undefined): boolean =>
   access !== "none" && access !== undefined;
 
-/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
- * was connected again, or of a preview. */
-const MAKES_APP = operationSet("deploy.ensure_card", "service.publish");
+/**
+ * What to do with the link of a waiting request. Every text about one takes it from here. `caller`: who confirms with
+ * their own passkey, where nothing else is missing. null: an approver answers.
+ */
+export const passOn = (link: string, caller: string | null) =>
+  caller === null
+    ? `Share ${link} with an approver.`
+    : `Only ${caller} can open ${link} and confirm it there with a passkey.`;
+
+/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, or of a preview. */
 export const canSayOnce = (request: {
   readonly op: string;
   readonly decision?: { readonly access: unknown } | undefined;
 }): boolean =>
   request.op === "deploy.preview_ensure" ||
-  (MAKES_APP.has(request.op) && request.decision?.access === "forever");
+  (request.op === "deploy.ensure_card" && request.decision?.access === "forever");

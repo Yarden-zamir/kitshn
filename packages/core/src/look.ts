@@ -22,7 +22,6 @@ const EVENTS = said`Shows which events start something here, with their commands
 export const LOOKS = {
   "compose.logs": ["logs", LINES],
   "compose.logs_live": ["logs", said`Follows the new lines of its logs.`],
-  "service.logs": ["logs", LINES],
   "cf-app.logs": ["logs", said`Reads its logs, the old lines. The live logs stay closed.`],
   "jobs.list": ["jobs", JOBS],
   "jobs.get": ["jobs", JOBS],
@@ -33,7 +32,6 @@ export const LOOKS = {
   "subscriptions.list": ["jobs", EVENTS],
   "deliveries.list": ["jobs", EVENTS],
   "compose.stats": ["use", said`Shows the memory and processor time that it uses, and its deploys.`],
-  "service.status": ["use", said`Shows whether it runs.`],
   "place.stats": [
     "use",
     said`Shows the memory, processor time and disk of the machine, and the deploys of all its apps.`,
@@ -110,7 +108,6 @@ export function lookOps(card: Card, data = false): readonly LookOp[] {
   return [
     ...((resourceLogs(card)?.ops ?? []) as readonly string[]).filter(isLook),
     ...(driver === "compose" ? (["compose.stats"] as const) : []),
-    ...(driver === "service" ? (["service.status"] as const) : []),
     ...(isMachineCard(card) ? (["place.stats"] as const) : []),
     "diagnostics.read",
     "jobs.list",
@@ -128,9 +125,9 @@ export function lookRows(ops: readonly LookOp[], level?: Level): readonly Said[]
   const has = (...some: readonly LookOp[]) => some.some((op) => ops.includes(op));
   const lists = has("jobs.list", "jobs.get");
   const machine = has("place.stats");
-  const app = has("compose.stats", "service.status", "compose.logs", "service.logs", "cf-app.logs");
+  const app = has("compose.stats", "compose.logs", "cf-app.logs");
   const rows: readonly (readonly [boolean, Said])[] = [
-    [has("compose.logs", "compose.logs_live", "service.logs"), said`Its logs`],
+    [has("compose.logs", "compose.logs_live"), said`Its logs`],
     [has("cf-app.logs"), said`Its logs, without the live ones`],
     [lists && has("jobs.output"), said`Jobs and their output, of everybody`],
     [lists && !has("jobs.output"), said`Jobs of everybody, not their output`],
@@ -143,7 +140,6 @@ export function lookRows(ops: readonly LookOp[], level?: Level): readonly Said[]
       said`Settings, addresses and last changes, on a machine of all its apps`,
     ],
     [has("compose.stats"), said`Memory, processor and deploys`],
-    [has("service.status"), said`Whether it runs`],
     [machine, said`Memory, processor and disk`],
     [has("stores.consumers", "stores.check"), said`Names of keys, never a value`],
     [machine && has("diagnostics.read"), said`Settings and use of all its apps too`],

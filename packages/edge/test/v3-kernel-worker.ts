@@ -1,14 +1,10 @@
+import { runInDurableObject } from "cloudflare:test";
 import { forgetPublished } from "../src/v3/kernel/site-file.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, CALLER_VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
-import { createLocalJWKSet } from "jose";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { migrateV3 } from "../src/v3/db/schema.ts";
-import { getMeta, putMeta } from "../src/v3/db/store.ts";
 import type { IdentityBindings } from "../src/v3/identity/transport.ts";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { publishedKeys } from "./access.ts";
 import { answersNew } from "./new-answers.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
@@ -38,6 +34,7 @@ import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
 import type { UsageAnalyticsConfig } from "../src/v3/kernel/usage.ts";
 import { digest } from "../src/v3/identity/session.ts";
 import { Background } from "./background.ts";
+import { testBindings, turnOn } from "./turned-on.ts";
 
 /** The v3 kernel behind a stand-in verifier, with the edge plugins on fakes and a recording Cloudflare client. */
 
@@ -232,7 +229,7 @@ export class FakeSites {
   };
 }
 
-/** Whether a new kitshn has combined approvals, as it does for people. `old-approvals.ts` turns them off for a file. */
+/** Whether a new kitshn has combined approvals, as it does for people. `v3-return.test.ts` starts without them. */
 export const testApprovals = { combined: true };
 const turnedOn = new Set<string>();
 /** The release that the test Worker runs. A test changes it before it wakes an object, as a deploy does. */
@@ -260,31 +257,17 @@ export class TestKitshnV3 extends KitshnV3 {
   private readonly background: Background;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    // Only before the first start of an object, so a later one reads what kitshn itself reads.
+    if (testApprovals.combined && !turnedOn.has(ctx.id.toString())) turnOn(ctx.storage);
+    turnedOn.add(ctx.id.toString());
     super(ctx, env);
     this.background = new Background(ctx);
-    if (!testApprovals.combined) return;
-    void ctx.blockConcurrencyWhile(async () => {
-      // Only at the first start of an object, so a later one reads what kitshn itself reads.
-      if (turnedOn.has(ctx.id.toString())) return;
-      turnedOn.add(ctx.id.toString());
-      const { sql } = ctx.storage;
-      if (getMeta(sql, IDENTITY_SWITCH_KEY) !== null) return;
-      migrateV3(ctx.storage, "activate-identity");
-      beginProjectionDrain(sql, 0, true);
-      putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
-    });
   }
 
   protected override identityBindings(): IdentityBindings | null {
     if (!testApprovals.combined) return null;
     return {
-      installation: "home",
-      origin: "https://kit.example.com",
-      issuer: "https://team.example.com",
-      adminAudience: "admin-aud",
-      passkeyAudience: "step-aud",
-      keys: createLocalJWKSet(publishedKeys()),
-      passkeyPolicyConfirmed: () => true,
+      ...testBindings(publishedKeys()),
       runtime: {
         enabled: () => true,
         allowed: () => true,
@@ -605,7 +588,7 @@ export class TestKitshnV3 extends KitshnV3 {
         cards,
         scriptOwners: sqlWorkerScriptOwners(sql),
         validateHostnames: (cardId, hostnames, claimant, viewer) =>
-          this.validateDeployHostnames(cardId, hostnames, claimant, false, undefined, viewer),
+          this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer),
         zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       }),
@@ -685,6 +668,8 @@ export default {
       (await routeKernel(each, stub, verify)) ??
       new Response("Not found", { status: 404 });
     if (!testApprovals.combined) return forward(request);
-    return (await answersNew(request, loginOf(request), stub, forward)) ?? forward(request);
+    const read = <T>(look: (sql: SqlStorage) => T): Promise<T> =>
+      runInDurableObject(stub, (_: KitshnV3, { storage }: DurableObjectState) => look(storage.sql));
+    return (await answersNew(request, loginOf(request), read, forward)) ?? forward(request);
   },
 };

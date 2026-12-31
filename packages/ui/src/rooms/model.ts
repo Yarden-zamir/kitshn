@@ -26,15 +26,12 @@ import {
   type MemberId,
   isSelfReportedSet,
   KERNEL_SETS,
-  isRestrictedVerifier,
   type OpInput,
   type Room,
   type RoomId,
   type Target,
   type Wire,
   cardLook,
-  daemonGrants,
-  type PauseMode,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
 import {
@@ -127,20 +124,6 @@ export function publicRoomIds(graph: Graph, now: number): ReadonlySet<RoomId> {
   for (const id of graph.rooms.keys())
     if (everyoneViews(effectiveAudience(graph, roomTarget(id), now))) open.add(id);
   return open;
-}
-
-/**
- * The LAN door of each card that has one (`LAN · Everyone`): its machine has `ingress: "lan"`, everyone views it and
- * its workload names a `lanPort`, so the daemon serves it on that port of the LAN (`daemonGrants`, section 2.6).
- */
-export function lanDoors(graph: Graph, now: number, pauseMode: PauseMode): ReadonlyMap<CardId, number> {
-  const doors = new Map<CardId, number>();
-  for (const card of graph.cards.values()) {
-    if (card.capabilities.workload?.config["lanPort"] === undefined) continue;
-    const port = daemonGrants(graph, card.id, now, pauseMode).lanPort;
-    if (port !== undefined) doors.set(card.id, port);
-  }
-  return doors;
 }
 
 /**
@@ -525,9 +508,8 @@ export const opensToAnyone = (graph: Graph, memberId: MemberId, level: Level, ta
 export const isConnectedApp = (member: Member | undefined) =>
   member?.kind === "leaf" && member.verifier === "oauth";
 
-/** Only its issue gives a proxy token its Wire. Place sets are machine selectors. */
-export const canAssignMember = (member: Member) =>
-  !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
+/** Place sets are machine selectors. */
+export const canAssignMember = (member: Member) => !isSelfReportedSet(member);
 
 /** Whom a group may hold: a guest, a view and `Anyone who signs in` join none. */
 export const canJoin = (member: Member) =>

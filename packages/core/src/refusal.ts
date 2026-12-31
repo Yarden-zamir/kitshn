@@ -243,6 +243,10 @@ const REASONS = {
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
   "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
+  "signed-out-meanwhile": says(
+    "Your login ended while this ran, so it may have happened.",
+    "Sign in again and look at the map before you send it again.",
+  ),
   "another-account": says(
     "This change belongs to another account.",
     "Sign in with the account that started it.",
@@ -278,8 +282,15 @@ const REASONS = {
   ),
   "runs-without-passkey": says(
     "Nothing was changed: this would run by itself, and your share needs a passkey, which nobody gives then.",
-    "Turn combined approvals on, so that kitshn keeps the passkey that you give now, or let somebody set it up whose share needs none.",
+    "kitshn keeps the passkey that you give once it has changed over to its new approvals. Health says what it waits for. Or let somebody set it up whose share needs none.",
   ),
+  "not-changed-over": own<{ readonly starting: boolean }>(({ starting }) => ({
+    message:
+      "This needs an approval, and kitshn has not changed over to its new approvals yet. Nobody was asked.",
+    next: starting
+      ? "It changes over now. Try again in two minutes."
+      : "An owner reads under Health what it waits for.",
+  })),
   "no-login-to-verify": own<{ readonly from: "browser" | "button" | "program" }>(({ from }) => ({
     message: {
       browser:
@@ -450,10 +461,6 @@ const REASONS = {
   })),
   /** `problem` is the text of a rule that explains itself already. */
   "not-for-sign-in": own<{ readonly problem: string }>(({ problem }) => ({ message: problem, next: null })),
-  "removal-only": about((name) => ({
-    message: `${name} is a token or a connected app, so this share can't be changed.`,
-    next: "Remove it, and connect again with the access that you want.",
-  })),
   "cannot-hold": about((name) => ({
     message: `${name} can't receive a share.`,
     next: "Choose somebody else.",

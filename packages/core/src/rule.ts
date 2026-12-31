@@ -9,7 +9,6 @@ import {
   KITSHN_ROOM_ID,
   getLeaf,
   getWire,
-  isRestrictedVerifier,
   isView,
   principalOf,
   roomTarget,
@@ -111,35 +110,6 @@ export type Refuse =
   | { readonly verdict: "refuse"; readonly reason: "not-an-approver" }
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
-
-/** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
-export const isProxyTokenCallWire = (wire: Wire, now: number) =>
-  !("requirements" in wire) &&
-  wire.targetKind === "card" &&
-  wire.level === "use" &&
-  wire.ops?.length === 1 &&
-  wire.ops[0] === "proxy.call" &&
-  wire.asks === null &&
-  !wire.needsPasskey &&
-  wire.endsAt !== null &&
-  wire.endsAt > 0 &&
-  isActive(wire, now);
-
-/** Only a direct, expiring `proxy.call` Wire on `proxyCardId` lets a `proxy_token` leaf call the proxy. */
-export function evaluateProxyTokenRule(
-  graph: Graph,
-  memberId: MemberId,
-  proxyCardId: CardId,
-  now: number,
-): boolean {
-  const caller = graph.members.get(memberId);
-  if (caller?.kind !== "leaf" || caller.verifier !== "proxy_token") return false;
-  return (
-    graph.wiresOn
-      .get(targetKey(cardTarget(proxyCardId)))
-      ?.some((wire) => wire.who === caller.id && isProxyTokenCallWire(wire, now)) ?? false
-  );
-}
 
 function refuseWithoutHints(missing: readonly Requirement[]): Refuse {
   return {
@@ -333,10 +303,6 @@ function confirms(
 
 function conferringWires(graph: Graph, requirement: Requirement, now: number): WireId[] {
   return effectiveWires(graph, requirement)
-    .filter((wire) => {
-      const recipient = graph.members.get(wire.who);
-      return recipient?.kind !== "leaf" || !isRestrictedVerifier(recipient.verifier);
-    })
     .filter((wire) => isActive(wire, now) && coversScope(wire, requirement.level, requirement.op))
     .map((wire) => wire.id);
 }
@@ -585,7 +551,6 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
           op: call.op,
         },
       ];
-    case "place.set_ingress":
     case "place.set_mesh":
     case "place.set_local_network":
     case "place.set_build_cache":
@@ -593,12 +558,6 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "room.rename":
     case "room.delete":
       return [room(call.input.roomId)];
-    case "routes.configure":
-      return [call.input.cardId, call.input.gatewayId].map((id) => ({
-        ...cardTarget(id),
-        level: "control",
-        op: null,
-      }));
     case "card.set_place":
       return [
         control(cardTarget(call.input.cardId)),

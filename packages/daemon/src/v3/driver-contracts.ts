@@ -1,4 +1,4 @@
-// The public contract for built-in machine calls. Service source uses a direct Session.
+// The public contract for built-in machine calls.
 import { Option, Schema } from "effect";
 import {
   composeOps,
@@ -10,10 +10,8 @@ import {
   lost,
   type After,
   type Aftermath,
-  MASKS,
   PLUMBING,
   REMOVES,
-  STOPS,
   TARGET,
   addressText,
   addresses,
@@ -22,7 +20,6 @@ import {
   deciding,
   details,
   inside,
-  keptAddresses,
   leftOut,
   parts,
   releaseLine,
@@ -39,7 +36,6 @@ import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
 import { SSH_IDENTITIES_OP, SSH_SIGN_OP } from "kitshn/ssh-agent";
 import {
   BundleFiles,
-  EnvNames,
   ComposeBundleInput,
   DeployStrategy,
   DnsRecord,
@@ -58,31 +54,6 @@ const Command = Schema.Array(Text)
   .check(Schema.isMinLength(1), Schema.isMaxLength(256))
   .annotate({ [ON_HOST]: "command" });
 const HostPort = Port.annotate({ [ON_HOST]: "port" });
-export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
-const ServiceFields = {
-  command: Command,
-  restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
-  /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
-  port: Schema.optionalKey(HostPort),
-  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
-  recipeKey: Schema.optionalKey(Schema.String),
-  environment: Schema.optionalKey(Schema.String),
-};
-export const ServicePublishInput = Schema.Struct({
-  ...ServiceFields,
-  /** What the client is about to send. Missing: a CLI from before it. */
-  files: Schema.optionalKey(BundleFiles),
-  envNames: Schema.optionalKey(EnvNames),
-});
-export const ApplyInput = Schema.Struct({
-  ...ServiceFields,
-  cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
-  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
-});
-export const ServiceLogsInput = Schema.Struct({
-  lines: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 }))),
-});
 export const ComposeLogsInput = Schema.Struct({
   tail: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })),
 });
@@ -129,22 +100,6 @@ export const MachineShareInput = Schema.Struct({
 });
 export const SiteRollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
 
-const status = Schema.Struct({
-  state: Schema.Literals(["running", "waiting", "stopped", "failed", "needs-env"]),
-  pid: Schema.NullOr(Schema.Int),
-  restarts: Schema.Int,
-  restartAt: Schema.NullOr(Schema.Number),
-  lastExit: Schema.NullOr(Schema.Struct({ code: Schema.NullOr(Schema.Int), at: Schema.Number })),
-});
-const service = Schema.Struct({
-  cardId: Schema.String,
-  restart: Schema.Literals(RESTART_POLICIES),
-  port: Schema.NullOr(Port),
-  hostnames: Schema.Array(Hostname),
-  running: Schema.Boolean,
-  hasEnv: Schema.Boolean,
-});
-const serviceChange = Schema.Struct({ status });
 const empty = Schema.Struct({});
 const target = { cardId: kernelOps["card.move"].input.fields.cardId };
 const session = execOps["exec.forward"];
@@ -192,7 +147,6 @@ export interface OnHost {
   readonly command: boolean;
   readonly port?: PortOfCard;
 }
-const RUNS_COMMAND = { onHost: { command: true } as OnHost };
 
 /** These say that they need only their card (`CardAlone`). One with an address needs the domain too. */
 const ALONE: { readonly cardAlone: CardAlone } = { cardAlone: true };
@@ -201,7 +155,6 @@ const streamAlone: typeof stream = (...given) => ({ ...stream(...given), ...ALON
 
 const commandBefore = (label: string) =>
   decides(label, (argv: readonly string[] | null) => (argv === null ? null : command(argv)));
-type ServiceInput = typeof ServicePublishInput.Type;
 /** Beside the commit, which only says what the client calls these files. */
 const filesPlace = details("Files that it covers", (files: typeof BundleFiles.Type | undefined) =>
   files === undefined ? null : said`${files.count}`,
@@ -209,23 +162,6 @@ const filesPlace = details("Files that it covers", (files: typeof BundleFiles.Ty
 const envPlace = decides("Variables", (names: readonly string[] | undefined) =>
   names === undefined || names.length === 0 ? null : said`${names}`,
 );
-const serviceShows: Shows<Omit<typeof ServicePublishInput.Type, "files" | "envNames">> = {
-  command: decides("Command", command),
-  hostnames: keptAddresses,
-  port: decides("Port of the machine", (port: number | undefined, input: ServiceInput, names) =>
-    port !== undefined
-      ? said`${port}`
-      : (input.hostnames ?? names.hostnames(targetOf(input))).length > 0
-        ? said`none, so no address reaches the app`
-        : null,
-  ),
-  restart: details(
-    "Starts again",
-    (when: (typeof RESTART_POLICIES)[number] | undefined) => said`${when ?? "on-failure"}`,
-  ),
-  recipeKey: details("App of the recipe"),
-  environment: details("Environment"),
-};
 type Dump = (typeof ComposeBundleInput.Type)["dump"];
 const dumpPlace = decides("Command before each backup", (dump: Dump) =>
   dump === null ? null : said`in the service ${dump.service}: ${command(dump.command)}`,
@@ -341,69 +277,6 @@ export const machineOps = {
           : "Undo in History does not bring the app back.",
       ),
     true,
-  ),
-  "service.publish": {
-    ...stream(
-      ServicePublishInput,
-      "Upload committed source and start a service.",
-      { ...serviceShows, files: filesPlace, envNames: envPlace },
-      BY_CALL,
-    ),
-    level: "control",
-    ...RUNS_COMMAND,
-  },
-  "service.apply": {
-    ...call(
-      "control",
-      ApplyInput,
-      serviceChange,
-      "Configure and start a service.",
-      {
-        ...serviceShows,
-        cwd: decides("Folder", (cwd: string | undefined) =>
-          cwd === undefined ? said`the folder of the app` : said`${cwd}`,
-        ),
-        env: decides.allNames("Variables"),
-        secretKeys: MASKS,
-      },
-      BY_CALL,
-    ),
-    ...RUNS_COMMAND,
-  },
-  "service.start": callAlone("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
-  "service.stop": callAlone(
-    "control",
-    empty,
-    serviceChange,
-    "Stop a service.",
-    { cardId: STOPS },
-    BY_CALL,
-    true,
-  ),
-  "service.remove": callAlone(
-    "control",
-    empty,
-    empty,
-    "Remove a service.",
-    { cardId: REMOVES },
-    lost("Undo in History does not bring the service back."),
-    true,
-  ),
-  "service.status": call(
-    "view",
-    empty,
-    Schema.Struct({ status, service: Schema.NullOr(service) }),
-    "Inspect service status and configuration.",
-    {},
-    READS,
-  ),
-  "service.logs": call(
-    "use",
-    ServiceLogsInput,
-    Schema.Struct({ lines: Schema.Array(Schema.String) }),
-    "Read recent service logs.",
-    { lines: details("Lines at most") },
-    READS,
   ),
   "site.rollback": callAlone(
     "control",

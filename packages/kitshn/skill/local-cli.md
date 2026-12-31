@@ -126,7 +126,7 @@ On older installations, remove `--preview` to submit one change. A new grant cre
 
 ## Verify and answer requests
 
-This works once kitshn has [changed over to combined approvals](combined-approvals.md#how-kitshn-changes-over). Then run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it asks you to verify, open the printed link on any device where you are signed in as the same person. Check the installation, operation, effects and verification lifetime. Only verify a request that you started.
+Run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it asks you to verify, open the printed link on any device where you are signed in as the same person. Check the installation, operation, effects and verification lifetime. Only verify a request that you started.
 
 The command prints the link and ends with exit 3. Run it again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). It repeats the exact operation once under the same login. If you change logins, stop waiting or lose the reply, check the request and target before running anything again. Stopping a wait does not undo an accepted change.
 
@@ -357,28 +357,25 @@ To give a local MCP client (an editor or coding agent) the same tools, add one s
 
 On a joined machine, `kitshn mcp` is the one MCP server that an agent needs. Its catalog holds every tool of kitshn and two tools of the machine: `local_mesh_list` lists the cards of the loopback mesh, and `local_mesh_fetch` sends one HTTP request to one of them. Both use a socket of the daemon, so they also work with `KITSHN_MESH_PORT=off`. Only where that socket is missing, as on Windows, do they need the mesh.
 
-## Keep services and Actions running on this machine: `kitshn apply`
+## Actions of this machine from your dotfiles
 
-Use `kitshn apply` for local `service` and `cardActions` apps. A service requires `exec.run` or full `control` on the machine. An update of kitshn does not touch a running service. After a reboot, a crash or a manual restart of the daemon, repeat `apply` for a service that reports `needs-env`.
+A recipe in your dotfiles can hold the Actions of this machine, with a schedule or a trigger. `card` names the card of the machine, or any card that is placed on it:
 
 ```ts
-import { action, cardActions, defineApps, secret, service } from "kitshn";
+import { action, cardActions, defineApps } from "kitshn";
 
 export default defineApps({
-  sync: service({ command: ["rclone", "sync", "remote:", "/srv/sync"], restart: "always", env: { TOKEN: secret.string() } }),
   chores: cardActions({
+    card: "my-mac",
     actions: { tidy: action({ title: "Tidy", level: "control", run: () => ["tidy.sh"], trigger: "login" }) },
   }),
 });
 ```
 
 ```sh
-kitshn apply --dir ~/dotfiles
-kitshn apply --app sync --machine vps-1
+kitshn deploy --dir ~/dotfiles
 ```
 
-### Find the service and restore its environment
-
-Each app goes to the card that the recipe names in `card`, else to the card of the machine whose name is the app key: a service card for a `service` app, a card with only Actions for a `cardActions` app. When there is none, `apply` makes it in Private. Any other card of that machine with that name stops the apply, so it never takes over a card that is not the app's: give the app its `card`. `restart` is `always`, `on-failure` (default) or `never`; after an exit the daemon waits 1 s, doubling to 1 min, and starts over after a run of a minute. The daemon keeps the env of a service in memory only. An update of kitshn hands the running service and its env on, so it goes on (on Windows it restarts). After any other restart of the daemon, a service that has an env waits (`needs-env`) until the next `kitshn apply` instead of starting without its secrets. A service sees a change of the login settings of its card only at its next start. Read the output with `kitshn op service.logs '{"cardId":"<card>"}'`. Other apps go with `kitshn deploy`.
+The recipe replaces all Actions of that card. To keep them apart, make a card for them first: `kitshn op card.create '{"name":"Chores","roomId":"private","placeId":"<machine>","capabilities":{}}'`. For a program that runs all the time, [use Compose](deploy-app.md#a-small-python-or-node-server).
 
 See [Run a command and check its Job](remote.md).

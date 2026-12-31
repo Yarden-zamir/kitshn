@@ -6,7 +6,6 @@
 // (`grantedBy`), after it checks that Member's Wires again, so a revoked Wire stops them. An `http` Action fits any
 // card and runs in the Worker itself (http-action.ts). Each row also keeps the health of its Action (`recordHealth`):
 // its last pass or failure, and the failures in a row that make it `failing`.
-import { buttonNeed, isOfApp } from "./app-rights.ts";
 import { usesPreview, type Asking } from "./preview-access.ts";
 import {
   CAPABILITY_CONFIG_MAX_CHARS,
@@ -45,7 +44,6 @@ import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
 import type { Broadcast } from "./events.ts";
 import {
-  activeServiceAction,
   actionsOf,
   requestJobStop,
   clearJobStop,
@@ -75,7 +73,7 @@ import {
   approvalStands,
   runsAlone,
   approvalView,
-  whenOf,
+  NEVER_APPROVED,
   type ApprovalView,
   type StandingNeeds,
 } from "./standing.ts";
@@ -174,29 +172,16 @@ export const placeOf = (
 /**
  * What defining these Actions needs from a Member besides `control` on the card. A1: a host Action runs a command on
  * the machine, so it needs what `exec.run` needs there: `exec.run` or full control; a Wire for deploys only, such as
- * `deploy.start`, is not enough. The right of a service covers the Actions of its own card (`buttonNeed`). A Compose Action runs inside the project's containers, which the card's
+ * `deploy.start`, is not enough. A Compose Action runs inside the project's containers, which the card's
  * controller controls already. A2: each card whose values an Action injects needs `secrets.read.*` (`readAllNeed`), as
  * `exec.run --secrets` does.
  */
-export function actionGrants(
-  graph: Graph,
-  placeId: CardId,
-  actions: Actions,
-  /** The card of the Actions, and who sets them up. */
-  { card, who, now }: { readonly card?: CardRef; readonly who: MemberId | null; readonly now: number } = {
-    who: null,
-    now: 0,
-  },
-): Requirement[] {
+export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): Requirement[] {
   const all = Object.values(actions).filter((action) => action.kind !== "http");
   const stores = [...new Set(all.flatMap((action) => action.secrets ?? []))];
   return [
     ...(all.some((action) => action.service === undefined)
-      ? [
-          who === null || !card
-            ? { ...cardTarget(placeId), level: "control" as const, op: "exec.run" }
-            : buttonNeed(graph, who, placeId, { id: card.id as CardId }, now),
-        ]
+      ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
       : []),
     ...stores.map((storeId): Requirement => {
       if (!graph.cards.has(storeId as CardId))
@@ -272,7 +257,7 @@ export function checkActions(
       "invalid",
       `Card ${card.id} runs on no machine, so its Actions ${commands.map(([name]) => name).join(", ")} need kind: "http".`,
     );
-  const grants = actionGrants(graph, placeId, actions, { card, who: caller.memberId, now });
+  const grants = actionGrants(graph, placeId, actions);
   if (usesPreview(graph, caller, card.id, grants, now))
     throw new PluginError("refused", "An Action cannot inject the values of a preview into another card.");
   for (const requirement of grants) {
@@ -310,8 +295,6 @@ export function stampActions(
   keeps: (name: string, action: RecipeAction) => boolean,
   /** The request that several people approved for this write, if it runs on one. A plain button takes none along. */
   approval?: string,
-  /** Whether this Member may run this one only because they deploy its service. */
-  ofApp: (action: RecipeAction, who: MemberId) => boolean = () => false,
 ): Actions {
   return Object.fromEntries(
     Object.entries(actions).map(([name, action]) => {
@@ -323,13 +306,7 @@ export function stampActions(
         (before.trigger !== "webhook" || before.webhookNonce !== undefined) &&
         keeps(name, before)
       )
-        // Whoever set it up could run any command there then, and has only the right of the service now.
-        return [
-          name,
-          before.approval === undefined && !before.ofApp && ofApp(before, before.grantedBy as MemberId)
-            ? { ...before, ofApp: true as const }
-            : before,
-        ];
+        return [name, before];
       const rest = withoutStamps(action);
       const kept = before?.trigger === "webhook" ? before.webhookNonce : undefined;
       return [
@@ -337,7 +314,6 @@ export function stampActions(
         {
           ...rest,
           grantedBy: memberId,
-          ...(ofApp(rest, memberId) ? { ofApp: true as const } : {}),
           ...(approval === undefined || !runsAlone(rest) ? {} : { approval }),
           ...(action.trigger === "webhook" ? { webhookNonce: kept ?? newWebhookNonce() } : {}),
         },
@@ -356,16 +332,13 @@ function definerNeeds(
   card: CardRef,
   name: string,
   action: RecipeAction,
-  now = Date.now(),
+  _now = Date.now(),
 ): Requirement[] {
   const control: Requirement = { ...cardTarget(card.id as CardId), level: "control", op: CONFIGURE_OP };
   if (isHttpAction(action)) return [control, ...httpActionGrants(card.id as CardId, action)];
   const placeId = placeOf(card);
   if (placeId === null) throw new PluginError("invalid", `Card ${card.id} runs on no machine.`);
-  return [
-    control,
-    ...actionGrants(graph, placeId, { [name]: action }, { card, who: definerOf(graph, action), now }),
-  ];
+  return [control, ...actionGrants(graph, placeId, { [name]: action })];
 }
 
 /**
@@ -384,21 +357,6 @@ export function definerHolds(graph: Graph, card: CardRef, now: number) {
       return false;
     }
   };
-}
-/**
- * For `stampActions`: the commands that a Member may run on the machine only because they deploy the service there.
- * `started`: whose deploy began with that right. It can go while the deploy runs, and then the button has to stop too.
- */
-export const ofItsApp =
-  (graph: Graph, card: CardRef, now: number, started?: MemberId) =>
-  (action: RecipeAction, who: MemberId): boolean =>
-    !isHttpAction(action) &&
-    action.service === undefined &&
-    (who === started || ofService(graph, card, who, now));
-/** Whether what this Member sets up on this card rests on the right of its service. */
-export function ofService(graph: Graph, card: CardRef, who: MemberId, now: number): boolean {
-  const place = placeOf(card);
-  return place !== null && isOfApp(graph, who, place, { id: card.id as CardId }, now);
 }
 const holdsAlone = (
   graph: Graph,
@@ -458,13 +416,7 @@ export const approvedActions = (sql: SqlStorage, graph: Graph, now: number) => {
 };
 
 /** An Action once more, as whoever set it up wrote it, with its token. It starts only on purpose. */
-export function againAction(
-  card: CardRef,
-  name: string,
-  memberId: MemberId,
-  approval?: string,
-  ofApp?: ReturnType<typeof ofItsApp>,
-): Actions {
+export function againAction(card: CardRef, name: string, memberId: MemberId, approval?: string): Actions {
   const before = actionsOf(card);
   const action = Object.hasOwn(before, name) ? before[name] : undefined;
   if (action === undefined) throw new PluginError("not-found", `Card ${card.id} has no Action ${name}.`);
@@ -473,18 +425,8 @@ export function againAction(
       "invalid",
       `The Action ${name} has no schedule and no trigger, so it never runs by itself.`,
     );
-  return stampActions({ [name]: action }, memberId, before, () => false, approval, ofApp);
+  return stampActions({ [name]: action }, memberId, before, () => false, approval);
 }
-
-/** What the Actions of a card still do by themselves, for whoever stops its service. */
-export const stillStarts = (sql: SqlStorage, graph: Graph, card: Card): string[] =>
-  Object.entries(actionsOf(card)).flatMap(([name, action]) =>
-    runsAlone(action) && stillRuns(sql, graph, card, name, Date.now())
-      ? [
-          `Its Action "${name}" still runs by itself, ${whenOf(action)}. ${action.approval ? "End it" : "Change it"} on the card.`,
-        ]
-      : [],
-  );
 
 /** Refuses Actions that a card cannot hold, before anything starts. */
 export function checkSize(card: CardRef, actions: Actions, memberId: MemberId): void {
@@ -710,9 +652,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => Fail
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
     if (request !== undefined) return approvalView(sql, request, name);
     // It needs one: whoever set it up does not hold alone what its runs need.
-    return !Object.hasOwn(actions, name) || holds!(name, actions[name]!)
-      ? null
-      : { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share" } as const };
+    return !Object.hasOwn(actions, name) || holds!(name, actions[name]!) ? null : NEVER_APPROVED;
   };
   const rows = sql
     .exec<{
@@ -1213,7 +1153,6 @@ async function runOne(
   }
   if (!isCommandAction(action) || placeId === null) return null;
   if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
-  if (!busy && activeServiceAction(deps.sql, card, actionName, now)) return { outcome: "skipped:running" };
   if (previous !== null && busy) {
     const prevId = previous.id as JobId;
     const again = () => runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);

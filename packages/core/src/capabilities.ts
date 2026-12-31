@@ -9,7 +9,6 @@ export { CAPABILITY_CONFIG_MAX_CHARS, CapabilityConfig } from "./capability-conf
 import {
   BUILT_IN_CAPABILITIES,
   COMPOSE_HOST_ACCESS_MAX,
-  PLACE_INGRESSES,
   PLACE_KINDS,
   BUILD_CACHE_GB,
   isBuildCache,
@@ -26,10 +25,6 @@ import {
 import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capability-rules.ts";
 import { viewConfigProblem } from "./card-view.ts";
 import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./key-meta.ts";
-
-/** A port that a LAN door opens on every address of the machine (section 2.6). */
-const isLanPort = (port: unknown) =>
-  typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
 
 /** A Worker script name that Cloudflare accepts. It holds no `/`, `.`, `?` or `#`, so it cannot leave its API path. */
 export const WORKER_SCRIPT_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -57,7 +52,6 @@ const WorkloadConfig = CapabilityConfig.check(
     (config: Schema.JsonObject) =>
       typeof config["driver"] === "string" &&
       (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]) &&
-      (config["lanPort"] === undefined || isLanPort(config["lanPort"])) &&
       (config["hostAccess"] === undefined || isHostAccessList(config["hostAccess"])) &&
       (config["ingress"] === undefined ||
         (config["ingress"] === "lan" && config["driver"] !== "cf-worker")) &&
@@ -65,25 +59,23 @@ const WorkloadConfig = CapabilityConfig.check(
         config["script"] === undefined ||
         workerScriptProblem(config["script"]) === null),
     {
-      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, an ingress (if any) of lan on a driver other than cf-worker, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
+      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, an ingress (if any) of lan on a driver other than cf-worker, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
     },
   ),
 );
 
 /**
  * The config of a place. `machine` (its keys and tunnel) belongs to the join flow, which decodes it more strictly; the
- * kernel only fixes what every reader of a place relies on: its kind, ingress, mesh mode and build cache.
+ * kernel only fixes what every reader of a place relies on: its kind, mesh mode and build cache.
  */
 export const PlaceConfig = CapabilityConfig.check(
   Schema.makeFilter(
     (config: Schema.JsonObject) =>
       (config["kind"] === undefined || (PLACE_KINDS as readonly unknown[]).includes(config["kind"])) &&
-      (config["ingress"] === undefined ||
-        (PLACE_INGRESSES as readonly unknown[]).includes(config["ingress"])) &&
       (config["mesh"] === undefined || (PLACE_MESH_MODES as readonly unknown[]).includes(config["mesh"])) &&
       (config["buildCache"] === undefined || isBuildCache(config["buildCache"])),
     {
-      expected: `a place with a kind of ${PLACE_KINDS.join(", ")}, an ingress of ${PLACE_INGRESSES.join(", ")}, a mesh mode of ${PLACE_MESH_MODES.join(", ")} and a buildCache of ${BUILD_CACHE_GB.min} to ${BUILD_CACHE_GB.max} GB or off`,
+      expected: `a place with a kind of ${PLACE_KINDS.join(", ")}, a mesh mode of ${PLACE_MESH_MODES.join(", ")} and a buildCache of ${BUILD_CACHE_GB.min} to ${BUILD_CACHE_GB.max} GB or off`,
     },
   ),
 );
@@ -167,7 +159,6 @@ export const ViewConfigSchema = CapabilityConfig.check(
 const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = {
   workload: WorkloadConfig,
   place: PlaceConfig,
-  proxy: CapabilityConfig,
   repo: CapabilityConfig,
   zone: CapabilityConfig,
   values_meta: ValuesMetaConfig,

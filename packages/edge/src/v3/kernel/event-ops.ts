@@ -74,7 +74,7 @@ import {
   type StandingNeeds,
 } from "./standing.ts";
 import { readOnce, type RecipePart } from "./operation-references.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { stopPage, subscriptionNeeds, subscriptionPage, type StopOp } from "./subscription-page.ts";
 import { totalChanges, valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
@@ -219,7 +219,9 @@ const unmanaged = (
   what: string,
 ) =>
   sub !== null && !caller.passkey && manages(graph, { ...caller, passkey: true }, sub, op, now)
-    ? new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${op}.`)
+    ? new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${op}.`, [
+        { ...subjectTarget(sub.spec), level: "control", op },
+      ])
     : new OpFailure("not-found", `No ${what} that you manage.`);
 
 const view = (sub: Subscription): SubscriptionView => ({
@@ -527,7 +529,8 @@ function severalPeople(
 ): { readonly outcome: OpOutcome } | Given | null {
   const { sql } = storage;
   // `run` refuses these in its own words.
-  if (changes.some(({ spec }) => specProblem(spec) !== null)) return null;
+  if (changes.some(({ spec }) => specProblem(spec) !== null || keylessIn(sql, graph, spec) !== undefined))
+    return null;
   const several = severalOf(sql, name, graph, caller, plugins);
   const combined = plugins.combined?.();
   if (!several || !combined) return null;
@@ -574,6 +577,8 @@ async function asSubscriber(
   throw new OpFailure(
     result.error.code,
     `The subscriber cannot run ${op} on ${input.cardId}: ${result.error.message}`,
+    // The passkey of somebody else.
+    "in person",
   );
 }
 
@@ -840,6 +845,14 @@ const summaryOf = (
   return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
 };
 
+/** Every card may hold its own keys. A vault can be empty, because its keys may come later. One answer for a card that is not there. */
+const keylessIn = (sql: SqlStorage, graph: Graph, { secrets }: SubscriptionSpec) =>
+  secrets?.find((id) => {
+    const card = graph.cards.get(id);
+    if (card === undefined) return true;
+    return capabilityConfig(card, "values_meta") === null && valueKeys(sql, id).length === 0;
+  });
+
 /**
  * Refuses a subscription that nobody may store. `approved`: what several people give. `rule`: `eventProblem` leaves the
  * machines to a request (builds.ts).
@@ -855,12 +868,7 @@ export function validate(
 ) {
   const problem = specProblem(spec);
   if (problem !== null) throw invalid(problem);
-  // Every card may hold its own keys. A vault can be empty, because its keys may come later.
-  const keyless = spec.secrets?.find((id) => {
-    const card = graph.cards.get(id);
-    if (card === undefined) return true;
-    return capabilityConfig(card, "values_meta") === null && valueKeys(sql, id).length === 0;
-  });
+  const keyless = keylessIn(sql, graph, spec);
   const lacks =
     (keyless === undefined ? null : `secrets: ${keyless} holds no keys here.`) ??
     runOnProblem(graph, spec) ??

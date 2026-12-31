@@ -509,8 +509,8 @@ describe("Update now", () => {
     await wire("now-e", viewer, "view", ["place.stats"]);
     await job("now-e-ssh", "now-e", "owner");
     await job("now-e-deploy", "now-e", "owner", { kind: "deploy", summary: "compose.deploy_bundle" });
-    await job("now-e-publish", "now-e", "owner", { kind: "session", summary: "service.publish" });
-    const ids = ["now-e-ssh", "now-e-deploy", "now-e-publish"];
+    await job("now-e-logs", "now-e", "owner", { kind: "session", summary: "compose.logs_live" });
+    const ids = ["now-e-ssh", "now-e-deploy", "now-e-logs"];
     await report(waiting(ids));
     const stays = async (email?: string) =>
       (await shown("now-e", email)).update!.open.map((each) => each.stays);
@@ -520,7 +520,7 @@ describe("Update now", () => {
 
     const update = () => op("place.update", { cardId: "now-e", jobIds: ids });
     expect(await update()).toMatchObject({ ok: true, data: { closed: 2 } });
-    expect(await daemon.until("sessions-close")).toMatchObject({ jobIds: ["now-e-ssh", "now-e-publish"] });
+    expect(await daemon.until("sessions-close")).toMatchObject({ jobIds: ["now-e-ssh", "now-e-logs"] });
     expect((await shown("now-e")).update).toMatchObject({ count: 1, open: [{ jobId: "now-e-deploy" }] });
     expect((await update()).error?.message).toContain("the update starts by itself after it");
 
@@ -621,7 +621,7 @@ describe("Update now", () => {
       if (ops.includes("jobs.list")) await wire("now-d", who, "view", ["jobs.list"]);
       const answer = await op("place.update", { cardId: "now-d", jobIds }, email);
       const { askId } = answer as unknown as { askId: string };
-      return JSON.stringify(await inSql((sql) => store.getAsk(sql, askId)!.spec));
+      return (await dev("/api/asks/" + askId)).text();
     };
     const both = ["now-d-ssh", "now-d-run"];
     expect(await textFor("sees-jobs@example.com", ["place.update", "jobs.list"], both)).toContain(
@@ -738,10 +738,11 @@ describe("an update that one person approves", () => {
     const send = async () =>
       (await op("place.update", { cardId: id, jobIds }, email)) as unknown as { ok: boolean; askId?: string };
     const approve = async (askId: string) => {
-      const spec = await inSql((sql) => store.getAsk(sql, askId)!.spec);
+      const page = (await dev("/api/asks/" + askId)).json<{ text: string }>();
+      const { text } = await page;
       const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
       expect(await op("ask.answer", answer)).toMatchObject({ ok: true });
-      return spec as unknown as { text: string };
+      return { text };
     };
     return { ...box, jobIds, send, approve };
   };

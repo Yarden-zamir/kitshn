@@ -8,7 +8,8 @@ import { notePasskeyTrust, PROVIDER_STANDS_IN } from "./identity/passkey-trust.t
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
 import { identitySwitchedOn } from "./kernel/identity-on.ts";
-import { type Blocker } from "./kernel/identity-switch.ts";
+import { type Blocker, type IdentitySwitchSource } from "./kernel/identity-switch.ts";
+import { devIdentity, isLocalhost, LOCAL_POLICY, LocalLogin } from "./local-login.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
@@ -37,10 +38,8 @@ import { KitshnV3 } from "./kernel/do.ts";
 import type { UsageAnalyticsConfig } from "./kernel/usage.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
-import { serveProxy, serveProxyToken } from "./kernel/proxy.ts";
-import { PROXY_TOKEN_ROUTE } from "./kernel/proxy-tokens.ts";
-import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema, PluginError } from "./plugins/contract.ts";
+import { PROXIES } from "./plugins/registry.ts";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";
@@ -61,6 +60,7 @@ import {
   toForwardedCaller,
   type Verify,
   type VerifyScope,
+  PASSKEY_PREFIX,
 } from "./kernel/router.ts";
 import {
   ACCESS_JWT_HEADER,
@@ -217,8 +217,6 @@ export interface V3Env {
   readonly DEPLOY_TRUSTED_ACTORS?: string;
   /** A copy of kitshn that comes back (kernel/return.ts). `public/install` writes it. */
   readonly KITSHN_IMPORT?: string;
-  /** The installer turns combined approvals off (`offByInstaller`). */
-  readonly KITSHN_APPROVALS_OFF?: string;
   /** The recovery key of the kitshn that made that copy. It opens the copy and nothing else. */
   readonly KITSHN_IMPORT_KEY?: string;
   /** Comma-separated emails. A fresh, empty store seeds them as the owners of the top Room `kitshn` (K-105). */
@@ -234,11 +232,6 @@ const EDGE_SCRIPT = "kitshn";
 /** `scheduled` waits this long and tries this often. The waiting costs nothing, since the Worker does no work. */
 const WAKE_AGAIN_MS = 60_000;
 const WAKE_TRIES = 5;
-
-const isLocalhost = (request: Request) => {
-  const { hostname } = new URL(request.url);
-  return hostname === "localhost" || hostname === "127.0.0.1";
-};
 
 /**
  * The AUD tags of `ACCESS_*_AUD` values. A value holds one tag, or a comma-separated list: during a host move
@@ -296,14 +289,14 @@ export function v3Verifier(env: V3Env): Verify {
   return async (request, scope = "any") => {
     const identity = chain === null ? null : await chain(request, scope);
     if (identity !== null || scope === "deploy") return identity;
-    const email = env.DEV_IDENTITY?.trim().toLowerCase() ?? "";
     // A kitshn behind Access never takes the dev identity, whatever host a request names.
-    if (email === "" || env.ACCESS_TEAM_DOMAIN.trim() !== "" || !isLocalhost(request)) return null;
-    // The dev identity counts as a passkey login, so `/op/passkey/*` works in local development.
+    const email = devIdentity(env);
+    if (email === null || !isLocalhost(request)) return null;
+    // The dev identity counts as a passkey login on `/op/passkey/*`, as behind Access.
     return {
       verifier: "person",
       externalId: email,
-      passkeyApp: true,
+      passkeyApp: new URL(request.url).pathname.startsWith(PASSKEY_PREFIX),
       preview: false,
       issuedAt: Math.floor(Date.now() / 1000),
     };
@@ -339,6 +332,15 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       sharing: { extendedWrites: () => true, changed: () => undefined },
     };
   }
+  /** null: this kitshn is no local one, or Cloudflare signs its people in. */
+  private get local(): LocalLogin | null {
+    return (this.localLogin ??= { is: LocalLogin.of(this.env) }).is;
+  }
+  private localLogin?: { readonly is: LocalLogin | null };
+  override async fetch(request: Request): Promise<Response> {
+    const passkey = new URL(request.url).pathname.startsWith(PASSKEY_PREFIX);
+    return super.fetch(this.local ? await this.local.sign(request, passkey) : request);
+  }
   private observedPasskey?: AccessPolicy;
   /** The live passkey policy of this installation, or null while a setting that it needs is missing. */
   private passkeyAccess(): AccessPolicy | null {
@@ -362,8 +364,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.observedPasskey;
   }
   /** The same conditions as `identityBindings` and `identityActivation`, with the reason of each. */
-  protected override identitySetup() {
+  protected override identitySetup(): Pick<IdentitySwitchSource, "setup" | "passkeyPolicy"> {
     const { env } = this;
+    if (this.local) return { setup: () => [], passkeyPolicy: () => Promise.resolve(null) };
     return {
       setup: () => {
         const admin = audTags(env.ACCESS_ADMIN_AUD);
@@ -437,7 +440,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const runtime = this.installationPolicy();
     const sql = this.ctx.storage.sql;
     if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
-    const policy = this.passkeyAccess();
+    const policy = this.local ? LOCAL_POLICY : this.passkeyAccess();
     if (policy === null) return null;
     return {
       installation: this.ctx.id.toString(),
@@ -469,6 +472,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       (activation.runtime && !activation.runtime.enabled())
     )
       return null;
+    if (this.local) return { ...activation, ...this.local.bindings() };
     const { ACCESS_TEAM_DOMAIN: team, KITSHN_HOST: host } = this.env;
     const admin = audTags(this.env.ACCESS_ADMIN_AUD),
       proof = audTags(this.env.ACCESS_PASSKEY_AUD);
@@ -551,7 +555,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               };
             },
             validateHostnames: (cardId, hostnames, claimant, viewer) =>
-              this.validateDeployHostnames(cardId, hostnames, claimant, false, undefined, viewer),
+              this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer),
             zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
             onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
             brought: (caller, events) => this.brought(caller, events),
@@ -610,9 +614,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.KITSHN_IMPORT_KEY || null;
   }
 
-  protected override offSetting() {
-    return this.env.KITSHN_APPROVALS_OFF;
-  }
   protected override importSetting() {
     return this.env.KITSHN_IMPORT;
   }
@@ -884,9 +885,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       this.seeded = true;
       return;
     }
-    if (this.env.DEV_DEMO === "1" && isLocalhost(request))
+    if (this.env.DEV_DEMO === "1" && isLocalhost(request)) {
       await seedDemoV3(this.ctx.storage, Date.now(), await this.askKey());
-    else {
+      this.firstOwner = this.demo = this.local !== null;
+    } else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);
       if (emails.length > 0) {
         seedOwners(this.ctx.storage, emails, Date.now());
@@ -2328,21 +2330,8 @@ const routes = {
     }
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
     if (url.pathname === DEPLOY_SESSION_PATH) return relaySession(request, stub, verify, "deploy");
-    if (url.pathname.startsWith(PROXY_ROUTE)) {
-      return serveProxy(request, {
-        verify,
-        resolve: (identity, call) => stub.endpointProxy(toForwardedCaller(identity, false), call),
-        fetch: (upstream) => fetch(upstream),
-      });
-    }
-    // An off-mesh proxy token, below the public Access path `/join`, so it needs no new Access application. The
-    // Worker checks the MAC of the token first: a forged token never reaches the Durable Object.
-    if (url.pathname.startsWith(PROXY_TOKEN_ROUTE) || url.pathname === PROXY_TOKEN_ROUTE.slice(0, -1))
-      return serveProxyToken(request, {
-        masterKey: env.KITSHN_STORES_KEY || null,
-        resolve: (claim, call) => stub.proxyTokenCall(claim, call),
-        fetch: (upstream) => fetch(upstream),
-      });
+    // Proxies are gone. Without this, an app that still calls one gets the page of the map with status 200.
+    if (/^\/(?:join\/)?proxy\//.test(url.pathname)) return new Response(PROXIES + "\n", { status: 410 });
     // The webhook of an Action with trigger webhook, below the public Access path `/join`, so the bootstrap needs no
     // new application: its token, not Access, proves the caller.
     if (url.pathname.startsWith(ACTION_WEBHOOK_PREFIX)) return actionWebhook(request, url, stub);

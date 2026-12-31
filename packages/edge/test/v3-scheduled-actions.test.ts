@@ -1,14 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import {
-  PRIVATE_ROOM_ID,
-  newSessionKey,
-  proveSession,
-  jwkThumbprint,
-  exportSessionJwk,
-} from "@kitshn/core/client";
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getCard, getJob, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
+import { getCard, getJob, patchCapabilityConfig, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
 import { runDueSchedules, type ScheduleDeps } from "../src/v3/kernel/schedules.ts";
@@ -351,7 +345,7 @@ describe("scheduled Actions", () => {
     await inDb((sql) =>
       putCard(sql, {
         ...getCard(sql, box.app)!,
-        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+        capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
       }),
     );
     const cardId = box.app;
@@ -369,87 +363,22 @@ describe("scheduled Actions", () => {
     expect(jobStarts(box.messages)).toHaveLength(0);
   });
 
-  it("keeps a used Pass reserved until its exit", async () => {
-    const box = await serviceMachine("redeem");
-    const pair = await newSessionKey();
-    const input = { cardId: box.app, action: "backup" };
-    const grant = await op("action.run", {
-      ...input,
-      key: await jwkThumbprint(await exportSessionJwk(pair.publicKey)),
-    });
-    const passId = String(grant.data?.["pass"]);
-    const jobId = String(grant.data?.["jobId"]);
-    const nonce = "redeem";
-    const proof = await proveSession(pair, { passId, jobId, placeId: box.id, nonce });
-    box.socket.send(
-      JSON.stringify({ type: "session-redeem", requestId: crypto.randomUUID(), passId, nonce, proof }),
-    );
-    await vi.waitFor(() =>
-      expect(box.messages.find((message) => message.type === "session-redeemed")).toMatchObject({
-        ok: true,
-        job: { spec: { supervised: true } },
-      }),
-    );
-    await inDb((sql) => {
-      sql.exec("UPDATE passes SET expires_at = ? WHERE job_id = ?", Date.now() - 1, jobId);
-    });
-    const run = () => op("action.run", { ...input, detach: true });
-    expect((await run()).error?.message).toContain("already running");
-    box.socket.send(
-      JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code: null, signal: null } }),
-    );
-    await vi.waitFor(async () => expect((await inDb((sql) => getJob(sql, jobId)))?.state).toBe("failed"));
-    expect((await run()).ok).toBe(true);
-  });
-
-  it.each(["manual", "scheduled"])(
-    "lets a %s run past an expired unredeemed Pass before the alarm",
-    async (mode) => {
-      const box = await serviceMachine("expired-" + mode);
-      const input = { cardId: box.app, action: "backup" };
-      const pass = await op("action.run", { ...input, key: "a".repeat(43) });
-      expect(pass.ok, JSON.stringify(pass.error)).toBe(true);
-      const manual = () => op("action.run", { ...input, detach: true });
-      expect((await manual()).error?.message).toContain("already running");
-      await inDb((sql) => {
-        sql.exec(
-          "UPDATE passes SET expires_at = ? WHERE job_id = ?",
-          Date.now() - 1,
-          String(pass.data?.["jobId"]),
-        );
-      });
-      if (mode === "manual") expect((await manual()).ok).toBe(true);
-      else await runSchedules(Date.now() + 3 * HOUR);
-      expect(jobStarts(box.messages)).toHaveLength(1);
-    },
-  );
-
-  it("reserves a service Action across manual and scheduled runs until exit", async () => {
-    const box = await serviceMachine("service-job");
+  it("runs no Action of an app without Docker from before 3.0, and says so", async () => {
+    const box = await serviceMachine("no-docker");
     const cardId = box.app;
-    expect(
-      (await op("action.run", { cardId, action: "backup", cwd: "/tmp", detach: true })).error?.message,
-    ).toContain("Set cwd");
-    const run = () => op("action.run", { cardId, action: "backup", detach: true });
-    const first = await run();
-    expect(first.ok).toBe(true);
-    expect((await run()).error?.message).toContain("already running");
+    await inDb((sql) =>
+      patchCapabilityConfig(sql, cardId, "workload", (config) => ({ ...config, driver: "service" })),
+    );
+    expect((await op("action.run", { cardId, action: "backup", detach: true })).error?.message).toContain(
+      "runs without Docker, so its Actions do not run any more",
+    );
     await runSchedules(Date.now() + 3 * HOUR);
-    expect(await scheduleRow(cardId)).toMatchObject({ lastOutcome: "skipped:running" });
-    expect(jobStarts(box.messages)).toMatchObject([{ spec: { supervised: true, cwd: null } }]);
-    box.socket!.send(
-      JSON.stringify({
-        type: "job-report",
-        jobId: first.data?.["jobId"],
-        event: { kind: "exit", code: 0, signal: null },
-      }),
-    );
-    await vi.waitFor(async () =>
-      expect((await inDb((sql) => getJob(sql, String(first.data?.["jobId"]))))?.state).not.toBe("running"),
-    );
-    await runSchedules(Date.now() + 6 * HOUR);
-    expect(jobStarts(box.messages)).toHaveLength(2);
-    expect((await run()).error?.message).toContain("already running");
+    expect(await scheduleRow(cardId)).toMatchObject({
+      lastError: expect.stringContaining("Put them into the recipe with cardActions"),
+    });
+    expect(jobStarts(box.messages)).toEqual([]);
+    // It would go on to tell the owner of the failure.
+    expect((await op("actions.configure", { cardId, actions: null })).ok).toBe(true);
   });
   it("runs a due Action as a detached Job of grantedBy with its store keys, and moves to the next time", async () => {
     const box = await machine("sched-run");

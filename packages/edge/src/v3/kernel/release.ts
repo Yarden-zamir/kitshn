@@ -31,7 +31,7 @@ import {
   externalCapability,
   jobSpecHash,
   machinePlace,
-  ownWorkloadIngress,
+  LAN_STAYS_ON_MACHINE,
   workloadIngress,
   previewLink,
   previewOf,
@@ -659,8 +659,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     hostnames: readonly string[],
     viewer: MemberId,
   ) {
-    const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
-    config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
+    config.validateHostnames?.(card.id, hostnames, undefined, viewer, placeId === PLACE_EDGE_ID);
   }
   /**
    * Whether only several people can give this caller what a hook, webhook or button needs. Somebody whose share asks one
@@ -758,7 +757,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const old = planOf(move);
     const plan = { ...old, requirements: removalNeeds(card, old.retire!, old.placeId) };
     const own = started(caller, move, plan, graph);
-    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now))) return true;
+    const { combinedId } = old;
+    const stands = () => !combinedId || config.combined?.()?.approversStay(combinedId, now) === true;
+    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now)) && stands())
+      return true;
     const { memberId, passkey = false } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
     return (own || callerRepo(graph, memberId) === null) && rule.verdict === "run";
@@ -853,7 +855,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       askableVerdict(graph, { caller: caller.memberId, passkey }, plan.requirements, plan.askable ?? [], now);
     const actual = policy(caller.passkey ?? false);
     const needsProof = actual.verdict === "refuse" && actual.reason === "missing" && actual.passkeyHelps;
-    if (needsProof && !inspectOnly) throw new PluginError("passkey", "Confirm with your passkey.");
+    if (needsProof && !inspectOnly)
+      throw new PluginError("passkey", "Confirm with your passkey.", plan.requirements);
     // Going live used up the "once" of this app. The same call still reads how that went, and finishes it.
     if (row.current && !plan.approvalId && approvedOnce(graph, caller.memberId, row.card_id as CardId, now))
       return false;
@@ -1073,7 +1076,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     // Where somebody else has to approve too, a login verifies in the request.
     const alone = !caller.session || controls(true).verdict !== "ask";
     if (control.verdict === "refuse" && control.reason === "missing" && control.passkeyHelps && alone)
-      throw new PluginError("passkey", "Confirm with your passkey.");
+      throw new PluginError("passkey", "Confirm with your passkey.", [need]);
     const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
     // The ordinary rule leaves out a share that needs several approvals.
     const several = (!caller.cause && !caller.preview && config.combined?.()) || null;
@@ -1102,8 +1105,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         changed();
     }
     const placeId = target(config, graph, card, caller, manifest);
-    if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
-      throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
+    if (placeId === PLACE_EDGE_ID && workloadIngress(graph, card) === "lan")
+      throw new PluginError("refused", LAN_STAYS_ON_MACHINE);
     const body = capabilityConfig(card, "workload");
     const present = configHostnames(
       Array.isArray(body?.["hostnames"]) ? { hostnames: body["hostnames"] } : body,
@@ -1241,7 +1244,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (approvers && !combined) {
       const one = rule.verdict === "ask" ? pickApprover(rule.pending) : null;
       if (one === null && !gives({ memberId: caller.memberId, passkey: true }))
-        throw new PluginError("passkey", "Confirm with your passkey.");
+        throw new PluginError("passkey", "Confirm with your passkey.", requirements);
       if (one === null || !approvers.enough([one], requirements))
         throw refusedFor({ reason: one === null ? "gives-more-than-held" : "approvers-hold-less" });
     }
@@ -1267,7 +1270,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         .map((requirement) => ({ requirement, conferredBy: [] }));
       if (missing.length === 0) changed();
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
-      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
+      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now(), undefined, [cardId, manifest]);
     }
     if (library && manifest.files.length > 1)
       throw new PluginError(
@@ -1639,7 +1642,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           givers.map((giver) => ({ ...giver, passkey: true })),
         )
           ? refusedFor({ reason: "gives-more-than-held" })
-          : new PluginError("passkey", "Confirm with your passkey.");
+          : new PluginError("passkey", "Confirm with your passkey.", plan.requirements);
       if ((manifest.active || leaves) && config.changesTime(card.id))
         throw new PluginError("offline", CHANGES_TIME);
       return {
@@ -1985,7 +1988,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         return outcome(rowOf(input));
       }
     }
-    reach("confirmed", row);
+    // Its own move is not finished while the app from before is there, whoever may remove it.
+    const left =
+      plan.retire !== null && openMoves(sql, card.id).some(({ revision }) => revision === row.revision);
+    reach(left ? "cleanup" : "confirmed", row);
     return outcome(rowOf(input));
   }
 
@@ -2021,14 +2027,18 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         Date.now(),
       );
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
-        throw new PluginError("passkey", "Confirm with your passkey.");
+        throw new PluginError(
+          "passkey",
+          "Confirm with your passkey.",
+          verdict.missing.map(({ requirement }) => requirement),
+        );
       const covered =
         verdict.verdict !== "refuse" ||
         !!config
           .combined?.()
           ?.readers(caller.memberId, [{ ...cardTarget(card.id), level: "control", op: OP }]);
       if (!covered || !dropMatches(graph, drop, draft, key!, card)) changed();
-      config.validateHostnames?.(card.id, hostnames, undefined, undefined, caller.memberId);
+      config.validateHostnames?.(card.id, hostnames, undefined, caller.memberId);
       validateFiles(replacement.files);
     }
     const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;

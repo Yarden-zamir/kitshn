@@ -39,7 +39,7 @@ export const servesView = (card: Pick<Card, "capabilities" | "placeId">): boolea
   workloadDriver(card as Card) === "site" && machinePlace(card as Card) === null;
 
 /** Each of these puts another page behind the view, or lets it load from other websites. */
-const CHANGES = ["release.deploy", "cf-app.deploy", "deploy.start", "service.apply", "card.set_capability"];
+const CHANGES = ["release.deploy", "cf-app.deploy", "deploy.start", "card.set_capability"];
 const NAMES = 6;
 /** Who can change what the view does, each person once. `on`: its card, or the Room of a new one. */
 function whoChanges(graph: Graph, on: Target, now: number): string {

@@ -53,14 +53,12 @@ const NAMES: AskNames = {
   storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
   uses: () => false,
-  spends: () => false,
   machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   config: () => null,
   hostnames: () => [],
   preview: () => false,
-  proxies: () => [],
   builds: () => [],
   repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261221100000-abc1234",
@@ -246,17 +244,12 @@ describe("the page of a request", () => {
         "exec.run.env{}.value",
         "github.set_check_run.text",
         "place.update.jobIds[]",
-        "proxy.configure.proxy.headers{}.value",
         "screen.open.open.askId",
         "screen.open_any.open.askId",
         "secrets.delete.cardId",
         "secrets.read.cardId",
         "secrets.set.cardId",
         "secrets.set.value",
-        "service.apply.env{}.value",
-        "service.publish.files.digest",
-        "service.remove.cardId",
-        "service.stop.cardId",
         "site.configure.active.crons{}.value.payload",
         "site.configure.active.hooks{}.value.approval",
         "site.configure.active.hooks{}.value.grantedBy",
@@ -320,7 +313,6 @@ function leftOutInputs(schema: Schema.Top): readonly (readonly [name: string, va
 const KEEPS: AskNames = {
   ...NAMES,
   hostnames: () => ["a.example.com"],
-  proxies: () => ["prices-api"],
   config: (_id, capability) =>
     capability === "actions" ? { sync: { run: ["bin/sync"] } } : { hostAccess: ["devices"] },
 };
@@ -387,29 +379,20 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "beam.send.sha256",
     "deploy.recipe_save.params",
     "github.link_repo.expectedRepoId",
-    "service.apply.environment",
-    "service.apply.recipeKey",
-    "service.publish.environment",
-    "service.publish.recipeKey",
   ],
   "Another line says it: the name of the check, the text of the request, or a line that the Worker adds.": [
     "exec.ssh.user",
     "github.set_check_run.title",
-    "routes.configure.serveOffline",
   ],
   "It counts only together with another input, which brings the line: wait, stdin, a switch between two copies.":
     ["action.run.input", "action.run.timeoutMs", "exec.run.input", "exec.run.timeoutMs"],
   "Only a preview has these limits, and the machine sets them for each preview alike.": [
     "deploy.start.previewLimits",
   ],
-  "Nobody is asked for a deploy that names no files and no variables (`requireFiles`).": [
-    "service.publish.envNames",
-    "service.publish.files",
-  ],
+  "Nobody is asked for a deploy that names no files and no variables (`requireFiles`).": [],
   "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
   "Only what a call names goes, so without it nothing does.": ["stores.set_bindings.remove"],
   "The call only reads, and it reads no more than its access allows.": [
-    "service.logs.lines",
     "site.deliveries.hook",
     "site.deliveries.limit",
     "site.deliveries.status",
@@ -506,16 +489,6 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     ["Runs on the machine itself, in the home folder"],
   ],
   [
-    "service.apply",
-    { command: ["node", "a b.js"], hostnames: ["a.example.com"], env: { TOKEN: "s3cret" } },
-    ['Command: node "a b.js"', "Address: a.example.com", "Variables (values hidden): TOKEN"],
-  ],
-  [
-    "service.publish",
-    { command: ["node", "server.js"], hostnames: ["a.example.com"], key: "k" },
-    ["Command: node server.js", "Address: a.example.com"],
-  ],
-  [
     "github.link_repo",
     { repo: "example/shop", previewTrust: "strict", trustedActors: ["dana"] },
     [
@@ -539,40 +512,10 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     { port: 5173, hostname: "try.example.com" },
     ["Port of the machine: 5173", "Address: try.example.com"],
   ],
-  [
-    "proxy.configure",
-    {
-      proxy: {
-        baseUrl: "https://api.example.com",
-        rules: [{ methods: ["GET"], path: "/v1/*" }],
-        auth: { header: "Authorization", key: "API_TOKEN", prefix: "Bearer " },
-      },
-    },
-    [
-      "Calls: https://api.example.com",
-      'Allows: GET "/v1/*"',
-      'Each call sends the key API_TOKEN of app in the header Authorization after "Bearer "',
-    ],
-  ],
-  [
-    "proxy.issue_token",
-    { name: "checker", rules: [{ methods: ["GET"], path: "/v1/*" }] },
-    ['Whoever holds the token can call: GET "/v1/*"', "The token works for: 30 days"],
-  ],
   ["compose.restart", {}, ["Restarts: every service of the app"]],
   ["compose.restart", { service: "web" }, []],
   ["compose.rollback", {}, ["The app gets the values that its keys have now."]],
   ["compose.rollback", { env: { MODE: "s3cret" } }, ["Variables (values hidden): MODE"]],
-  [
-    "service.apply",
-    { command: ["node"] },
-    ["Folder: the folder of the app", "Variables (values hidden): (none)"],
-  ],
-  [
-    "service.apply",
-    { command: ["node"], hostnames: ["a.example.com"] },
-    ["Port of the machine: none, so no address reaches the app"],
-  ],
   [
     "cf-app.deploy",
     { module: "export {}" },
@@ -692,25 +635,16 @@ it.each([
   expect(first[0]!.kind).toBe("final");
 });
 
-it.each([
-  ["service.apply", { command: ["node"] }],
-  ["service.publish", { command: ["node"] }],
-  ["cf-app.deploy", { module: "export {}" }],
-])("says which addresses %s keeps when it names none", (name, input) => {
+it("says which addresses a deploy keeps when it names none", () => {
   const says = (more: object) =>
     inputLines(
-      { shows: all[name]!.shows! },
-      { cardId: "app", ...input, ...more },
+      { shows: all["cf-app.deploy"]!.shows! },
+      { cardId: "app", module: "export {}", ...more },
       { ...NAMES, hostnames: () => ["old.example.com"] },
       false,
     ).map(({ text }) => text);
-  const noPort = "Port of the machine: none, so no address reaches the app";
-  const service = name !== "cf-app.deploy";
-  expect(says({})).toEqual(
-    expect.arrayContaining(["Address: old.example.com", ...(service ? [noPort] : [])]),
-  );
+  expect(says({})).toContain("Address: old.example.com");
   expect(says({ hostnames: [] })).toContain("Address: (none)");
-  expect(says({ hostnames: [] })).not.toContain(noPort);
 });
 
 it("says what a preview does not get, whatever the call sends", () => {
@@ -724,9 +658,4 @@ it("says what a preview does not get, whatever the call sends", () => {
   const cron = says("cf-app.deploy", { module: "export {}", crons: ["*/5 * * * *"] });
   expect(cron).toContain("It is a preview, so it never starts by itself.");
   expect(cron.join("\n")).not.toContain("*/5");
-  const deploy = { hostnames: ["a.example.com"], bundle: {} };
-  const linked = says("deploy.start", { ...deploy, proxies: ["prices-api"] });
-  expect(linked).toContain("It is a preview, so it gets none of the proxies of the app.");
-  expect(linked.join("\n")).not.toContain("prices-api");
-  expect(says("deploy.start", deploy).join("\n")).not.toContain("prox");
 });

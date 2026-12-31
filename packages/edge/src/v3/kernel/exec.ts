@@ -4,7 +4,7 @@
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
-import { buttonStopped, storeRequirements } from "./action-needs.ts";
+import { oldServiceProblem, storeRequirements } from "./action-needs.ts";
 import {
   type AskNames,
   askText,
@@ -767,6 +767,7 @@ async function runOnce(
       throw new OpFailure(
         code as OpFailure["code"],
         `${error.message.replace(/\.?$/, ".")} It did not start, and its approvals are used. The next call asks again.`,
+        undefined,
       );
     throw error;
   }
@@ -1383,10 +1384,10 @@ function actionPlan(
   const runtime = plugins.exec;
   if (runtime === undefined) throw noMachines(name);
   if (!isCommandAction(action)) throw invalid(`The Action ${actionName} of ${card.id} has no run.`);
+  const old = oldServiceProblem(card);
+  if (old !== null) throw new OpFailure("refused", old);
   const built = buildActionArgv(action, requested.params);
   if (!built.ok) throw invalid(built.error);
-  if (workloadDriver(card) === "service" && requested.cwd !== null && requested.cwd !== action.cwd)
-    throw invalid("Set cwd in the service Action definition or omit it to use the service directory.");
   // The caller needs `use` on the Action's own stores too: an interactive run never borrows `grantedBy`.
   const input = {
     ...requested,
@@ -1403,7 +1404,6 @@ function actionPlan(
   const text = renderCardText(actionAsk, input, words, graph, card.id);
   const runsAt = {
     service: action.service ?? null,
-    supervised: workloadDriver(card) === "service",
     cwd: input.cwd,
   };
   const plan = launchPlan({
@@ -1417,7 +1417,6 @@ function actionPlan(
       kind: "action",
       cardId: card.id,
       service: runsAt.service,
-      ...(runsAt.supervised ? { supervised: true } : {}),
       ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
       cwd: runsAt.cwd,
@@ -1436,14 +1435,9 @@ function actionPlan(
       user: runsAt.service === null ? runtime.osUser(machineOf(card)) : "the one that the service sets",
       service: runsAt.service,
       folder: runsAt.cwd,
-      home:
-        runsAt.service !== null
-          ? "the one that the service sets"
-          : runsAt.supervised
-            ? "the folder of the app"
-            : "the home folder",
+      home: runsAt.service !== null ? "the one that the service sets" : "the home folder",
       // A command in a running app sees what the app sees.
-      inherits: runsAt.service !== null || runsAt.supervised,
+      inherits: runsAt.service !== null,
       app: card.id,
       action: { name: actionName, title: action.title },
       limit: action.timeoutMs,
@@ -1455,14 +1449,7 @@ function actionPlan(
     runtime,
     publish,
   });
-  // It rests on the right of its service, so each press looks at that again.
-  const check: typeof plan.check = (asks) => {
-    const fresh = loadGraph(sql);
-    const why = buttonStopped(fresh, fresh.cards.get(card.id) ?? card, action, Date.now());
-    if (why !== null) throw new OpFailure("refused", `The button ${action.title} does not run. ${why}`);
-    plan.check(asks);
-  };
-  return { ...plan, check, runsAt, stores: input.secrets };
+  return { ...plan, runsAt, stores: input.secrets };
 }
 
 /**
@@ -1658,6 +1645,8 @@ export async function startScheduledAction(input: {
   const { sql, card, action } = input;
   if (action.service !== undefined && workloadDriver(card) !== "compose")
     throw invalid(`Only an Action of a compose app runs in a service (card ${card.id} is none).`);
+  const old = oldServiceProblem(card);
+  if (old !== null) throw new OpFailure("refused", old);
   const built = buildActionArgv(action, {});
   if (!built.ok) throw invalid(built.error);
   const secrets = action.secrets ?? [];
@@ -1679,7 +1668,6 @@ export async function startScheduledAction(input: {
       kind: "action",
       cardId: card.id,
       service: action.service ?? null,
-      ...(workloadDriver(card) === "service" ? { supervised: true } : {}),
       ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
       cwd: action.cwd ?? null,
@@ -1801,7 +1789,6 @@ function dispatchAllowed(
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
   const action = name === undefined ? undefined : actionsOf(fresh)[name];
-  if (action && buttonStopped(graph, fresh, action, Date.now()) !== null) return false;
   const approval = action?.approval;
   // Somebody can press End while kitshn prepares a run that no person started.
   if (name !== undefined && approval !== undefined && input.origin && !approvalStands(sql, approval, name))
@@ -1865,26 +1852,6 @@ interface LaunchInput {
   readonly onJob?: (jobId: JobId) => void;
 }
 
-/** A manual Job does not update the schedule cursor. Count it from reservation through observed exit. */
-export function activeServiceAction(sql: SqlStorage, card: Card, name: string, now: number) {
-  return (
-    workloadDriver(card) === "service" &&
-    sql
-      .exec(
-        `SELECT 1 FROM jobs WHERE card_id = ? AND kind = 'action' AND state IN ('queued','running')
-          AND json_extract(progress, '$.action') = ?
-          AND (state = 'running' OR NOT EXISTS (
-            SELECT 1 FROM passes WHERE job_id = jobs.id AND op = ? AND used_nonce IS NULL AND expires_at <= ?
-          )) LIMIT 1`,
-        card.id,
-        name,
-        actionOp(name),
-        now,
-      )
-      .toArray().length > 0
-  );
-}
-
 /** A process: with `wait` the Worker waits for its end, with `detach` it starts with no Session, else it is a Pass. */
 function launchPlan(input: LaunchInput): Plan {
   const { sql, caller, options, runtime, placeId, now } = input;
@@ -1892,10 +1859,6 @@ function launchPlan(input: LaunchInput): Plan {
   if (options.wait === true && options.stdin)
     throw invalid("A call with wait sends no stdin: open a Session instead.");
   if (options.timeoutMs !== undefined && options.wait !== true) throw invalid("timeoutMs goes with wait.");
-  const checkOverlap = () => {
-    if (input.actionName && activeServiceAction(sql, input.card, input.actionName, now))
-      throw invalid("This service Action is already running.");
-  };
   const spec = input.spec as JobSpec;
   if (input.spec.input) {
     if (!options.stdin || options.wait === true || options.detach === true)
@@ -1936,7 +1899,7 @@ function launchPlan(input: LaunchInput): Plan {
       notify,
       ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
-      check: checkOverlap,
+      check: () => {},
       // An older kitshn says neither, and drops the size and digest of an exact input without a word.
       extra: async () => ({
         ...(options.stdin ? {} : { stdin: false }),
@@ -1983,7 +1946,6 @@ function launchPlan(input: LaunchInput): Plan {
     ...(input.command ? { command: input.command } : {}),
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
-      checkOverlap();
     },
     write: (_pass, used) => {
       basis = used;

@@ -11,7 +11,7 @@ import { allOf, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, onTestFinished } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -21,6 +21,7 @@ import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
+  olderKitshn,
   NO_ASK_HINT,
   renderCardText,
   runOp,
@@ -47,13 +48,7 @@ import {
   type SessionGrant,
 } from "@kitshn/core";
 import { card } from "../src/v3/db/testkit.ts";
-import {
-  activeServiceAction,
-  UnconfirmedJobRequest,
-  type ExecRuntime,
-  endJob,
-  startedJob,
-} from "../src/v3/kernel/exec.ts";
+import { UnconfirmedJobRequest, type ExecRuntime, endJob, startedJob } from "../src/v3/kernel/exec.ts";
 import { gatePasses, redeemPass, revokedJobs, prunePasses } from "../src/v3/kernel/passes.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { commandPage } from "../src/v3/kernel/command-page.ts";
@@ -379,7 +374,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(count("request_receipts")).toBe(0);
 });
 
-test("a verification cannot be discharged by caller.passkey, and people read the new notes and not the intent", async ({
+test("a verification cannot be discharged by caller.passkey, and people read the new notes, with the intent apart", async ({
   run,
   allow,
   hooks,
@@ -397,7 +392,8 @@ test("a verification cannot be discharged by caller.passkey, and people read the
       { cardId: "apple", notes: "private note" },
     ),
   );
-  for (const table of ["request_operation_refs", "request_parents", "prompts"])
+  // The words of the caller stand beside what kitshn says, and a phone gets none of them.
+  for (const table of ["request_parents", "prompts"])
     expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain("sensitive");
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
@@ -633,7 +629,6 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   "card.set_place": { cardId: "app", placeId: "attic" },
   "card.set_capability": { cardId: "apple", capability: "values_meta", config: {} },
   "card.remove_capability": { cardId: "app", capability: "workload" },
-  "place.set_ingress": { placeId: "box", ingress: "lan" },
   "place.set_mesh": { placeId: "box", mesh: "loopback" },
   "place.set_local_network": { placeId: "box", localNetwork: "off" },
   "place.set_build_cache": { placeId: "box", buildCache: 20 },
@@ -701,7 +696,7 @@ for (const [op, named] of mapOperations
     expect(written()).toBe(before + 1);
   });
 
-test("asks nobody for a change that cannot work, or that gives access back", async (f) => {
+test("asks nobody for a change that cannot work, and everybody for one that gives access", async (f) => {
   const { call } = await twoPeople(f);
   store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   const before = f.count("changes");
@@ -729,11 +724,8 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
   });
   const deleted = await call("card.delete", { cardId: "apple" }, "owner");
   if (!("data" in deleted)) throw Error(JSON.stringify(deleted));
-  await refused(
-    "change.undo",
-    { changeId: (deleted.data as { changeId: string }).changeId },
-    "Ask an owner to do this.",
-  );
+  const { changeId } = deleted.data as { changeId: string };
+  expect(pending(await call("change.undo", { changeId }))).toEqual(expect.any(String));
   // A new Room with shares is sharing, also when everybody may see the Room around it.
   store.putWire(f.sql, {
     ...f.grant,
@@ -749,8 +741,10 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
     cards: [{ cardId: "app", fromRoomId: "garden" }],
   };
   const share = { who: "jo", level: "view", ops: null, needsPasskey: false, asks: null, endsAt: null };
-  await refused("organize.createRoomAndMove", { ...room, wires: [share] }, "Ask an owner to do this.");
-  expect(pending(await call("organize.createRoomAndMove", room))).toEqual(expect.any(String));
+  for (const wires of [[share], []]) {
+    const plan = { ...room, wires, requestId: crypto.randomUUID() };
+    expect(pending(await call("organize.createRoomAndMove", plan))).toEqual(expect.any(String));
+  }
 });
 
 test("names a Room and a person only when both people may see them", async (f) => {
@@ -2063,7 +2057,9 @@ test("a new Session key with the same request ID is currently rejected by the re
   });
 });
 
-test("with combined approvals off the ordinary Ask should not depend on undisplayed key names", async (f) => {
+test("a request from before the update should not depend on undisplayed key names", async (f) => {
+  olderKitshn.asks = true;
+  onTestFinished(() => void (olderKitshn.asks = false));
   const { exec } = machine(f);
   f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
   store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
@@ -2163,46 +2159,6 @@ test("a request-backed gate schedules loss of an approver's timed Wire", async (
     p.compileOffline((graph) => gatePasses(graph, gate, at, holds)),
   );
   expect(policy).toMatchObject({ current: true, transitions: [{ at: expiry, value: false }] });
-});
-
-test("a lost end after a wait timeout cannot leave a running service Action forever", async (f) => {
-  const { exec, approve } = machine(f);
-  const runtime = {
-    ...exec,
-    startJob: async (_place: unknown, job: JobId) => {
-      startedJob(f.sql, job);
-      throw Error("the command ran longer than 5000 ms, so it was stopped");
-    },
-  };
-  store.putCard(
-    f.sql,
-    card("shop", {
-      roomId: "garden",
-      placeId: "studio",
-      capabilities: {
-        workload: { driver: "service" },
-        actions: { check: { title: "Check", level: "control", run: ["sleep", "10"] } },
-      },
-    }),
-  );
-  const send = () =>
-    f.run("sam", { exec: runtime }, {}, "action.run", {
-      cardId: "shop",
-      action: "check",
-      wait: true,
-      timeoutMs: 5000,
-    });
-  const id = pending(await send());
-  approve(id, "owner", "rita");
-  await send();
-  expect(requestCommand(f.sql, id).ran).toBe("runs");
-  const future = now + 120 * 86_400_000;
-  store.pruneHistory(f.sql, future);
-  const job = f.sql.exec<{ state: string }>("SELECT state FROM jobs").toArray()[0];
-  expect.soft(job?.state).not.toBe("running");
-  expect(activeServiceAction(f.sql, loadGraph(f.sql).cards.get("shop" as CardId)!, "check", future)).toBe(
-    false,
-  );
 });
 
 test("a stop frees a Job whose end nobody reported, and no other one", async (f) => {

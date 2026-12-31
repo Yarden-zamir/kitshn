@@ -13,7 +13,7 @@ import {
   defineApps,
   notHere,
   retry,
-  service,
+  cardActions,
   snooze,
   subscribe,
   term,
@@ -70,8 +70,8 @@ const callbackOf = (recipe: Recipe, name: string) =>
   ]!(inputs, name);
 
 const recipe = defineApps({
-  box: service({
-    command: ["sleep", "1d"],
+  box: cardActions({
+    actions: {},
     card: "box-svc",
     subscriptions: {
       mail: subscribe({ on: "place.login", runOn: "mac-1", offline: true, run: "open -a Mail" }),
@@ -88,7 +88,7 @@ const recipe = defineApps({
         },
       }),
       ping: subscribe({
-        on: "service.crashed",
+        on: "app.event",
         where: { subject: { room: "r-home" } },
         throttle: { limit: 2, period: "10m" },
         run: { op: "notify.send", input: { text: "crashed" } },
@@ -116,7 +116,8 @@ describe("subscribe (section 1.6)", () => {
     const compiled = compile(recipe);
     expect(compiled).toEqual({
       box: {
-        service: { command: ["sleep", "1d"] },
+        "card-actions": {},
+        actions: {},
         card: "box-svc",
         subscriptions: {
           mail: {
@@ -137,7 +138,7 @@ describe("subscribe (section 1.6)", () => {
             timeout: 1_200_000,
           },
           ping: {
-            on: "service.crashed",
+            on: "app.event",
             where: { subject: { room: "r-home" } },
             handler: { kind: "op", op: "notify.send", input: { text: "crashed" } },
             throttle: { limit: 2, period: 600_000 },

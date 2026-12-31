@@ -110,7 +110,7 @@ const RETURNS: Readonly<Record<ReturnState, true>> = {
 };
 /** Every state of the visitors of a Site for anyone who signs in that the demo has. */
 const VISITORS: Readonly<Record<VisitorState, true>> = { some: true, none: true, many: true, lost: true };
-const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
+const PANELS = ["Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
 const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
 const ASKS = [
@@ -132,7 +132,6 @@ const ASKS = [
   "ask-client",
   "ask-job",
   "ask-member",
-  "ask-identity",
   "ask-delete-secret",
   "ask-move-many",
   "ask-go-back",
@@ -146,12 +145,10 @@ const ASKS = [
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
   "ask-actions",
-  "ask-service",
   "ask-link-repo",
   "ask-all-keys",
   "ask-open-door",
   "ask-remove-app",
-  "ask-proxy-token",
   "ask-site-rollback",
   "ask-dispatch",
   "ask-files",
@@ -860,12 +857,6 @@ const CHECKS: readonly Check[] = [
     await panel.getByRole("button", { name: "+ Add capability" }).click();
     await page.getByRole("dialog", { name: "Add capability" }).waitFor();
   }),
-  map("capability-proxy", async (page) => {
-    const panel = await openCard(page, "secrets");
-    await panel.getByRole("button", { name: "+ Add capability" }).click();
-    await page.getByRole("button", { name: /^API proxy / }).click();
-    await panel.getByLabel("Base URL", { exact: true }).waitFor();
-  }),
   map("card-riffle-add", async (page) => {
     const panel = await openCard(page, "riffle");
     await panel.getByRole("button", { name: "Add a Member at USE" }).click();
@@ -1001,17 +992,10 @@ const CHECKS: readonly Check[] = [
     await panel.getByText("Anyone who signs in can start").waitFor();
   }),
   map("history-diff", async (page) => {
-    const panel = await openPanel(page, "History");
-    await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();
-    await panel.getByRole("region", { name: "Access diff" }).waitFor();
-  }),
-  map("history-split", async (page) => {
-    const panel = await openPanel(page, "History");
-    await panel.getByRole("button", { name: "Enlarge" }).click();
-    await panel.getByRole("list", { name: "History" }).getByRole("listitem").first().click();
-    // A narrow window shows no split view, so the entry opens inline.
-    if ((page.viewportSize()?.width ?? 0) > 1000)
-      await panel.getByRole("region", { name: "Inspector" }).waitFor();
+    const panel = await openCard(page, "trek-site");
+    await panel.getByRole("button", { name: "History", exact: true }).click();
+    await page.getByRole("button", { name: /gave Everyone view on trek-site/ }).click();
+    await page.getByRole("region", { name: "Access diff" }).waitFor();
   }),
   map("who", openWho),
   ...MEMBERS.map((member) =>
@@ -1270,7 +1254,7 @@ const CHECKS: readonly Check[] = [
 function measure(): string[] {
   const BOXES =
     ".view, .panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-pop, .who-dock";
-  const ALLOWED_SCROLL = ".history-cats, .stream-lines, pre";
+  const ALLOWED_SCROLL = ".stream-lines, pre";
   const describe = (el: Element) => {
     const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);
     const cls =

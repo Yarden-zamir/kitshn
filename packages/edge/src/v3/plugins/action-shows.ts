@@ -47,10 +47,10 @@ const STARTS = {
 const isHttp = ({ kind }: RecipeAction) => kind === "http";
 const whoStarts = ({ level }: RecipeAction) =>
   level === "use" ? said`Whoever may use the app` : said`Whoever controls the app`;
-const whereRuns = (action: RecipeAction, supervised: boolean) =>
+const whereRuns = (action: RecipeAction) =>
   isHttp(action)
     ? said`calls an address from kitshn`
-    : said`runs ${runsIn({ service: action.service ?? null, supervised, cwd: action.cwd ?? null })}`;
+    : said`runs ${runsIn({ service: action.service ?? null, cwd: action.cwd ?? null })}`;
 const whatRuns = (action: RecipeAction) =>
   isHttp(action)
     ? said`${action.method ?? "GET"} ${addressText(action.url ?? "")}`
@@ -66,7 +66,7 @@ const storesOf = ({ secrets = [] }: RecipeAction, names: AskNames) =>
     ? null
     : said`${secrets.map((id) => names.card(id))}${secrets.length > 1 ? said` (a later one wins a name that both have)` : said``}`;
 
-function mainLine(name: string, action: RecipeAction, names: AskNames, supervised: boolean): Said {
+function mainLine(name: string, action: RecipeAction, names: AskNames): Said {
   const alone = startsAlone(action);
   const stores = storesOf(action, names);
   const keys = keysOf(action);
@@ -74,7 +74,7 @@ function mainLine(name: string, action: RecipeAction, names: AskNames, supervise
   const gets = stores === null ? said`` : said` It gets every key of ${stores}.`;
   const sends = keys.length === 0 ? said`` : said` It sends the keys ${keys}.`;
   const what = isHttp(action) ? said`Call` : said`Command`;
-  return said`Action ${name} ${whereRuns(action, supervised)}. ${whoStarts(action)} can start it.${also}${gets}${sends} ${what}: ${whatRuns(action)}`;
+  return said`Action ${name} ${whereRuns(action)}. ${whoStarts(action)} can start it.${also}${gets}${sends} ${what}: ${whatRuns(action)}`;
 }
 
 const withLimit = (param: ActionParam) =>
@@ -110,22 +110,21 @@ export function actionThing(name: string, action: RecipeAction, news?: string, o
   };
 }
 
-/** `supervised`: the app is a program of the machine itself. */
-const kindOf = (supervised: boolean, on?: string): Kind<RecipeAction> => ({
+const kindOf = (on?: string): Kind<RecipeAction> => ({
   called: (name) => said`Action ${name}`,
   thing: (name, action, _names, news) => actionThing(name, action, news, on),
   row(_name, action, names) {
     const stores = storesOf(action, names);
     const keys = keysOf(action);
     return [
-      said`${whereRuns(action, supervised)}.`,
+      said`${whereRuns(action)}.`,
       ...(stores === null ? [] : [said`It gets every key of ${stores}.`]),
       ...(keys.length === 0 ? [] : [said`It sends the keys ${keys}.`]),
     ]
       .map(({ text }) => text)
       .join(" ");
   },
-  line: (name, action, names) => mainLine(name, action, names, supervised),
+  line: (name, action, names) => mainLine(name, action, names),
   parts: {
     level: [
       {
@@ -192,7 +191,7 @@ const kindOf = (supervised: boolean, on?: string): Kind<RecipeAction> => ({
       {
         at: "line",
         value: (action) => (isHttp(action) ? null : [action.service ?? null, action.cwd ?? null]),
-        words: (action) => whereRuns(action, supervised),
+        words: (action) => whereRuns(action),
         says: (words) => said`it now ${words}`,
       },
     ],
@@ -316,12 +315,7 @@ function powersOf(name: string, action: RecipeAction, input: unknown, names: Ask
 }
 function actionChanges(before: Actions, after: Actions, input: unknown, names: AskNames) {
   const cardId = targetOf(input);
-  const found = differenceOf(
-    kindOf(names.config(cardId, "workload")?.["driver"] === "service", names.machineOf(cardId)?.text),
-    before,
-    after,
-    names,
-  );
+  const found = differenceOf(kindOf(names.machineOf(cardId)?.text), before, after, names);
   const changed = Object.entries(after).filter(([name]) => !found.same.includes(name));
   return {
     ...found,

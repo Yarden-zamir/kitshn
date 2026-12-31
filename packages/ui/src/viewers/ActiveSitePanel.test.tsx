@@ -438,6 +438,23 @@ it("keeps an ordinary export in progress until the download arrives", async () =
   expect((screen.getByRole("button", { name: /Import .json/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+it("shows a webhook that takes no calls because nobody gave a passkey for it", async () => {
+  const auth = { secretStore: { storeId: "vault", key: "CI" } };
+  const { sites } = renderPanel(
+    graphWith("view", { inbound: { ci: { auth, target: { kind: "kv", key: "ci" } } } }),
+  );
+  const ended = { at: 0, why: "share" } as const;
+  vi.spyOn(sites, "approvals").mockResolvedValue(
+    new Map<string, ActionApproval>([["webhook:ci", { request: "", at: 0, by: [], people: 0, ended }]]),
+  );
+  const op = vi.spyOn(ops, "callPluginOp").mockResolvedValue({ ok: true, data: {} } as never);
+  await section("Automation");
+  const list = screen.getByRole("region", { name: "Inbound webhooks" });
+  expect(await within(list).findByText(/It takes no calls\..* only with a passkey/)).toBeTruthy();
+  await userEvent.click(within(list).getByRole("button", { name: "Ask again" }));
+  expect(op).toHaveBeenLastCalledWith("site.configure", { cardId: SITE, again: "webhook:ci" });
+});
+
 it("shows who approved a hook, and ends or starts it by its name", async () => {
   const target = { kind: "external", urlStore: { storeId: "vault", key: "URL" } };
   const hooks = { contact: { target, approval: "r1" }, mail: { target, approval: "r1" }, own: { target } };

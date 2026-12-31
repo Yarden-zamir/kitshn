@@ -21,7 +21,6 @@
 | Add a view of your own beside Map and List | [Views](user/views.md) |
 | Require several approvals or a trusted device | [Combined approvals](user/combined-approvals.md) · [What each approval covers](user/approval-details.md) |
 | Identify visitors | [App identity](user/app-identity.md) |
-| Call an API without sharing its key, from a machine, a container or outside kitshn | [Proxies](user/proxies.md) |
 | Run a named task by hand or on a schedule | [Actions](user/actions.md) |
 | React to a change | [Events and subscriptions](user/events.md) · [Build commits on your machines](user/commit-builds.md) |
 | Work from a terminal or agent | [CLI, vault and MCP](user/local-cli.md) · [Command coverage](reference/commands.md) |
@@ -50,6 +49,7 @@ Then open <http://localhost:8787>. You are an owner there without a login, becau
 
 - A change of the Worker loads by itself. While you work on the map, also run `pnpm --filter @kitshn/ui dev` and open <http://localhost:5173>, which shows each change at once. The first page there can take half a minute.
 - No machine is connected, so machines show as offline.
+- **Approvals work as on a real kitshn.** kitshn takes `DEV_IDENTITY` as the login and as the passkey, so it asks for none. To try a request, share something with **Partner** that asks you. Stop the server, start it with `DEV_IDENTITY=partner@example.com`, and make the call. Then start it as the owner again and approve.
 - The data stays in `packages/edge/.wrangler`. Stop the server and delete that folder to start again.
 
 CI starts the server with the same command: `pnpm --filter @kitshn/edge dev-start`.

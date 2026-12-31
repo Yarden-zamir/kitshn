@@ -12,7 +12,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
 import { httpStats } from "../panels/source.ts";
-import { httpEndpoints } from "../viewers/endpoint.ts";
 import { httpRecipes } from "../viewers/recipes.ts";
 import { httpStores } from "../viewers/stores.ts";
 import { actionsOf, httpActionSchedules, httpRunAction } from "./actions.ts";
@@ -155,7 +154,6 @@ describe("a call that a person starts", () => {
     "jobs.output": () => httpJobs.output(RIFFLE, job.jobId, { out: 0, err: 0 }, {}),
     "action.nightly": () => httpRunAction(RIFFLE, action, {}, { passkey: false }),
     "compose.remove": () => httpAppOps.remove(RIFFLE, false),
-    "service.remove": () => httpAppOps.removeService(RIFFLE),
     "site.remove": () => httpAppOps.removeSite(RIFFLE),
     "cf-app.teardown": () => httpAppOps.teardown(RIFFLE),
     "compose.restart": () => httpAppOps.restart(RIFFLE, { passkey: false }),
@@ -187,7 +185,6 @@ describe("a read that the page starts", () => {
     "stores.consumers": () => httpStores.consumers(RIFFLE),
     "stores.check": () => httpStores.check({ cardId: RIFFLE }),
     "deploy.recipe_read": () => httpRecipes.read({ cardId: RIFFLE }),
-    "proxy.list_tokens": () => httpEndpoints.tokens!.list(RIFFLE),
     "compose.stats": () => httpStats.compose(RIFFLE, "6h"),
     "place.stats": () => httpStats.place(RIFFLE, "6h"),
   };

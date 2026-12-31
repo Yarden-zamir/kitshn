@@ -166,10 +166,10 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     });
   });
 
-  const RECIPE = `import { ack, defineApp, service, snooze, subscribe, term } from "kitshn";
+  const RECIPE = `import { ack, cardActions, defineApp, snooze, subscribe, term } from "kitshn";
 import { tag } from "./lib.ts";
-export default defineApp(service({
-  command: ["sleep", "1d"],
+export default defineApp(cardActions({
+  actions: {},
   subscriptions: {
     ci: subscribe({
       on: "github.pushed",

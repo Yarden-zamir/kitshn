@@ -17,7 +17,7 @@ import { coversNothing } from "./command-page.ts";
 import { actionThing, removes } from "../plugins/action-shows.ts";
 import { about, fullAccess, onApprovals, quoted, staysDone, webhookPower } from "./things.ts";
 import type { Inputs } from "./ask-names.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { approvalStands, runsAlone, whenOf } from "./standing.ts";
 import { actionsOf } from "./exec.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";

@@ -63,14 +63,12 @@ const names: AskNames = {
   storedActions: (_cardId, actions) => actions,
   open: (id) => id === "status-page",
   uses: () => false,
-  spends: () => false,
   machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),
   hostnames: (id) => (id === "old-forum" ? ["forum.example.com"] : []),
   preview: () => false,
-  proxies: () => [],
   builds: () => [],
   repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261218091500-4f0c2ab",
@@ -114,13 +112,6 @@ const CALLS: Readonly<Record<string, object>> = {
       },
     },
   },
-  "ask-service": {
-    command: ["node", "server.js", "--public", "--port", "8080"],
-    hostnames: ["status.example.com"],
-    port: 8080,
-    key: "k".repeat(43),
-    restart: "always",
-  },
   "ask-link-repo": {
     repo: "example/shop",
     previewTrust: "same-repo",
@@ -130,14 +121,6 @@ const CALLS: Readonly<Record<string, object>> = {
   "ask-all-keys": { keys: null },
   "ask-open-door": { ip: "203.0.113.24" },
   "ask-remove-app": { volumes: true },
-  "ask-proxy-token": {
-    name: "price-checker",
-    rules: [
-      { methods: ["GET"], path: "/v1/prices/*" },
-      { methods: ["POST"], path: "/v1/quotes" },
-    ],
-    expiresInDays: 90,
-  },
   "ask-site-rollback": {},
   "ask-dispatch": {
     workflow: "release.yml",
@@ -160,7 +143,7 @@ const CALLS: Readonly<Record<string, object>> = {
     ),
   },
   "ask-long-command": {
-    command: [
+    argv: [
       "bash",
       "-c",
       [

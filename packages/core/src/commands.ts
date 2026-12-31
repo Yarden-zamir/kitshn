@@ -19,7 +19,6 @@ export const mapOperations = [
   "card.remove_capability",
   "member.set",
   "member.delete",
-  "place.set_ingress",
   "place.set_mesh",
   "place.set_local_network",
   "place.set_build_cache",
@@ -49,7 +48,7 @@ export const hasCommandReceipt = (name: string) => name.startsWith("action.") ||
 export const isRead = (name: string) => readOperations.has(name) || /\.(read|inject|logs|status)$/.test(name);
 
 /** Their answer is a secret or a Session that only one place can use, so only whoever waits there may send them. */
-const ANSWERS_ONCE = operationSet("proxy.issue_token", "github.mint_token");
+const ANSWERS_ONCE = operationSet("github.mint_token");
 export const answersOnce = (name: string) => ANSWERS_ONCE.has(name);
 
 /** What ends the message of a machine that did not answer a read. Whoever follows a log does it by itself. */

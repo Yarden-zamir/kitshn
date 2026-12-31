@@ -73,6 +73,21 @@ const BACK: Readonly<Record<string, (f: Fixture) => Promise<readonly [op: string
     const { data } = await f.op("owner", "member.set", crew);
     return ["change.undo", { changeId: data.changeId }];
   },
+  "Undo of a deleted agent": async (f) => {
+    f.shareAll([{ id: "bots", who: "bot", targetId: "kitshn", requirements: [approval("owner")] }]);
+    const agent = {
+      kind: "leaf",
+      id: "agent",
+      verifier: "place",
+      externalId: "box/t3:one",
+      body: {},
+    } as const;
+    putMember(f.sql, agent);
+    putWire(f.sql, { ...access, endsAt: null, id: "gone", who: "agent" } as never);
+    f.changed();
+    const { data } = await f.op("owner", "member.delete", { memberId: "agent" });
+    return ["change.undo", { changeId: data.changeId }];
+  },
   "a new Room with a share": async (f) => {
     f.shareAll([{ id: "bots", who: "bot", targetId: "kitshn", requirements: [approval("owner")] }]);
     const { targetKind: _kind, targetId: _id, ...terms } = access;
@@ -105,8 +120,9 @@ for (const combined of [true, false])
           const inCrew =
             "'crew' AND EXISTS (SELECT 1 FROM member_edges WHERE set_id='crew' AND member_id='studio')";
           const all = () =>
-            f.sql.exec(`SELECT id FROM wires WHERE id<>'other' AND (who='studio' OR who=${inCrew})`).toArray()
-              .length;
+            f.sql
+              .exec(`SELECT id FROM wires WHERE id<>'other' AND (who IN ('studio','agent') OR who=${inCrew})`)
+              .toArray().length;
           const { askId } = await f.op("bot", op, input);
           expect([typeof askId, all()]).toEqual(["string", 0]);
           if (another) await connectAgain(f);

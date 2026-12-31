@@ -29,7 +29,7 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 | Static files or an [Active Site](active-sites.md) with shared data | `site({ output: "public" })` on the edge, or add `runsOn` for a machine |
 | Custom Worker code with optional assets, KV, Durable Objects or crons | `cfApp({ main: "src/worker.ts", compatibilityDate: "2026-01-01" })` on the edge |
 | Docker on a machine | `compose()` reads `compose.yaml` or `compose.yml` |
-| A process without Docker | `service({ source: true, command: ["bun", "server.ts"] })` on a machine |
+| A small server in Python, Node or Bun | [`compose()` with a short Dockerfile](deploy-app.md#a-small-python-or-node-server) |
 | [Commands or HTTPS checks](actions.md) on an existing card | `cardActions({ card, actions })` |
 | One file | `file({ card: "report", path: "report.pdf" })` makes a new version of the Site card `report` |
 | A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
@@ -37,58 +37,60 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 
 A `ports` app needs more than control of its card. A new port needs `exec.forward` on the machine, and a `backup` needs `exec.run` there, because its commands and its folder are on the machine itself. `kitshn ready` shows whether you have them.
 
-## Deploy a service with a recurring command
+## A small Python or Node server
+
+If the page needs no server, use a [Site](active-sites.md): it can store data too. Else three files run it in Docker on a machine. `Dockerfile`:
+
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /app
+COPY . .
+CMD ["python3", "server.py"]
+```
+
+`compose.yaml`. The server listens on `0.0.0.0:8000` in its container, and what it writes to `/data` survives a deploy:
+
+```yaml
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["${KITSHN_DATA_DIR}:/data"]
+```
+
+`kitshn.recipe.ts`, here with a command that runs every 5 minutes in the same container:
 
 ```ts
-import { action, defineApps, service } from "kitshn";
+import { action, compose, defineApp } from "kitshn";
 
-export default defineApps({
-  web: service({
-    runsOn: "place:os-linux",
-    source: true,
-    command: ["python3", "web.py"],
-    restart: "always",
+export default defineApp(
+  compose({
+    port: 8000,
     actions: {
       sync: action({
         title: "Sync",
         level: "control",
+        service: "web",
         run: () => ["python3", "sync.py"],
         schedule: "*/5 * * * *",
       }),
     },
   }),
-});
+);
 ```
 
-Use `runsOn` for the first deploy from GitHub Actions. It selects a machine from Deploy machines. Later deploys keep that card and machine. A Site at Cloudflare is the exception: a later `runsOn` [moves it to that machine](places.md#move-a-live-site-to-your-machine) with its data. To target an existing service, replace `runsOn` with `card`. Without either option, `kitshn deploy` uses the app key as the card id. For `kitshn apply`, omit `runsOn` and select the machine with `--machine`. Starting arbitrary code requires control of the service and permission to run `exec.run` on the machine.
+For Node, start from `FROM node:24-slim` with `CMD ["node", "server.js"]`, and copy `package.json` and run `npm ci` before `COPY . .` if it has packages. `kitshn check` reads the recipe, and `kitshn deploy` starts the app.
 
-With `source: true`, commit the files first. The CLI streams a Git archive of the recipe directory at HEAD, excluding `.env` and `.env.*`. Keep secrets out of tracked files. The machine needs the runtime and dependencies. Symlinks are refused. Each upload gets a fresh directory. The machine keeps the directory before it, and each one where a running Job started, so Jobs can finish. The next deploy removes the others. Use `KITSHN_DATA_DIR` for data that survives redeployment. Without `source`, the command uses files already on the machine and defaults to the data directory.
+`runsOn` selects a machine from Deploy machines for the first deploy, such as `"place:os-linux"`. Later deploys keep that card and machine. A Site at Cloudflare is the exception: a later `runsOn` [moves it to that machine](places.md#move-a-live-site-to-your-machine) with its data.
 
-A service gets its Actions when it is live. Until then, and after a deploy that fails, it keeps the previous ones. Set `actions: {}` to clear them. Omitting the field leaves them alone. Run `kitshn do <card> sync` between ticks. Check Jobs for command output and `kitshn logs <card> --plugin service --tail 50` for the supervised process. A successful start confirms process launch. Check the app endpoint separately. An update of kitshn does not touch a running service. After a reboot, a crash or a manual restart of the daemon, redeploy services that report `needs-env`.
+### An app without Docker, from before 3.0
 
-## Serve an app only on the LAN
+kitshn 3.0 has no `service()` any more. An app that still runs goes on, also over updates of kitshn, and keeps its address until it ends. **Health** and its card name the command that stops it. After a restart of the machine it stays off. Its Actions do not run any more, and kitshn keeps no new output of it.
 
-Set `ingress: "lan"` on `compose`, `service` or a machine `site`. kitshn then makes no Cloudflare DNS record, Tunnel route or Access application for the card. A full hostname outside your kitshn zones works, such as a name on your own DNS server.
-
-```ts
-import { defineApps, service } from "kitshn";
-
-export default defineApps({
-  tools: service({
-    runsOn: "place:os-linux",
-    ingress: "lan",
-    hostname: "tools.corp.internal",
-    command: ["bun", "server.ts"],
-  }),
-});
-```
-
-- A `gateway` implies `ingress: "lan"`. You do not need to set both.
-- A deploy without `card` asks `deploy.ensure_card` for a LAN card. When you name an existing tunnel Card, switching to LAN requires control of that Card and its machine. Verify that the app can go offline at its old address before approving.
-- A LAN workload can share a machine with apps that use the Cloudflare Tunnel. The gateway itself needs a joined machine with LAN ingress.
-- The CLI checks ingress before sending secrets or source. For an existing Card, it reads the effective ingress from `state.read` or checks the binding through `routes.configure`. If it cannot verify LAN ingress, it stops. Upgrade an older server before using a shared machine.
-- `kitshn apply` makes a LAN service card only on a machine with LAN ingress.
-- Workers, edge Sites, files and ports cannot use LAN ingress. A LAN app has no previews.
+1. Write the three files above, and deploy them. The app gets a card of its own.
+2. Copy the data from `apps/<old card>/data` to `apps/<new card>/data`, in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine.
+3. Run the command that the old card names. Then give its address to the new card, and delete the old one.
 
 ## Connect apps and supply values
 
@@ -128,10 +130,10 @@ export default defineApps(({ repo }) => {
 ```
 
 - `needs` puts `web` first. If it fails or needs approval, `api` waits for another deploy.
-- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A service without `hostname` gives up its address with the next deploy. A label gets the zone suffix. A full hostname stays as written.
+- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A label gets the zone suffix. A full hostname stays as written.
 - An address belongs to one card. To hand it over, first deploy the old app with its other hostnames, then the new app with this one. If the address is in use, kitshn names the card that holds it when you may see that card. An address that the card does not have yet also needs the right to use its domain, whichever way you deploy. Without it, [ask for the domain](infrastructure.md#add-a-publishing-domain).
 - Keep secret values out of recipes. For each `env` key, kitshn checks these places in order: `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, the default, then the Card of the app itself. A secret has no default.
-- For a key of one app, write `secret.string()` and put the key on the Card of the app: open **Secrets & values** there, or run `kitshn vault set <card> <KEY>`. The first deploy of a new app [makes the Card](deploy-app.md#deploy-an-app-from-your-computer), and so does `kitshn apply` for a service. When keys are missing, the deploy stops with a link to their form. Type the values and deploy again. Use `from` for a key that several apps share.
+- For a key of one app, write `secret.string()` and put the key on the Card of the app: open **Secrets & values** there, or run `kitshn vault set <card> <KEY>`. The first deploy of a new app [makes the Card](deploy-app.md#deploy-an-app-from-your-computer). When keys are missing, the deploy stops with a link to their form. Type the values and deploy again. Use `from` for a key that several apps share.
 - In the short form, a preview takes no key from the Card of the production app. With `secrets: true` or `from`, it gets the keys that allow previews, or their preview values. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
 - The workflow run of a pull request changes and uses only its own preview. On any other card it starts no Action, writes no rows or values and reads no logs, whatever the shares of the repository say. It still sees what those shares show at the level `view`, and reads keys by the preview rule of each key. A run that a push to another branch, a comment or another workflow starts has no preview, so it uses no card at all. If a step needs the production app, run it on the default branch.
 - Such a run can still read the code of each repository whose card its own repository may use. Share a repository card only with repositories that may read it.
@@ -141,7 +143,7 @@ export default defineApps(({ repo }) => {
 - Name each required key in the Compose service, for example `environment: [DB_PASSWORD]`. Workers receive secrets as secret bindings.
 - Mount `${KITSHN_SOCKET_DIR}` and serve HTTP on `default.sock` there, or set `port` in the recipe. With `strategy: "blue-green"` and a port, listen on `${KITSHN_PORT}`. Both slots share named volumes. Avoid a fixed `container_name`. The slots use the Docker project names `<card>-b` and `<card>-g`. kitshn refuses a blue/green deploy while another app on the machine has one of them as its Card ID.
 - A Compose app keeps its data over every deploy in `${KITSHN_DATA_DIR}`, in named volumes and in relative folders that the source does not have, or that hold only a `.gitkeep`. `./data` is the same folder as `${KITSHN_DATA_DIR}`, and `./logs` is `${KITSHN_LOG_DIR}`. Any other, such as `./uploads`, is in the folder `mounts` beside it.
-- Compose apps run contained by default: host mounts, devices, `privileged`, `network_mode: host`, `ports`, `cap_add`, and other host-escape settings are refused unless declared explicitly in `hostAccess` and approved by a Member with full `control` on the machine. The same holds for what belongs to another app there: a port that another card has or that no service of the app publishes (`port:8080`), and an image or a volume that Compose made for another app (`volume:notes_db`, or `image:notes-web` for one that kitshn did not build). An app cannot start from what kitshn builds for another app: publish such an image to a registry and use it from there. Compose `env` also blocks host-execution and Docker CLI variables (`PATH`, `HOME`, `SHELL`, `SHELLOPTS`, `PS4`, `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`, `BUILDKIT_*`, `LD_*`, `DYLD_*`, `XDG_*`, `SSH_*`, `GIT_*` except harmless metadata such as `GIT_SHA`/`GIT_COMMIT`/`GIT_BRANCH`/`GIT_TAG`/`GIT_REF`, `NODE_OPTIONS`, and Windows execution vars), while allowing ordinary runtime variables such as `NODE_ENV`, `PYTHONUNBUFFERED`, `GIT_SHA`, `HTTP_PROXY`, `NO_PROXY`, `TMPDIR`, and `SSL_CERT_FILE` (if an app needs another `GIT_*` key, name it without the `GIT_` prefix in the recipe and map it inside Compose `environment:`). Link API [proxy cards](proxies.md) with `proxies: { alias: "card-id" }` so containers receive `KITSHN_MESH_PROXY_<ALIAS>` (works on Linux, macOS, and Windows) without seeing upstream keys.
+- Compose apps run contained by default: host mounts, devices, `privileged`, `network_mode: host`, `ports`, `cap_add`, and other host-escape settings are refused unless declared explicitly in `hostAccess` and approved by a Member with full `control` on the machine. The same holds for what belongs to another app there: a port that another card has or that no service of the app publishes (`port:8080`), and an image or a volume that Compose made for another app (`volume:notes_db`, or `image:notes-web` for one that kitshn did not build). An app cannot start from what kitshn builds for another app: publish such an image to a registry and use it from there. Compose `env` also blocks host-execution and Docker CLI variables (`PATH`, `HOME`, `SHELL`, `SHELLOPTS`, `PS4`, `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`, `BUILDKIT_*`, `LD_*`, `DYLD_*`, `XDG_*`, `SSH_*`, `GIT_*` except harmless metadata such as `GIT_SHA`/`GIT_COMMIT`/`GIT_BRANCH`/`GIT_TAG`/`GIT_REF`, `NODE_OPTIONS`, and Windows execution vars), while allowing ordinary runtime variables such as `NODE_ENV`, `PYTHONUNBUFFERED`, `GIT_SHA`, `HTTP_PROXY`, `NO_PROXY`, `TMPDIR`, and `SSL_CERT_FILE` (if an app needs another `GIT_*` key, name it without the `GIT_` prefix in the recipe and map it inside Compose `environment:`).
 - If Compose builds an image, `kitshn deploy` sends the folder of the recipe to the machine, without `.git`, `node_modules` and `.env.local`. If the build reads `.git`, write what it needs into a file before the deploy, for example `git describe --always > VERSION`. The request names the files and the variables of `env`, and the machine starts nothing if others arrive. So an approval covers exactly these files and names, not the values of the variables, and a changed file asks again.
 - For a Compose backup, declare `backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] }`. Confirm that the administrator enabled backups and verify the result with `backup.list`.
 
@@ -160,7 +162,7 @@ kitshn check --server "$KITSHN_SERVER"
 
 Build the site first so `check` can read its output. On the edge, each root `_headers` and `_redirects` file must fit in 16 KB. For a new Site without `runsOn`, `check` and `deploy` reject larger files before requesting a Card. An explicit Card can already be on a machine, so `check` warns and `deploy` checks the planned destination before uploading. A machine Site does not apply these rules. Use `headers` and `spa` in the recipe instead.
 
-With `--server`, `check` also compares the hostnames with the domains that you see on this kitshn: the one of the map, and each whose card or app you can see. It warns about any other, and the deploy then [asks for it](infrastructure.md#add-a-publishing-domain). A LAN app may use any name. Reserved and already claimed names still fail. `check` warns when `suggest.room` names a Room that you cannot see. On a first deploy the approver can create that Room from the Ask. Without an Ask, the deploy creates it only for a caller with `control` on kitshn. Otherwise the card goes to **Deployments**, or to **Private** when there is no Deployments Room.
+With `--server`, `check` also compares the hostnames with the domains that you see on this kitshn: the one of the map, and each whose card or app you can see. It warns about any other, and the deploy then [asks for it](infrastructure.md#add-a-publishing-domain). A LAN app may use any name. Reserved and already claimed names still fail. `check` warns when `suggest.room` names a Room that you cannot see. An approval makes no Room. The deploy creates it only for a caller with `control` on kitshn. Otherwise the page and the answer say so, and the card goes to **Deployments**, or to **Private** when there is no Deployments Room.
 
 ## Deploy with GitHub Actions
 
@@ -204,7 +206,7 @@ Everybody who sees that Member in Who sees that there is a no. The button is for
 
 Deleting the Member does not end a no: the next run of the repository brings the Member back, and the no with it.
 
-A share of the repository can name a person who decides instead of an owner. With combined approvals, their no to builds, or to a machine that was connected again, holds in the same way. After their no to a new app, the next run asks them again.
+A share of the repository can name a person who decides instead of an owner. Their no to builds, or to a machine that was connected again, holds in the same way. After their no to a new app, the next run asks them again.
 
 ### Choose which branches and tags deploy
 
@@ -286,7 +288,7 @@ Run `kitshn deploy` in the folder of the recipe. The first time, it makes the ca
 
 **GitHub Actions deploys the same repository later.** Its first run finds the card that a computer made, and asks for it instead of a second one. The request goes to somebody who controls the card and can approve new apps of this repository. It names everybody who controls the card or can open it, because the same holds for what the repository deploys there. After a yes, the repository deploys to it. After a no, the card does not name the repository any more. The next run then asks for a card of its own, and the next deploy from a computer makes another one, unless you name this card with `--to`. If nobody can do both, or the card runs on a machine that a new card of this recipe could not go to, the run asks for a card of its own at once. If several cards name the repository, or the app changed its kind, the run asks for a card of its own. The request for it names the older card and says why it was not used, if everybody who approves it may see that card. If a share lets the repository make the card without a yes, it asks nobody and makes its own.
 
-This also holds for an app [only on the LAN](deploy-app.md#serve-an-app-only-on-the-lan). The request then says that only the network of its machine reaches the card. If the recipe asks for the LAN and the card is not there yet, the same yes takes it from Cloudflare, and the request says so first.
+This also holds for an app [that only its local network reaches](places.md#a-card-that-only-its-local-network-reaches). The request then says that only the network of its machine reaches the card.
 
 From then on, `kitshn deploy` on a computer does not change that card by itself. It stops and prints the command with `--to` that does.
 
@@ -319,7 +321,7 @@ The deploy starts with the approval, and you have 24 hours to finish it:
 - **Another deploy of the app runs.** The CLI waits for it, for 70 minutes at most, and then starts yours. A deploy that hangs ends by itself after an hour. Nobody is asked before that.
 - **The machine started again in the middle.** Run the same command again. If the previous version still runs, it tries again. If another version runs, it says so, and you check the app before the next deploy, which asks again.
 
-If somebody deployed another version meanwhile, moved the app, or changed its addresses, its proxies or its host access, kitshn asks again.
+If somebody deployed another version meanwhile, moved the app, or changed its addresses or its host access, kitshn asks again.
 
 ## Recover a deploy
 
@@ -328,7 +330,7 @@ GitHub reruns use the same run ID. To recover a Site release, keep the build and
 - If a Site deploy stops before the end, for example right after `activating`, keep the build unchanged and run the same `kitshn deploy` or the same GitHub workflow run again. It finishes the release under the approval that it has. The previous release serves until the new one is complete. If somebody changed the Card or published another version meanwhile, a local deploy makes a new release, and an old workflow run tells you to start a new one.
 - To see what visitors get, run `kitshn show docs-card`. For a Site on the edge it names the live version and the time of its deploy.
 - If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
-- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` for Compose or supervised service history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
+- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` for Compose history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 - A deploy waits up to a minute for the address of the live release. If the route still awaits verification then, the deploy fails although the release is live. For a Site at Cloudflare without an old app, kitshn finishes it by itself. For any other one, the same deploy again finishes it. After about four minutes its Card says what it waits for. If the old app of a move is not removed yet, the new Site stays active. The same deploy again removes it, and so does the next one.
 - Before you [move a Worker or Compose app to a site](places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.

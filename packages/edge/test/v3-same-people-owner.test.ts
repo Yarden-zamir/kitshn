@@ -197,7 +197,7 @@ async function round(
     if (
       old.askId !== undefined &&
       !now.ok &&
-      (!now.error?.message.startsWith("Refused: needs control on card:") || mayStart(f))
+      (!/^Refused: needs control on (card:|a machine that)/.test(now.error?.message ?? "") || mayStart(f))
     )
       tell("NOBODY NOW, SOMEBODY TODAY", now.error);
     if (old.ok !== now.ok) tell("OTHER RESULT", [old, now]);
@@ -287,8 +287,8 @@ describe.each(["share", "app"] as const)("random shares: %s", (kind) => {
               f.op("bot", "deploy.ensure_card", {
                 cardId: "web",
                 key: "app",
-                driver: a < 0.4 ? "site" : a < 0.85 ? "compose" : "service",
-                hostnames: a >= 0.85 || b < 0.3 ? [] : ["web.example.com"],
+                driver: a < 0.4 ? "site" : "compose",
+                hostnames: b < 0.3 ? [] : ["web.example.com"],
                 suggest: { room: c < 0.85 ? "Garden" : "No such Room" },
               });
       });

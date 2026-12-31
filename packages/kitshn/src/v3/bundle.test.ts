@@ -68,10 +68,6 @@ it("packs the same files from two checkouts, without git's own, and cleans up", 
     expect(seen[0]!.files).toEqual(seen[1]!.files);
     expect(seen[0]!.files.count).toBe(3);
     expect(seen.some(({ archive }) => existsSync(archive))).toBe(false);
-    // A service takes what is committed, also when the folder holds more.
-    await withBundle("service", join(work, "one"), undefined, async (bundle) =>
-      expect(paths(bundle)).toEqual([".gitignore", "compose.yml", "lib", "lib/run.sh"]),
-    );
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

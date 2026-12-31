@@ -15,7 +15,6 @@ export const isJsonObject = (value: unknown): value is JsonObject => isRecord(va
 export const BUILT_IN_CAPABILITIES = [
   "workload",
   "place",
-  "proxy",
   "repo",
   "zone",
   "values_meta",
@@ -51,7 +50,7 @@ export const isCapabilityKey = (key: string): key is CapabilityKey =>
 export interface CardCapability {
   readonly version: number;
   readonly config: JsonObject;
-  /** The Member whose grants the capability spends (an Action, a proxy key), or null. */
+  /** The Member whose grants the capability spends (an Action), or null. */
   readonly grantedBy: string | null;
 }
 export type CardCapabilities = { readonly [K in CapabilityKey]?: CardCapability };
@@ -59,21 +58,21 @@ export type CardCapabilities = { readonly [K in CapabilityKey]?: CardCapability 
 /**
  * The runtimes of the `workload` capability: one per card, so two runtimes never own the root of one card. `site` serves
  * static files (or one file: `siteFile`) on the edge or on a machine, `cf-worker` runs custom Worker JS on the edge,
- * `compose` and `service` run on a machine under its daemon.
+ * `compose` runs on a machine under its daemon.
  */
-export const WORKLOAD_DRIVERS = ["compose", "service", "cf-worker", "site", "local-port", "port"] as const;
+export const WORKLOAD_DRIVERS = ["compose", "cf-worker", "site", "local-port", "port"] as const;
 export type WorkloadDriver = (typeof WORKLOAD_DRIVERS)[number];
 
 /** The drivers that run only on the edge (`place-edge`). `site` runs on either. */
 export const EDGE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["cf-worker"];
 /** The drivers that run only on a machine. */
-export const MACHINE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["compose", "service", "local-port", "port"];
+export const MACHINE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["compose", "local-port", "port"];
 
 /** Empty state markers. They never decide access: public access is always a Wire of `everyone`. */
 export const CARD_TAGS = ["disabled", "archived"] as const;
 export type CardTag = (typeof CARD_TAGS)[number];
 
-/** Typed references between cards. `uses`: a vault or proxy that the card reads. `preview_of`: a preview and its app. */
+/** Typed references between cards. `uses`: what a card linked to while kitshn had proxies. `preview_of`: a preview and its app. */
 export const LINK_RELATIONS = ["uses", "deploys", "preview_of"] as const;
 export type LinkRelation = (typeof LINK_RELATIONS)[number];
 export interface CardLink {
@@ -183,27 +182,28 @@ export const isPlaceCard = (card: HasCapabilities) => hasCapability(card, "place
 export const PLACE_KINDS = ["machine", "edge"] as const;
 
 /**
- * How traffic reaches the cards of a place. `tunnel` (the default): Cloudflare DNS, Tunnel and Access. `lan`: no
- * Cloudflare object at all; a card stays on loopback and the mesh until a `view` Wire of `everyone` opens it on the LAN.
+ * The cards that were on a machine when it was only on its local network, before 3.0. Nothing adds one any more. An
+ * update wrote the list from `ingress` of the place, which only an older Worker still reads.
  */
-export const PLACE_INGRESSES = ["tunnel", "lan"] as const;
-export type PlaceIngress = (typeof PLACE_INGRESSES)[number];
+export const lanCardsOfMachine = (place: HasCapabilities | undefined): readonly string[] => {
+  const cards = place && capabilityConfig(place, "place")?.["lanCards"];
+  return Array.isArray(cards) ? cards.filter((id) => typeof id === "string") : [];
+};
 
-/** The ingress of a place card; `tunnel` when its config names none. */
-export function placeIngress(place: HasCapabilities): PlaceIngress {
-  const ingress = capabilityConfig(place, "place")?.["ingress"];
-  return ingress === "lan" ? "lan" : "tunnel";
-}
+const LAN_BEFORE = "This app was only on the local network.";
+const LAN_WAY_OUT = "deploy it to a new card.";
+/** What a card from then says, and why it cannot move to the edge. Both name the only way to an address. */
+export const LAN_NO_ADDRESS = `No address. ${LAN_BEFORE} To give it one, ${LAN_WAY_OUT}`;
+export const LAN_STAYS_ON_MACHINE = `${LAN_BEFORE} It cannot move to Cloudflare. To give it an address, ${LAN_WAY_OUT}`;
 
 /**
- * The ingress a workload asks for itself (`workload.ingress`). Only `lan` exists: a LAN workload on a machine with
- * tunnel ingress gets no Cloudflare object, as every card of a `lan` machine does. Missing: the workload follows its
- * machine. `workloadIngress` (compile.ts) combines both; machine-wide `lan` stays the ceiling.
+ * The own ingress of a workload (`workload.ingress`). Only `lan` exists, on cards from before 3.0: a LAN workload gets no
+ * Cloudflare object. `workloadIngress` (compile.ts) combines it with `lanCardsOfMachine`.
  */
 export const WORKLOAD_INGRESSES = ["lan"] as const;
 export type WorkloadIngress = (typeof WORKLOAD_INGRESSES)[number];
 
-/** The ingress that the card's own workload asks for, or null when it follows its machine. */
+/** The ingress of the card's own workload, or null for an ordinary one. */
 export function ownWorkloadIngress(card: HasCapabilities): WorkloadIngress | null {
   return capabilityConfig(card, "workload")?.["ingress"] === "lan" ? "lan" : null;
 }
@@ -310,30 +310,33 @@ export const isValueReadOp = (op: string | null | undefined) =>
   typeof op === "string" && (op.startsWith("secrets.read.") || op.startsWith("values.read."));
 
 /**
- * Accounts left kitshn (#909). No plugin takes the name, so a Wire, a copy or a History line from before can never give
- * a right to something new.
+ * Accounts (#909) and proxies left kitshn. No plugin takes these names, so a Wire, a copy or a History line from before
+ * can never give a right to something new.
  */
-export const ACCOUNTS_GONE = "accounts";
-export const isGoneOp = (op: string) => /^(?:event:)?accounts\./.test(op);
-/** Why a new Wire with these rights is refused, or null: each of them is one to an account. */
+export const GONE: readonly string[] = ["accounts", "proxy"];
+export const isGoneOp = (op: string) => /^(?:event:)?(?:accounts|proxy)\./.test(op);
+/** Why a new Wire with these rights is refused, or null: each of them is one to something that is gone. */
 export const goneWireProblem = (ops: readonly string[] | null): string | null =>
   ops !== null && ops.length > 0 && ops.every(isGoneOp)
-    ? "kitshn keeps no accounts any more, so this Wire would give nothing. Name another right."
+    ? "kitshn has no accounts and no proxies any more, so this Wire would give nothing. Name another right."
     : null;
 
 /** The most exact host-access risk strings that a Compose workload may hold (`K-818`). */
 export const COMPOSE_HOST_ACCESS_MAX = 64;
 
-/** Off-mesh proxy grant token prefix and lifetime caps (`/join/proxy/<proxyCardId>/*`). */
-export const PROXY_TOKEN_PREFIX = "kitshn_proxy_grant_";
-export const PROXY_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60_000;
-
-/** A card whose "Out of date" names only the stores in `cards`, for a reader who does not see the others. */
-export function withoutHiddenStores<T extends { readonly capabilities: CardCapabilities }>(
+/** A card that names only `cards`, in "Out of date" and `lanCards`, for a reader who does not see the others. */
+export function withoutHiddenCards<T extends { readonly capabilities: CardCapabilities }>(
   card: T,
   cards: ReadonlySet<string>,
 ): T {
-  const workload = card.capabilities.workload;
+  const { workload, place } = card.capabilities;
+  if (place !== undefined && lanCardsOfMachine(card).length > 0) {
+    const lanCards = lanCardsOfMachine(card).filter((id) => cards.has(id));
+    return {
+      ...card,
+      capabilities: { ...card.capabilities, place: { ...place, config: { ...place.config, lanCards } } },
+    };
+  }
   const drift = workload?.config["configDrift"];
   if (!workload || !isJsonObject(drift) || !Array.isArray(drift["stores"])) return card;
   const stores = drift["stores"].filter((id) => typeof id === "string" && cards.has(id));

@@ -350,7 +350,7 @@ function cardView(
     ...(connecting && cardHostnames(card).length > 0 ? { connecting } : {}),
     ...(head === ""
       ? {
-          empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
+          empty: mayPublish(scope.map?.display ?? scope.graph, scope.viewer, card.id, scope.now)
             ? ("publish" as const)
             : ("view" as const),
         }
@@ -643,7 +643,12 @@ export function policyAccess(
   input: unknown,
   map: PolicyMap,
 ) {
-  const decoded = Schema.decodeUnknownSync(AccessInput, { onExcessProperty: "error" })(input);
+  let decoded;
+  try {
+    decoded = Schema.decodeUnknownSync(AccessInput, { onExcessProperty: "error" })(input);
+  } catch (error) {
+    throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
+  }
   return readAccess(sql, { caller, now, body: null }, decoded, map);
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runApproved, withApprovals } from "./approval.ts";
+import { refusalSentence } from "@kitshn/core/client";
+import { afterChangeOver, runApproved, withApprovals } from "./approval.ts";
 import type { OpAnswer, OpClient } from "./client.ts";
 import { doAction, type Remote } from "./remote.ts";
 
@@ -66,6 +67,39 @@ async function waitFor(requests: readonly (readonly Read[])[], ms = 60_000) {
   );
   return { result, sent, shown };
 }
+
+describe("a call while kitshn changes over to its new approvals", () => {
+  const early = (starting: boolean): OpAnswer => ({
+    ok: false,
+    error: { code: "refused", message: refusalSentence({ reason: "not-changed-over", starting }) },
+  });
+  /** kitshn is ready after `ready` ms. */
+  async function send(ms: number | null, { ready = 12_000, starting = true, options = {} } = {}) {
+    let [clock, sent] = [0, 0];
+    const said: string[] = [];
+    const client = {
+      call: async () => ((sent += 1), clock < ready ? early(starting) : { ok: false, askId: "ask-1" }),
+    } as unknown as OpClient;
+    const io = {
+      err: (line: string) => said.push(line),
+      sleep: async (step: number) => void (clock += step),
+    };
+    const answer = await afterChangeOver(client, io, ms).call(OP as never, {}, options);
+    return { asked: "askId" in answer, sent, said: said.length };
+  }
+  it("goes out again until kitshn can ask, and says so once", async () => {
+    expect(await send(60_000)).toEqual({ asked: true, sent: 4, said: 1 });
+  });
+  it("ends with the refusal when the time is over, and at once without a wait", async () => {
+    expect(await send(10_000)).toEqual({ asked: false, sent: 3, said: 1 });
+    expect(await send(null)).toEqual({ asked: false, sent: 1, said: 0 });
+  });
+  it("does not wait for something that an owner has to do, nor sends a file twice", async () => {
+    expect(await send(60_000, { starting: false })).toEqual({ asked: false, sent: 1, said: 0 });
+    const options = { body: new Blob(["x"]).stream() };
+    expect(await send(60_000, { options })).toEqual({ asked: false, sent: 1, said: 0 });
+  });
+});
 
 describe("a call that waits for its approval", () => {
   it("goes out again after each change, and runs once somebody approves", async () => {

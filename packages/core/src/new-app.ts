@@ -86,7 +86,6 @@ export interface NewApp {
   readonly hostAccess: readonly string[];
   /** Whether its machine does not say that it checks Compose files. */
   readonly unguarded: boolean;
-  readonly proxies: readonly string[];
   readonly env: readonly {
     readonly key: string;
     readonly kind: "secret" | "value" | "literal";
@@ -98,7 +97,7 @@ const INHERITED_SHOWN = 20;
 /** `opens`: what opens to the internet. `reaches`: what leaves its containers. `gets`: everything else. */
 export function newAppPage(
   app: NewApp,
-  names: Pick<AskNames, "card" | "room" | "member" | "spends">,
+  names: Pick<AskNames, "card" | "room" | "member">,
 ): { readonly opens: string[]; readonly reaches: string[]; readonly gets: AskLine[] } {
   const shares = app.wires.map((wire) => {
     // Two machines or people can have one name.
@@ -121,9 +120,6 @@ export function newAppPage(
         ? [said`Anyone on the internet can open what is in the Room ${names.room(app.roomId)}.`.text]
         : []),
       ...shares.flatMap(({ open, text }) => (open ? [text] : [])),
-      ...app.proxies.flatMap((id) =>
-        names.spends(id) ? [said`Anyone can already call ${names.card(id)} and spend its key.`.text] : [],
-      ),
     ],
     reaches: [
       ...app.hostAccess.map((setting) => hostAccessText(setting).text),
@@ -140,9 +136,6 @@ export function newAppPage(
                 .text,
             ),
           ]
-        : []),
-      ...(app.proxies.length > 0
-        ? [line.decides(said`Calls outside APIs through: ${app.proxies.map((id) => names.card(id))}`.text)]
         : []),
       ...(["secret", "value", "literal"] as const).flatMap((kind) => {
         const keys = app.env

@@ -273,20 +273,6 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
         wires: graph.wires.filter((wire) => wire.who !== memberId),
       });
     }
-    case "place.set_ingress": {
-      const { placeId, ingress } = call.input;
-      return withGraph({
-        cards: graph.cards.map((card) => {
-          const place = card.capabilities.place;
-          if (card.id !== placeId || place === undefined) return card;
-          const config: JsonObject = { ...place.config, ingress };
-          return {
-            ...card,
-            capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },
-          };
-        }),
-      });
-    }
     case "place.set_mesh":
     case "place.set_local_network":
     case "place.set_build_cache": {
@@ -314,7 +300,6 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
     case "client.review":
     case "client.grant":
     case "client.revoke":
-    case "routes.configure": // Only the gateway can confirm route availability.
 
     case "card.look":
     case "card.look_end":

@@ -34,7 +34,7 @@ import {
 } from "../rooms/placement.ts";
 import { APP_DOWN, APP_TEXT } from "./health.ts";
 
-const APP_DRIVERS: ReadonlySet<string | null> = new Set(["compose", "cf-worker", "service"]);
+const APP_DRIVERS: ReadonlySet<string | null> = new Set(["compose", "cf-worker"]);
 const isApp = (card: Card) => APP_DRIVERS.has(workloadDriver(card));
 
 export interface LiveApp {

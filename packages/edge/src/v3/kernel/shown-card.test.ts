@@ -17,3 +17,11 @@ it("names the stores behind an old setting only to a viewer who sees them", () =
   expect(shown(["app"])).toEqual({ since: 1, stores: [] });
   expect(shown(["app", "seen", "hidden"])).toEqual(drift);
 });
+
+it("names the cards that a machine keeps on its local network only to a viewer who sees them", () => {
+  const graph = buildGraph(world([wire("reading", onCard("box"), "bob")]));
+  const config = { kind: "machine", ingress: "lan", lanCards: ["seen", "hidden"] };
+  const box = card("box", "work", { capabilities: { place: { version: 1, grantedBy: null, config } } });
+  const shown = shownCard(graph, M("bob"), box, 100, new Set(["box", "seen"]));
+  expect(shown.capabilities.place?.config).toEqual({ ...config, lanCards: ["seen"] });
+});

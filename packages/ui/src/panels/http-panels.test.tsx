@@ -5,9 +5,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
+import { ActivityView } from "../views/ActivityView.tsx";
 import { httpJobs } from "../rooms/jobs.ts";
 import { BackupsPanel } from "./BackupsPanel.tsx";
-import { HistoryPanel } from "./HistoryPanel.tsx";
 import { LibraryPanel } from "./LibraryPanel.tsx";
 import { MachinesPanel } from "./MachinesPanel.tsx";
 import { PluginsPanel } from "./PluginsPanel.tsx";
@@ -93,8 +93,8 @@ function worker(routes: Readonly<Record<string, unknown>>) {
   return { sent, routes: () => sent.map((each) => each.route) };
 }
 
-/** The History panel over the Worker source, as App.tsx renders it for an admin. */
-const historyProps = {
+/** Activity over the Worker source, as App.tsx renders it for an admin. */
+const activityProps = {
   source,
   jobs: httpJobs,
   graph,
@@ -102,10 +102,15 @@ const historyProps = {
   now: NOW,
   gateOptions: { complete: true, pauseMode: "off" as const },
   undo: async () => ({ ok: true as const, data: { changeId: "0" as never } }),
-  onShowCard: noop,
-  onOpenCard: noop,
-  onClose: noop,
+  admin: true,
+  cardHealth: {},
+  siteReleases: {},
+  cardId: null,
+  onScope: noop,
+  liveTick: 0,
+  nav: {},
 };
+const entry = (name: RegExp) => screen.findByRole("button", { name });
 const job = (
   id: string,
   kind: string,
@@ -141,7 +146,7 @@ describe("over the Worker", () => {
     await expect(source.diagnostics()).rejects.toThrow("/api/diagnostics: expected system diagnostics.");
   });
 
-  it("History keeps the local filter active while a debounced search fetch is in flight", async () => {
+  it("Activity filters the loaded entries at once while a search is on its way", async () => {
     const item = (id: string, summary: string) => ({
       kind: "change" as const,
       key: `change:${id}`,
@@ -180,14 +185,14 @@ describe("over the Worker", () => {
         return heldSearch;
       },
     };
-    render(<HistoryPanel {...historyProps} source={customSource} />);
-    expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
+    render(<ActivityView {...activityProps} source={customSource} />);
+    expect(await entry(/^you created Room Games/)).toBeTruthy();
 
     await userEvent.type(screen.getByRole("searchbox"), "moved");
     // Before and after the 300ms debounce, while the Worker fetch is still pending, only the local match stays visible.
     await waitFor(() => expect(calls).toEqual(["", "moved"]));
-    expect(screen.getByRole("listitem", { name: "Moved riffle to Games" })).toBeTruthy();
-    expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull();
+    expect(await entry(/^you moved riffle to Games/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^you created Room Games/ })).toBeNull();
 
     resolveSearch({
       items: [moved],
@@ -196,11 +201,11 @@ describe("over the Worker", () => {
       includeChanges: true,
       counts: { running: 0, failed: 0 },
     });
-    await waitFor(() => expect(screen.getByRole("listitem", { name: "Moved riffle to Games" })).toBeTruthy());
-    expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull();
+    expect(await entry(/^you moved riffle to Games/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^you created Room Games/ })).toBeNull();
   });
 
-  it("History reads /api/history, loads a change on open, pages with the cursor, and undoes through the store", async () => {
+  it("Activity reads /api/history, loads a change on open, pages with the cursor, and undoes through the store", async () => {
     const changeItem = (id: string, summary: string, extra = {}) => ({
       kind: "change",
       key: `change:${id}`,
@@ -250,27 +255,30 @@ describe("over the Worker", () => {
       },
     });
     const undo = vi.fn(async () => ({ ok: true as const, data: { changeId: "3" as never } }));
-    render(<HistoryPanel {...historyProps} undo={undo} />);
-    const moved = await screen.findByRole("listitem", { name: "Moved riffle to Games" });
-    await userEvent.click(within(moved).getByRole("button", { name: "Details of Moved riffle to Games" }));
+    render(<ActivityView {...activityProps} undo={undo} />);
+    const row = await entry(/^you moved riffle to Games/);
+    const moved = row.closest("li")!;
+    await userEvent.click(row);
     expect(await within(moved).findByRole("region", { name: "Access diff" })).toBeTruthy();
     expect(within(moved).getByRole("region", { name: "Changed fields" }).textContent).toContain("roomId");
     expect(http.routes()).toContain("GET /api/changes/2");
 
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
+    expect(await entry(/^you created Room Games/)).toBeTruthy();
     expect(
       screen.getByText(
-        "End of History. kitshn keeps changes and requests for 30 days, Jobs for 14, and at most the newest 2,000 changes. An owner can change that in Settings.",
+        "kitshn keeps changes and requests for 30 days, Jobs for 14, and at most the newest 2,000 changes. An owner can change that in Settings.",
       ),
     ).toBeTruthy();
 
     await userEvent.click(within(moved).getByRole("button", { name: "Undo this change" }));
+    expect(within(moved).getByText("Who gains and loses access if you undo it")).toBeTruthy();
+    expect(undo).not.toHaveBeenCalled();
     await userEvent.click(within(moved).getByRole("button", { name: "Confirm Undo" }));
     expect(undo).toHaveBeenCalledWith("2");
   });
 
-  it("History hides Map & Cards and Undoable from a viewer who reads no changes", async () => {
+  it("Activity hides Map and Can be undone from a viewer who reads no changes", async () => {
     worker({
       "GET /api/history?limit=50": {
         items: [],
@@ -280,14 +288,16 @@ describe("over the Worker", () => {
         counts: { running: 0, failed: 0 },
       },
     });
-    render(<HistoryPanel {...historyProps} />);
-    expect(await screen.findByText("No entry matches.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Map & Cards" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Undoable" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Access & Wires" })).toBeTruthy();
+    render(<ActivityView {...activityProps} />);
+    expect(await screen.findByText("Nothing happened here yet.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Map" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Access" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Any state" }));
+    expect(screen.getByRole("menuitem", { name: "Failed" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Can be undone" })).toBeNull();
   });
 
-  it("History shows a request of several people in the same row, with its own page", async () => {
+  it("Activity shows a request of several people in the same row, with its own page", async () => {
     const request = {
       kind: "ask",
       key: "ask:r1",
@@ -324,12 +334,13 @@ describe("over the Worker", () => {
         counts: { running: 99, failed: 0, moreRunning: true },
       },
     });
-    render(<HistoryPanel {...historyProps} />);
-    const row = await screen.findByRole("listitem");
-    screen.getByRole("button", { name: "Running, 99+" });
-    for (const text of ["from Chrome on a Mac", "taken back by Dana", "not sent by them", "CANCELED"])
+    render(<ActivityView {...activityProps} />);
+    const button = await entry(/^claude-laptop wanted to restart riffle Withdrawn/);
+    const row = button.closest("li")!;
+    screen.getByText("99+ running");
+    await userEvent.click(button);
+    for (const text of ["CANCELED", "Dana", "Not by the person whose name it has"])
       within(row).getByText(text);
-    await userEvent.click(within(row).getByRole("button", { name: /^Details of/ }));
     within(row).getByText("Dana and Sam");
     // kitshn does not know which login reads, so it does not say "another".
     within(row).getByText(
@@ -338,13 +349,13 @@ describe("over the Worker", () => {
     );
     // What the caller wrote cannot turn the text around.
     const notes = within(row).getAllByText("Ready \uFFFDtxt");
-    expect(notes.map(({ tagName }) => tagName)).toEqual(["BDI", "BDI"]);
+    expect(notes.map(({ tagName }) => tagName)).toEqual(["BDI"]);
     within(row).getByText("Sam");
     const page = within(row).getByRole("link", { name: "Open request ↗" });
     expect(page.getAttribute("href")).toBe("/ask/r1?request=1");
   });
 
-  it("History links the Approval page of an Ask only for a viewer who can open it", async () => {
+  it("Activity links the Approval page of an Ask only for a viewer who can open it", async () => {
     const ask = (id: string, readable: boolean) => ({
       kind: "ask",
       key: `ask:${id}`,
@@ -377,20 +388,21 @@ describe("over the Worker", () => {
         counts: { running: 2, failed: 0 },
       },
     });
-    render(<HistoryPanel {...historyProps} />);
-    const mine = await screen.findByRole("listitem", { name: "Asked to restart riffle" });
-    expect(within(mine).getByRole("link", { name: "Review ↗" })).toBeTruthy();
-    const theirs = screen.getByRole("listitem", { name: "Asked to roll back riffle" });
-    expect(within(theirs).queryByRole("link", { name: "Review ↗" })).toBeNull();
+    render(<ActivityView {...activityProps} />);
+    const mine = await entry(/^claude-laptop wants to restart riffle/);
+    await userEvent.click(mine);
+    expect(within(mine.closest("li")!).getByRole("link", { name: "Open Approval ↗" })).toBeTruthy();
+    const theirs = await entry(/^claude-laptop wants to roll back riffle/);
+    await userEvent.click(theirs);
+    expect(within(theirs.closest("li")!).queryByRole("link", { name: "Open Approval ↗" })).toBeNull();
   });
 
-  it("History asks the Worker with the deep-link card and a waited search", async () => {
+  it("Activity asks the Worker with its Room and a waited search", async () => {
     const http = worker({});
-    render(<HistoryPanel {...historyProps} initialFilter={{ cardId: "riffle" as never }} />);
-    await waitFor(() => expect(http.routes()).toContain("GET /api/history?limit=50&cardId=riffle"));
-    expect(screen.getByRole("button", { name: "Remove card filter riffle" })).toBeTruthy();
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search History" }), "deploy");
-    await waitFor(() => expect(http.routes()).toContain("GET /api/history?limit=50&cardId=riffle&q=deploy"));
+    render(<ActivityView {...activityProps} roomId={"games" as never} />);
+    await waitFor(() => expect(http.routes()).toContain("GET /api/history?limit=50&roomId=games"));
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search Activity" }), "deploy");
+    await waitFor(() => expect(http.routes()).toContain("GET /api/history?limit=50&roomId=games&q=deploy"));
   });
 
   it("Backups lists backup and restore runs from /api/jobs and starts backup.run and backup.restore over /op", async () => {
@@ -577,10 +589,6 @@ describe("over the Worker", () => {
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
-      "POST /op/identity.status": {
-        ok: true,
-        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0, moves: false, movesAt: null },
-      },
       "GET /api/plugins": {
         ...pluginsBody,
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
@@ -611,7 +619,6 @@ describe("over the Worker", () => {
         source={source}
         admin
         owner={false}
-        canSwitchIdentity
         now={NOW}
         subscribeBrowser={subscribeBrowser}
         {...settingsProps}
@@ -655,7 +662,6 @@ describe("over the Worker", () => {
     expect(
       http.sent.filter((each) => each.route.startsWith("POST") || each.route.startsWith("DELETE")),
     ).toEqual([
-      { route: "POST /op/identity.status", body: {} },
       { route: "POST /op/oauth.list", body: {} },
       { route: "POST /api/push/subscribe", body: newDevice },
       { route: "DELETE /api/push/dev-1", body: null },
@@ -719,16 +725,7 @@ describe("over the Worker", () => {
       },
       "POST /op/passkey/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: [] } },
     });
-    render(
-      <SettingsPanel
-        {...settingsProps}
-        admin
-        owner={false}
-        canSwitchIdentity={false}
-        now={NOW}
-        source={source}
-      />,
-    );
+    render(<SettingsPanel {...settingsProps} admin owner={false} now={NOW} source={source} />);
     await userEvent.click(screen.getByRole("button", { name: "Sign out everywhere…" }));
     await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await screen.findByText(/^Signed out of 1 sites/)).toBeTruthy();

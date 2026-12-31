@@ -339,7 +339,7 @@ describe.each(["map", "list"])("the frame around the view %s", (view) => {
 
   it("opens the history of a card", async () => {
     await menu("View history");
-    expect(await screen.findByRole("dialog", { name: "History" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
   });
 
   it("opens the icons of a card", async () => {

@@ -232,7 +232,9 @@ it("gives old files only to who may open the Site now", async () => {
   expect(mine).toMatchObject({ status: 200, text: "part 1" });
   expect(mine.headers.get("cache-control")).toBe("private, no-cache");
   now += OLD_ASSET_MS;
-  const later = { cookie: "__Host-kitshn-login-token=" + (await accessToken("open-closed-aud", { email })) };
+  const issuedAt = Math.floor(now / 1000);
+  const login = await accessToken("open-closed-aud", { email }, { issuedAt, expiresAt: issuedAt + 300 });
+  const later = { cookie: "__Host-kitshn-login-token=" + login };
   expect(await got("/", later)).toBe("page 2");
   expect(await got(old, later)).toBe(404);
 });

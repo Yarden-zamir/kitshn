@@ -11,9 +11,7 @@ import {
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
   PROBLEM_EFFECTS,
-  capabilityConfig,
   cardTarget,
-  effectiveWires,
   externalPluginOf,
   capabilityKeys,
   isActive,
@@ -21,14 +19,10 @@ import {
   isMachineCard,
   isPlaceCard,
   issueMuteKey,
-  linksOf,
   largeText,
   openText,
-  PROXY_CALL_OP,
-  opPatternCovers,
   parseIssueMuteKey,
   roomTarget,
-  secretReadOp,
   sshAgainSteps,
   storageText,
   unknownEffect,
@@ -44,8 +38,8 @@ import {
   type ReturnedCopy,
   type RoomId,
   type Target,
-  type Wire,
   isRecord,
+  type Wire,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import {
@@ -73,7 +67,6 @@ import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
 import { alertBadge, alertsOf, healthText } from "../rooms/health.ts";
 import type { EnvChecks } from "../rooms/use-env-checks.ts";
-import { cardOpGate } from "../rooms/impact.ts";
 import { hasOutput } from "../rooms/jobs.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { command, look, type Advice, type Steps } from "./advice.ts";
@@ -110,6 +103,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_unguarded: "Machine does not check its apps",
   machine_disk: "Disk nearly full",
   machine_marker: "Backup or restore did not finish",
+  machine_no_docker: "App runs without Docker",
   app_health: "App not well",
   app_drift: "App runs with old settings",
   app_missing: "App not on its new computer",
@@ -124,8 +118,6 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   plugin_unregistered: "Plugin not set up",
   mixed_host_loopback: "Apps can reach other machines",
   server_mesh_unchecked: "Programs can reach other machines",
-  proxy_backend_bypass: "Rules of a proxy can be skipped",
-  public_proxy_spend: "Anyone can spend a key",
   wire_public: "Anyone can do more than look",
   visitors_ask: "Visitors can ask for access",
   cloudflare_problem: "Cloudflare problem",
@@ -145,6 +137,8 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   client_old: "Old command line",
   approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
+  passkey_only: "One way in",
+  share_counts: "Share counts again",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -169,6 +163,7 @@ const CARD_LINE: Readonly<Record<string, string>> = {
   machine_offline: "Offline",
   machine_disk: "Disk nearly full",
   machine_marker: "A backup or restore did not finish",
+  machine_no_docker: "Ran without Docker, from before 3.0",
   machine_unguarded: "Needs an update",
   daemon_legacy: "Runs an old version",
   update_waits: "An update waits",
@@ -179,8 +174,6 @@ const CARD_LINE: Readonly<Record<string, string>> = {
   pr_waiting: "A run waits for your OK",
   mixed_host_loopback: "Its apps can reach your other machines",
   server_mesh_unchecked: "Its programs can reach your other machines",
-  proxy_backend_bypass: "Its rules can be skipped",
-  public_proxy_spend: "Anyone can spend its key",
   cloudflare_problem: "Its last change did not reach Cloudflare",
   files_missed: "New files start nothing",
   usage_anomaly: "Uses more than on other days",
@@ -272,6 +265,9 @@ export interface HealthInput extends Pick<
   readonly version?: string | null;
   readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
+  readonly passkeyOnly?: boolean;
+  /** The shares that count only since kitshn changed over, for an owner. */
+  readonly sharesSinceMove?: readonly string[];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -786,8 +782,8 @@ function permissionIssues(input: HealthInput): Issue[] {
         : []),
     ];
   });
-  const wires = [...graph.wires.values()].flatMap((wire): Issue[] => {
-    if (!isActive(wire, now)) return [];
+  const active = [...graph.wires.values()].filter((wire) => isActive(wire, now));
+  const about = (wire: Wire) => {
     const cardId = wire.targetKind === "card" ? (wire.targetId as CardId) : null;
     const base = {
       name:
@@ -805,6 +801,30 @@ function permissionIssues(input: HealthInput): Issue[] {
       steps,
       command: cardId === null ? null : command(["access", cardId], null),
     });
+    return { base, access };
+  };
+  const since = active
+    .filter(({ id }) => input.sharesSinceMove?.includes(id))
+    .map((wire) => {
+      const { base, access } = about(wire);
+      return issue({
+        ...base,
+        id: `counts:${wire.id}`,
+        kind: "share_counts",
+        when: "later",
+        icon: "key",
+        text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it again.`,
+        detail:
+          "This share gave nothing until kitshn changed over to its new approvals. Now it gives what it says, on its conditions.",
+        advice: access(
+          "Decide whether this share may stay. Nothing is broken.",
+          "If not, change or remove it under Access.",
+          "If it may stay, ignore this. It goes away by itself after four weeks.",
+        ),
+      });
+    });
+  const wires = active.flatMap((wire): Issue[] => {
+    const { base, access } = about(wire);
     // An owner may have made it for visitors, who could ask without a login until 27 Dec 2026.
     if (wire.who === EVERYONE_MEMBER_ID && wire.asks !== null)
       return [
@@ -855,7 +875,7 @@ function permissionIssues(input: HealthInput): Issue[] {
       ];
     return [];
   });
-  return [...keys, ...wires];
+  return [...keys, ...since, ...wires];
 }
 
 /**
@@ -1187,7 +1207,7 @@ function actionIssues(input: HealthInput): Issue[] {
   return [...runs, ...failed];
 }
 
-// ── Containment and proxies (K-701, K-818) ──────────────────────────────────
+// ── Containment (K-701, K-818) ──────────────────────────────────────────────
 
 /** A host process or plugin beside the containers: an external capability, or a workload that is no container. */
 const isHostTool = (card: Card) =>
@@ -1273,119 +1293,6 @@ function containmentIssues(input: HealthInput): Issue[] {
   });
 }
 
-/** An active Wire of everyone that lets anyone call the proxy with no approval: it spends the key of the proxy. */
-const spendsPublicly = (wire: Wire, now: number) =>
-  wire.who === EVERYONE_MEMBER_ID &&
-  isActive(wire, now) &&
-  wire.asks === null &&
-  (wire.level === "use" || wire.level === "control") &&
-  (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP)));
-
-/** The secret headers of a proxy config: `auth` as one header or a list of them. */
-function proxyKeys(card: Card): string[] {
-  const auth = capabilityConfig(card, "proxy")?.["auth"];
-  const list = Array.isArray(auth) ? auth : auth === undefined || auth === null ? [] : [auth];
-  return list.flatMap((each) => (isRecord(each) && typeof each.key === "string" ? [each.key] : []));
-}
-
-const hostOf = (text: unknown): string | null => {
-  if (typeof text !== "string") return null;
-  const withScheme = text.includes("://") ? text : `https://${text}`;
-  return URL.canParse(withScheme) ? new URL(withScheme).hostname.toLowerCase() : null;
-};
-
-function proxyIssues(input: HealthInput): Issue[] {
-  const { graph, now } = input;
-  const proxies = [...graph.cards.values()].filter((card) => capabilityConfig(card, "proxy") !== null);
-  const machineLeaves = [...graph.members.values()].filter(
-    (member) => member.kind === "leaf" && member.verifier === "place",
-  );
-  return proxies.flatMap((proxy): Issue[] => {
-    const base = {
-      icon: "token",
-      name: cardFace(proxy).title,
-      cardId: proxy.id,
-      fix: { kind: "card", cardId: proxy.id, label: "Change access" },
-    } as const;
-    const access = command(["access", proxy.id], null);
-    const publicWire = effectiveWires(graph, cardTarget(proxy.id)).find((wire) => spendsPublicly(wire, now));
-    // A machine that reads the key of the proxy itself can hand it to its apps, which then skip the proxy's rules.
-    const vault = graph.cards.get((linksOf(proxy, "uses")[0]?.toCardId ?? proxy.id) as CardId);
-    const readers =
-      vault === undefined
-        ? []
-        : machineLeaves.filter((leaf) =>
-            proxyKeys(proxy).some(
-              (key) =>
-                cardOpGate(graph, leaf.id as MemberId, vault, "control", secretReadOp(key), now).kind ===
-                "allow",
-            ),
-          );
-    // The upstream of the proxy is an app on the map that callers also reach without it.
-    const upstream = hostOf(capabilityConfig(proxy, "proxy")?.["baseUrl"]);
-    const backends =
-      upstream === null
-        ? []
-        : [...graph.cards.values()].filter(
-            (card) =>
-              card.id !== proxy.id &&
-              workloadDriver(card) !== null &&
-              hostOf(cardFace(card).address) === upstream &&
-              effectiveWires(graph, cardTarget(card.id)).some(
-                (wire) => isActive(wire, now) && wire.level !== "view",
-              ),
-          );
-    return [
-      ...(publicWire === undefined
-        ? []
-        : [
-            issue({
-              ...base,
-              id: `public_proxy_spend:${proxy.id}`,
-              kind: "public_proxy_spend",
-              when: "now",
-              text: `Anyone on the internet can spend its key${publicWire.targetKind === "room" ? ", through its Room" : ""}.`,
-              detail: "Remove the Wire of everyone. Give callers a Wire of their own or a proxy token.",
-              advice: {
-                steps: [
-                  "See who can use it.",
-                  `Remove the share of Everyone${publicWire.targetKind === "room" ? " from its Room" : ""}, under Access.`,
-                  "Give each caller a share or a proxy token of their own.",
-                ],
-                command: access,
-              },
-            }),
-          ]),
-      ...(readers.length === 0 && backends.length === 0
-        ? []
-        : [
-            issue({
-              ...base,
-              id: `proxy_backend_bypass:${proxy.id}`,
-              kind: "proxy_backend_bypass",
-              when: "later",
-              text:
-                readers.length > 0
-                  ? `${readers.map((leaf) => leaf.name).join(", ")} can read its key, so its rules do not stop them. Take that access away.`
-                  : `People also reach ${names(backends)} directly, so its rules do not stop them. Take that access away.`,
-              detail:
-                "Keep the key in a vault that only this proxy reads, and let people reach the app only through it.",
-              advice:
-                readers.length > 0
-                  ? look(
-                      "Move the key to a vault that only this proxy reads.",
-                      "Take the shares away that let a machine read it.",
-                    )
-                  : look(
-                      "Look who can use the app itself, under Access on its card.",
-                      "Take those shares away, and share the proxy instead.",
-                    ),
-            }),
-          ]),
-    ];
-  });
-}
-
 // ── Reported card issues (`card-issue`) ─────────────────────────────────────
 
 /** What a machine reports about itself, and what a plugin reports about its card. */
@@ -1408,6 +1315,12 @@ function reportedAdvice({ kind, advice }: CardIssue, cardId: CardId): Advice {
       ],
       command: command(["service", "logs"], null, { on: cardId }),
     };
+  if (kind === "machine_no_docker")
+    return look(
+      "Give the app a compose.yaml, and deploy it to a card of its own.",
+      "Copy its data from apps/<card>/data, in the data folder of kitshn on that machine.",
+      "Stop the old one if it still runs, and delete this card.",
+    );
   const [first, second, third] = advice?.steps ?? [];
   if (kind.includes(".") && first !== undefined)
     return {
@@ -1722,25 +1635,46 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
     }),
   ];
 };
-/** What to do before kitshn changes over by itself. */
+/** Advice before the trouble starts: a passkey login that breaks at Cloudflare locks every owner out of each change. */
+const passkeyOnlyIssues = ({ passkeyOnly }: HealthInput): Issue[] =>
+  passkeyOnly
+    ? [
+        issue({
+          id: "passkey:only",
+          kind: "passkey_only",
+          when: "later",
+          icon: "key",
+          name: "One way in",
+          text: "Every full control of kitshn asks for a passkey.",
+          detail:
+            "If the passkey login in Cloudflare breaks, nobody can change anything here until it works again. Then run the kitshn installer again. It repairs that login.",
+          advice: look(
+            "Give one person you trust control of kitshn without a passkey. Or keep it as it is, and ignore this.",
+            "The entry goes away once somebody has that control.",
+          ),
+          cardId: null,
+          fix: { kind: "room", roomId: KITSHN_ROOM_ID },
+        }),
+      ]
+    : [];
+/** What keeps kitshn from changing over to combined approvals. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
     ? [
         issue({
           id: "approvals:wait",
           kind: "approvals_wait",
-          when: "later",
+          when: "now",
           icon: "key",
           name: "New approvals",
-          text: `${approvalsWait.stops ? "kitshn waits with a change." : "kitshn changes over soon."} ${approvalsWait.text}`,
-          detail: approvalsWait.stops
-            ? "Everything works as before until then. kitshn tries again each day."
-            : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
+          text: `kitshn cannot ask anybody for an approval until this is done. ${approvalsWait.text}`,
+          detail:
+            "Whatever needs no approval works as before. kitshn tries again every few minutes, and changes over by itself then.",
           facts: [],
-          advice: look(
-            "Do what the text above says.",
-            "Look under Settings, Combined approvals & trusted devices, how it stands.",
-          ),
+          advice: {
+            steps: ["Do what the text above says.", "A few minutes later this entry goes away by itself."],
+            command: approvalsWait.command ? { text: approvalsWait.command, needs: null } : null,
+          },
           cardId: null,
           fix: { kind: "settings" },
         }),
@@ -1875,7 +1809,6 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...actionIssues(input).filter(current),
     ...permissionIssues(input),
     ...usageIssues(input),
-    ...proxyIssues(input),
     ...integrationIssues(input),
     ...gitHubIssues(input),
     ...missedFiles(input),
@@ -1883,6 +1816,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...programIssues(input),
     ...moveIssues(input),
     ...passkeyIssues(input),
+    ...passkeyOnlyIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

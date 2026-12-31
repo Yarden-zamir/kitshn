@@ -1,5 +1,5 @@
 import { NotSent, reasonFor } from "./identity.ts";
-import type { RequestResponse, RequestView } from "@kitshn/core/client";
+import { isPrivateOrigin, type RequestResponse, type RequestView } from "@kitshn/core/client";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
@@ -64,7 +64,7 @@ function trusted(source: RequestSource) {
     source.member.trim() &&
     source.installation.trim() &&
     URL.canParse(source.origin) &&
-    new URL(source.origin).protocol === "https:" &&
+    isPrivateOrigin(new URL(source.origin)) &&
     new URL(source.origin).origin === source.origin
   );
 }

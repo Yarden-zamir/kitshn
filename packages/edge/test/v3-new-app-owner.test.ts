@@ -57,7 +57,7 @@ describe("a repository without a share", () => {
     const other = await deploy(f, run(4), { hostnames: ["shop.example.com"] });
     expect(other.askId).toEqual(expect.any(String));
   });
-  scenario("only another need is another question, and not another release, command or order", async (f) => {
+  scenario("only another need is another question, and not another release, button or order", async (f) => {
     start(f);
     const build = {
       on: "github.tagged",
@@ -77,7 +77,7 @@ describe("a repository without a share", () => {
       { ...recipe, releaseDigest: "a".repeat(64) },
       { ...recipe, hostnames: recipe.hostnames.toReversed() },
       { ...recipe, envSummary: [{ key: "OTHER", kind: "value", optional: true }] },
-      { ...recipe, commands: ["Say hello"], buttons: true },
+      { ...recipe, buttons: true },
       {
         ...recipe,
         uploads: [

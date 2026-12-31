@@ -923,32 +923,6 @@ describe("the session endpoint", () => {
     expect(redeems).toEqual([]);
   });
 
-  it("persists a failed exit if a redeemed Action has no service context", async () => {
-    const { port, jobs, reports } = endpoint(() => ({
-      jobId: J("missing"),
-      spec: {
-        kind: "action",
-        service: null,
-        supervised: true,
-        cardId: C("web"),
-        argv: ["true"],
-        cwd: null,
-        env: {},
-        tty: false,
-        stdin: false,
-      },
-    }));
-    const c = await client(port);
-    await c.ended;
-    expect(c.frames).toContainEqual(
-      expect.objectContaining({ channel: "exit", error: expect.stringContaining("Deploy the service") }),
-    );
-    const failure = { jobId: "missing", event: { kind: "exit", code: null, signal: null } };
-    expect(reports).toEqual([failure]);
-    jobs.flushReports();
-    expect(reports).toEqual([failure, failure]);
-  });
-
   const unstarted: readonly JobSpec[] = [
     run("true"),
     { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} },

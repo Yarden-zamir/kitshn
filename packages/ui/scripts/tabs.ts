@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type BrowserContextOptions, type Page, type WebSocketRoute, chromium } from "playwright";
 import { askBody, stateBody } from "../src/lib/kernel-fixture.ts";
-import { IDLE_MS, LOGIN_COOLDOWN_MS, SETTLE_MS } from "../src/lib/reload.ts";
+import { IDLE_MS, LOGIN_COOLDOWN_MS, RULES_IDLE_MS, SETTLE_MS } from "../src/lib/reload.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" } } });
 if (args.out) mkdirSync(args.out, { recursive: true });
@@ -144,10 +144,17 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
       send: (event) => sockets.forEach((socket) => socket.send(JSON.stringify(event))),
       pass,
       async show(visible) {
-        await page.evaluate((next) => {
-          sessionStorage.setItem("test:hidden", next ? "0" : "1");
-          document.dispatchEvent(new Event("visibilitychange"));
-        }, visible);
+        const set = () =>
+          page.evaluate((next) => {
+            sessionStorage.setItem("test:hidden", next ? "0" : "1");
+            document.dispatchEvent(new Event("visibilitychange"));
+          }, visible);
+        await set().catch(async (error) => {
+          // The tab may reload itself in this moment. The page after that gets the same.
+          if (!String(error).includes("Execution context was destroyed")) throw error;
+          await ready();
+          await set();
+        });
         await settle();
       },
       prompt: page.getByRole("button", { name: /New version|Sign in again|Access rules changed/ }),
@@ -293,12 +300,12 @@ const MAP: typeof BOTH = {
     assert.equal(loads(), 1);
     assert.equal(await field.inputValue(), "Attic");
     await page.keyboard.press("Escape");
-    await pass(IDLE_MS / 2);
+    await pass(RULES_IDLE_MS / 2);
     assert.equal(loads(), 1);
     assert.equal(await prompt.count(), 1);
     // The new page has the new rules.
     world.rules = false;
-    await pass(IDLE_MS);
+    await pass(RULES_IDLE_MS);
     await prompt.waitFor({ state: "detached" });
     await build();
     assert.equal(loads(), 2);

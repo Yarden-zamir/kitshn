@@ -89,7 +89,7 @@ async function decisions(sql: SqlStorage) {
         },
       },
     } as Record<string, JsonObject>,
-    links: [{ relation: "uses", toCardId: "vault", config: {} }],
+    links: [{ relation: "deploys", toCardId: "vault", config: {} }],
   });
   store.putCard(sql, card("vault", { roomId: "team", capabilities: { values_meta: {} } }));
   store.putCard(sql, { ...shop, tags: ["archived"] });
@@ -139,7 +139,6 @@ async function decisions(sql: SqlStorage) {
   leaf("nas-leaf", "place", "nas");
   leaf("agent", "place", "box/t3:thread-1", { name: "agent", parentPlaceId: "box" });
   leaf("app-connection", "oauth", LEAK);
-  leaf("ci-token", "proxy_token", `vault:${LEAK}`);
   leaf("card-view", "view", "card:shop");
   store.putMember(sql, { id: "friends", kind: "set", body: { name: "Friends" } });
   store.putMember(sql, { id: "agents", kind: "set", body: { name: "Agents" } });
@@ -175,14 +174,6 @@ async function decisions(sql: SqlStorage) {
       level: "view",
       ops: ["card.read"],
     }),
-    wire("w-token", {
-      who: "ci-token",
-      targetKind: "card",
-      targetId: "vault",
-      level: "use",
-      ops: ["proxy.call"],
-      endsAt: NOW + DAY,
-    }),
   ])
     store.putWire(sql, each);
 
@@ -196,7 +187,6 @@ async function decisions(sql: SqlStorage) {
   });
   store.putValue(sql, { cardId: "vault", key: "PORT", value: "8080", encrypted: false });
   store.putLayout(sql, "map", { zoom: 2 });
-  sql.exec("INSERT INTO gateway_routes VALUES ('nas','shop','box','[]',1)");
   for (const [id, owner] of [
     ["on-push", "ana"],
     ["of-connection", "app-connection"],
@@ -425,7 +415,7 @@ export const tablesOf = (sql: SqlStorage): string[] =>
     .toArray()
     .map(({ name }) => name);
 
-const OPS = [null, "secrets.read.TOKEN", "compose.deploy", "card.read", "proxy.call"];
+const OPS = [null, "secrets.read.TOKEN", "compose.deploy", "card.read"];
 /**
  * What everybody may do: for each person, agent, machine, repository, token and set, on each card and Room, at each
  * level, with and without a passkey, outright or after whose approval.
@@ -437,7 +427,7 @@ export function rights(sql: SqlStorage, now = NOW): Record<string, string> {
   const found: Record<string, string> = {};
   const targets = [...[...graph.rooms.keys()].map(roomTarget), ...[...graph.cards.keys()].map(cardTarget)];
   for (const member of graph.members.values()) {
-    if (member.kind === "leaf" && ["oauth", "proxy_token"].includes(member.verifier)) continue;
+    if (member.kind === "leaf" && member.verifier === "oauth") continue;
     found[`leaves of ${member.id}`] = [...leavesOf(graph, member.id)].sort().join();
     if (member.kind !== "leaf") continue;
     found[`acts as ${member.id}`] = [...callerLeaves(graph, member.id)].sort().join();

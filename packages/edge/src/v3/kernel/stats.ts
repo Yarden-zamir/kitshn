@@ -4,6 +4,7 @@
 // - Health: a daemon sends a change of the health of a Compose card. The Worker keeps the cards with a
 //   problem in `plugin_kv` (kind `card-health`, one row per place), never in `cards`, so a badge makes no History,
 //   no Undo and no reconcile. A write happens only when the stored map changes.
+import { oldServiceProblem } from "./action-needs.ts";
 import {
   CARD_ISSUE_MAX_PER_CARD,
   CardHealthSchema,
@@ -316,12 +317,14 @@ const issueKey = (issue: Pick<CardIssue, "kind" | "slotId">) => `${issue.kind}\u
 
 /**
  * Why the card may not carry an issue of `kind`, or null: `<plugin>.<kind>` needs `external:<plugin>`. A machine reports
- * `machine_disk` and `machine_marker`. Every other built-in Health kind is the Worker's own, never a report.
+ * `machine_disk`, `machine_marker` and `machine_no_docker`. Every other built-in Health kind is the Worker's own, never a report.
  */
 export function issueKindProblem(card: Card, kind: string): string | null {
   if (!ISSUE_KIND_PATTERN.test(kind)) return `${kind} is no issue kind`;
   if (kind === "machine_disk" || kind === "machine_marker")
     return hasCapability(card, "place") ? null : `card ${card.id} is no machine`;
+  if (kind === "machine_no_docker")
+    return oldServiceProblem(card) ? null : `card ${card.id} runs in Docker or on no machine`;
   const dot = kind.indexOf(".");
   if (dot < 0) return `${kind} is a Health kind of kitshn itself`;
   const plugin = kind.slice(0, dot);

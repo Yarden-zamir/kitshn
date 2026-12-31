@@ -72,8 +72,8 @@ export function world(
   wires: readonly Wire[],
   options: {
     publicSite?: boolean;
-    /** The ingress of the place `mac` (section 2.2); `tunnel` by default. */
-    ingress?: "tunnel" | "lan";
+    /** The cards of `mac` from when it was only on its local network. */
+    lanCards?: string[];
     /** The capabilities of the card `site`; a Compose app by default. */
     site?: Capabilities;
     /** More cards in room `work`, placed on `mac`. */
@@ -89,7 +89,7 @@ export function world(
   const of = (id: string, more: Parameters<typeof card>[1]): Card =>
     toCard(card(id, { roomId: "work", ...more }));
   const site = of("site", { capabilities: options.site ?? { workload: { driver: "compose" } } });
-  const place = options.ingress === undefined ? {} : { ingress: options.ingress };
+  const place = options.lanCards === undefined ? {} : { lanCards: options.lanCards };
   const mac = of("mac", { capabilities: { place } });
   const more = (options.cards ?? []).map(({ id, ...parts }) => of(id, { placeId: "mac", ...parts }));
   const publicIds = [

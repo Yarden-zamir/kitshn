@@ -35,6 +35,7 @@ import {
   type Target,
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
+  passOn,
 } from "@kitshn/core";
 import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
@@ -73,7 +74,7 @@ import {
   readOnce,
   type RecipePart,
 } from "./operation-references.ts";
-import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { graphEntities, loadGraph, nameOf, reviewGraph, type Titles, withTitles } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
 import { encodePatch } from "./changes.ts";
@@ -93,8 +94,7 @@ import { timeRests } from "./site-go-back.ts";
 import { timeChangeOf } from "../plugins/site-time.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
-import { resolveRunOn } from "./placement.ts";
-import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
+import { findCardByRepoKey, resolveRunOn } from "./placement.ts";
 import { lookOpens, openLooks, endOf } from "./looks.ts";
 import { noteNo, noteShares } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
@@ -138,6 +138,8 @@ export interface OperationHooks {
   browser?: Kernel["browser"];
   /** For a call that runs and only takes access away: a Pause does not end its approvals. */
   goesOnPaused?: boolean;
+  /** The deploy of the request is live, so the app is not as it was before. A Pause ends nothing of it either. */
+  live?: boolean;
   /** Current Sessions authority digest, including the membership generation. Null disables device methods. */
   keyAuthority?(leaf: MemberId): string | null;
   /** Resolve only explicitly authorized provider Members for these exact parameters. */
@@ -152,9 +154,6 @@ export interface OperationRequest extends OperationHooks {
 
 const MAKES_APP = "deploy.ensure_card";
 const MAKES_BUILDS = "subscriptions.replace";
-/** It gives one app its right on a machine again (`connected-again.ts`), and starts no version of it. */
-const ofApp = ({ requirements }: { readonly requirements: readonly Requirement[] }) =>
-  requirements.some(({ op }) => op?.startsWith("app.run."));
 type Wanted = {
   readonly needs: readonly Requirement[];
   readonly who: MemberId | null;
@@ -195,7 +194,7 @@ export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
 
 /**
  * Whether the people whom the shares ask can say yes to all of a new app. Several of them can lend an address or a machine
- * that no share covers, never the Room or what a service starts. It looks only at the fewest people who can say yes to the
+ * that no share covers, never the Room. It looks only at the fewest people who can say yes to the
  * rest: if one person can, a second share that asks them with somebody who could lend does not count.
  */
 export function giveTogether(
@@ -253,12 +252,19 @@ export const saysOnPage = ({
     shared ?? null,
     effects.flatMap((text, at) => (passing.includes(text) ? [] : [`${kinds[at]} ${text}`])).sort(),
   ]);
+/** A page without the lines that may change after the yes. */
+const lasting = (review: Projection["review"]) => {
+  const { passing = [], effects, kinds, ...spec } = review.spec;
+  const stays = (_: unknown, at: number) => !passing.includes(effects[at]!);
+  return { ...review, spec: { ...spec, effects: effects.filter(stays), kinds: kinds.filter(stays) } };
+};
 /** The run gave another map than the one that people approved. */
 export class OtherMap extends Error {}
 type Start = {
   projection: Projection;
   /** The projection with what the finished map shows, for a new request. */
   finish?: (() => Projection) | undefined;
+  onAsk?: SeveralCall["onAsk"];
 };
 
 export function operationSource(hooks: OperationHooks): Source {
@@ -385,7 +391,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         (!started && connectedAgain(loadGraph(s.sql), projection.review.spec) !== null) ||
         // It would start by itself, for a login that its person ended or for somebody else.
         (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
-        (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
+        (!paused && !hooks.goesOnPaused && !hooks.live && pauseModeOf(s.sql) !== "off")
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
@@ -394,6 +400,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // A deploy that started goes on, whatever became of the app since. So do the Actions that it brought.
       if (
         app &&
+        !hooks.live &&
         !saved?.stands &&
         appState(s.sql, scope.cards.get(app.cardId)) !== app.before &&
         !(bindsOf(op).untilStart && hasStart(s.sql, id))
@@ -410,6 +417,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // Somebody made the app meanwhile, as another card.
+      const [repoId, ...key] = (projection.makes ?? projection.newApp?.key)?.split(":") ?? [];
+      if (!started && op === MAKES_APP && repoId && findCardByRepoKey(graph, repoId, key.join(":")))
+        return null;
       // The page names the machine, and new apps may not go there any more.
       const { place = PLACE_EDGE_ID } = projection.review;
       if (!started && place !== PLACE_EDGE_ID) {
@@ -427,9 +438,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
+      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS)) {
         // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
-        if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
+        const open = spec.requirements.filter((need) => !runs(graph, caller, false, need, s.now()));
+        if (open.length === 0 || open.some((need) => scope.readers(caller, [need], s.now()) !== null))
+          return null;
       } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
@@ -477,15 +490,12 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // A share never lasts longer because its approval came late.
       if (!started && gives && gives.endsAt !== null && gives.endsAt <= s.now()) return null;
       const { names } = spec;
-      const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
+      const heard = () =>
+        heardNow(s.sql, withTitles(graph, spec.titles), readers, s.now(), caller, names!.asked);
       if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
-        ...(app
-          ? { replaces: deployOperations }
-          : SERVICE_STARTS.includes(op) && !ofApp(spec)
-            ? { replaces: SERVICE_STARTS }
-            : {}),
+        ...(app ? { replaces: deployOperations } : {}),
         completion: "retry",
         ...(projection.window ? { alone: true } : {}),
         ...(time || spec.provers ? { approversProve: PROVES } : {}),
@@ -508,6 +518,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         id,
         JSON.stringify(start.finish?.() ?? start.projection),
       );
+      start.onAsk?.(id);
       return undefined;
     },
     commit({ id, op }) {
@@ -528,6 +539,8 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** What to keep with a new request, in its transaction. */
+  readonly onAsk?: ((id: string) => void) | undefined;
   /** What the page says about a call of its own kind, and whom it names (`callOp`). Only after somebody can be asked. */
   readonly oneTimeReview?: (() => Reviewed) | undefined;
   readonly joins?: (() => readonly MemberId[]) | undefined;
@@ -570,8 +583,6 @@ export type SeveralCall = Describing & {
   readonly proves?: Approvers["provers"] | undefined;
   /** What a repository asked for, so that a no to it holds for its next push. */
   readonly asked?: AskedApp | undefined;
-  /** Several people cannot approve it. */
-  readonly oneOnly?: boolean | undefined;
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
   readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
@@ -579,7 +590,11 @@ export type SeveralCall = Describing & {
     | (Pick<Described, "lent" | "place" | "instead"> & {
         readonly cardId: CardId;
         readonly newApp?: AskedApp | undefined;
+        /** `Projection.makes` */
+        readonly makes?: string | undefined;
         readonly gives?: CardId | undefined;
+        /** A line that may change after the yes, such as how many apps the repository has here by now. */
+        readonly passing?: string | undefined;
         readonly shares?: string | undefined;
       })
     | undefined;
@@ -611,7 +626,7 @@ type Asking = Asker &
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
   const { sessions: s, login } = hooks;
-  const identity = projectIdentity(caller);
+  const identity = projectIdentity(caller, call.op);
   if (!hooks.enabled() || !currentIdentity(s.sql, identity)) return false;
   return requestAdapter(s, operationKernel(hooks), { identity, login }).waits({
     op: call.op,
@@ -736,7 +751,7 @@ function describeToCaller(
   const lines = [...(call.lines ?? []), ...reviewedFor(call.oneTimeReview?.(), reads)];
   const said = { ...call, lines, ...(facts && { found: facts }) };
   const spec = describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
-  const identity = projectIdentity(caller);
+  const identity = projectIdentity(caller, call.op);
   const known = hooks.enabled() && currentIdentity(s.sql, identity);
   const adapter = known && requestAdapter(s, operationKernel(hooks), { identity, login });
   tell(spec, adapter ? adapter.open({ op, argsHash: call.hash }) : null);
@@ -840,23 +855,19 @@ export function gateSeveral(
     maintenance.readers(caller.memberId, call.requirements, s.now())?.length
   )
     throw weak ? refused({ reason: "approvers-hold-less" }) : new OpFailure("refused", ONLY_GAINERS);
-  // The one approver holds nothing of it any more, so nobody could say yes.
-  if (call.oneOnly && readers?.length === 0)
-    throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
-  if (!readers || (call.oneOnly && new Set(readers).size !== 1)) return null;
+  if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
   // A command starts by itself. For anything else, the run that asked goes on after the approval.
   const asks = call.run ? undefined : repoRunOf(graph, caller);
-  const deployed =
-    app?.cardId ?? (SERVICE_STARTS.includes(op) && !ofApp(call) ? call.requirements[0]!.targetId : undefined);
+  const deployed = app?.cardId;
   /** The requests from before combined approvals that a deploy takes the place of. */
   const older = (hash: string) =>
     isDeploy(op)
       ? olderOf(
           sql,
           caller.memberId,
-          { op, hash, app: (deploys?.newApp ?? call.asked)?.key, on: call.requirements[0]! },
+          { op, hash, app: deploys?.makes ?? call.asked?.key, on: call.requirements[0]! },
           s.now(),
         )
       : [];
@@ -914,12 +925,15 @@ export function gateSeveral(
   const starts = call.run ?? call.starts;
   const newApp = deploys?.newApp ?? call.asked;
   const lent = deploys?.lent ?? call.lent;
-  const project = (finished?: Graph): Projection => ({
-    identity: projectIdentity(caller),
+  const project = (finished?: Graph, titles?: Titles): Projection => ({
+    identity: projectIdentity(caller, op),
     ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
-      spec: describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished),
+      spec: {
+        ...describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished, titles),
+        ...(deploys?.passing ? { passing: [deploys.passing] } : {}),
+      },
       readers,
       ...(app ? { app } : {}),
       ...(lent ? { lent } : {}),
@@ -930,6 +944,7 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(newApp ? { newApp } : {}),
+    ...(deploys?.makes ? { makes: deploys.makes } : {}),
     ...(deploys?.shares ? { shares: deploys.shares } : {}),
     ...(starts
       ? {
@@ -955,14 +970,15 @@ export function gateSeveral(
     ...(caller.view ? { view: caller.view } : {}),
     ...(call.forView ? { forView: call.forView } : {}),
     ...(saidYesNow() ? { said: caller.view ?? caller.memberId } : {}),
-    // Only for a command: its page cannot say what it is for.
-    ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
+    // In the words of the caller, which nobody checked.
+    ...(caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
   const reference = app ? null : command?.requestReference();
-  const { tryOut } = call;
-  const kernel = operationKernelFor(hooks, { projection, finish: tryOut && (() => project(tryOut())) });
+  const { tryOut, onAsk } = call;
+  const finish = tryOut && (() => project(tryOut()));
+  const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, {
@@ -1005,7 +1021,7 @@ export function gateSeveral(
         {
           op,
           // A deploy asks for its page as well: another live version is another request.
-          argsHash: app ? fingerprint(call.hash, projection.review) : call.hash,
+          argsHash: app ? fingerprint(call.hash, lasting(projection.review)) : call.hash,
           ...(reference ? { command: reference } : {}),
           ...(page === undefined ? {} : { page }),
         },
@@ -1063,8 +1079,12 @@ export function gateSeveral(
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
     canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
-    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
+    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(project(undefined, spec.titles).review.spec));
   if (!same) return again();
+  // A yes starts the newest run that asks for exactly this.
+  const { run: earlier } = operationReference(sql, id)!;
+  if ((op === MAKES_APP || op === MAKES_BUILDS) && asks && earlier && newerRun(asks, earlier))
+    changeReference(sql, id, "json_set(projection,'$.run',json(?))", JSON.stringify(run));
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
   // So does one from before combined approvals.
@@ -1077,6 +1097,7 @@ export function gateSeveral(
         result: {
           ok: false,
           identityRequest: true,
+          ...(waitsForCaller(sql, id) ? { onlyCaller: true as const } : {}),
           // Whoever shares sends the call again and reads what it made. This is for a command, which has a Job.
           ...(call.run ? { startsItself: true as const } : {}),
           askId: id as AskId,
@@ -1229,11 +1250,16 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     // People approved the hour on the computer of then.
     if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
       return false;
-    // Its Actions go on, whatever became of the service that they came with.
-    if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
     if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
+  };
+  /** Whether whoever approved a deploy that is live could approve it still. Only they may delete what it left. */
+  const approversStay = (id: string, at: number) => {
+    const used = operationReference(sessions.sql, id);
+    const needs = used?.review.spec.requirements;
+    const live = operationKernel({ ...hooks, live: true });
+    return needs !== undefined && requestMaintenance(sessions, live).couldStill(id, needs, at);
   };
   const looks = (
     caller: Asking,
@@ -1349,7 +1375,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
      */
     made(caller: Asking, call: Pick<SeveralCall, "op" | "hash" | "requirements">): object | null {
       const { sql } = sessions;
-      const identity = projectIdentity(caller);
+      const identity = projectIdentity(caller, call.op);
       if (!hooks.enabled() || !currentIdentity(sql, identity)) return null;
       const needs = call.requirements.filter((need) => !isEnrollment(need));
       if (needs.length > 0 && requests().readers(caller.memberId, needs, sessions.now()) === null)
@@ -1415,12 +1441,11 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       );
     },
     holds,
+    approversStay,
     /** What runs on this request and did not end, each with what it rests on now. `part: null`: on nothing any more. */
     parts(id: string, at: number) {
       const used = operationReference(sessions.sql, id);
       const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
-      // A stop before the service is live ends all that its deploy brings.
-      if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
       return hooks.enabled() && used
         ? readOnce(sessions.sql, () => requests().parts(id, partsIn(used, all), at))
         : null;
@@ -1432,7 +1457,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     takeBack(
       caller: Pick<Caller, "memberId" | "passkey" | "plugin" | "preview">,
       id: string,
-    ): true | Refusal | "passkey" | null {
+    ): true | Refusal | { readonly text: string; readonly requirements: readonly Requirement[] } | null {
       const { sql } = sessions;
       const asked = hooks.enabled() ? operationReference(sql, id) : null;
       if (!asked) return null;
@@ -1444,8 +1469,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         app && graph.cards.has(app.cardId) ? cardTarget(app.cardId) : spec.requirements[0]!;
       const target = { targetKind, targetId } as Target;
       // All of the control, alone. A share that needs an approval is not in this map.
-      const owns = (proved: boolean) =>
-        runs(graph, memberId, proved, { ...target, level: "control", op: null }, now);
+      const all: Requirement = { ...target, level: "control", op: null };
+      const owns = (proved: boolean) => runs(graph, memberId, proved, all, now);
       // A pull request and a plugin act with less than their Member.
       const whole = caller.plugin === null && !caller.preview;
       const identity = { memberId, plugin: null, preview: false };
@@ -1464,7 +1489,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
           const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
           const sees = [...cards, ...rooms].some((each) => each.id === targetId);
-          return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+          return whole && !passkey && sees && !owns(false) && owns(true)
+            ? { text: `take back the request to ${spec.text}`, requirements: [all] }
+            : result;
         }
       }
       endRestart(sql, id);
@@ -1715,7 +1742,7 @@ export function openRequests(
   const isFor = (who: MemberId) => graph.members.has(who) && leavesOf(graph, who).has(viewer);
   const read = (id: string, caller: string) => {
     // A change of shares on the map has no call, and names its target itself.
-    const review = operationReference(sql, id)?.review;
+    const { review, intent = null } = operationReference(sql, id) ?? {};
     if (review && caller !== viewer && !review.readers.some(isFor)) return;
     const view = show(id);
     if (view?.state !== "pending") return;
@@ -1732,7 +1759,7 @@ export function openRequests(
       effects: view.effects,
       cardId: targetKind === "card" ? targetId : null,
       roomId: targetKind === "room" ? targetId : null,
-      intent: null,
+      intent,
       createdAt: view.expiresAt - ASK_TTL_MS,
       expiresAt: view.expiresAt,
     };
@@ -1749,6 +1776,16 @@ export function openRequests(
     }
   return { mine, toAnswer };
 }
+
+/** Whether all that is still missing is what the caller proves themselves. */
+const waitsForCaller = (sql: SqlStorage, id: string) =>
+  sql
+    .exec<{ others: number }>(
+      `SELECT count(*) AS others FROM request_rows WHERE parent=?1 AND json_extract(requirement,'$.kind')<>'verification'
+        AND id NOT IN (SELECT row_id FROM request_answers WHERE parent=?1)`,
+      id,
+    )
+    .one().others === 0;
 
 /** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
 export async function requestStatus(
@@ -1775,6 +1812,7 @@ export async function requestStatus(
   const { start, job, made } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
+  const callerName = nameOf(shownGraph(graph, viewer, sessions.now()), view.caller);
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
     start &&
@@ -1818,7 +1856,13 @@ export async function requestStatus(
                   ? [STATUS.stale[0], view.why, STATUS.stale[2]]
                   : code
                     ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-                    : STATUS[view.state];
+                    : view.state === "pending" && waitsForCaller(sessions.sql, id)
+                      ? [
+                          STATUS.pending[0],
+                          `Waiting for a passkey. ${passOn("askUrl", callerName)} Then read this request again.`,
+                          { kind: "wait", onApproval: "returnToClient", onlyCaller: true },
+                        ]
+                      : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");
@@ -1828,8 +1872,8 @@ export async function requestStatus(
     askUrl: askUrl(host, id),
     op,
     text,
-    intent: null,
-    callerName: nameOf(shownGraph(graph, viewer, sessions.now()), view.caller),
+    intent: operationReference(sessions.sql, id)?.intent ?? null,
+    callerName,
     approverName: byName,
     requestedDuration: "once",
     createdAt: expiresAt - ASK_TTL_MS,
@@ -1898,7 +1942,7 @@ const STATUS: Record<
 > = {
   pending: [
     "pending",
-    "Waiting for approval. Share askUrl with the approvers, then read this request again.",
+    `Waiting for approval. ${passOn("askUrl", null)} Then read this request again.`,
     { kind: "wait", onApproval: "returnToClient" },
   ],
   ready: [

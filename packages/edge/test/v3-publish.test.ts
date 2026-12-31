@@ -1,15 +1,12 @@
 // Issue #672: an agent that may only ask publishes a page. One approval covers the page, its address, its files and
-// who can open it. A day approval covers new versions for the same people, and ends with Revoke and Lockdown.
-import "./old-approvals.ts";
+// who can open it. Each new version asks again.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
+import { PLACE_EDGE_ID, dropManifest, type CardId, type RequestView, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED, VERSION_REPLACED } from "@kitshn/core/publish";
 import { describe, expect, it, vi } from "vitest";
-import { pruneAsks } from "../src/v3/kernel/ask-prune.ts";
 import {
   deleteCard,
-  getAsk,
   getCard,
   pendingCapabilitySync,
   putCard,
@@ -20,6 +17,7 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -115,8 +113,17 @@ async function draft(files: Record<string, string>, hostname: string | null = HO
   const workload = { driver: "site", hostname: null, name: "report" };
   return { name: "report", roomId: "team", placeId: null, capabilities: { workload }, siteDrop };
 }
-const approve = async (object: string, askId: string | undefined, duration = "once") =>
-  op(object, ana, "ask.answer", { askId, answer: "approve", duration, targetScope: "card", opScope: "op" });
+const approve = async (object: string, askId: string | undefined) =>
+  op(object, ana, "ask.answer", { askId, answer: "approve" });
+/** What the page of a request says, by kind. */
+const requestOf = async (object: string, askId: string | undefined) => {
+  const headers = {
+    [TEST_OBJECT_HEADER]: object,
+    [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...ana }),
+  };
+  const url = `https://kit.example.com/api/asks/${askId}`;
+  return (await (await worker.fetch(new Request(url, { headers }), testEnv)).json()) as RequestView;
+};
 const effects = async (object: string, askId: string | undefined) =>
   (await op(object, ana, "ask.read", { askId })).data.effects as string[];
 
@@ -140,13 +147,12 @@ async function send(
 /** The first version, with one approval. */
 async function first(
   object: string,
-  duration = "once",
   files: Record<string, string> = { "index.html": "one" },
   who: Identity = agent,
 ) {
   const input = await draft(files);
   const { askId } = await op(object, who, "card.create", input);
-  expect(await approve(object, askId, duration)).toMatchObject({ ok: true });
+  expect(await approve(object, askId)).toMatchObject({ ok: true });
   const { cardId } = (await op(object, who, "card.create", input)).data;
   const manifest = dropManifest(input.siteDrop);
   const staged = await op(object, who, "release.deploy", {
@@ -167,6 +173,15 @@ async function next(object: string, who: Identity, cardId: string, files: Record
   const reply = await deploy();
   const finish = async (staged = reply.data) => send(object, who, cardId, staged, files, manifest);
   return { reply, deploy, finish };
+}
+
+/** A new version that ana approved, on its way. */
+async function approved(object: string, who: Identity, cardId: string, files: Record<string, string>) {
+  const version = await next(object, who, cardId, files);
+  if (version.reply.ok) return version;
+  expect(await approve(object, version.reply.askId)).toMatchObject({ ok: true });
+  const reply = await version.deploy();
+  return { ...version, reply, finish: () => version.finish(reply.data) };
 }
 
 describe("the approval of a page", () => {
@@ -231,10 +246,7 @@ describe("the approval of a page", () => {
       "card.create",
       await draft(Object.fromEntries(names.map((name) => [name, "x"]))),
     );
-    const lines = (await op(object, ana, "ask.read", { askId })).data.decision.lines as {
-      kind: string;
-      text: string;
-    }[];
+    const { lines } = (await requestOf(object, askId)).decision!;
     expect(lines).toContainEqual(expect.objectContaining({ kind: "decides", text: "Publishes 101 files." }));
     const files = lines.find(({ text }) => text.startsWith("Files: "))!;
     expect(files.kind).toBe("detail");
@@ -292,73 +304,26 @@ describe("the approval of a page", () => {
     expect(await again()).toMatchObject({ ok: true });
   });
 
-  it("asks again for each new version unless the approver allowed them for a day", async () => {
+  it("asks for each new version, and says who can open the page", async () => {
     const object = await seed();
     const { cardId } = await first(object);
-    const update = await next(object, agent, cardId, { "index.html": "two" });
-    expect(update.reply).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect((await op(object, ana, "ask.read", { askId: update.reply.askId })).data).toMatchObject({
-      text: "publish new files to the page report at https://report.example.com",
-      effects: expect.arrayContaining(["New files for the page report in Team.", "Who can open it: Ana."]),
-    });
-    expect((await approve(object, update.reply.askId, "1h")).error?.message).toContain("24h");
-    expect(await approve(object, update.reply.askId, "24h")).toMatchObject({
-      ok: true,
-      data: { grants: { active: [], details: [expect.stringContaining("New versions")] } },
-    });
-    const live = await update.finish((await update.deploy()).data);
-    expect(live.data.page.version).toBe(2);
-    const third = await next(object, agent, cardId, { "index.html": "three" });
-    expect(third.reply).toMatchObject({ ok: true, data: { state: "staging" } });
-    expect((await third.finish()).data.page.version).toBe(3);
-  });
-
-  it("covers the first version and later ones with one day approval, for this page and publisher only", async () => {
-    const object = await seed();
-    const { cardId } = await first(object, "24h");
-    const update = await next(object, agent, cardId, { "index.html": "two" });
-    expect((await update.finish()).data.page.version).toBe(2);
-    expect((await next(object, second, cardId, { "index.html": "mine" })).reply.askId).toBeDefined();
-    const page = await draft({ "index.html": "one" }, "other.example.com");
-    expect((await op(object, agent, "card.create", page)).askId).toBeDefined();
-    await inDb(object, (sql) =>
-      sql.exec(
-        "UPDATE asks SET spec=json_set(spec,'$.answer.until',1) WHERE json_extract(spec,'$.answer.until')>0",
-      ),
-    );
-    expect((await next(object, agent, cardId, { "index.html": "late" })).reply.askId).toBeDefined();
-  });
-
-  it.each(["revoke", "lockdown"])("ends the day approval with %s", async (how) => {
-    const object = await seed();
-    const { cardId, askId } = await first(object, "24h");
-    const update = await next(object, agent, cardId, { "index.html": "two" });
-    expect(update.reply.ok).toBe(true);
-    if (how === "revoke")
-      expect(await op(object, ana, "ask.answer", { askId, answer: "revoke" })).toMatchObject({
-        ok: true,
-        data: { grants: { revoked: true, details: [] } },
+    for (const version of [2, 3]) {
+      const update = await next(object, agent, cardId, { "index.html": `v${version}` });
+      expect((await op(object, ana, "ask.read", { askId: update.reply.askId })).data).toMatchObject({
+        text: "publish new files to the page report at https://report.example.com",
+        effects: expect.arrayContaining(["New files for the page report in Team.", "Who can open it: Ana."]),
       });
-    else {
-      expect((await op(object, ana, "pause.set", { paused: true, lockdown: true })).ok).toBe(true);
-      expect((await op(object, ana, "pause.set", { paused: false })).ok).toBe(true);
+      expect(await approve(object, update.reply.askId)).toMatchObject({ ok: true });
+      const live = await update.finish((await update.deploy()).data);
+      expect(live.data.page.version).toBe(version);
     }
-    // The staged version stops too, and the live one stays.
-    const ref = { cardId, revision: update.reply.data.revision, path: "index.html" };
-    expect((await op(object, agent, "release.upload", ref, "two")).ok).toBe(false);
-    const again = await next(object, agent, cardId, { "index.html": "two" });
-    expect(again.reply).toMatchObject({ ok: false, askId: expect.any(String) });
-    const live = await inDb(object, (sql) =>
-      sql.exec("SELECT json_extract(plan,'$.version') AS v FROM site_releases WHERE current=1").one(),
-    );
-    expect(live).toEqual({ v: 1 });
   });
 
   it.each(["room", "card"] as const)(
     "asks again and names the person who got access to the %s",
     async (kind) => {
       const object = await seed();
-      const { cardId } = await first(object, "24h");
+      const { cardId } = await first(object);
       await inDb(object, (sql) => {
         const targetId = kind === "room" ? "team" : cardId;
         putWire(sql, wire("new", { targetKind: kind, targetId, who: "cleo", level: "view" }));
@@ -371,8 +336,9 @@ describe("the approval of a page", () => {
           "New since the live version was approved: Cleo.",
         ]),
       );
+      const third = async () => (await approved(object, agent, cardId, { "index.html": "three" })).finish();
       // Someone who only may ask cannot open the page, so nothing changes for the approver.
-      await approve(object, reply.askId, "24h");
+      await approve(object, reply.askId);
       const member = (id: string, name: string, more: Partial<Wire>) =>
         inDb(object, (sql) => {
           const externalId = id + "@example.com";
@@ -380,9 +346,7 @@ describe("the approval of a page", () => {
           putWire(sql, wire(id, { targetId: "team", who: id, level: "view", ...more }));
         });
       await member("dan", "Dan", { asks: "ana" });
-      const third = await next(object, agent, cardId, { "index.html": "three" });
-      expect(third.reply.ok).toBe(true);
-      expect((await third.finish()).ok).toBe(true);
+      expect((await third()).ok).toBe(true);
       // The live version went out under an approval that already named Cleo.
       await member("eve", "Eve", {});
       const fourth = await next(object, agent, cardId, { "index.html": "four" });
@@ -392,31 +356,15 @@ describe("the approval of a page", () => {
     },
   );
 
-  it("names who can open a live page since its approval, also when that is older than History", async () => {
-    const object = await seed();
-    const { cardId, askId } = await first(object, "once");
-    await inDb(object, (sql) => {
-      sql.exec("UPDATE site_releases SET state='confirmed' WHERE current=1");
-      sql.exec("DELETE FROM changes");
-      pruneAsks(sql, Date.now() + 400 * 86_400_000);
-      expect(getAsk(sql, askId!)).not.toBeNull();
-      putWire(sql, wire("new", { targetKind: "card", targetId: cardId, who: "cleo", level: "view" }));
-    });
-    const { reply } = await next(object, agent, cardId, { "index.html": "two" });
-    expect(await effects(object, reply.askId)).toEqual(
-      expect.arrayContaining(["New since the live version was approved: Cleo."]),
-    );
-  });
-
   it("never changes the addresses of a page", async () => {
     const object = await seed();
-    const { cardId } = await first(object, "24h");
+    const { cardId } = await first(object);
     const deploy = async (hostnames?: string[]) => {
       const files = await filesOf({ "index.html": crypto.randomUUID() });
       const manifest = { key: "site", move: false, files, ...(hostnames ? { hostnames } : {}) };
       return op(object, agent, "release.deploy", { cardId, requestId: crypto.randomUUID(), manifest });
     };
-    expect((await deploy([HOST])).ok).toBe(true);
+    expect((await deploy([HOST])).askId).toEqual(expect.any(String));
     await inDb(object, (sql) => {
       const page = getCard(sql, cardId)!;
       const { workload } = page.capabilities;
@@ -435,48 +383,10 @@ describe("the approval of a page", () => {
     );
   });
 
-  it("ends when the approver's Member belongs to another person", async () => {
-    const object = await seed();
-    const { cardId } = await first(object, "24h");
-    const staged = await next(object, agent, cardId, { "index.html": "two" });
-    expect(staged.reply.ok).toBe(true);
-    await inDb(object, (sql) =>
-      sql.exec("UPDATE members SET external_id='successor@example.com' WHERE id='ana'"),
-    );
-    // Only the login changed, and the successor could open the page all along as this Member.
-    await inDb(object, (sql) =>
-      sql.exec(
-        `UPDATE asks SET spec=json_set(spec,'$.publish.viewers',json('["person:successor@example.com"]'))`,
-      ),
-    );
-    const ref = { cardId, revision: staged.reply.data.revision, path: "index.html" };
-    expect((await op(object, agent, "release.upload", ref, "two")).ok).toBe(false);
-    expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
-  });
-
-  it("keeps the day approval in another Room where nobody new can open the page", async () => {
-    const object = await seed();
-    const { cardId } = await first(object, "24h");
-    const move = async (roomId: string, viewer?: string) => {
-      await inDb(object, (sql) => {
-        putRoom(sql, { id: roomId, parentRoomId: null, name: roomId });
-        putWire(sql, wire("ask-" + roomId, { targetId: roomId, who: "agent", asks: "ana" }));
-        if (viewer) putWire(sql, wire("see-" + roomId, { targetId: roomId, who: viewer, level: "view" }));
-      });
-      expect(await op(object, ana, "card.move", { cardId, toRoomId: roomId })).toMatchObject({ ok: true });
-    };
-    await move("quiet");
-    const update = await next(object, agent, cardId, { "index.html": "two" });
-    expect(update.reply.ok).toBe(true);
-    expect((await update.finish()).data.page).toMatchObject({ version: 2, room: "quiet" });
-    await move("busy", "cleo");
-    expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
-  });
-
   it("goes on with an upload when somebody new can open the page, and asks for the next version", async () => {
     const object = await seed();
-    const { cardId } = await first(object, "24h");
-    const update = await next(object, agent, cardId, { "index.html": "two" });
+    const { cardId } = await first(object);
+    const update = await approved(object, agent, cardId, { "index.html": "two" });
     await inDb(object, (sql) =>
       putWire(sql, wire("open", { targetKind: "card", targetId: cardId, who: "everyone", level: "view" })),
     );
@@ -511,10 +421,11 @@ describe("another address for a page", () => {
     const input = await to("new.example.com");
     const { askId } = await op(object, agent, "card.set_capability", input);
     const { data } = await op(object, ana, "ask.read", { askId });
-    expect(data.text).toBe(`give the card ${input.cardId} the address new.example.com`);
-    expect(data.decision.headline).toBe("Give report the address new.example.com");
-    const decides = data.decision.lines.filter(({ kind }: { kind: string }) => kind === "decides");
-    expect(decides.map(({ text }: { text: string }) => text)).toEqual([
+    expect(data.text).toBe("give the card report the address new.example.com");
+    const decision = (await requestOf(object, askId)).decision!;
+    expect(decision.headline).toBe("Give report the address new.example.com");
+    const decides = decision.lines.filter(({ kind }) => kind === "decides");
+    expect(decides.map(({ text }) => text)).toEqual([
       "Address: new.example.com",
       "It stops answering at: report.example.com",
     ]);
@@ -756,18 +667,19 @@ describe("the versions of a page", () => {
     const ask = (await op(object, ana, "ask.read", { askId: update.reply.askId })).data;
     expect(ask.text).toContain(` at ${address}`);
     expect(ask.effects).toContain("Address: " + address);
-    await approve(object, update.reply.askId, "24h");
+    await approve(object, update.reply.askId);
     const live = await update.finish((await update.deploy()).data);
     expect(live.data.page).toMatchObject({ address, version: 1 });
-    expect((await next(object, agent, id, { "index.html": "two" })).reply.ok).toBe(true);
     // Another library address is another approval.
+    const waits = await next(object, agent, id, { "index.html": "two" });
     await inDb(object, (sql) => sql.exec("INSERT INTO library_addresses VALUES (?,'renamed',?)", kind, id));
-    expect((await next(object, agent, id, { "index.html": "three" })).reply.askId).toBeDefined();
+    await approve(object, waits.reply.askId);
+    expect(await waits.deploy()).toMatchObject({ ok: false });
   });
 
   it("replaces only the version that the publisher saw", async () => {
     const object = await seed();
-    const { cardId, live } = await first(object, "24h");
+    const { cardId, live } = await first(object);
     const manifest = async (text: string) => ({
       key: "site",
       move: false,
@@ -799,7 +711,7 @@ describe("the versions of a page", () => {
   // The free plan reads 5 million rows and writes 100,000 rows a day.
   it("publishes 100 files without reading the Asks of other calls", async () => {
     const object = await seed();
-    const { cardId } = await first(object, "24h");
+    const { cardId } = await first(object);
     await inDb(object, (sql) =>
       sql.exec(
         `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000)
@@ -829,7 +741,7 @@ describe("the versions of a page", () => {
     await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
     const before = await cost();
     await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
-    const update = await next(object, agent, cardId, files);
+    const update = await approved(object, agent, cardId, files);
     expect(update.reply.ok).toBe(true);
     expect((await update.finish()).data.page.version).toBe(2);
     const after = await cost();
@@ -838,10 +750,11 @@ describe("the versions of a page", () => {
       for (const key of ["hits", "rowsRead", "rowsWritten"] as const)
         spent[key] += after[id]![key] - (before[id]?.[key] ?? 0);
     }
-    expect(spent.hits).toBe(103);
-    // Measured: 817 rows read and 15 written, 7 of them read for each file.
-    expect(spent.rowsRead).toBeLessThanOrEqual(850);
-    expect(spent.rowsWritten).toBeLessThanOrEqual(15);
+    // The first call asks, and the same call goes on after the yes.
+    expect(spent.hits).toBe(104);
+    // Measured: 1,539 rows read and 29 written, 14 of them read for each file.
+    expect(spent.rowsRead).toBeLessThanOrEqual(1600);
+    expect(spent.rowsWritten).toBeLessThanOrEqual(30);
   });
 });
 
@@ -959,9 +872,9 @@ describe("what R2 keeps of a Site", () => {
   it("waits until an address is confirmed, however long that takes", async () => {
     const object = await seed();
     await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
-    const { cardId } = await first(object, "24h", site("v0"));
+    const { cardId } = await first(object, site("v0"));
     for (const text of ["v1", "v2"]) {
-      const update = await next(object, agent, cardId, site(text));
+      const update = await approved(object, agent, cardId, site(text));
       expect((await update.finish()).data.state).toBe("routing");
     }
     await inDb(object, (sql) => pruneAt(sql, cardId, 0));
@@ -1020,7 +933,7 @@ describe("what R2 keeps of a Site", () => {
 
   // A caller with direct control does not ask any more. That must not keep a draft alive whose files may be gone. Here
   // the caller controls everything with a passkey and asks without one, so its access stays the same all along.
-  describe.each(["its own request", "the request that made the page", "a day approval"])(
+  describe.each(["its own request", "the request that made the page"])(
     "a draft that started from %s, once its caller has direct control",
     (from) => {
       async function staged() {
@@ -1031,37 +944,21 @@ describe("what R2 keeps of a Site", () => {
           putWire(sql, wire("ask-bob", { targetId: "team", who: "bob", asks: "ana" }));
           putWire(sql, wire("control", { who: "bob", needsPasskey: true }));
         });
-        let cardId: string, askId: string | undefined, draftOf: { revision: string };
+        let cardId: string, draftOf: { revision: string };
         let manifest: object = { key: "site", move: false, files: await filesOf(site("new")) };
         if (from === "the request that made the page") {
           const input = await draft(site("new"));
-          ({ askId } = await op(object, bob, "card.create", input));
-          await approve(object, askId);
+          await approve(object, (await op(object, bob, "card.create", input)).askId);
           ({ cardId } = (await op(object, bob, "card.create", input)).data);
           manifest = dropManifest(input.siteDrop);
           const { requestId } = input.siteDrop;
           draftOf = (await op(object, bob, "release.deploy", { cardId, requestId, manifest })).data;
         } else {
-          const day = from === "a day approval";
-          ({ cardId, askId } = await first(object, day ? "24h" : "once", site("v0"), bob));
+          ({ cardId } = await first(object, site("v0"), bob));
           const update = await next(object, bob, cardId, site("new"));
-          if (!day) {
-            askId = update.reply.askId;
-            await approve(object, askId);
-          }
+          await approve(object, update.reply.askId);
           draftOf = (await update.deploy()).data;
         }
-        const plan = await inDb(object, (sql) =>
-          sql
-            .exec(
-              "SELECT json_extract(plan,'$.approvalId') AS own, json_extract(plan,'$.consentId') AS page FROM site_releases WHERE revision=?",
-              draftOf.revision,
-            )
-            .one(),
-        );
-        expect(plan).toEqual(
-          from === "its own request" ? { own: askId, page: null } : { own: null, page: askId },
-        );
         const direct = { ...bob, passkeyApp: true };
         const input = ref(cardId, draftOf);
         const upload = (path: string) =>
@@ -1073,7 +970,7 @@ describe("what R2 keeps of a Site", () => {
           await inDb(object, (sql) => pruneAt(sql, cardId, 0));
           await prune(object, now);
         };
-        return { object, askId: askId!, revision: draftOf.revision, upload, activate, has, clean };
+        return { revision: draftOf.revision, upload, activate, has, clean };
       }
 
       it("goes live before the approval ends", async () => {
@@ -1086,35 +983,21 @@ describe("what R2 keeps of a Site", () => {
         expect(await has()).toBe(true);
       });
 
-      it.each(["expires", "is revoked"])(
-        "is refused after the approval %s, and only then loses its files",
-        async (how) => {
-          const { object, askId, revision, upload, activate, has, clean } = await staged();
-          expect((await upload("a/b.css")).ok).toBe(true);
-          const own = from === "its own request";
-          // The start used its own approval up, so the end of the start counts.
-          const over = startEnds(revision);
-          if (how === "expires" && own) vi.spyOn(Date, "now").mockReturnValue(over);
-          else
-            await inDb(object, (sql) =>
-              how === "expires"
-                ? sql.exec(
-                    `UPDATE asks SET expires_at=1, spec=CASE WHEN json_extract(spec,'$.answer.until') IS NULL THEN spec
-                 ELSE json_set(spec,'$.answer.until',1) END WHERE id=?`,
-                    askId,
-                  )
-                : sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId),
-            );
-          // Refused already before the clean-up, so nobody meets a draft with some of its files.
-          expect((await upload("a/b.css")).error?.message).toBe(RELEASE_CHANGED);
-          expect((await activate()).error?.message).toBe(RELEASE_CHANGED);
-          expect(await has()).toBe(true);
-          await clean(own ? over : undefined);
-          expect(await has()).toBe(false);
-          expect((await activate()).ok).toBe(false);
-          vi.restoreAllMocks();
-        },
-      );
+      it("is refused after its day, and only then loses its files", async () => {
+        const { revision, upload, activate, has, clean } = await staged();
+        expect((await upload("a/b.css")).ok).toBe(true);
+        // The start used the approval up, so the end of the start counts.
+        const over = startEnds(revision);
+        vi.spyOn(Date, "now").mockReturnValue(over);
+        // Refused already before the clean-up, so nobody meets a draft with some of its files.
+        expect((await upload("a/b.css")).error?.message).toBe(RELEASE_CHANGED);
+        expect((await activate()).error?.message).toBe(RELEASE_CHANGED);
+        expect(await has()).toBe(true);
+        await clean(over);
+        expect(await has()).toBe(false);
+        expect((await activate()).ok).toBe(false);
+        vi.restoreAllMocks();
+      });
     },
   );
 
@@ -1224,8 +1107,9 @@ describe("what R2 keeps of a Site", () => {
   it("keeps the end of a draft that somebody stages while a pass runs", async () => {
     const { object, cardId } = await start();
     await release(object, cardId, "v1");
+    await release(object, cardId, "v2");
     const { reply, deploy } = await next(object, agent, cardId, site("a"));
-    await approve(object, reply.askId, "24h");
+    await approve(object, reply.askId);
     let staged = false;
     const slow = {
       list: async (options: R2ListOptions) => {
@@ -1237,19 +1121,12 @@ describe("what R2 keeps of a Site", () => {
         await bucket.delete(keys);
       },
     } as unknown as R2Bucket;
-    await release(object, cardId, "v2");
     await runInDurableObject(stub(object), (_, state) =>
       pruneSites(state.storage.sql, slow, new Map(), Date.now() + 60_000, () => {}),
     );
     expect(staged).toBe(true);
-    const until = await inDb(object, (sql) =>
-      Number(
-        sql.exec("SELECT json_extract(spec,'$.answer.until') AS t FROM asks WHERE id=?", reply.askId!).one()
-          .t,
-      ),
-    );
     expect(await inDb(object, nextPrune)).toBeGreaterThan(Date.now());
-    expect(await inDb(object, nextPrune)).toBeLessThanOrEqual(until);
+    expect(await inDb(object, nextPrune)).toBeLessThanOrEqual(Date.now() + DAY + 60_000);
   });
 
   it("tells the publisher that its draft ended, so the next request can start", async () => {
@@ -1597,6 +1474,18 @@ describe("a Card without a file", () => {
     // An approval is enough to publish.
     expect(await emptyFor(object, agent, cardId)).toBe("publish");
     expect(await emptyFor(object, cleo, cardId)).toBe("view");
+    // Also one of several people.
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const requirements = ["ana", "agent"].map((memberId) => ({ kind: "approval", memberId, self: true }));
+      const share = { ...wire("both", { targetKind: "card", targetId: cardId, who: "cleo" }), requirements };
+      const { asks: _asks, needsPasskey: _needs, ...both } = { ...share, level: "control" };
+      changeIdentity(
+        storage,
+        { revision: identitySnapshot(storage.sql).revision, wires: [both as never] },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+    });
+    expect(await seen(object, "cleo@example.com")).toEqual({ ...nobody, how: HOWTO });
     // A login that ended counts as none.
     expect(await seen(object, "ana@example.com", { expiresAt: 1 })).toEqual(nobody);
     await inDb(object, (sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + DAY)));
@@ -1717,12 +1606,12 @@ describe("a Card without a file", () => {
   });
 
   /** An approved page whose publisher stopped before the files. */
-  async function stopped(duration = "once") {
+  async function stopped() {
     const object = await seed();
     await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
     const input = await draft({ "index.html": "one" });
     const { askId } = await op(object, agent, "card.create", input);
-    await approve(object, askId, duration);
+    await approve(object, askId);
     const { cardId } = (await op(object, agent, "card.create", input)).data;
     const { requestId } = input.siteDrop;
     const deploy = { cardId, requestId, manifest: dropManifest(input.siteDrop) };
@@ -1747,7 +1636,9 @@ describe("a Card without a file", () => {
 
   /** The day of the approval that made the page is over. */
   const expire = (object: string) =>
-    inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=1 WHERE shape='card.create'"));
+    inDb(object, (sql) =>
+      sql.exec("UPDATE request_parents SET closed_at=closed_at-? WHERE closed='consumed'", DAY),
+    );
 
   it("goes with its approval, whatever happened to the next request", async () => {
     const page = await stopped();
@@ -1760,30 +1651,36 @@ describe("a Card without a file", () => {
     expect(await there()).toBe(false);
   });
 
-  it.each(["an older request of its publisher", "a recipe", "a recipe that first needs an address"])(
+  it("goes also after the request that made it is gone", async () => {
+    const { object, look, there } = await stopped();
+    await inDb(object, (sql) => sql.exec("DELETE FROM request_parents"));
+    await look(Date.now());
+    expect(await there()).toBe(false);
+  });
+
+  it.each(["a recipe", "a recipe that first needs an address"])(
     "stays while %s waits for an answer",
     async (what) => {
       const page = await stopped();
       const { object, cardId, look, there } = page;
-      if (what === "an older request of its publisher") await again(page);
-      else {
-        const manifest = { key: "notes", move: false, files: await filesOf({ "index.html": "new" }) };
-        const input = { cardId, requestId: crypto.randomUUID(), manifest };
-        if (what !== "a recipe") {
-          // This one may change the page, so the request names the domain and not the page as its target.
-          Object.assign(manifest, { hostnames: ["notes.example.com"] });
-          const domain = { targetKind: "card", targetId: "zone-example_com", asks: "ana" } as const;
-          await inDb(object, (sql) => {
-            putWire(sql, wire("ask-second", { targetId: "team", who: "second" }));
-            putWire(sql, wire("second-domain", { ...domain, who: "second", level: "use" }));
-          });
-        }
-        const { askId } = await op(object, second, "release.deploy", input);
-        const target = await inDb(object, (sql) =>
-          sql.exec("SELECT target FROM asks WHERE id=?", askId!).one(),
-        );
-        expect(target).toEqual({ target: what === "a recipe" ? `card:${cardId}` : "card:zone-example_com" });
+      const manifest = { key: "notes", move: false, files: await filesOf({ "index.html": "new" }) };
+      const input = { cardId, requestId: crypto.randomUUID(), manifest };
+      if (what !== "a recipe") {
+        // This one may change the page, so the request names the domain and not the page as its target.
+        Object.assign(manifest, { hostnames: ["notes.example.com"] });
+        const domain = { targetKind: "card", targetId: "zone-example_com", asks: "ana" } as const;
+        await inDb(object, (sql) => {
+          putWire(sql, wire("ask-second", { targetId: "team", who: "second" }));
+          putWire(sql, wire("second-domain", { ...domain, who: "second", level: "use" }));
+        });
       }
+      const { askId } = await op(object, second, "release.deploy", input);
+      const target = await inDb(object, (sql) =>
+        sql
+          .exec("SELECT json_extract(frozen,'$.target') AS target FROM request_parents WHERE id=?", askId!)
+          .one(),
+      );
+      expect(target).toEqual({ target: `card:${cardId}` });
       // The approval of the page is over, and its newest request is declined.
       await expire(object);
       await decline(object, (await next(object, agent, cardId, { "index.html": "three" })).reply.askId);
@@ -1817,10 +1714,6 @@ describe("a Card without a file", () => {
   });
 
   it("stays while an approval, a publisher or somebody's change needs it", async () => {
-    const day = await stopped("24h");
-    await day.look(Date.now() + DAY / 2);
-    expect(await day.there()).toBe(true);
-
     for (const change of [{ notes: "For the board" }, { name: "Board report" }]) {
       const changed = await stopped();
       const { cardId } = changed;
@@ -1864,11 +1757,11 @@ describe("a Pause", () => {
     for (const paused of [true, false])
       expect(await op(object, ana, "pause.set", { paused })).toMatchObject({ ok: true });
   };
-  it.each(["once", "24h"])("an approval of a new page (%s) that nobody used ends", async (duration) => {
+  it("an approval of a new page that nobody used ends", async () => {
     const object = await seed();
     const input = await draft({ "index.html": "one" });
     const { askId } = await op(object, agent, "card.create", input);
-    expect(await approve(object, askId, duration)).toMatchObject({ ok: true });
+    expect(await approve(object, askId)).toMatchObject({ ok: true });
     await pauseAndResume(object);
     const after = await op(object, agent, "card.create", input);
     // The map goes on with the files that it has: nothing is left to wait for, and the same call asks.
@@ -1881,16 +1774,6 @@ describe("a Pause", () => {
     await op(object, ana, "pause.set", { paused: false });
     const [row] = (await op(object, agent, "release.inspect", { requestId })).data;
     expect(row).toMatchObject({ state: "create", askId: null, draft: expect.anything() });
-  });
-  it("an approval for a day that a version used already goes on, until a lockdown", async () => {
-    const object = await seed();
-    const { cardId } = await first(object, "24h");
-    const version = async (text: string) => (await next(object, agent, cardId, { "index.html": text })).reply;
-    await pauseAndResume(object);
-    expect(await version("two")).toMatchObject({ ok: true });
-    await op(object, ana, "pause.set", { paused: true, lockdown: true });
-    await op(object, ana, "pause.set", { paused: false });
-    expect(await version("three")).toMatchObject({ ok: false, askId: expect.any(String) });
   });
   it("an open request for a new page ends, and the same call asks anew", async () => {
     const object = await seed();
@@ -1916,45 +1799,5 @@ describe("a Pause", () => {
     const staged = await start();
     expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
     expect(await send(object, agent, cardId, staged.data, files, manifest)).toMatchObject({ ok: true });
-  });
-});
-
-describe("new versions of a page, and a Pause", () => {
-  const cycle = async (object: string) => {
-    for (const paused of [true, false])
-      expect(await op(object, ana, "pause.set", { paused })).toMatchObject({ ok: true });
-  };
-  /** A live page, and a day approval of new versions that came with the second one. */
-  async function versions(object: string) {
-    const { cardId } = await first(object);
-    const update = await next(object, agent, cardId, { "index.html": "two" });
-    const { askId } = update.reply;
-    expect(await approve(object, askId, "24h")).toMatchObject({ ok: true });
-    return { cardId, update, askId };
-  }
-  it("a day approval of new versions that a version already used goes on", async () => {
-    const object = await seed();
-    const { cardId, update } = await versions(object);
-    const live = await update.finish((await update.deploy()).data);
-    expect(live.data.page.version).toBe(2);
-    await cycle(object);
-    const third = await next(object, agent, cardId, { "index.html": "three" });
-    expect(third.reply).toMatchObject({ ok: true, data: { state: "staging" } });
-  });
-  it("a version that started on a day approval goes live after a Pause", async () => {
-    const object = await seed();
-    const { update } = await versions(object);
-    const staged = await update.deploy();
-    expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
-    await cycle(object);
-    expect(await update.finish(staged.data)).toMatchObject({ ok: true });
-  });
-  it("a day approval that nobody used ends, also after the time of its request", async () => {
-    const object = await seed();
-    const { update, askId } = await versions(object);
-    // Approved shortly before the request was a day old, so the day goes on after that.
-    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=? WHERE id=?", Date.now() - 1, askId!));
-    await cycle(object);
-    expect((await update.deploy()).ok).toBe(false);
   });
 });

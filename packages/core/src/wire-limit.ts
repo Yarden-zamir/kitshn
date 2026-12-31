@@ -27,7 +27,7 @@ export const NOT_ASKED: readonly {
   {
     what: "how people approve here",
     why: "only an owner decides that",
-    ops: ops("identity.set copies.* routes.configure"),
+    ops: ops("copies.*"),
   },
 ];
 
