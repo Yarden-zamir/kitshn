@@ -590,7 +590,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 }),
               bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
               principalOf: (memberId: MemberId) => authorOf(loadGraph(sql), memberId),
-              levelOf: (cardId, memberId, passkey) =>
+              levelOf: (cardId, memberId, passkey, op) =>
                 siteLevel(
                   loadGraph(sql),
                   cardId,
@@ -598,6 +598,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   passkey,
                   pauseModeOf(sql) === "lockdown",
                   Date.now(),
+                  op,
                 ),
               graph: () => loadGraph(sql),
               sql,
