@@ -124,6 +124,32 @@ describe("a card that moves", () => {
     both(f, {}, {});
     expect((await move(f, "one", "shed")).join()).not.toContain("ann");
   });
+  /** A new Room called Lab for one card, with these shares on it. */
+  const lab = (f: Fixture, ...wires: object[]) =>
+    says(f, "organize.createRoomAndMove", {
+      requestId: crypto.randomUUID(),
+      name: "Lab",
+      parentRoomId: null,
+      cards: [{ cardId: "one", fromRoomId: "garden" }],
+      wires: wires.map((wire) => ({ ops: null, needsPasskey: false, asks: null, endsAt: null, ...wire })),
+      promoteWireIds: [],
+    });
+  scenario("into a new Room takes nothing from whoever gets the same there", async (f) => {
+    start(f);
+    has(f, "g", "ann", "garden", { level: "view", asks: "owner" });
+    has(f, "h", "ben", "garden", { level: "view" });
+    const page = await lab(f, { who: "ann", level: "view", asks: "owner" });
+    expect(page.filter((text) => text.includes("Site one") && text.includes("ann"))).toEqual([]);
+    expect(page.some((text) => /^ann (gains|can) view .*Lab/.test(text))).toBe(true);
+    expect(page).toContain('ben loses view on "Site one".');
+  });
+  scenario("into a new Room says what somebody really loses", async (f) => {
+    start(f);
+    has(f, "g", "ann", "garden", { level: "control", asks: "owner" });
+    expect(await lab(f, { who: "ann", level: "view", asks: "owner" })).toContain(
+      'ann goes from control to view on "Site one", after a yes.',
+    );
+  });
   scenario("says what limits a gain", async (f) => {
     start(f);
     has(f, "s", "ann", "shed", { level: "control", asks: "owner" });

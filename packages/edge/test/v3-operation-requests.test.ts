@@ -991,12 +991,19 @@ for (const count of [1, 2]) {
       if (count === 2) return null;
       store.putMember(f.sql, { id: "crew", kind: "set", body: { name: "Crew" } });
       store.addMemberEdge(f.sql, "crew", "repo");
+      store.putMember(f.sql, {
+        id: "mia",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "mia@example.com",
+        body: { name: "Mia" },
+      });
       share(f, "crews", { targetKind: "card", targetId: "apple", who: "crew" });
       const changeId = await own("wire.delete", { wireId: "crews" });
       return {
         call: ["change.undo", { changeId }] as const,
-        meanwhile: () => store.addMemberEdge(f.sql, "crew", "jo"),
-        says: "repo gains view on Apple.",
+        meanwhile: () => store.addMemberEdge(f.sql, "crew", "mia"),
+        says: "Mia and repo gain view on Apple.",
         // The request names who gets the share back, so it ends as soon as that is somebody else.
         ends: true,
       };
