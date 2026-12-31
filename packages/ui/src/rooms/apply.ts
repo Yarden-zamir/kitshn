@@ -296,7 +296,6 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       });
     }
     // Ask answers and Undo: the reload shows them. An Ask read and a join code change nothing.
-    case "ask.answer":
     case "ask.cancel":
     case "organize.createRoomAndMove":
     case "client.propose":

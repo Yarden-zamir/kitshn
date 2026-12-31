@@ -1,5 +1,5 @@
-/* Toggles, fields, menus, dialogs and entity chips: the map loads them, and so do the lazy parts of /ask that show
-   them (DeployAsk, MoveDiff). Kept out of primitives.css to keep the /ask budget. Values come from tokens.css only. */
+/* Toggles, fields, menus, dialogs and entity chips: the map loads them, and so do the parts of a request that show
+   them (`WebInbox`). Kept out of primitives.css to keep the /ask budget. Values come from tokens.css only. */
 .toggle {
   display: inline-flex;
   align-items: center;

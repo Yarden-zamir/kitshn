@@ -296,15 +296,6 @@ export class Command {
     return data;
   }
 
-  confirmApprovedJob(job: string) {
-    this.sql.exec(
-      "UPDATE command_receipts SET result=json_set(result,'$.job',?) WHERE scope=? AND id=? AND op='ask.answer'",
-      job,
-      this.scope,
-      this.id,
-    );
-  }
-
   dispatch(approval?: string) {
     this.insert("unknown", null, approval);
     this.dispatched = true;

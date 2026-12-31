@@ -1,5 +1,5 @@
 // An owner whose share asks for their own passkey reads kitshn as before: the map, its Members and the pages of an owner,
-// with combined approvals and without. Each change still asks for the passkey. A share that somebody else has to approve
+// too. Each change still asks for the passkey. A share that somebody else has to approve
 // shows what it reaches, and nobody else gets more (`access/reads-without-proof`).
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { isOwner, type CardId, type MemberId, type WireRequirement } from "@kitshn/core";
@@ -22,7 +22,6 @@ import { liveAudience } from "../src/v3/kernel/live-audience.ts";
 import { jobPushes, VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { pushGraph } from "../src/v3/kernel/unattended.ts";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
 import { seenMembers, seenTargets } from "../src/v3/kernel/state.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -54,11 +53,9 @@ interface State {
   readonly cards: readonly { readonly id: string }[];
   readonly screens: readonly { readonly id: string; readonly arranges: boolean }[];
 }
-const inside = (on: boolean, share: (f: Fixture) => void, body: (f: Fixture) => Promise<void>) =>
+const inside = (share: (f: Fixture) => void, body: (f: Fixture) => Promise<void>) =>
   runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
     const f = await fixture(state);
-    f.flags.enabled = on;
-    if (!on) putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
     // Somebody else keeps kitshn, so that the share of the owner can be any.
     putWire(f.sql, { ...top, id: "kim-top", who: "kim", needsPasskey: false, asks: null });
     share(f);
@@ -68,7 +65,7 @@ const inside = (on: boolean, share: (f: Fixture) => void, body: (f: Fixture) => 
 const stored = (f: Fixture) =>
   saveRecipe(f.storage, "777", "acme/shop", { ...RECIPE, cards: { app: "app" }, at: 1 } as never);
 const reads = (f: Fixture, who: string, path: string) =>
-  f.post(who, path, null, f.flags.enabled ? { "Kitshn-Identity": "1" } : {}, "GET");
+  f.post(who, path, null, { "Kitshn-Identity": "1" }, "GET");
 const map = async (f: Fixture, who: string) => (await reads(f, who, "/api/state")).json<State>();
 const pages = async (f: Fixture, who: string) =>
   Promise.all(PAGES.map(async (path) => [path, (await f.post(who, path, null, {}, "GET")).status]));
@@ -86,19 +83,15 @@ describe("an owner with a passkey share", () => {
     f.sql.exec("SELECT id, level FROM wires WHERE target_id='garden' AND who='lou'").toArray();
   /** `lou` has the share, and nobody else approves anything of the owner. */
   const given = (requirements: readonly WireRequirement[] | null, body: (f: Fixture) => Promise<void>) =>
-    inside(
-      true,
-      (f) => {
-        PASSKEY["saved again since"]!(f);
-        const externalId = "lou@example.com";
-        putMember(f.sql, { kind: "leaf", id: "lou", verifier: "person", externalId, body: {} });
-        const old = { ...top, targetId: "garden", id: "given", who: "lou", level: "use" } as const;
-        // From before combined approvals, which leave each share as it is.
-        if (requirements === null) putWire(f.sql, { ...old, needsPasskey: true, asks: "kim" });
-        else f.share(requirements, { id: "given", who: "lou", targetId: "garden", level: "use" });
-      },
-      body,
-    );
+    inside((f) => {
+      PASSKEY["saved again since"]!(f);
+      const externalId = "lou@example.com";
+      putMember(f.sql, { kind: "leaf", id: "lou", verifier: "person", externalId, body: {} });
+      const old = { ...top, targetId: "garden", id: "given", who: "lou", level: "use" } as const;
+      // From before combined approvals, which leave each share as it is.
+      if (requirements === null) putWire(f.sql, { ...old, needsPasskey: true, asks: "kim" });
+      else f.share(requirements, { id: "given", who: "lou", targetId: "garden", level: "use" });
+    }, body);
   const call = (f: Fixture, op: string, input: object) =>
     f.onPage("owner", null, "/op/" + op, input, { passkey: true });
 
@@ -180,7 +173,6 @@ const SHAPES = Object.keys(PASSKEY);
 
 it("an owner sees every Member, also one who holds no share of their own", () =>
   inside(
-    true,
     (f) => putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } }),
     async (f) => {
       const mine = await map(f, "owner");
@@ -192,7 +184,7 @@ it("an owner sees every Member, also one who holds no share of their own", () =>
   ));
 
 it.each(SHAPES)("an owner whose passkey share is %s reads what an owner reads", (shape) =>
-  inside(true, PASSKEY[shape]!, async (f) => {
+  inside(PASSKEY[shape]!, async (f) => {
     const [mine, kims] = [await map(f, "owner"), await map(f, "kim")];
     expect(mine.admin).toBe(true);
     for (const part of ["members", "wires", "cards"] as const)
@@ -205,7 +197,7 @@ it.each(SHAPES)("an owner whose passkey share is %s reads what an owner reads", 
 );
 
 it.each(SHAPES)("and the same names for a recipe, without a passkey: %s", (shape) =>
-  inside(true, PASSKEY[shape]!, async (f) => {
+  inside(PASSKEY[shape]!, async (f) => {
     stored(f);
     for (const name of ["deploy.context", "deploy.recipe_list"]) {
       const [mine, kims] = [await f.op("owner", name, {}), await f.op("kim", name, {})];
@@ -217,7 +209,6 @@ it.each(SHAPES)("and the same names for a recipe, without a passkey: %s", (shape
 
 it("whoever holds one Room with a passkey is asked for it, and never reads a part as the whole", () =>
   inside(
-    true,
     (f) =>
       putWire(f.sql, {
         ...top,
@@ -246,7 +237,6 @@ it("whoever holds one Room with a passkey is asked for it, and never reads a par
 
 it("the names of keys for a command line ask nobody and tell nobody, whoever reads them", () =>
   inside(
-    true,
     (f) => {
       putMember(f.sql, {
         kind: "leaf",
@@ -313,7 +303,7 @@ it("the names of keys for a command line ask nobody and tell nobody, whoever rea
   ));
 
 it.each(Object.keys(PASSKEY))("and changes nothing without the passkey: %s", (shape) =>
-  inside(true, PASSKEY[shape]!, async (f) => {
+  inside(PASSKEY[shape]!, async (f) => {
     const before = f.sql.exec("SELECT count(*) AS n FROM changes").one()["n"];
     for (const [name, input] of [
       ["room.rename", { roomId: "garden", name: "Orchard" }],
@@ -331,7 +321,6 @@ it.each(Object.keys(PASSKEY))("and changes nothing without the passkey: %s", (sh
 // One rule answers the page and the write.
 it("the map says to each person that they place the tiles exactly where kitshn takes them", () =>
   inside(
-    true,
     (f) => {
       putCard(f.sql, card("kitchen", { roomId: "garden", capabilities: { screen: { tiles: "kitchen" } } }));
       // Somebody who holds nothing else.
@@ -379,7 +368,6 @@ it("the map says to each person that they place the tiles exactly where kitshn t
 
 it("an owner whose share somebody else approves sees every card, and not the pages of an owner", () =>
   inside(
-    true,
     (f) => again(f, [approval("jo")]),
     async (f) => {
       const [mine, kims] = [await map(f, "owner"), await map(f, "kim")];
@@ -394,7 +382,6 @@ it("an owner whose share somebody else approves sees every card, and not the pag
 
 it("whoever is no owner gets no more: a share of one Room with a passkey, and none at all", () =>
   inside(
-    true,
     (f) =>
       putWire(f.sql, {
         ...top,
@@ -415,7 +402,6 @@ it("whoever is no owner gets no more: a share of one Room with a passkey, and no
 
 it.runIf(true)("a passkey share of one right on everything, or of one Room, opens no read of an owner", () =>
   inside(
-    true,
     (f) => {
       f.share([verifies(null)], { id: "one-right", who: "jo", targetId: "kitshn", ops: ["state.read"] });
       f.share([verifies(300_000)], { id: "one-room", who: "jo", targetId: "garden" });
@@ -437,7 +423,7 @@ const app = (f: Fixture) => {
   f.changed();
 };
 it.each(SHAPES)("a page of an owner whose passkey share is %s hears what it shows", (shape) =>
-  inside(true, PASSKEY[shape]!, async (f) => {
+  inside(PASSKEY[shape]!, async (f) => {
     app(f);
     const live = liveAudience(f.sql);
     const hears = (who: string) => {
@@ -481,7 +467,7 @@ it.each(SHAPES)("a page of an owner whose passkey share is %s hears what it show
 it.each(SHAPES)(
   "the copies open for an owner whose passkey share is %s only with a login that proves enough",
   (shape) =>
-    inside(true, PASSKEY[shape]!, async (f) => {
+    inside(PASSKEY[shape]!, async (f) => {
       app(f);
       const error = async (who: string, name: string, minutes: number | null = null) => {
         const passkey = minutes === null ? {} : { passkeyAt: Date.now() - minutes * 60_000 };

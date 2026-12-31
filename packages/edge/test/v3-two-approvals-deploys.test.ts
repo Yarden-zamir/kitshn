@@ -16,7 +16,6 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -1062,18 +1061,6 @@ describe("a Compose app under a share that needs two approvals", () => {
         expect(onCard(f)).not.toHaveProperty("backup");
         expect(onCard(f)).toMatchObject({ clean: { run: ["safe"], grantedBy: "owner" } });
       });
-      scenario("a deploy that an older kitshn started still changes the Actions", async (f) => {
-        ready(f);
-        f.flags.enabled = false;
-        f.unshare();
-        f.grant("garden", "bot", { id: "outright" });
-        f.changed();
-        await lands(f, (await send(f, { backup })).data);
-        const { data } = await send(f, { backup: { ...backup, run: ["new"] } }, "b");
-        f.sql.exec("UPDATE deploy_starts SET upload=json_remove(upload,'$.before')");
-        await lands(f, data);
-        expect(onCard(f)).toMatchObject({ backup: { run: ["new"] } });
-      });
     });
 
     describe("and functions that events start", () => {
@@ -1826,18 +1813,8 @@ describe("a Compose app under a share that needs two approvals", () => {
             f.share(TWO, { who: "kim" });
             f.grant("garden", "bot", { id: "outright" });
           },
-          "outright, off": (f) => {
-            f.unshare();
-            f.flags.enabled = false;
-            f.grant("garden", "bot", { id: "outright" });
-          },
           "only the app, on elsewhere": (f) => {
             f.share(TWO, { who: "kim" });
-            f.grant("app", "bot", { id: "outright", targetKind: "card" });
-          },
-          "only the app, off": (f) => {
-            f.unshare();
-            f.flags.enabled = false;
             f.grant("app", "bot", { id: "outright", targetKind: "card" });
           },
           "the app outright, the rest with two": (f) =>
@@ -1846,16 +1823,7 @@ describe("a Compose app under a share that needs two approvals", () => {
             f.share(TWO, { who: "kim" });
             f.grant("garden", "bot", { id: "outright", asks: "owner" });
           },
-          "one approver, off": (f) => {
-            f.unshare();
-            f.flags.enabled = false;
-            f.grant("garden", "bot", { id: "outright", asks: "owner" });
-          },
           "the owner, on elsewhere": () => {},
-          "the owner, off": (f) => {
-            f.unshare();
-            f.flags.enabled = false;
-          },
           "a workflow run, outright": (f) => f.grant("garden", "shop", { id: "outright" }),
           "a workflow run, only the app": (f) =>
             f.grant("app", "shop", { id: "outright", targetKind: "card" }),
@@ -3176,20 +3144,6 @@ describe("a look inside for an hour", () => {
     expect(looksToEnd(f.sql, Date.now())).toHaveLength(1);
     await f.settle();
     expect(looksToEnd(f.sql, Date.now())).toEqual([]);
-  });
-
-  scenario("is over for good once somebody switches combined approvals off", async (f) => {
-    await opened(f);
-    const to = (state: "on" | "off") => {
-      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
-      f.flags.enabled = state === "on";
-      f.changed();
-    };
-    to("off");
-    expect(looksToEnd(f.sql, Date.now())).toEqual([]);
-    to("on");
-    expect(looks(f)).toEqual([]);
-    expect(await jobs(f)).toMatchObject(asks);
   });
 
   scenario("never comes back, whatever does", async (f) => {

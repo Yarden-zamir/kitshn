@@ -487,7 +487,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   const requests = new Requests(s.store, authority, still);
   const { identity, login } = auth;
   function context() {
-    allow(kernel.enabled() === true, { reason: "switched-off" });
+    allow(kernel.enabled() === true, { reason: "no-approvals" });
     const source = authority.source();
     const actor = source.actor(identity.memberId);
     allow(actor && (!login || live(s, login.sessionRef, actor.leaf)), { reason: "signed-out" });

@@ -89,7 +89,7 @@ scenario(
 );
 scenario(
   "signed map, access and sharing reads agree on partial sources across revocation",
-  async ({ sql, login, grant, admin, flags }) => {
+  async ({ sql, login, grant, admin }) => {
     const sam = await login("sam", true);
     putCard(
       sql,
@@ -184,10 +184,6 @@ scenario(
         message: "The rules of kitshn changed. Reload the page.",
       },
     });
-    flags.enabled = false;
-    expect((await sam.state()).status).toBe(403);
-    expect((await sam.op("state.read", {})).status).toBe(403);
-    expect((await sam.legacy("/op/state.read", {})).headers.get("Kitshn-Identity")).toBeNull();
   },
 );
 
@@ -769,22 +765,6 @@ scenario(
 );
 
 scenario(
-  "disabled rollout preserves legacy operations and refuses identity routes",
-  async ({ admin, flags, room }) => {
-    flags.enabled = false;
-    const inbox = await admin.post("inbox");
-    expect([inbox.status, inbox.headers.get("Kitshn-Identity")]).toEqual([404, "off"]);
-    // The command line of somebody who signed in before goes on, without the request that it waited for.
-    expect((await admin.op("room.rename", input, crypto.randomUUID())).status).toBe(403);
-    expect(room()).toBe("Garden");
-    expect((await admin.op("room.rename", input)).status).toBe(200);
-    expect(room()).toBe("Orchard");
-    expect(await (await admin.op("state.read", {})).json()).toMatchObject({ ok: true });
-    expect((await admin.legacy("/op/room.rename", { ...input, name: "Garden" })).status).toBe(200);
-  },
-);
-
-scenario(
   "a pending verification and the live methods do not survive policy drift",
   async ({ flags, admin, login, grant, sql, room }) => {
     await grant([verification]);
@@ -852,8 +832,8 @@ scenario("a push for an owner in place of an approver goes to them alone, and na
 });
 
 scenario(
-  "the installation marks its map and approval documents while identity is on, also for a browser with an older copy",
-  async ({ map, flags }) => {
+  "the installation marks its map and approval documents, also for a browser with an older copy",
+  async ({ map }) => {
     const html = { "content-type": "text/html; charset=utf-8", etag: '"old"' };
     const bindings = {
       ...settings,
@@ -880,11 +860,7 @@ scenario(
     expect((await page("/assets/app.js", { ...held, "sec-fetch-dest": "script" })).status).toBe(304);
     for (const path of ["/join/device", "/join/join.html"])
       expect(await (await page(path)).text()).not.toContain("kitshn-identity");
-    flags.enabled = false;
-    expect(await (await page("/")).text()).not.toContain("kitshn-identity");
-    expect((await page("/", held)).status).toBe(304);
     // The page loads without the marker when the authority does not answer.
-    flags.enabled = true;
     vi.spyOn(map, "identityUiEnabled").mockRejectedValue(new Error("down"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const unknown = await page("/");
@@ -989,7 +965,7 @@ scenario(
 
 scenario(
   "machine deliveries recheck unconditional authority on an extended graph",
-  async ({ sql, map, grant, login, admin, flags }) => {
+  async ({ sql, map, grant, login, admin }) => {
     putCard(
       sql,
       card("machine", {
@@ -1024,10 +1000,6 @@ scenario(
     const call = (name: string, body = {}, assertion = token) =>
       admin.post("/op/" + name, body, { "cf-access-jwt-assertion": assertion }, false);
     expect((await call("subscriptions.create", spec)).status).toBe(403);
-    // With the features off again, the machine keeps its events on the ordinary path.
-    flags.enabled = false;
-    expect(await (await call("deliveries.claim")).json()).toMatchObject({ data: { delivery: null } });
-    flags.enabled = true;
     expect(
       (await call("deliveries.claim", {}, await accessToken("admin", { common_name: "other.access" })))
         .status,

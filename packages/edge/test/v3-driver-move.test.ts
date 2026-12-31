@@ -1423,6 +1423,13 @@ describe("Site release recovery", () => {
       ),
     ).toEqual({ state: "confirmed" });
     expect(await inDb(object, (sql) => openMoves(sql, "web" as never))).toHaveLength(1);
+    // Their answer does not hide that the old app is still there.
+    const sent = await op(object, other, "release.activate", { cardId: "web", revision });
+    expect(sent.body, JSON.stringify(sent.body)).toHaveProperty("data");
+    expect(sent.body.data).toMatchObject({
+      state: "confirmed",
+      oldAppStays: true,
+    });
   });
 
   it("asks for a new release when somebody else may open the Site before the move is finished", async () => {
@@ -1438,6 +1445,43 @@ describe("Site release recovery", () => {
     expect((await op(object, ana, "release.inspect", { cardId: "api" })).body.data).toMatchObject([
       { state: "changed" },
     ]);
+  });
+
+  it("lets the deployer of a move from before 3.0 finish it with a new deploy", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putWire(sql, wire("w-jo", { who: "jo", targetId: "deployments", asks: "ana" }));
+    });
+    const input = toSite("api", ["api.example.com"]);
+    const deploy = async (sent: typeof input) => {
+      const { askId } = (await op(object, jo, "release.deploy", sent)).body;
+      const view = (await (await call(object, ana, `/api/asks/${askId}`)).json()) as RequestView;
+      const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect((await op(object, ana, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+      return [linesOf(view), await finish(object, jo, await publish(object, jo, sent))];
+    };
+    expect(await deploy(input)).toEqual([expect.any(Array), "cleanup"]);
+    // Its plan names the approval in the way from before.
+    await inDb(
+      object,
+      (sql) =>
+        void sql.exec(
+          "UPDATE site_releases SET plan=json_set(json_remove(plan,'$.combinedId'),'$.approvalId','old')",
+        ),
+    );
+    await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
+    const [says, state] = await deploy({ ...input, requestId: "next" });
+    // Whoever says yes reads that the old app goes.
+    expect(says).toContainEqual(
+      expect.stringMatching(/^Retire the app from before the move: Compose project/),
+    );
+    expect(state).toBe("confirmed");
+    expect(await inDb(object, (sql) => openMoves(sql, "api" as never))).toHaveLength(0);
+    // The next one has nothing to remove any more.
+    const [later] = await deploy({ ...input, requestId: "later" });
+    expect(String(later)).not.toContain("from before the move");
   });
 
   it("finishes an approved move when its machine comes back after more than a week", async () => {

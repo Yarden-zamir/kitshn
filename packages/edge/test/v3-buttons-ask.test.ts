@@ -66,11 +66,7 @@ const versionOf = async (f: Fixture) =>
 const before = new WeakMap<Fixture, number>();
 /** How often the button wrote its value. */
 const runs = async (f: Fixture) => (await versionOf(f)) - before.get(f)!;
-const pageOf = async (f: Fixture, askId: string) => {
-  if (f.flags.enabled) return (await f.view("jo", askId))!;
-  const response = await f.page("jo", askId);
-  return response.json<{ ran?: string; why?: string }>();
-};
+const pageOf = async (f: Fixture, askId: string) => (await f.view("jo", askId))!;
 
 for (const way of WAYS)
   describe(way, () => {

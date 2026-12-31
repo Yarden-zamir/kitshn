@@ -294,7 +294,7 @@ function checkNames(
 function checkOwners(after: State, now: number) {
   const owners = after.checkK105(now);
   allow(owners.ok, { reason: "last-owner" });
-  // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
+  // A Pause and the way back after a loss run on the ordinary rules, which skip combined requirements.
   const left = ordinaryGraph(after.snapshot, after.snapshot.trust.defaultAgeMs);
   allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
   return { owners, left };

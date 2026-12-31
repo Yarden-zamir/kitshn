@@ -4,7 +4,6 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "actions.configure",
   "actions.schedules",
   "actions.webhook_token",
-  "ask.answer",
   "ask.cancel",
   "ask.read",
   "backup.list",

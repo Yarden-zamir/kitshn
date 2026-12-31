@@ -355,8 +355,8 @@ describe("over the Worker", () => {
     expect(page.getAttribute("href")).toBe("/ask/r1?request=1");
   });
 
-  it("Activity links the Approval page of an Ask only for a viewer who can open it", async () => {
-    const ask = (id: string, readable: boolean) => ({
+  it("Activity links the page of a request only for a viewer who can open it, and never one from before 3.0", async () => {
+    const ask = (id: string, readable: boolean, more: object = { several: true }) => ({
       kind: "ask",
       key: `ask:${id}`,
       at: NOW,
@@ -378,10 +378,24 @@ describe("over the Worker", () => {
       requestedDuration: "once",
       chosenDuration: null,
       expiresAt: NOW + 60_000,
+      ...more,
     });
+    const grants = {
+      wireIds: ["w"],
+      active: ["w"],
+      details: [],
+      changed: [],
+      remaining: [],
+      endsAt: null,
+      revoked: false,
+    };
     worker({
       "GET /api/history?limit=50": {
-        items: [ask("mine", true), ask("theirs", false)],
+        items: [
+          ask("mine", true),
+          ask("theirs", false),
+          ask("older", true, { op: "compose.remove", state: "approved", grants }),
+        ],
         next: null,
         kept: KEPT,
         includeChanges: true,
@@ -391,10 +405,13 @@ describe("over the Worker", () => {
     render(<ActivityView {...activityProps} />);
     const mine = await entry(/^claude-laptop wants to restart riffle/);
     await userEvent.click(mine);
-    expect(within(mine.closest("li")!).getByRole("link", { name: "Open Approval ↗" })).toBeTruthy();
+    expect(within(mine.closest("li")!).getByRole("link", { name: "Open request ↗" })).toBeTruthy();
     const theirs = await entry(/^claude-laptop wants to roll back riffle/);
     await userEvent.click(theirs);
-    expect(within(theirs.closest("li")!).queryByRole("link", { name: "Open Approval ↗" })).toBeNull();
+    expect(within(theirs.closest("li")!).queryByRole("link", { name: "Open request ↗" })).toBeNull();
+    const older = await entry(/^claude-laptop was allowed to take down riffle/);
+    await userEvent.click(older);
+    expect(within(older.closest("li")!).queryByRole("link", { name: /Open/ })).toBeNull();
   });
 
   it("Activity asks the Worker with its Room and a waited search", async () => {

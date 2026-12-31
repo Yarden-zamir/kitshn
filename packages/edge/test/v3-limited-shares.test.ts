@@ -62,7 +62,6 @@ const WITHOUT_SHARE: Record<string, string> = {
   "client.preview": OWN_CONNECTION,
   "client.grant": OWN_CONNECTION,
   "client.revoke": OWN_CONNECTION,
-  "ask.answer": OWN_ASK,
   "ask.cancel": OWN_ASK,
   "ask.read": OWN_ASK,
   "command.status": "finds only a call of the caller",
@@ -717,6 +716,9 @@ async function whomEachAsks(by: "an agent" | "a person") {
         "wire.set": {
           ...samples["wire.set"],
           id: undefined,
+          who: "alice",
+          ops: null,
+          asks: null,
           targetId: "r1",
           targetKind: "room",
           endsAt: null,
@@ -746,58 +748,65 @@ async function whomEachAsks(by: "an agent" | "a person") {
   return { asked, silent };
 }
 
-/** What this test never gets to ask for. Another test does, with the real thing. */
-const NOT_REACHED = [
-  // It needs an Access application, an open look, a Job, an Action, a port or a key of a machine.
-  "card.look_end",
-  "wire.set",
+const all = (kind: string, names: string, why: string) =>
+  Object.fromEntries(names.split(" ").map((name) => [`${kind}.${name}`, why]));
+/** Its handler decides, which this test does not start. */
+const OWN = "The handler has a reason of its own.";
+const BY_A_MACHINE = "Only a machine calls ";
+const NO_DELIVERY = "No delivery d1 that you manage.";
+const NO_SUBSCRIPTION = "No subscription s1 that you manage.";
+/**
+ * What asks nobody here, and what it says instead. An operation that begins to run without asking gives another reason, so
+ * it cannot hide behind its name.
+ */
+const NOT_REACHED: Readonly<Record<string, string>> = {
+  // It needs an open look, a Job, an Action, a port, a key of a machine or a delivery.
+  "card.look_end": "This look inside is over already.",
+  "exec.ssh": "The SSH public key ends inside a field.",
+  "exec.ssh_key": "The op failed inside kitshn.",
+  "ssh-agent.sign": "Nobody approved this key for this now.",
+  "action.run": "Card c1 has no Action restart.",
+  "ports.connect": "Card c1 is no port workload.",
+  "jobs.attach": "Card c1 has no Job j1.",
+  "jobs.stop": "Card c1 has no Job j1.",
+  "deliveries.credentials": "The op failed inside kitshn.",
+  ...all("deliveries", "replay cancel", NO_DELIVERY),
+  ...all("deliveries", "claim heartbeat report stopped complete", BY_A_MACHINE),
+  "events.publish": BY_A_MACHINE,
+  "subscriptions.create": 'runOn: No Member or machine is named "m1".',
+  ...all("subscriptions", "update delete end", NO_SUBSCRIPTION),
+  // With an empty list it changes nothing, so it asks nobody.
+  "subscriptions.replace": "runs",
+  // Nobody could close live logs for hours.
+  "cf-app.logs_live": "Ask for a look at it instead.",
   // It needs the look at the passkey login: `v3-verification-set` has it.
-  "verification.set",
-  "exec.ssh",
-  "exec.ssh_key",
-  "ssh-agent.sign",
-  "cf-app.logs_live",
-  "action.run",
-  "ports.connect",
-  "jobs.attach",
-  "jobs.stop",
-  // Subscriptions and what they started.
-  "events.publish",
-  ...["create", "replace", "update", "delete", "end"].map((name) => "subscriptions." + name),
-  ...["replay", "cancel", "claim", "heartbeat", "credentials", "report", "stopped", "complete"].map(
-    (name) => "deliveries." + name,
-  ),
-  // These gate themselves: `v3-two-approvals-deploys` and `v3-two-approvals-machines` have a test with one approver.
-  "secrets.list",
-  "deploy.ensure_card",
-  "deploy.preview_remove",
-  ...["inspect", "missing", "cancel", "revise", "deploy", "upload", "bundle", "activate"].map(
-    (name) => "release." + name,
-  ),
-  // They ask nobody, whoever calls.
-  ...["deny", "disconnect", "grant", "list", "review"].map((name) => "oauth." + name),
-  ...["propose", "status", "disconnect", "review", "preview", "grant", "revoke"].map(
-    (name) => "client." + name,
-  ),
-  "ask.answer",
-  "ask.cancel",
-  "ask.read",
-  "command.status",
-  "state.readiness",
+  "verification.set": "This kitshn cannot check approvals, so nothing changed.",
   // It needs a Site with data (`v3-go-back-asks.test.ts`).
-  "site.undo_go_back",
-  ...SHOWS_WHAT_ONE_SEES,
-  ...["machines", "keep_on", "returned", "list", "make", "read", "recovery_key"].map(
-    (name) => "copies." + name,
-  ),
-].sort();
+  "site.undo_go_back": "Something changed while kitshn worked on this.",
+  // These gate themselves: `v3-two-approvals-deploys` and `v3-two-approvals-machines` have a test with one approver.
+  ...all("deploy", "ensure_card preview_remove", OWN),
+  ...all("release", "deploy upload activate", OWN),
+  // They only go on with a release that its deploy asked for, or look at it, and ask nobody themselves.
+  ...all("release", "inspect missing cancel revise bundle", OWN),
+  // They ask nobody, whoever calls.
+  "secrets.list": OWN,
+  ...all("oauth", "deny disconnect grant list review", OWN),
+  ...all("client", "propose status disconnect review preview grant revoke", "No matching connection."),
+  ...all("copies", "machines keep_on returned list make read recovery_key", OWN),
+  ...all("ask", "cancel read", "No Ask a1."),
+  "command.status": "No receipt for this request.",
+  "state.readiness": "passive",
+  ...Object.fromEntries(SHOWS_WHAT_ONE_SEES.map((name) => [name, OWN])),
+};
 
 for (const by of ["an agent", "a person"] as const)
   it(`one approver: ${by} asks that person, for every operation`, async () => {
     const { asked, silent } = await whomEachAsks(by);
     expect([...asked].filter(([, who]) => who !== "owner")).toEqual([]);
-    // Nobody could close live logs for hours.
-    expect(silent.get("cf-app.logs_live")).toContain("Ask for a look at it instead.");
     // The key is asked for once (`exec.ssh_key`), and no signature by itself.
-    expect([...silent.keys()].sort()).toEqual(NOT_REACHED);
+    const said = [...silent].map(([name, why]) => {
+      const known = NOT_REACHED[name];
+      return [name, known !== undefined && why.includes(known) ? known : why];
+    });
+    expect(Object.fromEntries(said)).toEqual(NOT_REACHED);
   });

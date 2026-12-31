@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
+import { trackSql } from "../src/v3/db/cost.ts";
 import * as store from "../src/v3/db/store.ts";
 import { ASKS_PER_RUN, pruneAsks } from "../src/v3/kernel/ask-prune.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -57,4 +58,22 @@ it("spreads many over several runs, and the alarm goes on by itself", async () =
   await inSql((sql) => sql.exec("DELETE FROM meta WHERE key='history_retention_due'"));
   await runAlarm(kernel());
   await expect.poll(left).toEqual([]);
+});
+
+it("reads no request that stays", async () => {
+  await start();
+  await inSql((sql) =>
+    sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+       INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+       SELECT 'young-'||i,'owner','room.rename','room:garden','{}','h'||i,'owner','approved',?1,?1 FROM n`,
+      Date.now() - DAY,
+    ),
+  );
+  const { rowsRead } = await inSql((sql) => {
+    const measured = trackSql(sql);
+    pruneAsks(measured.sql, Date.now());
+    return measured.cost();
+  });
+  expect(rowsRead).toBeLessThan(50);
 });

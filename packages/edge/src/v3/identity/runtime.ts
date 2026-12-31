@@ -332,11 +332,11 @@ export function runtimeRequests(
     },
     checkConditions(member, wire, by) {
       const now = s.now();
-      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "switched-off" });
+      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "no-approvals" });
       checkConditions(s, sharing, member, wire, now, by);
     },
     checkTrust(change) {
-      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "verification-off" });
+      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "no-approvals" });
       return checkTrust(s, sharing, change, s.now());
     },
     readsSame(member, review, key, call, session) {

@@ -48,6 +48,7 @@ import {
   type SiteRelease,
   type SiteArtifactFile,
   BY_CALL,
+  line,
   lost,
   said,
   withHostnames,
@@ -220,6 +221,8 @@ interface Plan {
   lent?: Requirement[];
   /** The request that it started on. The start used it up. */
   combinedId?: string;
+  /** The moves from before 3.0 whose old app it removes, as its request said. */
+  removes?: readonly string[];
   /** The functions and commands that its people approved with it. kitshn stores them when it is live. */
   events?: readonly BroughtEvent[];
   preview: boolean;
@@ -307,10 +310,6 @@ const identity = (row: ReleaseRow) => ({
   manifestDigest: row.manifest,
   artifactDigest: planOf(row).artifactDigest,
 });
-const outcome = (row: ReleaseRow): SiteRelease => {
-  const { placeId, hostnames, leftOut } = planOf(row);
-  return { ...identity(row), state: row.state, placeId, hostnames, ...(leftOut && { leftOut }) };
-};
 const gate = {
   level: "control" as const,
   gate: "handler" as const,
@@ -464,6 +463,25 @@ function workerNamespaces(sql: SqlStorage, id: CardId) {
     .list(id)
     .toSorted((a, b) => a.name.localeCompare(b.name));
 }
+
+/** What goes with the app that a Site replaces, in the words of a page. */
+const goes = (retire: Exclude<Retirement, { kind: "site" }>) =>
+  retire.kind === "compose"
+    ? { retire: `Compose project ${showValue(retire.project)} (${retire.release})`, deletes: [] }
+    : {
+        retire: `Worker script ${showValue(retire.script)} (${retire.deployment})`,
+        deletes: [
+          ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
+          "any Durable Object data of the Worker",
+        ],
+      };
+/** The same for the app that an unfinished move left. */
+const goneLines = (retire: Retirement) =>
+  retire.kind === "site"
+    ? []
+    : [`Retire the app from before the move: ${goes(retire).retire}`]
+        .concat(goes(retire).deletes.map((item) => `Permanently delete ${item}`))
+        .map((text) => line.final(text));
 
 /** What it takes to remove the app that a Site replaces, on the Card and in the Room where it is now. */
 const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirement[] =>
@@ -734,11 +752,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const { graph, card } = getCard(caller, move.card_id);
     const now = Date.now();
     const old = planOf(move);
-    const plan = { ...old, requirements: removalNeeds(card, old.retire!, old.placeId) };
-    const own = started(caller, move, plan, graph);
-    const { combinedId } = old;
+    const live = liveRow(move.card_id);
+    const by = live && planOf(live).removes?.includes(move.revision) ? live : move;
+    const plan = { ...planOf(by), requirements: removalNeeds(card, old.retire!, old.placeId) };
+    const own = started(caller, by, plan, graph);
+    const { combinedId } = plan;
     const stands = () => !combinedId || config.combined?.()?.approversStay(combinedId, now) === true;
-    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now)) && stands())
+    if (own && passes(() => approved(caller, { ...by, current: 1 }, plan, graph, now)) && stands())
       return true;
     const { memberId, passkey = false } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
@@ -857,6 +877,18 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     return plan?.combinedId ? operationReference(sql, plan.combinedId)?.review.spec : undefined;
   };
   /** What the publisher reads of a live page. */
+  function outcome(row: ReleaseRow): SiteRelease {
+    const { placeId, hostnames, leftOut } = planOf(row);
+    const stays = row.state === "confirmed" && openMoves(sql, row.card_id).length > 0;
+    return {
+      ...identity(row),
+      state: row.state,
+      placeId,
+      hostnames,
+      ...(leftOut && { leftOut }),
+      ...(stays && { oldAppStays: true }),
+    };
+  }
   function report(caller: PluginCaller, row: ReleaseRow): SiteRelease {
     const plan = planOf(row);
     const graph = loadGraph(sql);
@@ -1093,6 +1125,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (begun) return begun;
     const retire = await predecessor(config, card, caller, placeId);
     if (retire) requirements.push(...removalNeeds(card, retire, placeId));
+    // Nobody stands behind a move from before 3.0 any more. Whoever approves this deploy approves what that one left.
+    const older =
+      control.verdict === "run" ? [] : openMoves(sql, cardId).map((row) => ({ row, ...planOf(row) }));
+    const removes = older.filter(({ row, combinedId }) => !combinedId && !mayRemove(caller, row));
+    const toRemove = removes.flatMap((each) => removalNeeds(card, each.retire!, each.placeId));
+    const removing =
+      toRemove.length > 0 && !!several?.readers(caller.memberId, [...requirements, ...toRemove]);
+    if (removing) requirements.push(...toRemove);
     // A recipe without features keeps those of the map.
     const leaves = retire?.kind === "site" && (manifest.active ?? activeConfigOf(card) ?? {});
     if (leaves) {
@@ -1215,6 +1255,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       roomId: card.roomId,
       requirements,
       ...(lent.length > 0 ? { lent } : {}),
+      ...(removing ? { removes: removes.map(({ row }) => row.revision) } : {}),
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
       ...(leftOut ? { leftOut: leftOutText(leftOut, (id) => said`${id}`).map(({ text }) => text) } : {}),
@@ -1225,17 +1266,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         fromPlaceId: card.placeId,
         toPlaceId: placeId,
         hostnames,
-        retire:
-          retire.kind === "compose"
-            ? `Compose project ${showValue(retire.project)} (${retire.release})`
-            : `Worker script ${showValue(retire.script)} (${retire.deployment})`,
-        deletes:
-          retire.kind === "compose"
-            ? []
-            : [
-                ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
-                "any Durable Object data of the Worker",
-              ],
+        ...goes(retire),
       };
     const key = await config.askKey();
     const approvedBefore = liveApproval(cardId);
@@ -1276,7 +1307,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const bind = { plan, digest, requestId: id ?? null, ...(brought?.count ? { subscriptions } : {}) };
     const who = publicName(graph, caller.memberId);
     const after =
-      retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
+      retire || removing
+        ? lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.")
+        : null;
     if (!combined && !pageRequest)
       requireDeploy(
         sql,
@@ -1364,6 +1397,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
                 placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
               )
             : []),
+          ...(removing ? removes.flatMap(({ retire }) => goneLines(retire!)) : []),
           ...releaseLines(
             view,
             names,
@@ -1630,7 +1664,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const finishes =
         hostnames.length > 0 &&
         (placeId === PLACE_EDGE_ID || plan.tunnelId !== null) &&
-        movesOf(caller, card.id).length > 0;
+        (plan.removes !== undefined || movesOf(caller, card.id).length > 0);
       // A deploy changes nobody's access. So an address that worked goes on for the same people.
       const known =
         live !== undefined &&

@@ -74,19 +74,6 @@ const shares = (
 const state = async (f: Fixture, askId: string) => (await f.op("bot", "ask.read", { askId })).data.state;
 const made = (f: Fixture) =>
   f.sql.exec("SELECT 1 FROM wires WHERE who='shop' AND target_id='app'").toArray().length;
-/** The same call as today: combined approvals are off. */
-const today = async (f: Fixture, call: () => Promise<Answer>) => {
-  f.flags.enabled = false;
-  f.changed();
-  const answer = await call();
-  const approver =
-    answer.askId && f.sql.exec("SELECT approver FROM asks WHERE id=?", answer.askId).one()["approver"];
-  if (answer.askId) f.sql.exec("DELETE FROM asks WHERE id=?", answer.askId);
-  f.flags.enabled = true;
-  f.changed();
-  return { answer, approver };
-};
-
 describe("a share that asks two people now", () => {
   // Two people have to approve, and the two hold too little to do it.
   const TWO_POOR = [approval("jo"), approval("kim")];
@@ -98,7 +85,6 @@ describe("a share that asks two people now", () => {
     shares(f, "two", "garden", TWO_POOR);
     f.changed();
     // Nobody is asked for the same call now.
-    expect((await today(f, () => share(f, { level: "use" }))).answer.askId).toBeUndefined();
     expect((await share(f, { level: "use" })).askId).toBeUndefined();
     await f.approve("maxine", askId).catch(() => null);
     await f.settle();

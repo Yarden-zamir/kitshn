@@ -33,11 +33,10 @@ const wire = (f: Fixture, id: string, more: object) =>
     endsAt: null,
     ...more,
   });
-const inside = (combined: boolean, scenario: (f: Fixture) => Promise<void>) =>
+const inside = (scenario: (f: Fixture) => Promise<void>) =>
   runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
     const f = await fixture(state);
     fakeAccount(settings.KITSHN_HOST, settings.KITSHN_VERSION);
-    f.flags.enabled = combined;
     makeDefaultShares(f.sql, Date.now());
     // The agent controls its apps and their machine for good, and no domain.
     wire(f, "bot-room", {});
@@ -45,14 +44,8 @@ const inside = (combined: boolean, scenario: (f: Fixture) => Promise<void>) =>
     f.changed();
     await scenario(f);
   });
-const yes = async (f: Fixture, combined: boolean, id: string | undefined) => {
-  if (combined) return expect(await f.approve("owner", id)).toEqual({ accepted: true });
-  const { review } = JSON.parse(await (await f.page("owner", id!)).text()) as { review?: string };
-  const answer = { askId: id, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("owner", "ask.answer", { ...answer, ...(review ? { review } : {}) })).toMatchObject({
-    ok: true,
-  });
-};
+const yes = async (f: Fixture, id: string | undefined) =>
+  expect(await f.approve("owner", id)).toEqual({ accepted: true });
 const hostOf = (f: Fixture, id: string) => getCard(f.sql, id)?.capabilities.workload?.config["hostnames"];
 const domainOf = ({ error }: Answer) => (error as { needs?: NextStep } | undefined)?.needs?.call;
 
@@ -114,7 +107,7 @@ const hostsOf = (kind: string) => [
 it.each(Object.keys(APPS))(
   "%s gets an address after a yes for its domain, and the next one that day",
   (kind) =>
-    inside(true, async (f) => {
+    inside(async (f) => {
       const app = APPS[kind]!(f);
       const hosts = hostsOf(kind);
       const call = domainOf(await app.deploy(hosts));
@@ -124,7 +117,7 @@ it.each(Object.keys(APPS))(
       });
       expect(hostOf(f, app.id)).not.toEqual(hosts);
       const { askId } = await f.op("bot", call!.op, call!.input);
-      await yes(f, true, askId);
+      await yes(f, askId);
       expect((await f.op("bot", call!.op, call!.input)).data).toMatchObject({
         name: "example.com",
         state: "already",
@@ -148,7 +141,7 @@ it.each(Object.keys(APPS))(
 );
 
 it.each(Object.keys(APPS))("%s asks by itself where a share on the domain says so", (kind) =>
-  inside(true, async (f) => {
+  inside(async (f) => {
     const app = APPS[kind]!(f);
     const hosts = hostsOf(kind);
     const asking = { targetKind: "card", targetId: ZONE as CardId, level: "use", asks: "owner" };
@@ -157,7 +150,7 @@ it.each(Object.keys(APPS))("%s asks by itself where a share on the domain says s
     const { askId, error } = await app.deploy(hosts);
     expect(error).toBeUndefined();
     expect(askId).toEqual(expect.any(String));
-    await yes(f, true, askId);
+    await yes(f, askId);
     const started = await app.deploy(hosts);
     expect(started.error).toBeUndefined();
     await app.finish(started, hosts);
@@ -169,7 +162,7 @@ it.each(Object.keys(APPS))("%s asks by itself where a share on the domain says s
 );
 
 it("a Worker keeps its own address without a question, and takes nobody else's with the domain", () =>
-  inside(true, async (f) => {
+  inside(async (f) => {
     const hosts = { api: "api.example.com", other: "other.example.com" };
     for (const [id, host] of Object.entries(hosts)) {
       const workload = { driver: "cf-worker", script: id, hostnames: [host] };
@@ -183,7 +176,7 @@ it("a Worker keeps its own address without a question, and takes nobody else's w
     const call = domainOf(await deploy([hosts.other]));
     expect(call).toMatchObject({ op: "domains.add", input: { hostname: hosts.other } });
     const { askId } = await f.op("bot", call!.op, call!.input);
-    await yes(f, true, askId);
+    await yes(f, askId);
     expect((await f.op("bot", call!.op, call!.input)).data).toMatchObject({ name: "example.com" });
     const taken = await deploy([hosts.other]);
     expect(taken.askId).toBeUndefined();

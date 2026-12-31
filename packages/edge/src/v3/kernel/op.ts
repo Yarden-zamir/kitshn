@@ -895,7 +895,7 @@ export interface PluginRun {
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
   readonly publish: (events: readonly Broadcast[]) => void;
-  /** Live daemon online/os status for place matching in `ask.answer` and `deploy.ensure_card`. */
+  /** Live daemon online/os status for place matching in `deploy.ensure_card`. */
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
   /** Called when a Job that an op recorded ended, so the Durable Object can keep the release state of an app. */
   readonly onJobDone?: (job: store.Job) => Promise<void>;
@@ -1091,7 +1091,6 @@ const allowedWhilePaused = (call: AnyCall) =>
   call.op === "ask.cancel" ||
   // The code of a cut off waits for Resume (join.ts).
   (call.op === "machine.join" && call.input.cutOff === true) ||
-  (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 export function toOpError(error: unknown): OpError {
@@ -1481,7 +1480,7 @@ function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">,
 }
 
 /** Whether a call decides for somebody. It takes a verification of its own, never one that was given for something else. */
-const decides = (name: string) => name === "ask.answer" || name.startsWith("client.");
+const decides = (name: string) => name.startsWith("client.");
 
 /** What the last verification of this login opens, as if it had signed in with a passkey then. */
 function byPasskey({ sessions, login }: OperationRequest, name: string) {
@@ -1998,19 +1997,10 @@ async function run(
       return outcome;
     });
   }
-  if (call.op === "ask.answer" || call.op === "ask.cancel" || call.op === "ask.read") {
+  if (call.op === "ask.cancel" || call.op === "ask.read") {
     // These check the caller themselves and name no requirement, so a site button never reaches them.
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
-  }
-  if (call.op === "ask.answer") {
-    const { askId } = call.input;
-    // Whoever approves proves who they are on that page. Somebody who may not see the request hears that there is none.
-    const request =
-      caller.memberId === EVERYONE_MEMBER_ID ? null : await plugins.requestStatus?.(caller.memberId, askId);
-    throw request
-      ? new OpFailure("refused", `Answer this request on its page: ${request.askUrl}`)
-      : goneAsk(sql, askId);
   }
   if (call.op === "ask.cancel") {
     const { askId } = call.input;
@@ -3863,7 +3853,7 @@ function checkConditionsOf(
 ) {
   if (wire.requirements === undefined) return;
   const combined = plugins.combined?.();
-  if (!combined?.checkConditions) throw refused({ reason: "switched-off" });
+  if (!combined?.checkConditions) throw refused({ reason: "no-approvals" });
   const { wireId, ...share } = wire;
   const id = wireId ?? (crypto.randomUUID() as WireId);
   // Whom it names was checked before anybody was asked. The passkey that showed them can be over since.
@@ -3880,7 +3870,7 @@ function checkTrustOf(
   plugins: PluginRun,
 ): TrustSettings {
   const combined = plugins.combined?.();
-  if (!combined?.checkTrust) throw refused({ reason: "verification-off" });
+  if (!combined?.checkTrust) throw refused({ reason: "no-approvals" });
   const trust = inWords(sql, caller, now, () => combined.checkTrust!(change));
   if (trust.providers.length > MOST_ISSUERS)
     throw invalid(`kitshn trusts at most ${MOST_ISSUERS} issuers of signed checks. Remove one first.`);
@@ -6538,7 +6528,6 @@ function execute(
     case "client.review":
     case "client.grant":
     case "client.revoke":
-    case "ask.answer":
     case "ask.cancel":
     case "command.status":
     case "ask.read":

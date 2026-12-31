@@ -159,9 +159,6 @@ function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) =
 scenario(
   "requires signed Access, exact audience, origin and durable membership",
   async ({ call, login, policy, proof }) => {
-    policy.enabled = false;
-    expect((await call("capabilities", { version: 1 })).status).toBe(404);
-    policy.enabled = true;
     for (const invalid of [
       proof,
       await accessToken("admin", { email }, { key: strangerKeys.privateKey }),

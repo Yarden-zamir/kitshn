@@ -217,10 +217,6 @@ const REASONS = {
   ),
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
   "signed-out": says("Your login ended.", "Sign in again."),
-  "verification-off": says(
-    "Combined approvals are off, so there are no settings for verification.",
-    "An owner can turn combined approvals on.",
-  ),
   "older-program": says(
     "This command or page is older than your kitshn. Nothing changed.",
     "Update the command and run it again, or reload the page.",
@@ -237,10 +233,8 @@ const REASONS = {
     "This browser has another account now, so kitshn did nothing.",
     "Reload the page to go on with that account.",
   ),
-  "switched-off": says(
-    "Combined approvals are off, so this share can't be saved.",
-    "An owner turns them on under Settings.",
-  ),
+  // A kitshn without a login of its own, such as one that only a test starts.
+  "no-approvals": says("This kitshn cannot check approvals, so nothing changed.", null),
   paused: says("kitshn is paused.", "Resume it, then try again."),
   "settings-changed": says(
     "Somebody changed these settings in the meantime.",
@@ -414,8 +408,8 @@ const REASONS = {
     "Give another person full control first.",
   ),
   "last-plain-owner": says(
-    "Nobody would keep full control while combined approvals are off.",
-    "Keep one person whose full control needs no combined approval.",
+    "Nobody would keep full control of this kitshn without asking somebody else.",
+    "Keep one person whose full control needs no approval.",
   ),
   "member-gone": says("Somebody in this share is no longer in this kitshn.", "Choose somebody else."),
   "target-gone": says("This Card or Room is gone, or you can't see it.", "Reload the map."),

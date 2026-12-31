@@ -51,7 +51,6 @@ export async function fixture(state: DurableObjectState) {
   putWire(sql, owner);
   sql.exec("CREATE TABLE staged(payload TEXT)");
   const flags = {
-    enabled: true,
     fail: false,
     writes: true,
     confirmed: true,
@@ -62,7 +61,7 @@ export async function fixture(state: DurableObjectState) {
     looks: 0,
   };
   const runtime: RuntimePolicy = {
-    enabled: () => flags.enabled,
+    enabled: () => true,
     stage(change) {
       sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify(change));
       if (flags.fail) throw Error("outbox unavailable");

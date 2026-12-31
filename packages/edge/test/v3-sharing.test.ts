@@ -355,7 +355,7 @@ test("each refused review says why", async ({ api, sql, state, base, wire }) => 
   await at(wire).toMatchObject(because("paused"));
   putMeta(sql, "pause_mode", "off");
   state.writes = false;
-  await at(wire).toMatchObject(because("switched-off"));
+  await at(wire).toMatchObject(because("no-approvals"));
 });
 for (const drift of ["target", "old Wire", "generation"] as const)
   test("a review says something else after a change of the " + drift, async (f) => {

@@ -11,10 +11,7 @@ const rename = (f: Fixture, name: string, who = "bot") =>
   f.op(who, "room.rename", { roomId: "garden", name });
 const read = async (f: Fixture, who: string) => {
   // A person reads the map with a login of their own, as their command line does.
-  const answer =
-    who === "bot" || !f.flags.enabled
-      ? await f.op(who, "state.read", {})
-      : await f.own(who, "state.read", {});
+  const answer = who === "bot" ? await f.op(who, "state.read", {}) : await f.own(who, "state.read", {});
   expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
   return answer.data;
 };
@@ -161,7 +158,7 @@ scenario("100 open requests cost state.read no more than they have to", async (f
     const { myAsks, asksToAnswer } = await read(f, who);
     const whole = await rows(() => read(f, who));
     // `own` opens the Inbox of its login first.
-    const inbox = await rows(() => (f.flags.enabled ? f.identity(who, "inbox", {}) : Promise.resolve()));
+    const inbox = await rows(() => f.identity(who, "inbox", {}));
     return { seen: myAsks.length + asksToAnswer.length, rows: whole.read - inbox.read, inbox: inbox.read };
   };
   const all = async () => [await cost("owner"), await cost("agent0"), await cost("kim")];

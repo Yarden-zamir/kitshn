@@ -1,4 +1,5 @@
 // Requests go as old changes do, after the days that an owner set (`HistoryKept`).
+import { NEWEST_FIRST } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { keptRequests } from "./standing.ts";
 
@@ -24,7 +25,7 @@ export function pruneAsks(sql: SqlStorage, now: number): boolean {
   // From before 3.0. Nothing makes one any more.
   const older = sql
     .exec(
-      "DELETE FROM asks WHERE id IN (SELECT id FROM asks WHERE created_at < ? ORDER BY created_at LIMIT ?) RETURNING 1",
+      `DELETE FROM asks WHERE id IN (SELECT id FROM asks WHERE ${NEWEST_FIRST} AND created_at < ? ORDER BY created_at LIMIT ?) RETURNING 1`,
       cutoff,
       ASKS_PER_RUN,
     )

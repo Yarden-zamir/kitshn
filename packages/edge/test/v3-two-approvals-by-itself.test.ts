@@ -1549,14 +1549,6 @@ describe("an event on approvals, step by step", () => {
         const two = await replace(f, [fn("check"), fn("lint")]);
         expect(two.error!.message).toBe(one.error!.message);
       });
-      scenario("also with combined approvals off", async (f) => {
-        ready(f);
-        f.unshare();
-        f.changed();
-        f.flags.enabled = false;
-        const two = await replace(f, [fn("check"), fn("lint")]);
-        expect(two.error!.message).not.toContain("Nobody was asked");
-      });
     });
 
     describe("what the first lines claim, and older requests", () => {
@@ -2294,28 +2286,6 @@ describe("an event on approvals, step by step", () => {
       expect(keeps).not.toBe("ok");
       expect(rows(f)).toEqual(["dropped/edge-fallback: Its approvals ended."]);
     });
-  scenario("with combined approvals off again it is over, and nobody but its people may End", async (f) => {
-    ready(f);
-    const { id } = await approved(f);
-    expect((await f.op("kim", "subscriptions.end", { subscriptionId: id })).error!.code).toBe("not-found");
-    f.flags.enabled = false;
-    f.changed();
-    tag(f);
-    expect(await claim(f)).toBeNull();
-    f.flags.enabled = true;
-    f.changed();
-    tag(f, "v2");
-    expect(await claim(f)).toBeNull();
-    expect((await seen(f)).approval.ended).toMatchObject({ why: "share" });
-  });
-  scenario("with combined approvals off a subscriber without a share is refused as before", async (f) => {
-    ready(f);
-    f.flags.enabled = false;
-    const answer = await subscribe(f);
-    expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
-    expect(answer.error!.code).toBe("refused");
-  });
-
   const only = { targetKind: "card" } as const;
   const lines = async (f: Fixture, askId: string | undefined) =>
     (await f.view("jo", askId!))!.decision!.lines.map((each) => each.text).join(" | ");
@@ -2405,17 +2375,6 @@ describe("an event on approvals, step by step", () => {
     };
     const answer = await f.op("bot", "github.set_check_run", input);
     expect(answer.ok, JSON.stringify(answer)).toBe(false);
-  });
-  scenario("with combined approvals turned off, no workflow starts that waited", async (f) => {
-    ready(f);
-    await approved(f, { fallback: "build.yml" });
-    f.sites.gone = true;
-    tag(f);
-    const leased = lease(f);
-    f.flags.enabled = false;
-    f.changed();
-    expect(keeps(f, leased)).toBe(false);
-    expect(rows(f)).toEqual(["dropped/edge-fallback: Its approvals ended."]);
   });
   scenario("no workflow starts after the share ended by its time", async (f) => {
     ready(f);
@@ -4101,7 +4060,6 @@ describe("what the buttons of a Site keep to", () => {
       f.op("owner", "card.move", { cardId: "panel", toRoomId: "shed" }),
     "jo loses the Room": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
     "the share of bot goes": (f) => f.unshare(),
-    "the feature goes off": (f) => void (f.flags.enabled = false),
     "the card goes": (f) => f.op("owner", "card.delete", { cardId: "panel" }),
   };
   for (const [what, happens] of Object.entries(lost))
@@ -4911,14 +4869,6 @@ describe("each entry of a request ends for itself", () => {
     f.changed();
     expect(await ended(f)).toEqual({ check: "pause", release: "pause" });
   });
-  scenario("while the feature is off, nothing runs", async (f) => {
-    await ready(f);
-    const request = await deployed(f, TWOOF);
-    f.flags.enabled = false;
-    expect(holds(f, request, "check")).toBe(false);
-    expect(await claims(f)).toEqual([]);
-  });
-
   // ── a run that goes on ──
   scenario("keys that a run reads late: the one that stays gets them, the other does not", async (f) => {
     await ready(f);
@@ -5264,16 +5214,6 @@ describe("each entry of a request ends for itself", () => {
     );
     expect(f.readsToEnd()).toBe(before);
   });
-  scenario("cost with the feature off, for an ordinary subscription", async (f) => {
-    await ready(f);
-    f.flags.enabled = false;
-    expect(await replace(f, [run("check")], "owner")).toMatchObject({ ok: true });
-    const look = f.readsToEnd();
-    f.hears({ id: "off", type: "place.wake", subject: "box", data: { placeId: "box" } });
-    expect(look).toBeLessThanOrEqual(5);
-    expect(await claims(f)).toContain(undefined as never);
-  });
-
   // The same class on `main`: a machine that joins the group later, and that the caller holds alone.
   scenario(
     "a machine of the caller alone joins the group later: it runs there too, as the page said",
@@ -5671,7 +5611,6 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
     "a Pause": (f: Fixture): void => f.pause(true),
     "another login of its owner": (f: Fixture): void =>
       putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-2", body: {} }),
-    "the feature goes off": (f: Fixture): void => void (f.flags.enabled = false),
   }))
     scenario(`held alone, it still stops with ${what}`, async (f) => {
       await alone(f);

@@ -62,6 +62,8 @@ export interface SiteRelease {
   readonly page?: PublishedPage;
   /** The hooks, webhooks and buttons that a preview has not, in words. */
   readonly leftOut?: readonly string[];
+  /** It is live, and the app from before an earlier move is still there. Who sent it may not remove that one. */
+  readonly oldAppStays?: true;
   /** The Site moves to a machine: so many files are not there yet, and it still works where it is. */
   readonly copying?: number;
 }

@@ -4296,9 +4296,8 @@ describe("everyone", () => {
     expect(asked.status).toBe(202);
     expect((await op(object, "ana", "ask.read", { askId })).body.ok).toBe(true);
     expect((await op(object, "stranger", "ask.read", { askId })).body.error?.code).toBe("not-found");
-    // everyone neither reads, nor denies, nor cancels an Ask (all masked as fixed 403 on /public/op).
+    // everyone neither reads nor cancels a request (both masked as a fixed 403 on /public/op).
     expect((await publicOp(object, "ask.read", { askId })).status).toBe(403);
-    expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(403);
     expect((await publicOp(object, "ask.cancel", { askId })).status).toBe(403);
     const other = await op(object, "bob", "card.set_data", { cardId: "app", notes: "no" });
     expect((await op(object, "ana", "ask.answer", { askId: other.body.askId, answer: "deny" })).body.ok).toBe(
@@ -6544,10 +6543,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
         targetScope: "card",
         opScope: "op",
       };
-      expect(await read("ana", "ask.answer", answer)).toMatchObject({
-        ok: false,
-        error: { code: "refused" },
-      });
       expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
       await discover();
       const beforeRead = (await effects()).valueReads;
@@ -6611,7 +6606,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(backup.body).toMatchObject({ ok: false, error: { code: "not-found" } });
     expect(JSON.stringify(backup.body)).toContain("the backup plugin is off. Set KITSHN_V3_BACKUP=1");
     expect(byName.get("kernel")?.ops).toContainEqual({ name: "card.move", level: "control", mode: "call" });
-    expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.answer", level: null, mode: "call" });
+    expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.cancel", level: null, mode: "call" });
     expect(byName.get("secrets")).toMatchObject({
       enabled: true,
       looks: ["vault"],

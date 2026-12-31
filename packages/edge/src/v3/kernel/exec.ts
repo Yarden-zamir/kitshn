@@ -36,7 +36,6 @@ import {
   execOps,
   isExecOpName,
   showValue,
-  type AskId,
   type Card,
   type CardId,
   type Execution,
@@ -608,10 +607,6 @@ export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOu
   }
 }
 
-/**
- * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (K-1780): the Ask is decided
- * and used already, so only a refusal of the rule, or a call that no longer gives the binding of the Ask, stops it.
- */
 async function runOnce(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   caller: Caller,
@@ -619,11 +614,6 @@ async function runOnce(
   rawInput: unknown,
   now: number,
   plugins: PluginRun,
-  approved: {
-    readonly askId: AskId;
-    readonly argsHash: string;
-    readonly recheck?: (graph: Graph) => void;
-  } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
   const offered =
@@ -639,7 +629,7 @@ async function runOnce(
     plan.session === null ? null : preparePass(plan.session),
     askBinding(plugins.askKey, plan.boundText ?? plan.text.text, bound),
   ]);
-  const command = approved === null ? plugins.command : undefined;
+  const { command } = plugins;
   const replay = command?.replay();
   if (replay) return replay;
   // No await from here to the write: the rule, the approval and the rows see one graph.
@@ -653,14 +643,7 @@ async function runOnce(
     if (scoped !== null) throw scoped;
     checkUngated(graph, caller, plan.op, plan.ofView ?? [], now, plan.read ? "only looks" : undefined);
   }
-  if (approved !== null) {
-    approved.recheck?.(graph);
-    // The text or the input changed since the Ask: a card title, the body of an Action, or the stored call itself.
-    if (hash !== approved.argsHash) throw refused({ reason: "request-closed", state: "stale" });
-    const request = { caller: caller.memberId, passkey: caller.passkey, requirements: plan.requirements };
-    if (plan.requirements.length > 0 && evaluateRule(graph, request, now).verdict === "refuse")
-      throw refused({ reason: "asker-lost-access" });
-  } else if (plan.requirements.length > 0) {
+  if (plan.requirements.length > 0) {
     const run =
       plan.runsOnApproval === null
         ? undefined

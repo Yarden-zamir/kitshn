@@ -34,7 +34,7 @@ const input = {
   promoteWireIds: ["direct-one", "direct-two"],
 };
 
-async function op<K extends OpName>(name: K, body: unknown, who = "owner") {
+async function op<K extends OpName>(name: K | "ask.answer", body: unknown, who = "owner") {
   const email = `${who}@example.com`;
   const request = new Request(`https://kit.example.com/op/${name}`, {
     method: "POST",

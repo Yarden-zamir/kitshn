@@ -511,11 +511,11 @@ export async function identityHttp(
     await requests?.prepare?.(ahead);
     actor = s.current(actor.id);
     if (!passkey && path === "offer") {
-      allow(requests, { reason: "switched-off" });
+      allow(requests, { reason: "no-approvals" });
       return json(await offer(s, actor, requests, body));
     }
     if (!passkey && path.startsWith("sharing/")) {
-      allow(typeof requests?.sharing === "function", { reason: "switched-off" });
+      allow(typeof requests?.sharing === "function", { reason: "no-approvals" });
       // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
       allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
       const looks = (call: ReviewedCall) => runtime.bindings.looks!(s, actor, call);
@@ -544,7 +544,7 @@ export async function identityHttp(
       );
     }
     if (!passkey && path === "disown") {
-      allow(requests, { reason: "switched-off" });
+      allow(requests, { reason: "no-approvals" });
       const actions = requests.actions(actor);
       const id = string(body.requestId);
       let access: EndedAccess = NOTHING_ENDED;

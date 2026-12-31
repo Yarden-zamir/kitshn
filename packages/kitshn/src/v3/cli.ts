@@ -1323,6 +1323,10 @@ async function deployApp(
           attempt = waited = 0;
         }
       }
+      if (result.oldAppStays)
+        io.err(
+          `kitshn: The Site ${targetCardId} is live, but the app from before it is still there, and this deploy may not remove it. Somebody who controls the card and its Room without an approval has to deploy it once.`,
+        );
       const again = requestId ? "Run this workflow run again" : "Run the same command again";
       if (result.state === "cleanup")
         io.err(

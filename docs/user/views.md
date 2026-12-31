@@ -167,7 +167,7 @@ const { result, why } = await ask({ ask: "call", op: "place.stats", input: { car
 
 - **A call costs the kitshn something,** and a free Cloudflare account has 100,000 requests a day. Read once a minute at most. In the background, kitshn runs none.
 - **A call that nobody pressed anything for asks nobody.** One that needs a yes then only says so.
-- **Some operations work for no view,** such as `ask.answer` and `state.read`. A view can approve nothing, and finds the map in its state.
+- **Some operations work for no view,** such as `state.read`. A view can approve nothing, and finds the map in its state.
 
 ### The website of a card
 

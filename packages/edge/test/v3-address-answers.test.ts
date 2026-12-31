@@ -115,18 +115,17 @@ const share = (f: Fixture, targetId: string, asks: string | null) =>
     asks,
     endsAt: null,
   });
-async function start(state: DurableObjectState, combined: boolean) {
+async function start(state: DurableObjectState) {
   const f = await fixture(state);
   fakeAccount(settings.KITSHN_HOST, settings.KITSHN_VERSION).status.zones = [GARDEN, HIDDEN];
-  f.flags.enabled = combined;
   makeDefaultShares(f.sql, Date.now());
   f.changed();
   expect((await f.op("owner", "domains.add", { name: HIDDEN.name })).ok).toBe(true);
   return f;
 }
-const inside = (combined: boolean, scenario: (f: Fixture) => Promise<void>) =>
+const inside = (scenario: (f: Fixture) => Promise<void>) =>
   runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
-    scenario(await start(state, combined)),
+    scenario(await start(state)),
   );
 const zone = (f: Fixture, who: string, asks: string | null) => {
   f.grant("zone-hidden_example", who, { id: "zone-" + who, targetKind: "card", level: "use", asks });
@@ -136,7 +135,6 @@ const PAGE = "card.create of a page with files";
 const HOST = "shop." + HIDDEN.name;
 /** What the agent reads about each name, without the name. */
 async function told(
-  combined: boolean,
   shares: string,
   call: (f: Fixture, host: string) => Promise<Answer>,
 ): Promise<ReadonlySet<string>> {
@@ -145,7 +143,7 @@ async function told(
     await runInDurableObject(
       (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
       async (_, state) => {
-        const f = await start(state, combined);
+        const f = await start(state);
         // The fixture has one that asks two people for the Room.
         if (shares !== "asks two people") f.unshare();
         if (shares === "asks nobody" || shares === "asks jo" || shares === "asks owner")
@@ -176,7 +174,7 @@ describe.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"
   "a caller whose share: %s",
   (shares) => {
     it.each(Object.keys(CALLS))("%s says the same for every domain", async (name) => {
-      const all = await told(true, shares, CALLS[name]!);
+      const all = await told(shares, CALLS[name]!);
       expect([...all].slice(1), [...all][0]).toEqual([]);
       // Nothing that they read names the card of a domain.
       expect([...all][0]).not.toContain("CARD");
@@ -193,7 +191,7 @@ it.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"])(
         (host: string) => [host, "z.other.example"],
         (host: string) => ["z.other.example", host],
       ]) {
-        const all = await told(true, shares, (f, host) => call(f, pair(host)));
+        const all = await told(shares, (f, host) => call(f, pair(host)));
         expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
       }
   },
@@ -213,7 +211,7 @@ it("a field that the operation does not have changes nothing", async () => {
       },
     };
     for (const [name, call] of Object.entries(calls)) {
-      const all = await told(true, "asks nobody", (f, host) => call(f, ["z.other.example", host]));
+      const all = await told("asks nobody", (f, host) => call(f, ["z.other.example", host]));
       expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
       expect([...all][0]).toContain("z.other.example here yet");
     }
@@ -221,7 +219,7 @@ it("a field that the operation does not have changes nothing", async () => {
 });
 
 it("a page with files names the call that asks for its domain, and whoever sees the domain asks once", () =>
-  inside(true, async (f) => {
+  inside(async (f) => {
     f.unshare();
     share(f, "garden", "owner");
     f.changed();
@@ -232,7 +230,7 @@ it("a page with files names the call that asks for its domain, and whoever sees 
   }));
 
 it("whoever may add domains reads that kitshn does not have this one", () =>
-  inside(true, async (f) => {
+  inside(async (f) => {
     const manifest = await manifestOf(FILES, { hostnames: ["shop." + GARDEN.name] });
     expect((await f.op("owner", "release.deploy", { cardId: "site", manifest })).error).toMatchObject({
       message: `kitshn does not have the domain of shop.${GARDEN.name} yet. Add it with domains.add.`,
@@ -241,7 +239,7 @@ it("whoever may add domains reads that kitshn does not have this one", () =>
   }));
 
 it("names the domain that is missing", () =>
-  inside(true, async (f) => {
+  inside(async (f) => {
     f.unshare();
     share(f, "garden", null);
     f.changed();
@@ -256,7 +254,7 @@ it("names the domain that is missing", () =>
   }));
 
 it.skipIf(true)("whoever sees the domain, or approves their own request, reads that need", () =>
-  inside(true, async (f) => {
+  inside(async (f) => {
     f.unshare();
     share(f, "garden", "owner");
     zone(f, "bot", "owner");
@@ -282,7 +280,7 @@ it.skipIf(true)("whoever sees the domain, or approves their own request, reads t
 );
 
 it("also where an older program asks for a time", async () => {
-  const all = await told(true, "asks owner", async (f, host) => {
+  const all = await told("asks owner", async (f, host) => {
     const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
     const response = await f.post("bot", "/op/deploy.ensure_card", JSON.stringify(input), {
       "x-kitshn-ask-duration": "hour",

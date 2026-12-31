@@ -16,7 +16,6 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { base64Of, concatBytes, sshString, utf8 } from "../../kitshn/src/ssh-agent.ts";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import {
   addMemberEdge,
   putCard,
@@ -2761,16 +2760,6 @@ describe("one exact thing on a machine", () => {
           expect(f.requests()).toEqual([]);
           expect(f.sites.calls).not.toContain("ports.open_door");
         });
-
-      scenario("also without combined approvals", async (f) => {
-        ready(f);
-        shares["from before"]!(f);
-        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-        f.flags.enabled = false;
-        f.changed();
-        expect(await call(f)).toMatchObject(refusal);
-        expect(f.sites.calls).not.toContain("ports.open_door");
-      });
     });
 
     scenario("asks nobody where it cannot work", async (f) => {
@@ -2868,10 +2857,6 @@ describe("one exact thing on a machine", () => {
         },
         "a deleted card": (f) => f.sql.exec("DELETE FROM cards WHERE id='game'"),
         "a lockdown": (f) => putMeta(f.sql, PAUSE_MODE_KEY, "lockdown"),
-        "combined approvals off": (f) => {
-          putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-          f.flags.enabled = false;
-        },
       };
       for (const [what, end] of Object.entries(more))
         scenario(`is over with ${what}`, async (f) => {
@@ -3105,10 +3090,6 @@ describe("one exact thing on a machine", () => {
       const sent = (f.sites.sent as Sent[]).findLast(({ type }) => type === "grants");
       return Object.fromEntries((sent?.tables ?? []).map((each) => [each.cardId, each.tunnelHosts ?? []]));
     };
-    const combined = (f: Fixture, on: boolean) => {
-      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
-      f.flags.enabled = on;
-    };
     const changes: Readonly<Record<string, readonly [(f: Fixture) => unknown, ((f: Fixture) => unknown)?]>> =
       {
         "another machine": [
@@ -3123,7 +3104,6 @@ describe("one exact thing on a machine", () => {
           (f) => putMeta(f.sql, PAUSE_MODE_KEY, "lockdown"),
           (f) => putMeta(f.sql, PAUSE_MODE_KEY, "off"),
         ],
-        "combined approvals switched off": [(f) => combined(f, false), (f) => combined(f, true)],
       };
     for (const [what, [end, back]] of Object.entries(changes))
       scenario(`the address goes with ${what}, and does not come back`, async (f) => {
@@ -3450,12 +3430,6 @@ describe("one exact thing on a machine", () => {
         expect(await f.op("owner", "pause.set", { paused: true })).toMatchObject({ ok: true });
         expect(await f.op("owner", "pause.set", { paused: false })).toMatchObject({ ok: true });
       },
-      "combined approvals switched off": async (f) => {
-        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-        f.flags.enabled = false;
-        f.changed();
-        await f.settle();
-      },
     };
     for (const [what, end] of Object.entries(ends))
       scenario(`signs nothing after ${what}`, async (f) => {
@@ -3464,8 +3438,6 @@ describe("one exact thing on a machine", () => {
         await end(f, id);
         expect((await sign(f)).ok).toBe(false);
         f.pause(false);
-        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
-        f.flags.enabled = true;
         f.share(TWO);
         f.grant("garden", "jo", { id: "jo" });
         f.changed();
@@ -4166,32 +4138,6 @@ describe("an Action that runs by itself on the approvals of several people", () 
     expect(refused.askId).toBeUndefined();
     expect(refused.error!.message).toContain("exec.run on the machine box");
   });
-});
-
-scenario("stops a Job that is over without a word, as before, for an ordinary share", async (f) => {
-  f.unshare();
-  putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-  f.flags.enabled = false;
-  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
-  putJob(f.sql, {
-    id: "done",
-    placeId: "box",
-    cardId: "box",
-    kind: "exec.run",
-    caller: "kim",
-    state: "succeeded",
-    progress: {},
-    summary: "done",
-    createdAt: Date.now(),
-    endedAt: Date.now(),
-  });
-  const stop = () => f.op("owner", "jobs.stop", { cardId: "box", jobId: "done" });
-  expect(await stop()).toMatchObject({ ok: true });
-  putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
-  f.flags.enabled = true;
-  f.changed();
-  expect(await stop()).toMatchObject({ ok: true });
-  expect(await f.own("owner", "jobs.stop", { cardId: "box", jobId: "done" })).toMatchObject({ ok: true });
 });
 
 describe("a look into the data of a Site", () => {

@@ -91,19 +91,3 @@ describe("the login of the map", () => {
       await expect.poll(() => f.storage.getAlarm()).not.toBeNull();
     });
 });
-scenario("who asked for a read before can ask for another one of the same kind", async (f) => {
-  f.unshare();
-  f.grant("garden", "bot", { id: "one", asks: "jo" });
-  f.flags.enabled = false;
-  f.changed();
-  await f.op("bot", "jobs.list", { cardId: "app" });
-  f.advance(1000);
-  f.flags.enabled = true;
-  f.changed();
-  const other = () => f.op("bot", "jobs.list", { cardId: "api" });
-  const { askId } = await other();
-  expect(kinds(f, askId)).toEqual(["approval"]);
-  expect(await other()).toMatchObject({ ok: false, askId });
-  expect(await f.approve("jo", askId)).toEqual({ accepted: true });
-  expect(await other()).toMatchObject({ ok: true });
-});

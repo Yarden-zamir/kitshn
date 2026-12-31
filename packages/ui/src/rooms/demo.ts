@@ -703,8 +703,6 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       return { cardId: newId as CardId, changeId };
     case "pause.set":
       return { paused };
-    case "ask.answer":
-      return {};
     case "ask.cancel":
       return {};
     default:
