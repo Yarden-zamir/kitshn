@@ -9,6 +9,7 @@ import {
   cardHostnames,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
   KITSHN_ROOM_ID,
   type Grant,
   type Level,
@@ -174,9 +175,9 @@ const nothing = ({ was, is, stays }: Does) => was === is && !stays;
 /**
  * What changes for people, in words. `bound`: exactly who gets in where by which share, which the words leave out.
  * `edited`: the share that somebody writes now, so what it cannot open is news also where that was so before. `said`: what
- * the line about the share itself says already. `moves`: the map changes and no line names the shares, so each gain says
- * its limits, and so does whoever keeps a level under other ones. Single operations have lines of their own there.
- * `skip`: other words name this grant already. `whole`: the reader sees every share.
+ * the line about the share itself says already. `unsaid`: no line names the shares, so each gain says its limits, and so
+ * does whoever keeps a level under other ones. Single operations have lines of their own there. `skip`: other words name
+ * this grant already. `loses`: somebody has less by it, whatever a line says. `addresses`: a line can depend on them.
  */
 export function impactOf(
   before: ReviewGraphs,
@@ -188,13 +189,11 @@ export function impactOf(
   {
     edited,
     said,
-    moves = false,
+    unsaid = false,
     skip = () => false,
-    whole = true,
   }: {
-    readonly moves?: boolean;
+    readonly unsaid?: boolean;
     readonly skip?: (grant: Grant) => boolean;
-    readonly whole?: boolean;
     readonly edited: string | null;
     readonly said: { readonly who: MemberId; readonly was: Has; readonly is: Has } | null;
   },
@@ -211,6 +210,14 @@ export function impactOf(
     (on.targetKind === "card" ? display.cards.has(on.targetId) : display.rooms.has(on.targetId))
       ? effectiveAudience(display, on, now).grants
       : [];
+  /** Whoever passes with all strangers needs no name for it. */
+  const strangersPass = (way: Way | undefined, id: MemberId) => {
+    const member = graph.members.get(id);
+    return (
+      way?.open === "internet" ||
+      (way?.open === "login" && member?.kind === "leaf" && member.verifier === "person")
+    );
+  };
   const top = new Set(roots.map(targetKey));
   const places = impactTargets(before.display, [...roots], null);
   /** For each person, what happens where the share stands and below it. */
@@ -248,7 +255,7 @@ export function impactOf(
         .reverse()
         .map((level) => ({ level, old: limitsOf(had, level)!, now: limitsOf(has, level)! }));
       const harder =
-        moves &&
+        unsaid &&
         levels.some(
           ({ old: then, now: after }) =>
             (after.asks && !then.asks) || (after.passkey && !then.passkey) || after.endsAt < then.endsAt,
@@ -260,8 +267,8 @@ export function impactOf(
           was,
           is,
           // Where the map changes, whoever keeps the same in another way reads nothing.
-          stays: was === is && (moves ? harder : less),
-          ...(moves ? { how: limitText(next_, (end) => `until ${utcTime(end)}`) } : {}),
+          stays: was === is && (unsaid ? harder : less),
+          ...(unsaid ? { how: limitText(next_, (end) => `until ${utcTime(end)}`) } : {}),
         });
       if (row.size > 0) at.set(id, row);
       limited.set(
@@ -269,7 +276,7 @@ export function impactOf(
         limitText(next_, (end) => `until ${utcTime(end)}`),
       );
       // Of the share that somebody edits, the line about it says this.
-      if (covers(was, is) && (held === null || moves))
+      if (covers(was, is) && (held === null || unsaid))
         for (const { level, old: then, now: after } of levels) {
           const limit = limitText(
             {
@@ -297,7 +304,7 @@ export function impactOf(
       ] as const)
         for (const id of from?.who ?? []) {
           const does = at.get(id)?.get(key);
-          if (to?.who.has(id) || (does && !nothing(does) && !does.stays)) continue;
+          if (to?.who.has(id) || strangersPass(to, id) || (does && !nothing(does) && !does.stays)) continue;
           const text = `${verb} ${way.does}`;
           const row = passed.get(text) ?? new Map<MemberId, Set<string>>();
           row.set(id, (row.get(id) ?? new Set()).add(names.card(place.targetId).text));
@@ -342,7 +349,7 @@ export function impactOf(
         mine.set(on, does.is);
         still.set(id, mine);
       }
-      if (does.was === does.is || keeps || (moves && small(does.was) && small(does.is))) continue;
+      if (does.was === does.is || keeps || (unsaid && small(does.was) && small(does.is))) continue;
       // Below the place of the share, only something else gets a line.
       const same = above.some(
         (each) =>
@@ -456,9 +463,7 @@ export function impactOf(
     );
   }
   // Else the press would not do what somebody expects.
-  if (still.size > 0 && !whole)
-    lines.push(line.change("Some of them still have access in a way that you may not see."));
-  else if (still.size > 0) {
+  if (still.size > 0) {
     const own = [...still].map(([id, row]) => {
       const level = RANKS.findLast((each) => each !== null && [...row.values()].includes(each))!;
       // Where the share stands, this covers all below it.
@@ -468,7 +473,7 @@ export function impactOf(
         (on.length > 0 ? on : [...row.keys()]).map((key) => limited.get(canonicalJson([id, key]))),
       );
       const only = limits.size === 1 ? [...limits][0] : "sometimes with a limit";
-      return `${name(id)} still has ${on.length > 0 || row.size === 1 ? level : "access"} on ${place.text}${moves ? "" : " through another share"}${only ? `, ${only}` : ""}.`;
+      return `${name(id)} still has ${on.length > 0 || row.size === 1 ? level : "access"} on ${place.text}${unsaid ? "" : " through another share"}${only ? `, ${only}` : ""}.`;
     });
     if (own.length <= 3) lines.push(...own.map(line.change));
     else {
@@ -477,7 +482,7 @@ export function impactOf(
       const whole = [...all].filter((key) => top.has(key));
       const place = whole.length > 0 ? where(whole).text : where(all).text;
       lines.push(
-        line.change(`${them.text} still have access${moves ? "" : " through other shares"}, on ${place}.`),
+        line.change(`${them.text} still have access${unsaid ? "" : " through other shares"}, on ${place}.`),
       );
       lines.push(...own.map(line.detail));
     }
@@ -522,7 +527,7 @@ export function impactOf(
       const card = target.targetKind === "card" ? after.display.cards.get(target.targetId) : undefined;
       return card ? cardHostnames(card) : [];
     });
-    if (sites.length === 0 || (id !== edited && before.projection.omitted.get(id) === reason)) continue;
+    if (sites.length === 0 || (id !== edited && before.projection.omitted.has(id))) continue;
     for (const leaf of after.display.leavesOf.get(wire.who) ?? []) cannot.add(leaf);
     const key = canonicalJson([wire.who, reason]);
     const row = omitted.get(key) ?? { who: wire.who, why: NO_ADDRESS[reason], sites: new Set() };
@@ -569,5 +574,24 @@ export function impactOf(
       );
     }
   }
-  return { lines, bound };
+  const loses =
+    [...at.values()].some((row) =>
+      [...row.values()].some(({ was, is, stays }) => stays || !covers(is, was)),
+    ) ||
+    [...passed.keys()].some((text) => text.startsWith("can no longer")) ||
+    [...doors.values()].some(({ opens }) => !opens);
+  const own = [...before.display.wires.values(), ...after.display.wires.values()].filter(({ id }) =>
+    affected.has(id),
+  );
+  // Else a line about somebody says it already, whatever address the place has or gets.
+  const addresses =
+    own.some(({ who: id }) => id === KERNEL_SETS.signedIn.id) ||
+    [...after.projection.omitted.keys()].some(
+      (id) => affected.has(id) && (id === edited || !before.projection.omitted.has(id)),
+    ) ||
+    [...at].some(
+      ([id, row]) =>
+        id === EVERYONE_MEMBER_ID || [...row.values()].some((does) => nothing(does) || does.stays),
+    );
+  return { lines, bound, loses, addresses };
 }

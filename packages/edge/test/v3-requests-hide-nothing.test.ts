@@ -2,7 +2,8 @@
 // of `v3-reviews-hide-nothing`, for a request of somebody whose changes wait for the owner.
 import { KERNEL_SETS } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { addMemberEdge, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { owner, scenario, verification, type Fixture } from "./identity-login.ts";
 import { at, has, person, start } from "./sites-and-people.ts";
 
@@ -202,7 +203,165 @@ describe("another time for a passkey", () => {
   });
 });
 
+/** What jo reads, who controls only the two Rooms and approves there for sam. */
+async function forJo(f: Fixture, op: string, input: object) {
+  for (const room of ["garden", "shed"]) {
+    has(f, "jo-" + room, "jo", room, { level: "control" });
+    has(f, "sam-" + room, "sam", room, { level: "control", asks: "jo" });
+  }
+  const sam = await f.login("sam");
+  const { askId } = await (await sam.op(op, input, undefined, crypto.randomUUID())).json<{ askId: string }>();
+  const view = (await (await f.login("jo")).inbox(askId)).find(({ id }) => id === askId);
+  return view!.decision!.lines;
+}
+const open = (page: readonly { readonly kind: string; readonly text: string }[]) =>
+  page.flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
+const MAY_STILL = "Whoever loses this may still have access in a way that you cannot see.";
+describe("somebody who does not see every share", () => {
+  const HIDDEN = {
+    "all of kitshn": { level: "control" },
+    "all of kitshn after a yes": { level: "control", asks: "owner" },
+    "some operations everywhere": { level: "control", ops: ["secrets.read"] },
+  };
+  const CHANGES = {
+    "a share goes": ["wire.delete", { wireId: "team" }],
+    "a share gets another level": [
+      "wire.set",
+      { ...share("team", "garden", { asks: "jo" }), wireId: "team" },
+    ],
+    "a card moves away": ["card.move", { cardId: "one", toRoomId: "shed" }],
+  } as const;
+  for (const [change, [op, input]] of Object.entries(CHANGES))
+    for (const [what, more] of Object.entries(HIDDEN))
+      scenario(`reads the same with and without a share for ${what}: ${change}`, async (f) => {
+        start(f);
+        has(f, "team", "team", "garden", { level: "use" });
+        const without = await forJo(f, op, input);
+        putWire(f.sql, {
+          ...owner,
+          id: "hidden",
+          who: "ann",
+          asks: null,
+          needsPasskey: false,
+          ...more,
+        } as never);
+        expect(await forJo(f, op, input)).toEqual(without);
+        expect(open(without)).toContain(MAY_STILL);
+      });
+  scenario("reads each loss on the first screen", async (f) => {
+    start(f);
+    has(f, "g", "ann", "garden", { level: "control" });
+    putWire(f.sql, { ...owner, id: "top", who: "ann", asks: null, needsPasskey: true } as never);
+    const page = open(await forJo(f, "card.move", { cardId: "one", toRoomId: "shed" }));
+    expect(page).toContain('ann loses control on "Site one".');
+    expect(page).toContain(MAY_STILL);
+  });
+  scenario("reads which share is left where they see it", async (f) => {
+    start(f);
+    has(f, "team", "team", "garden", { level: "use" });
+    has(f, "own", "ann", "garden", { level: "use", needsPasskey: true });
+    const page = open(await forJo(f, "wire.delete", { wireId: "team" }));
+    expect(page).toContain(
+      "ann still has use on the Room Garden and all in it through another share, with a passkey.",
+    );
+  });
+  scenario("reads nothing of it where nobody loses anything", async (f) => {
+    start(f);
+    expect(open(await forJo(f, "wire.set", share("team", "garden")))).not.toContain(MAY_STILL);
+  });
+  scenario("keeps a request that waits when a share comes that they do not see", async (f) => {
+    start(f);
+    has(f, "team", "team", "garden", { level: "use" });
+    const gone = await f.admin.op("wire.delete", { wireId: "team" }, undefined, crypto.randomUUID());
+    const { data } = await gone.json<{ data: { changeId: string } }>();
+    const before = await forJo(f, "change.undo", { changeId: data.changeId });
+    const jo = await f.login("jo");
+    const { id } = (await jo.inbox())[0]!;
+    putWire(f.sql, { ...owner, id: "hidden", who: "ann", asks: null, needsPasskey: false } as never);
+    const same = (await jo.inbox(id)).find((each) => each.id === id);
+    expect(same?.state).toBe("pending");
+    expect(same?.decision?.lines).toEqual(before);
+  });
+  scenario("does not read it with all shares in sight", async (f) => {
+    start(f);
+    has(f, "team", "team", "garden", { level: "use" });
+    expect(await end(f, "team")).not.toContain(MAY_STILL);
+  });
+});
+
+describe("a request that waits", () => {
+  const own = (f: Fixture, op: string, input: object) =>
+    f.admin.op(op, input, undefined, crypto.randomUUID());
+  /** Whether jo or the owner can still answer it after this. */
+  async function waits(f: Fixture, op: string, input: object, meanwhile: () => unknown) {
+    putWire(f.sql, { ...owner, id: "sam-top", who: "sam", asks: "owner" } as never);
+    const sam = await f.login("sam");
+    const { askId } = await (
+      await sam.op(op, input, undefined, crypto.randomUUID())
+    ).json<{ askId: string }>();
+    const there = async () =>
+      (await f.admin.inbox(askId)).some(({ id, state }) => id === askId && state === "pending");
+    expect(await there()).toBe(true);
+    await meanwhile();
+    return there();
+  }
+  /** The owner took the share of everybody on the Garden away, and sam asks to undo that. */
+  async function undo(f: Fixture) {
+    start(f);
+    putCard(f.sql, {
+      ...card("three", {
+        roomId: "shed",
+        capabilities: { workload: { driver: "site", hostname: "three.example.com" } },
+      }),
+      name: "Site three",
+    });
+    has(f, "all", "everyone", "garden");
+    const { data } = await (
+      await own(f, "wire.delete", { wireId: "all" })
+    ).json<{ data: { changeId: string } }>();
+    return { changeId: data.changeId };
+  }
+  scenario("ends when the change opens one more website", async (f) => {
+    const input = await undo(f);
+    const move = () => own(f, "card.move", { cardId: "three", toRoomId: "garden" });
+    expect(await waits(f, "change.undo", input, move)).toBe(false);
+  });
+  scenario("goes on when somebody changes another card", async (f) => {
+    const input = await undo(f);
+    const other = async () => {
+      await own(f, "card.create", { name: "Else", roomId: "shed", placeId: null, capabilities: {} });
+      has(f, "else", "ben", "three", { level: "use" });
+    };
+    expect(await waits(f, "change.undo", input, other)).toBe(true);
+  });
+  scenario("ends when one more share follows the time that it changes", async (f) => {
+    start(f);
+    has(f, "x", "ann", "one", { needsPasskey: true });
+    const share = () => has(f, "y", "ben", "two", { needsPasskey: true });
+    expect(await waits(f, "verification.set", { defaultAgeMs: HOUR }, share)).toBe(false);
+  });
+  scenario("goes on when somebody gets a share that does not follow that time", async (f) => {
+    start(f);
+    has(f, "x", "ann", "one", { needsPasskey: true });
+    const share = () => has(f, "y", "ben", "two");
+    expect(await waits(f, "verification.set", { defaultAgeMs: HOUR }, share)).toBe(true);
+  });
+  scenario("goes on when somebody gets a share somewhere else", async (f) => {
+    start(f);
+    person(f, "cleo");
+    has(f, "team", "team", "garden", { level: "use" });
+    expect(await waits(f, "wire.delete", { wireId: "team" }, () => has(f, "c", "cleo", "shed"))).toBe(true);
+  });
+});
+
 describe("addresses", () => {
+  scenario("whoever could open a port loses nothing where everybody can now", async (f) => {
+    start(f);
+    has(f, "x", "ann", "server", { level: "use" });
+    const page = await give(f, "everyone", "server");
+    expect(page).toContain("Anyone on the internet can open the port of Server.");
+    expect(page.join()).not.toMatch(/\bann\b|owner can/);
+  });
   scenario("a port closes too, also of a card without a website", async (f) => {
     start(f);
     has(f, "x", "ann", "server", { level: "use" });

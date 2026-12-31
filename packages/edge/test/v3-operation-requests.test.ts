@@ -976,6 +976,8 @@ for (const count of [1, 2]) {
         call: ["change.undo", { changeId }] as const,
         meanwhile: () => own("card.create", { ...changes["card.create"], roomId: "corner" }),
         says: "Also affects Pear",
+        // The page looked at each Card of that Room.
+        ends: true,
       };
     },
     "somebody switched uploads on": async (f: Awaited<ReturnType<typeof setup>>) => {

@@ -957,7 +957,7 @@ describe("Asks", () => {
     const gone = await op(object, "ana", "card.delete", { cardId: "site" });
     const back = await page(object, "change.undo", { changeId: gone.body.data?.changeId });
     expect(back.says("change")).toEqual(
-      expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
+      expect.arrayContaining(["Bring back site.txt.", "ci gains use on site.txt."]),
     );
     expect(back.says("public")).toEqual(["Anyone on the internet gains view on site.txt."]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
@@ -1017,7 +1017,7 @@ describe("Asks", () => {
     expect(says("change")).toEqual(
       expect.arrayContaining([
         "Move app.txt → Herbs",
-        "ci can view Herbs, with approval from ana, with no end.",
+        "ci gains view on the Room Herbs and all in it, after a yes.",
         "ci goes from control to view on app.txt, after a yes.",
       ]),
     );

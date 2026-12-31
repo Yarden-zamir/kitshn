@@ -1,24 +1,35 @@
 // What a request does to people, in the words of the review of a share (`impactOf`).
 import {
-  buildGraph,
+  type AskLine,
   asTarget,
+  buildGraph,
+  canonicalJson,
+  cardHostnames,
+  cardPort,
+  cardTarget,
+  effectiveAudience,
+  EVERYONE_MEMBER_ID,
   type Graph,
   GraphError,
   type Grant,
   inheritanceChain,
   INITIAL_VERIFICATION_AGE_MS,
   leavesOf,
+  line,
+  machinePlace,
+  type MemberId,
   normalizeWireRequirements,
   type PolicyWire,
-  canonicalJson,
+  roomTarget,
+  signedInLevel,
   type Target,
   targetKey,
   type Wire,
   type WireRequirement,
 } from "@kitshn/core";
 import { givesOf, impactOf, type Names, type ReviewGraphs } from "../sharing/impact.ts";
-import { reviewGraphs } from "../sharing/review-graphs.ts";
-import { combinedRequirements, reviewGraph } from "./graph.ts";
+import { impactTargets, reviewGraphs } from "../sharing/review-graphs.ts";
+import { combinedRequirements, reviewGraph, withShares } from "./graph.ts";
 
 /** What the readers may not see decides too, such as an address of a person. So kitshn compares its own maps. */
 export interface Real {
@@ -26,9 +37,23 @@ export interface Real {
   readonly after: Graph | undefined;
   /** How long a passkey counts here. */
   readonly ageMs: number;
-  /** Whether everybody who reads it sees all shares. */
-  readonly whole: boolean;
+  /** The shares that everybody who reads it sees. Missing: all of them. */
+  readonly sees?: ((id: string) => boolean) | undefined;
 }
+/**
+ * What a text about these shares may use: they themselves, and the ones that its readers see. So nothing in it, and
+ * nothing that it leaves out, tells of a share that they do not see.
+ */
+export const asSeen = ({ sees }: Real, affected: ReadonlySet<string>) =>
+  sees === undefined
+    ? (graph: Graph) => graph
+    : (graph: Graph) => withShares(graph, (id) => affected.has(id) || sees(id));
+/** At each loss for such readers, whether it is so or not. */
+export const MAY_STILL = line.change(
+  "Whoever loses this may still have access in a way that you cannot see.",
+);
+const said = ({ sees }: Real, { lines, loses }: ReturnType<typeof impactOf>): readonly AskLine[] =>
+  loses && sees !== undefined ? [...lines, MAY_STILL] : lines;
 interface NewWire {
   readonly wire: Wire;
   readonly requirements?: readonly WireRequirement[] | undefined;
@@ -67,81 +92,64 @@ function side(real: Graph, shown: Graph, ageMs: number, without?: string, more?:
 /** What a share that comes, changes or goes does to people. */
 export function wireImpact(
   shown: Graph,
-  { before, ageMs, whole }: Real,
+  real: Real,
   old: Wire | undefined,
   more: NewWire | undefined,
   now: number,
   names: Names,
 ) {
+  const affected = new Set([old?.id, more?.wire.id].filter((id) => id !== undefined));
+  const [before, seen] = [real.before, shown].map(asSeen(real, affected)) as [Graph, Graph];
   let after: ReviewGraphs;
   try {
-    after = side(before, shown, ageMs, old?.id, more);
+    after = side(before, seen, real.ageMs, old?.id, more);
   } catch (error) {
     // It names somebody or something that is not here. The call itself says so.
-    if (error instanceof GraphError) return [];
+    if (error instanceof GraphError) return { lines: [], addresses: false };
     throw error;
   }
   const roots = [old, more?.wire].flatMap((wire): Target[] => (wire ? [wire] : []));
-  return impactOf(
-    side(before, shown, ageMs),
-    after,
-    [...new Map(roots.map((on) => [targetKey(on), on])).values()],
-    new Set([old?.id, more?.wire.id].filter((id) => id !== undefined)),
-    now,
-    names,
-    {
-      edited: more?.wire.id ?? null,
-      // The line about the share itself says this for the one whom it names.
-      said:
-        more && !old
-          ? { who: more.wire.who, was: null, is: givesOf(more.wire) }
-          : old && !more
-            ? { who: old.who, was: givesOf(old), is: null }
-            : null,
-      whole,
-    },
-  ).lines;
+  const impact = impactOf(side(before, seen, real.ageMs), after, distinct(roots), affected, now, names, {
+    edited: more?.wire.id ?? null,
+    // The line about the share itself says this for the one whom it names.
+    said:
+      more && !old
+        ? { who: more.wire.who, was: null, is: givesOf(more.wire) }
+        : old && !more
+          ? { who: old.who, was: givesOf(old), is: null }
+          : null,
+  });
+  return { lines: said(real, impact), addresses: impact.addresses };
 }
+const distinct = (targets: readonly Target[]) => [
+  ...new Map(targets.map((on) => [targetKey(on), on])).values(),
+];
 
-/** What another time for a passkey does to people: each share that follows it can open more or less. */
-export function ageImpact(
-  shown: Graph,
-  { before, ageMs, whole }: Real,
-  nextMs: number,
-  now: number,
-  names: Names,
-) {
-  const follow = [...reviewGraph(before).wires.values()].filter((wire) =>
-    normalizeWireRequirements(policyWire(wire, combinedRequirements(before, wire.id))).some(
+/** The shares that a passkey opens for as long as the setting says. */
+const followers = (graph: Graph) =>
+  [...reviewGraph(graph).wires.values()].filter((wire) =>
+    normalizeWireRequirements(policyWire(wire, combinedRequirements(graph, wire.id))).some(
       (row) => row.kind === "verification" && row.maxAgeMs === null,
     ),
   );
-  return impactOf(
-    side(before, shown, ageMs),
-    side(before, shown, nextMs),
-    [...new Map(follow.map((wire) => [targetKey(wire), asTarget(wire)])).values()],
-    new Set(follow.map(({ id }) => id)),
-    now,
-    names,
-    { edited: null, said: null, whole },
-  ).lines;
+/** What another time for a passkey does to people: each share that follows it can open more or less. */
+export function ageImpact(shown: Graph, real: Real, nextMs: number, now: number, names: Names) {
+  const follow = followers(real.before);
+  const affected = new Set<string>(follow.map(({ id }) => id));
+  const [before, seen] = [real.before, shown].map(asSeen(real, affected)) as [Graph, Graph];
+  const [was, is] = [side(before, seen, real.ageMs), side(before, seen, nextMs)];
+  return said(
+    real,
+    impactOf(was, is, distinct(follow.map(asTarget)), affected, now, names, { edited: null, said: null }),
+  );
 }
 
-/** What a change of the map does to people at the places that it changes. */
-export function mapImpact(
-  shown: readonly [Graph, Graph],
-  { before, after = shown[1], ageMs, whole }: Real,
-  changed: readonly Target[],
-  now: number,
-  names: Names,
-  skip: (grant: Grant) => boolean,
-) {
-  const is = (graph: Graph, on: Target) =>
-    on.targetKind === "room" ? graph.rooms.has(on.targetId) : graph.cards.has(on.targetId);
-  /** The shares that count at a place, each with its terms and whom it reaches. */
+/** The shares that a change of the map brings, takes or changes at these places. */
+export function sharesTouched(before: Graph, after: Graph, changed: readonly Target[]): ReadonlySet<string> {
+  /** The ones that count at a place, each with its terms and whom it reaches. */
   const shares = (graph: Graph, on: Target, direct: boolean) =>
     new Map(
-      (is(graph, on) ? (direct ? [on] : inheritanceChain(graph, on)) : [])
+      (isOnMap(graph, on) ? (direct ? [on] : inheritanceChain(graph, on)) : [])
         .flatMap((each) => graph.wiresOn.get(targetKey(each)) ?? [])
         .map((wire) => [
           wire.id,
@@ -155,20 +163,93 @@ export function mapImpact(
   const affected = new Set<string>();
   for (const on of changed) {
     // What the Room of a deleted Card gives stays, and a new Room opens nothing yet.
-    const direct = !is(shown[1], on) || (!is(shown[0], on) && on.targetKind === "room");
-    const [had, has] = [shares(shown[0], on, direct), shares(shown[1], on, direct)];
+    const direct = !isOnMap(after, on) || (!isOnMap(before, on) && on.targetKind === "room");
+    const [had, has] = [shares(before, on, direct), shares(after, on, direct)];
     for (const id of new Set([...had.keys(), ...has.keys()]))
       if (had.get(id) !== has.get(id)) affected.add(id);
   }
+  return affected;
+}
+export const isOnMap = (graph: Graph, on: Target) =>
+  on.targetKind === "room" ? graph.rooms.has(on.targetId) : graph.cards.has(on.targetId);
+
+/** What a change of the map does to people at the places that it changes. `shown`: with the shares that count (`asSeen`). */
+export function mapImpact(
+  shown: readonly [Graph, Graph],
+  real: Real,
+  changed: readonly Target[],
+  affected: ReadonlySet<string>,
+  now: number,
+  names: Names,
+  skip: (grant: Grant) => boolean,
+) {
+  const [before, after] = [real.before, real.after ?? shown[1]].map(asSeen(real, affected)) as [Graph, Graph];
   return impactOf(
-    side(before, shown[0], ageMs),
-    side(after, shown[1], ageMs),
+    side(before, shown[0], real.ageMs),
+    side(after, shown[1], real.ageMs),
     changed,
     affected,
     now,
     names,
-    { edited: null, said: null, moves: true, skip, whole },
-  ).lines;
+    { edited: null, said: null, unsaid: true, skip },
+  );
+}
+
+/** Where a text about people looked, and at whom. `follows`: at each share that follows the time of a passkey. */
+export type Looked =
+  | { readonly on: readonly string[]; readonly who: readonly MemberId[]; readonly addresses: boolean }
+  | { readonly follows: true };
+/**
+ * All that such a text read there, so that a request ends when it would say something else. Whoever has another share there
+ * is not in it, and neither is any other place, or a share that the readers do not see (`sees`).
+ */
+export function lookedAt(
+  graph: Graph,
+  looked: Looked,
+  ageMs: number,
+  now: number,
+  sees: Real["sees"],
+): unknown {
+  const review = reviewGraph(graph);
+  const follow = "follows" in looked ? followers(graph) : [];
+  const addresses = "follows" in looked || looked.addresses;
+  const [on, who] =
+    "follows" in looked ? [follow.map(targetKey), follow.map((wire) => wire.who)] : [looked.on, looked.who];
+  const roots = [...review.rooms.keys()]
+    .map((id): Target => roomTarget(id))
+    .concat([...review.cards.keys()].map((id) => cardTarget(id)))
+    .filter((target) => on.includes(targetKey(target)));
+  const people = new Set<MemberId>([
+    EVERYONE_MEMBER_ID,
+    ...who.flatMap((id) => (review.members.has(id) ? [...leavesOf(review, id)] : [])),
+  ]);
+  let timed = follow.length > 0;
+  const places = impactTargets(review, roots, null).map((target) => {
+    const card = target.targetKind === "card" ? review.cards.get(target.targetId) : undefined;
+    const grants = effectiveAudience(review, target, now)
+      .grants.filter(
+        ({ leafId, source }) =>
+          people.has(leafId) && (sees === undefined || sees(source.wireId) || who.includes(source.who)),
+      )
+      .map((grant) => {
+        const rows = combinedRequirements(graph, grant.source.wireId) ?? null;
+        timed ||= grant.needsPasskey || rows?.some((row) => row.kind === "verification") === true;
+        return canonicalJson([grant, rows]);
+      });
+    return canonicalJson([
+      targetKey(target),
+      card && addresses
+        ? [
+            cardHostnames(card),
+            machinePlace(card),
+            cardPort(card) ?? null,
+            signedInLevel(review, card.id, now),
+          ]
+        : null,
+      grants.sort(),
+    ]);
+  });
+  return [places.sort(), [...people].sort(), timed ? ageMs : null];
 }
 
 /** Without the maps of kitshn, such as in the demo: what the readers see is all there is. */
@@ -176,5 +257,4 @@ export const asShown = (before: Graph, after?: Graph): Real => ({
   before,
   after,
   ageMs: INITIAL_VERIFICATION_AGE_MS,
-  whole: true,
 });

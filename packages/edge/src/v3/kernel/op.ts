@@ -438,6 +438,8 @@ import { methods } from "../requests/methods.ts";
 import {
   allSee,
   askNames,
+  keepLook,
+  sharesSeen,
   startsOnceFinished,
   chosenRelease,
   inputsOf,
@@ -5646,7 +5648,7 @@ export function describeAsk(
     before: graph,
     after: next,
     ageMs: trustSettings(sql).defaultAgeMs,
-    whole: reads().map,
+    sees: sharesSeen(graph, readers, now),
   };
   const proposal: Proposal =
     (member && {
@@ -5714,6 +5716,9 @@ export function describeAsk(
     // An ordinary Ask shows its text, as before.
     ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
   ];
+  const looked = ask.passkeyAge === undefined ? proposal.looked : ({ follows: true } as const);
+  // The yes of one approver makes the share itself, so there the map differs as soon as it counts.
+  if (looked && approver === null) keepLook(sql, graph, looked, readers, now, asked);
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(known, caller, creator, now));

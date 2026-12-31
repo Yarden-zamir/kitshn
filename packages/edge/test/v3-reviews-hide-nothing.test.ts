@@ -110,6 +110,17 @@ describe("addresses", () => {
     expect(effects).toContain("ann can no longer reach Server on its machine.");
     expect(effects).toContain("ann can no longer open the port of Server.");
   });
+  scenario("names nobody at a port that opens to everybody, or closes for the others only", async (f) => {
+    start(f);
+    has(f, "x", "ann", "server", { level: "use" });
+    const opens = await says(f, sent(fresh(), "everyone", "server"));
+    expect(opens).toContain("Anyone on the internet can open the port of Server.");
+    expect(opens.join()).not.toMatch(/\bann\b|owner can/);
+    has(f, "all", "everyone", "server");
+    const closes = await says(f, ends("all"));
+    expect(closes).toContain("Anyone on the internet can no longer open the port of Server.");
+    expect(closes.join()).not.toMatch(/\bann\b|owner can/);
+  });
   scenario("from everybody to those who sign in is less, and not something that opens", async (f) => {
     start(f);
     has(f, "open", "everyone", "one");
