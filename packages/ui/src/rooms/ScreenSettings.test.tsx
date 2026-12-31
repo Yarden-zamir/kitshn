@@ -1,5 +1,5 @@
 // A Screen that two people change at once: nobody writes over the other one, and nobody loses what they chose.
-import { buildGraph, refusalMessage, screenOf, type CardId } from "@kitshn/core/client";
+import { buildGraph, refusalMessage, screenOf } from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -18,7 +18,7 @@ it("keeps a choice that came too late, and saves it over the new settings or dro
   const runBatch = vi.fn<RoomsStore["runBatch"]>(async () => [changed] as never);
   const draw = (version: number, config: object) => {
     const graph = buildGraph(snapshot.graph);
-    const card = graph.cards.get(DEMO_SCREEN as CardId)!;
+    const card = graph.cards.get(DEMO_SCREEN)!;
     const now = { ...card, capabilities: { screen: { version, config: config as never, grantedBy: null } } };
     expect(screenOf(now)).not.toBeNull();
     return (

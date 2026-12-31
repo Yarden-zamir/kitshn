@@ -384,7 +384,7 @@ describe("a share that its caller reviewed", () => {
         f.grant("kitshn", "bot", { id: "looks", ops: ["state.read"] });
         putWire(f.sql, { ...access({ endsAt: null }), id: "old", who: "kim" } as never);
         f.changed();
-        const seen = loadGraph(f.sql).wires.get("old" as never)!;
+        const seen = loadGraph(f.sql).wires.get("old")!;
         const id = asked(await f.op("bot", op, reviewed(NEXT[op](), seen)));
         const stop = when === "between the yes and the write";
         if (stop)

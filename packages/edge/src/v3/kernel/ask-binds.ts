@@ -6,7 +6,6 @@ import {
   isRecord,
   type BuiltInCapability,
   type Card,
-  type CardId,
   type CardParts,
   type Graph,
 } from "@kitshn/core";
@@ -228,7 +227,7 @@ export const bindsOf = (op: string): Binds => BINDS[op.startsWith(ACTION) ? "act
 
 /** The computer that acts as this machine. Another one takes its place with a key of its own (`machines/one-computer`). */
 export function computerOf(graph: Graph, placeId: string | null): unknown {
-  const machine = placeId && graph.cards.get(placeId as CardId)?.capabilities.place?.config["machine"];
+  const machine = placeId && graph.cards.get(placeId)?.capabilities.place?.config["machine"];
   return isRecord(machine) ? (machine["key"] ?? null) : null;
 }
 

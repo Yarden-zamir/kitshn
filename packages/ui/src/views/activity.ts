@@ -7,7 +7,6 @@ import {
   type CardId,
   type Graph,
   type JobId,
-  type RoomId,
 } from "@kitshn/core/client";
 import {
   FAILED_JOB_STATES,
@@ -110,9 +109,8 @@ const SAID_BY_SUMMARY: ReadonlySet<string> = new Set<string>([
 
 /** The card or the Room of an entry; "the map" when the viewer sees neither. */
 function objectOf(item: HistoryItem, graph: Graph): Part {
-  if (item.cardId !== null && graph.cards.has(item.cardId as CardId))
-    return { name: cardTitle(graph, item.cardId) };
-  const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId as RoomId);
+  if (item.cardId !== null && graph.cards.has(item.cardId)) return { name: cardTitle(graph, item.cardId) };
+  const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId);
   return room ? { name: room.name } : item.cardId === null ? "the map" : "a card that is gone";
 }
 
@@ -123,7 +121,7 @@ const command = (text: string): Part =>
 
 /** An Action by its title on the card. */
 function actionPart(name: string | undefined, item: HistoryItem, graph: Graph): Part {
-  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
+  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId);
   const action = card && actionsOf(card).find((each) => each.name === name);
   return action ? { name: action.title } : "an Action";
 }
@@ -176,11 +174,11 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
       const who = { name: whoName };
       const on: Part =
         targetKind === "card"
-          ? graph.cards.has(targetId as CardId)
+          ? graph.cards.has(targetId)
             ? { name: cardTitle(graph, targetId) }
             : "a card that is gone"
-          : graph.rooms.has(targetId as RoomId)
-            ? { name: graph.rooms.get(targetId as RoomId)!.name }
+          : graph.rooms.has(targetId)
+            ? { name: graph.rooms.get(targetId)!.name }
             : "a Room that is gone";
       if (after === null) return ["took ", `${before} on `, on, " away from ", who];
       if (before === null) return ["gave ", who, ` ${after} on `, on];

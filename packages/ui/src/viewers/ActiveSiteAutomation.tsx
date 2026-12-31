@@ -116,7 +116,7 @@ export function ActiveSiteAutomation({
         ),
       );
   const title = (cardId: string) => {
-    const found = graph.cards.get(cardId as CardId);
+    const found = graph.cards.get(cardId);
     return found === undefined ? cardId : cardFace(found).title;
   };
   const hookNames = Object.keys(config.hooks ?? {}).sort();

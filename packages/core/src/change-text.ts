@@ -1,7 +1,7 @@
 // What a change in History did, in words: from its stored summary, such as `card.move <id> to <roomId>`, and the map. The
 // page of an Undo uses the same words. Pure and free of `effect`, for the map and the Worker.
 import { isChange } from "./history.ts";
-import type { CardId, Graph, MemberId, RoomId, WireId } from "./model.ts";
+import type { CardId, Graph, MemberId, RoomId } from "./model.ts";
 
 /** How the reader writes a time. */
 export interface Times {
@@ -35,14 +35,14 @@ export type Segment = string | RefToken;
 
 function resolveKey(kind: "card" | "room" | "member", rawId: string, graph: Graph): RefToken | null {
   if (kind === "card") {
-    const card = graph.cards.get(rawId as CardId);
+    const card = graph.cards.get(rawId);
     return card ? { kind: "card", id: card.id, label: card.name || card.id } : null;
   }
   if (kind === "room") {
-    const room = graph.rooms.get(rawId as RoomId);
+    const room = graph.rooms.get(rawId);
     return room ? { kind: "room", id: room.id, label: room.name } : null;
   }
-  const member = graph.members.get(rawId as MemberId);
+  const member = graph.members.get(rawId);
   return member ? { kind: "member", id: member.id, label: member.name } : null;
 }
 
@@ -328,7 +328,7 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       break;
     case "wire.set": {
       if (parts.length === 4 && parts[2] === "on") {
-        const wire = graph.wires.get(parts[1]! as WireId);
+        const wire = graph.wires.get(parts[1]!);
         const target = parseExplicitKey(parts[3]!, graph) ?? unseen(parts[3]!);
         if (wire) return ["Granted ", memberPart(wire.who), ` ${wire.level.toUpperCase()} on `, target];
         return ["Updated access on ", target];

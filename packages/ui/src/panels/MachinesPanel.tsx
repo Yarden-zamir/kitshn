@@ -1,6 +1,6 @@
 // Machines (admin): the `place` cards with their daemon LED, version and cards, `+ Add machine` (JoinDialog.tsx, which
 // the app owns), and per machine its details (MachineDetail.tsx): labels, plugins, cards, Connect again and Remove.
-import type { CardId, Graph, RoomId } from "@kitshn/core/client";
+import type { CardId, Graph } from "@kitshn/core/client";
 import { useConnection, useConnections } from "./Connection.tsx";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
@@ -115,7 +115,7 @@ function MachineItem({
 }) {
   const [open, setOpen] = useState(false);
   const card = graph?.cards.get(machine.id);
-  const room = graph?.rooms.get(machine.roomId as RoomId);
+  const room = graph?.rooms.get(machine.roomId);
   const hosted = hostedCards(graph, machine.id).length;
   const detail = useConnection(machine.id);
   const status = detail?.label ?? (machine.online ? "Agent connected" : "Agent disconnected");

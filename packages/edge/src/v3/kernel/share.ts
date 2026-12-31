@@ -79,9 +79,7 @@ export type Sees = (target: Target) => boolean;
 export function machineLine(graph: Graph, id: MemberId, sees: Sees): AskLine | null {
   const member = graph.members.get(id);
   const card =
-    member?.kind === "leaf" && member.verifier === "place"
-      ? graph.cards.get(member.externalId as CardId)
-      : undefined;
+    member?.kind === "leaf" && member.verifier === "place" ? graph.cards.get(member.externalId) : undefined;
   if (card === undefined) return null;
   // The Member keeps the name from joining. People know the one of the card, if they see it.
   const name = sees(cardTarget(card.id)) ? showValue(cardTitle(card)) : "this machine";

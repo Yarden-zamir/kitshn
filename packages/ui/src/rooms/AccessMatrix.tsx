@@ -414,7 +414,7 @@ function MatrixBody({
   const send = async (call: Call, partOfHoist = false) => {
     if (pending) return false;
     if (identity && (call.name === "wire.set" || call.name === "wire.delete") && call.input.wireId !== null) {
-      const wire = graph.wires.get(call.input.wireId as WireId);
+      const wire = graph.wires.get(call.input.wireId);
       if (!wire || protectedWire(wire)) return false;
     }
     if (!partOfHoist && store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {

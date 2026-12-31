@@ -877,7 +877,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         `GitHub Actions deploys ${names[0]}, so nothing changed. To deploy it from here all the same: ${command}`,
       );
     // Only the first deploy of somebody makes this share, so they put the card into its Room themselves.
-    const own = graph.wires.get(deployWireId(cardId, memberId) as never)?.who === memberId;
+    const own = graph.wires.get(deployWireId(cardId, memberId))?.who === memberId;
     if (!own && othersControl(graph, cardId, roomId, memberId, now))
       throw new PluginError(
         "refused",
@@ -982,7 +982,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     stored: StoredRecipe,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
-    const seen = (cardId: string) => graph.cards.has(cardId as CardId) && sees(cardTarget(cardId as CardId));
+    const seen = (cardId: string) => graph.cards.has(cardId) && sees(cardTarget(cardId as CardId));
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(

@@ -92,7 +92,7 @@ function after(graph: Graph, change: StartChange | Graph): Graph {
   if ("cards" in change) return change;
   if ("uploads" in change || "rows" in change) {
     const { cardId } = "rows" in change ? change.rows : change.uploads;
-    const card = graph.cards.get(cardId as CardId);
+    const card = graph.cards.get(cardId);
     if (card === undefined) return graph;
     let more: object;
     if ("rows" in change) {
@@ -312,7 +312,7 @@ export const machineNames =
     groupName: (id: string) => Said | null,
   ): MachineName =>
   (ref) => {
-    const card = graph.cards.get(ref as CardId);
+    const card = graph.cards.get(ref);
     const found = resolveRunOnRef(graph, ref);
     const member = "problem" in found ? undefined : graph.members.get(found.member);
     let id = card && isMachineCard(card) ? card.id : null;

@@ -1368,7 +1368,7 @@ async function lookFirst(
   if (!combined) return null;
   // One that is not there answers like one that the caller does not see, and the rule would name it.
   const before = loadGraph(storage.sql);
-  if (!before.cards.has(cardId as CardId)) return null;
+  if (!before.cards.has(cardId)) return null;
   const needOf = (op: LookOp) => ({ ...cardTarget(cardId as CardId), level: lookLevel(op), op });
   // Nobody is asked for what the view may not read.
   checkCaller(before, caller, { requirements: [needOf(name)] }, now);
@@ -1381,7 +1381,7 @@ async function lookFirst(
   // Until this ran, a share that needs a verification counts as not there.
   await combined.prepare(name);
   const graph = loadGraph(storage.sql);
-  const card = graph.cards.get(cardId as CardId);
+  const card = graph.cards.get(cardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
   // Only a login can verify in a request, so without one this read keeps the request of its own.
   if (!plugins.identityRequest && reads(graph) === "ask" && reads(graph, false) !== "ask") return null;
@@ -3360,7 +3360,7 @@ function previewOnly(
   const pr = caller.oidcPr ?? null;
   for (const { level, targetKind, targetId } of requirements) {
     if (level !== "use") continue;
-    const card = targetKind === "card" ? graph.cards.get(targetId as CardId) : undefined;
+    const card = targetKind === "card" ? graph.cards.get(targetId) : undefined;
     if (
       card &&
       (isZoneCard(card) || (pr !== null && isPreviewOf(graph, card, pr, caller.oidcRepoId ?? null)))
@@ -4819,7 +4819,7 @@ function selfCheckedRefusal(
     return error;
   const id = isRecord(call.input) ? call.input["cardId"] : undefined;
   const graph = loadGraph(sql);
-  if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
+  if (typeof id !== "string" || !graph.cards.has(id)) return error;
   const op = gateOf(call.name);
   const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op };
   const verdict = evaluateRule(
@@ -5335,7 +5335,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
   const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
   if (!(targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId))) return undefined;
   const added = who
-    .filter((id) => graph.members.has(id as MemberId))
+    .filter((id) => graph.members.has(id))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
   const old = "wireId" in share ? share.wireId : null;
   return buildGraph({
@@ -6420,7 +6420,7 @@ export function reusable(
     spec.endedByPause ||
     spec.revoked ||
     (!started && (ask.expiresAt <= now || spec.usedAt !== null)) ||
-    !graph.members.has(answer.by as MemberId)
+    !graph.members.has(answer.by)
   )
     return false;
   if (answer.duration !== "once" && !spec.deploy && answer.until === undefined) return false;
@@ -6520,7 +6520,7 @@ export function recordApprovalGrants(sql: SqlStorage, askId: AskId, writer: Writ
   const graph = loadGraph(sql);
   const existing = new Set(answer.existing);
   for (const row of added) {
-    const wire = graph.wires.get(row.id as WireId)!;
+    const wire = graph.wires.get(row.id)!;
     for (const grant of effectiveAudience(graph, wire, now).grants)
       if (!added.some((other) => other.id === grant.source.wireId)) existing.add(grant.source.wireId);
   }
@@ -7335,17 +7335,17 @@ function undoRequirements(
     switch (entry.table) {
       case "rooms":
         add(roomTarget(entry.id as RoomId));
-        if (entry.before !== null && !graph.rooms.has(entry.id as RoomId)) {
+        if (entry.before !== null && !graph.rooms.has(entry.id)) {
           const parent = entry.before.parentRoomId;
           add(roomTarget(parent === null ? KITSHN_ROOM_ID : (parent as RoomId)));
         }
         break;
       case "cards": {
         add(cardTarget(entry.id as CardId));
-        if (entry.before !== null && !graph.cards.has(entry.id as CardId))
+        if (entry.before !== null && !graph.cards.has(entry.id))
           add(roomTarget(entry.before.roomId as RoomId));
         if (entry.before !== null) {
-          const currentCard = graph.cards.get(entry.id as CardId);
+          const currentCard = graph.cards.get(entry.id);
           // K-2006: a port that comes back to a machine needs there what a new one needs.
           const placeId = entry.before.placeId as CardId | null;
           if (placeId !== null && currentCard?.placeId !== placeId && graph.cards.has(placeId)) {
@@ -7361,7 +7361,7 @@ function undoRequirements(
             entry.before.placeId !== null &&
             entry.before.placeId !== PLACE_EDGE_ID &&
             currentCard.placeId !== entry.before.placeId &&
-            graph.cards.has(entry.before.placeId as CardId)
+            graph.cards.has(entry.before.placeId)
           )
             again.push({
               ...cardTarget(entry.before.placeId as CardId),
@@ -7377,8 +7377,8 @@ function undoRequirements(
         if (entry.capability === "screen")
           again.push(...startRequires(graph, entry.cardId as CardId, entry.before?.config));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
-        if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId)) {
-          const card = graph.cards.get(entry.cardId as CardId)!;
+        if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId)) {
+          const card = graph.cards.get(entry.cardId)!;
           again.push({
             ...cardTarget(card.id),
             level: rulesFor(entry.capability as CapabilityKey).configureLevel,
@@ -7472,7 +7472,7 @@ function undo(
   for (const entry of change.patch)
     if (entry.table === "card_capabilities") {
       if (entry.capability === "values_meta") {
-        const card = graph.cards.get(entry.cardId as CardId);
+        const card = graph.cards.get(entry.cardId);
         if (card !== undefined) {
           requireSeesChangedMetaKeys(
             graph,
@@ -8571,7 +8571,7 @@ export function deleteMemberRows(
     throw invalid(
       `${publicName(graph, memberId)} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,
     );
-  if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId as CardId))
+  if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId))
     throw invalid(
       `${publicName(graph, memberId)} is the identity of the machine ${member.externalId}. Remove the machine instead.`,
     );

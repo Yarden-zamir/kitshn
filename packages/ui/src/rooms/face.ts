@@ -16,7 +16,6 @@ import {
   type Card,
   type CardId,
   type Graph,
-  type MemberId,
 } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
@@ -112,7 +111,7 @@ const statusOf = (raw: string | null): DotState => {
 /** How the map names the place of a card, also one whose card this viewer does not get. Null: the card has no place. */
 export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null): string | null {
   if (placeId === null) return null;
-  const place = graph.cards.get(placeId as CardId);
+  const place = graph.cards.get(placeId);
   return place === undefined ? (unseenPlace(placeId) ?? HIDDEN_PLACE) : cardFace(place).title;
 }
 
@@ -133,10 +132,10 @@ export function cardFace(card: Card): CardFace {
 
 /** A partial map can omit the Member. Keep the name supplied with the event in that case. */
 export const memberName = (graph: Graph, id: string, fallback = id) =>
-  graph.members.get(id as MemberId)?.name ?? (isUnseenApprover(id) ? UNSEEN_PERSON : fallback);
+  graph.members.get(id)?.name ?? (isUnseenApprover(id) ? UNSEEN_PERSON : fallback);
 
 export function cardTitle(graph: Graph | undefined, id: string): string {
-  const card = graph?.cards.get(id as CardId);
+  const card = graph?.cards.get(id);
   return card ? cardFace(card).title : id;
 }
 

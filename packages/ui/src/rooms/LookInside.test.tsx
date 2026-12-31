@@ -27,7 +27,7 @@ it("names only what the viewer has to ask for", () => {
     "deliveries.list",
     "stores.check",
   ]);
-  expect(insideOf(graph, you, graph.cards.get("riffle" as CardId)!, now, options)).toBeNull();
+  expect(insideOf(graph, you, graph.cards.get("riffle")!, now, options)).toBeNull();
 });
 
 it("asks once for all of it, and only after a tap", async () => {

@@ -261,7 +261,7 @@ describe("the card panel", () => {
     confirms = false;
     render(
       <CardEvents
-        card={graph.cards.get("riffle-gh" as CardId)!}
+        card={graph.cards.get("riffle-gh")!}
         graph={graph}
         viewer={YOU}
         now={Date.now()}
@@ -285,7 +285,7 @@ describe("events that only a passkey shows in part", () => {
     render(
       <div data-testid={id}>
         <CardEvents
-          card={graph.cards.get(id as CardId)!}
+          card={graph.cards.get(id)!}
           graph={graph}
           viewer={YOU}
           now={Date.now()}

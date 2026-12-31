@@ -296,7 +296,7 @@ describe("writing a share that asks at the page", () => {
     };
     expect(made).toMatchObject({ ok: true });
     const { wireId } = made.data;
-    const now = () => loadGraph(f.sql).wires.get(wireId as never);
+    const now = () => loadGraph(f.sql).wires.get(wireId);
     expect(now()).toMatchObject({ asks: AT_PAGE, needsPasskey: false });
     // The same again changes nothing.
     expect(await f.op("owner", "wire.set", { ...wire, wireId })).toMatchObject({ data: { changeId: "0" } });

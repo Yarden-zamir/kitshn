@@ -306,9 +306,7 @@ const tried = (several: boolean, from: number, to: number) =>
         const ask = !several && !result.ok && "askId" in result ? result.askId : null;
         if (ask !== null) {
           const { approver } = store.getAsk(sql, ask)!;
-          const people = [...loadGraph(sql).leavesOf.get(approver as MemberId)!].filter(
-            (id) => loginOf(id).person,
-          );
+          const people = [...loadGraph(sql).leavesOf.get(approver)!].filter((id) => loginOf(id).person);
           const answer = {
             askId: ask,
             answer: "approve",

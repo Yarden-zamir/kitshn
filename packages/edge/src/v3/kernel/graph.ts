@@ -78,7 +78,7 @@ export const memberName = (body: store.Json, id: string): string => {
 
 /** The name of a Member in the graph, or its id when it is gone. */
 export const nameOf = (graph: Graph, id: string): string =>
-  id === AT_PAGE ? AT_PAGE_NAME : (graph.members.get(id as MemberId)?.name ?? id);
+  id === AT_PAGE ? AT_PAGE_NAME : (graph.members.get(id)?.name ?? id);
 
 /** The title that a card shows: its name, else its id. */
 export const cardTitle = (card: { readonly id: string; readonly name: string }): string =>

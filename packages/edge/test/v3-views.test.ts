@@ -54,10 +54,10 @@ describe("a map with views", () => {
     view(f);
     f.share([PAGE], { id: "asks", who: "map" });
     const graph = loadGraph(f.sql);
-    expect(graph.members.get("map" as MemberId)).toMatchObject({ verifier: "view", name: "View: map" });
+    expect(graph.members.get("map")).toMatchObject({ verifier: "view", name: "View: map" });
     // The ordinary kernel holds the Wire too, so the rule can ask.
-    expect(graph.wires.get("asks" as never)).toMatchObject({ who: "map", asks: AT_PAGE });
-    expect(reviewGraph(graph).wires.get("asks" as never)).toMatchObject({ asks: AT_PAGE });
+    expect(graph.wires.get("asks")).toMatchObject({ who: "map", asks: AT_PAGE });
+    expect(reviewGraph(graph).wires.get("asks")).toMatchObject({ asks: AT_PAGE });
     const state = stateOf(f, "owner");
     expect(state.wires.find(({ id }) => id === "asks")).toMatchObject({ asks: AT_PAGE });
     const access = await f.own("owner", "state.access", { _passive: true, roomId: "garden" });
@@ -224,7 +224,7 @@ describe("a call whose Wire asks at a page", () => {
     expect(gone).toMatchObject({ ok: true });
     expect(f.sql.exec("SELECT 1 FROM wires WHERE id='asks'").toArray()).toEqual([]);
     expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
-    expect(loadGraph(f.sql).wires.get("asks" as never)).toMatchObject({ who: "map", asks: AT_PAGE });
+    expect(loadGraph(f.sql).wires.get("asks")).toMatchObject({ who: "map", asks: AT_PAGE });
   });
 });
 
@@ -378,7 +378,7 @@ describe("what only a later version writes", () => {
       const before = rights();
       const sites = JSON.stringify(stateOf(f, "owner").siteReleases);
       writeLater(f.sql, "site", key, CONFIG);
-      expect(loadGraph(f.sql).cards.get("site" as never)?.capabilities).toMatchObject({
+      expect(loadGraph(f.sql).cards.get("site")?.capabilities).toMatchObject({
         workload: {},
         [key]: { config: CONFIG },
       });
@@ -401,7 +401,7 @@ describe("what only a later version writes", () => {
       expect(await f.op("owner", "change.undo", { changeId: moved.data.changeId })).toMatchObject({
         ok: true,
       });
-      expect(loadGraph(f.sql).cards.get("site" as never)?.capabilities).toMatchObject({
+      expect(loadGraph(f.sql).cards.get("site")?.capabilities).toMatchObject({
         [key]: { config: CONFIG },
       });
     });
@@ -434,7 +434,7 @@ describe("what only a later version writes", () => {
       ]);
       const state = decodeState(JSON.parse(JSON.stringify(stateOf(f, "owner"))));
       expect(state.uiLayout["map"]).toEqual(tiles);
-      expect(loadGraph(f.sql).wires.get("s" as never)?.ops).toContain("screen.arrange");
+      expect(loadGraph(f.sql).wires.get("s")?.ops).toContain("screen.arrange");
       expect(
         (await f.own("owner", "state.access", { _passive: true, roomId: "garden" })).error,
       ).toBeUndefined();

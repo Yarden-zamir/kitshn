@@ -25,6 +25,7 @@ import {
 import type { ReservedTargets } from "./http-action.ts";
 import { foundApps, markMissing, teardownProblem } from "./workload-placement.ts";
 import {
+  type ById,
   KEEPALIVE_MS,
   LEASE_MS,
   machinePolicy,
@@ -437,7 +438,7 @@ const PlaceMachine = Schema.Struct({
 const decodePlaceMachine = Schema.decodeUnknownOption(PlaceMachine);
 
 /** The machine of every place card that has one. */
-export function placeMachines(graph: Graph): ReadonlyMap<CardId, (typeof PlaceMachine.Type)["machine"]> {
+export function placeMachines(graph: Graph): ById<CardId, (typeof PlaceMachine.Type)["machine"]> {
   const machines = new Map<CardId, (typeof PlaceMachine.Type)["machine"]>();
   for (const card of graph.cards.values()) {
     if (!isPlaceCard(card)) continue;
@@ -2632,7 +2633,7 @@ export class ConnectBridge {
                 rows: table.rows.map((row) => {
                   const name =
                     row.verifier === "place"
-                      ? graph.cards.get(row.externalId as CardId)?.name
+                      ? graph.cards.get(row.externalId)?.name
                       : row.verifier === "token"
                         ? graph.members.get(row.leafId)?.name
                         : undefined;
@@ -3720,7 +3721,7 @@ function placeClients(
   const clients = new Map<CardId, string>();
   for (const row of tables.flatMap((table) => table.rows)) {
     if (row.verifier !== "place") continue;
-    const clientId = machines.get(row.externalId as CardId)?.clientId;
+    const clientId = machines.get(row.externalId)?.clientId;
     if (clientId !== undefined && findLeaf(graph, "token", clientId) === null)
       clients.set(row.externalId as CardId, clientId);
   }

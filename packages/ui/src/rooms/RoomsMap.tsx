@@ -2589,7 +2589,7 @@ function MapView(props: ViewProps) {
     const dropValue = target.closest<HTMLElement>("[data-drop^='room|']")?.dataset.drop;
     const spot = dropValue === undefined ? null : parseDrop(dropValue);
     const roomId = folderId ?? (spot?.kind === "room" ? spot.roomId : undefined);
-    const room = roomId === undefined ? undefined : graph.rooms.get(roomId as RoomId);
+    const room = roomId === undefined ? undefined : graph.rooms.get(roomId);
     const box = room && boxes.find((each) => each.room.id === room.id);
     if (room?.parentRoomId != null) void openFolderMenu(room, anchor);
     else if (box) void openRoomMenu(box, anchor);

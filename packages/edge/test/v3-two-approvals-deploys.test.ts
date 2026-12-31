@@ -1059,8 +1059,7 @@ describe("a Compose app under a share that needs two approvals", () => {
 
     describe("second look at #1007", () => {
       const clean = { ...backup, title: "Clean", run: ["prune"] };
-      const onCard = (f: Fixture) =>
-        loadGraph(f.sql).cards.get("app" as never)!.capabilities["actions"]?.config;
+      const onCard = (f: Fixture) => loadGraph(f.sql).cards.get("app")!.capabilities["actions"]?.config;
       const set = (f: Fixture, actions: object) =>
         f.op("owner", "actions.configure", { cardId: "app", actions });
       scenario("the next try leaves what the owner changed since the first", async (f) => {

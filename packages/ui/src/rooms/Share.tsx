@@ -187,7 +187,7 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
               <p>Everyone gains {proposed?.level} under the conditions shown.</p>
             )}
           {current.grants
-            .filter((g) => previous && g.wireId === previous.id && !graph.members.has(g.leafId as MemberId))
+            .filter((g) => previous && g.wireId === previous.id && !graph.members.has(g.leafId))
             .map((g, i) => (
               <p key={"old" + i}>
                 Previous access · {g.leafId} · {g.level}
@@ -195,7 +195,7 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
             ))}
           {resulting.grants.map((grant, i) => {
             if (proposed && grant.wireId === proposed.wireId)
-              return graph.members.has(grant.leafId as MemberId) ? null : (
+              return graph.members.has(grant.leafId) ? null : (
                 <p key={i}>
                   Proposed access · {grant.leafId} · {grant.level}
                 </p>
@@ -592,8 +592,7 @@ export function useSharing(props: Props) {
         (proposal.wireId === null || id === proposal.wireId) &&
         canonicalJson({ ...w, wireId: proposal.wireId }) === canonicalJson(proposal),
     );
-  const restrictedSet =
-    proposal && review?.partial && graph.members.get(proposal.who as MemberId)?.kind !== "leaf";
+  const restrictedSet = proposal && review?.partial && graph.members.get(proposal.who)?.kind !== "leaf";
   const canInvite = lookup?.canInvite && !installation && !privateRoom && snapshot.pauseMode === "off";
   const enrollment =
     lookup?.canEnroll && onNewMember

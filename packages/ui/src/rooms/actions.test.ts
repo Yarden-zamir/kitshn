@@ -1,4 +1,4 @@
-import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { actionGate, actionRequirements, actionsOf } from "./actions.ts";
 import { capabilityCard } from "./capability-card.ts";
@@ -49,7 +49,7 @@ describe("actionGate", () => {
   it("never runs an http Action whose key reference the map masked for the viewer", () => {
     const now = Date.UTC(2026, 11, 10, 12);
     const graph = buildGraph(demoGraph(now));
-    const card = graph.cards.get("riffle" as CardId)!;
+    const card = graph.cards.get("riffle")!;
     const token = actionsOf(card).find((action) => action.name === "test_token")!;
     const you = "you" as MemberId;
     expect(actionGate(graph, you, card, token, now).kind).toBe("allow");

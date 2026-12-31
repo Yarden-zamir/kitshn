@@ -637,7 +637,7 @@ export function readState(
       [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [
         id,
         placement.lastDeploy &&
-        placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
+        placement.lastDeploy !== graph.cards.get(id)?.placeId &&
         !cards.some((card) => card.id === placement.lastDeploy)
           ? { ...placement, lastDeploy: null, hidden: true }
           : placement,

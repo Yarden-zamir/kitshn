@@ -444,7 +444,7 @@ export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Write
       row.table === "members"
         ? row.before?.member
         : row.table === "wires" && row.before
-          ? graph.members.get(row.before.who as MemberId)
+          ? graph.members.get(row.before.who)
           : null;
     if (member?.kind !== "leaf" || member.verifier !== "place") continue;
     const id = member.externalId.split(":client/")[1];

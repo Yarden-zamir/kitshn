@@ -32,7 +32,7 @@ export function captureCapabilitySync(sql: SqlStorage, applier: Applier, placeId
   if (!pending.length) return [];
   const graph = externalFacts(sql);
   return pending.flatMap((row) => {
-    const card = graph.cards.get(row.cardId as CardId);
+    const card = graph.cards.get(row.cardId);
     if (!card) return [];
     const target = machinePlace(card);
     if (placeId !== undefined && target !== placeId) return [];
@@ -54,7 +54,7 @@ function observe(
   const graph = externalFacts(sql);
   let settled = 0;
   for (const row of dispatched) {
-    const card = graph.cards.get(row.cardId as CardId);
+    const card = graph.cards.get(row.cardId);
     if (!card || machinePlace(card) !== row.target) continue;
     const where =
       "WHERE card_id=? AND capability=? AND generation=? AND desired_version IS ? AND (desired_version IS NULL OR applied_version IS NOT desired_version)";

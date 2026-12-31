@@ -33,7 +33,7 @@ it("says why a build failed after exit 0, and shows no green end", async () => {
   });
   render(
     <CardJobs
-      card={graph.cards.get("riffle" as CardId)!}
+      card={graph.cards.get("riffle")!}
       graph={graph}
       viewer={"you" as MemberId}
       now={NOW}
@@ -83,7 +83,7 @@ it.each([
     data: { out: "built\n", err: "", next: { out: 6, err: 0 }, done: true },
   });
   const props = {
-    card: graph.cards.get("riffle" as CardId)!,
+    card: graph.cards.get("riffle")!,
     graph,
     viewer: "you" as MemberId,
     now: NOW,

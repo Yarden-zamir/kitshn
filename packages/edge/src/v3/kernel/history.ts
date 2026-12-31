@@ -14,8 +14,6 @@ import {
   type Graph,
   type Member,
   type MemberId,
-  type RoomId,
-  type WireId,
   type RequestView,
 } from "@kitshn/core";
 import { sampleSql } from "../db/cost.ts";
@@ -263,12 +261,12 @@ function touchesOf(
   const rooms = new Set(roomIds);
   const words = [...extra];
   for (const id of cards) {
-    const card = graph.cards.get(id as CardId);
+    const card = graph.cards.get(id);
     if (card === undefined) continue;
     rooms.add(card.roomId);
     words.push(cardTitle(card));
   }
-  for (const id of rooms) words.push(graph.rooms.get(id as RoomId)?.name ?? "");
+  for (const id of rooms) words.push(graph.rooms.get(id)?.name ?? "");
   return { cards, rooms, words: words.join(" ") };
 }
 
@@ -333,7 +331,7 @@ const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,c.und
 /** A Wire as a change left it: before the `next` change of it, else as it is now. */
 function wireAfter(graph: Graph, id: string, next?: ReadonlyMap<string, RowPatch>) {
   const then = next?.get(rowKey({ table: "wires", id }));
-  return then?.table === "wires" ? then.before : reviewGraph(graph).wires.get(id as WireId);
+  return then?.table === "wires" ? then.before : reviewGraph(graph).wires.get(id);
 }
 
 /** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and after it. */
@@ -490,7 +488,7 @@ function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary
 function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[]): string {
   if (!summary.startsWith("member.attest t3:thread-")) return summary;
   const leaf = patch.find((row) => row.table === "members");
-  const name = leaf && graph.members.get(leaf.id as MemberId)?.name;
+  const name = leaf && graph.members.get(leaf.id)?.name;
   return `member.attest ${name ?? "T3 thread"}`;
 }
 
@@ -637,7 +635,7 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
   // A machine also has the Jobs that ran on it, and those are many of all Jobs. Any other card has only its own.
   const shownJob = jobsFor(context.graph, context.viewer, context.now);
   const { cardId } = scope;
-  const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
+  const card = cardId === null ? undefined : graph.cards.get(cardId);
   const own = card !== undefined && !isPlaceCard(card);
   return scan(
     (bound) => {
@@ -671,8 +669,7 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
         sees,
       );
       if (!inScope(scope, job.caller, touches, `${job.kind} ${job.summary ?? ""} ${callerName}`)) return null;
-      const card =
-        job.cardId === null || !sees(job.cardId) ? undefined : graph.cards.get(job.cardId as CardId);
+      const card = job.cardId === null || !sees(job.cardId) ? undefined : graph.cards.get(job.cardId);
       return {
         kind: "job",
         key: `job:${job.id}`,
@@ -957,7 +954,7 @@ export function history(request: Request, source: HistoryContext): Response {
   return sampleSql(source.sql, operation, (sql, json) => {
     const { graph, viewer, now, shown, includeChanges } = source;
     const gone = goneNames(sql, graph, viewer, now, includeChanges);
-    const named = (id: string) => shown.members.get(id as MemberId)?.name ?? gone(id);
+    const named = (id: string) => shown.members.get(id)?.name ?? gone(id);
     const context: Reading = { ...source, sql, named };
     const about = {
       cardId: param("cardId"),
@@ -1136,7 +1133,7 @@ function asSeen(
 ): readonly ChangePatchDiff["before"][] | null {
   if (hides(own, graph, [entry], next)) return null;
   if (entry.table !== "card_capabilities") return states;
-  const card = own.cards.get(entry.cardId as CardId);
+  const card = own.cards.get(entry.cardId);
   if (!card) return null;
   const key = entry.capability as CapabilityKey;
   const seen = new Set(own.cards.keys());
@@ -1209,7 +1206,7 @@ export async function changeDetail(
     at: row.at,
     member: row.member,
     memberName:
-      names.members.get(row.member as MemberId)?.name ??
+      names.members.get(row.member)?.name ??
       goneNames(sql, graph, context.viewer, context.now, context.includeChanges)(row.member),
     summary: shownText(graph, displaySummary(names, row.summary, patch), context.viewer, context.now),
     undoes: row.undoes === null ? null : String(row.undoes),

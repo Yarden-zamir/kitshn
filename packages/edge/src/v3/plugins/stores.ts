@@ -1057,7 +1057,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
   const viewFor = (context: Pick<OpContext, "caller" | "now">): StoreView => {
     // All keys and preview checks already use the same graph for permission checks.
     const graph = config.graph();
-    return access.view(runsFor(graph, context.caller, context.now), (id) => graph.cards.has(id as CardId));
+    return access.view(runsFor(graph, context.caller, context.now), (id) => graph.cards.has(id));
   };
 
   /** A visitor with no login checks no env: what a card gives is not for the public, even of a public app. */
@@ -1279,7 +1279,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
             // Never the right to read one, or the state of a key would tell about its value.
             (target, level, op) =>
               (target.targetId === input.cardId && NAMES_ONLY.has(op)) || runs(target, level, op),
-            (id) => graph.cards.has(id as CardId),
+            (id) => graph.cards.has(id),
           );
           const hidden = await storeConsumers(
             input.cardId,

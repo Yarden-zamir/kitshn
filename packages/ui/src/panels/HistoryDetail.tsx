@@ -105,13 +105,13 @@ function MemberRef({
   name: string;
   nav?: EntityNav | undefined;
 }) {
-  const member = graph.members.get(id as MemberId);
+  const member = graph.members.get(id);
   return member ? <MemberChip member={member} nav={nav} /> : <span className="mono">{name}</span>;
 }
 
 function CardRef({ graph, id, nav }: { graph: Graph; id: string | null; nav?: EntityNav | undefined }) {
   if (id === null) return <span className="muted">none</span>;
-  const card = graph.cards.get(id as CardId);
+  const card = graph.cards.get(id);
   return card ? <CardChip card={card} nav={nav} /> : <span className="mono">{id}</span>;
 }
 
@@ -320,7 +320,7 @@ function RoomOrCard({
 }) {
   const entry = detail.entries[0];
   if (entry?.table === "cards") return <CardRef graph={graph} id={entry.id} nav={nav} />;
-  const room = entry?.table === "rooms" ? graph.rooms.get(entry.id as never) : undefined;
+  const room = entry?.table === "rooms" ? graph.rooms.get(entry.id) : undefined;
   return room ? <RoomChip room={room} nav={nav} /> : null;
 }
 
@@ -488,7 +488,7 @@ function Review({ item }: { item: Pick<HistoryAskItem, "effects" | "grants" | "j
   ) : null;
 }
 function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskItem }) {
-  const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId as never);
+  const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId);
   return (
     <div className="history-detail-body">
       <section className="history-section" aria-label="Call">

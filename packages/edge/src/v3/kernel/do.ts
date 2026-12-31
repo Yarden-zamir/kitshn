@@ -1764,7 +1764,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const actionName = progress["action"];
       if (typeof actionName !== "string") return null;
       const graph = unattendedGraph(sql);
-      const card = graph.cards.get(job.cardId as CardId);
+      const card = graph.cards.get(job.cardId);
       const action = card === undefined ? undefined : actionsOf(card)[actionName];
       if (card === undefined || action === undefined || !hasScheduleRow(sql, card.id, actionName))
         return null;
@@ -3643,7 +3643,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   usageRead(now: number, plan?: PlanView) {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
-    const pending = onlyCards(this.usage.peek(now), (id) => graph.cards.has(id as CardId));
+    const pending = onlyCards(this.usage.peek(now), (id) => graph.cards.has(id));
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 ? claimedHostnames(sql, graph) : new Map();
     const summary = usageSummary(
@@ -3679,7 +3679,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Set first, so a tick that fails waits a whole tick and never spins the alarm.
     this.usageTickAt = now;
     const graph = loadGraph(sql);
-    const pending = onlyCards(this.usage.take(now), (id) => graph.cards.has(id as CardId));
+    const pending = onlyCards(this.usage.take(now), (id) => graph.cards.has(id));
     if (holdsSignedInWire(graph, now)) await this.countSeatsNow(now, true);
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
@@ -3705,7 +3705,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     store.putMeta(sql, USAGE_META_KEY, JSON.stringify(state));
     if (alerts.length === 0) return;
     const title = (cardId: string) => {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card === undefined ? null : cardTitle(card);
     };
     const targets = new Map<string, readonly PushDeviceTarget[]>();
@@ -3713,7 +3713,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const kind = alertKind(alert);
       // An anomaly of a card is the Health issue of that card, so an Ignore on that card silences its push too.
       const culprit = alert.kind === "anomaly" ? alert.anomaly.culprit : null;
-      const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? culprit.id : null;
+      const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id) ? culprit.id : null;
       const key = `${kind}:${cardId ?? ""}`;
       if (!targets.has(key)) targets.set(key, ownerIssueTargets(sql, pushGraph(sql), kind, now, cardId));
       const to = targets.get(key)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
@@ -3975,7 +3975,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (why !== null) return why;
       const level = this.siteConfig(site)?.ops?.[button]?.level ?? "use";
       const login = isPerson(graph, leaf);
-      const held = graph.cards.has(site as CardId)
+      const held = graph.cards.has(site)
         ? siteHolds(sql, site as CardId, Date.now()).held(person, { login, passkey: true })
         : null;
       return held !== null && atLeast(held, level)
@@ -4522,7 +4522,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (result.ok || !("error" in result) || result.error.message !== `No op ${name}.`) return outcome;
     const { sql } = this.ctx.storage;
     const cardId = isRecord(input) ? input["cardId"] : null;
-    const card = typeof cardId === "string" ? loadGraph(sql).cards.get(cardId as CardId) : undefined;
+    const card = typeof cardId === "string" ? loadGraph(sql).cards.get(cardId) : undefined;
     const placeId = card && machinePlace(card);
     if (!card || !placeId || !builtInServes(name, card)) return outcome;
     const { cards } = policyMap(identitySnapshot(sql), caller.memberId, Date.now()).visible;
@@ -4684,7 +4684,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The Site `cardId`, if the machine of `clientId` runs it now. */
   private siteOfMachine(clientId: string, cardId: string): Card | null {
     const placeId = this.dropPlace(clientId);
-    const card = loadGraph(this.ctx.storage.sql).cards.get(cardId as CardId);
+    const card = loadGraph(this.ctx.storage.sql).cards.get(cardId);
     const runs = card !== undefined && placeId !== null && machinePlace(card) === placeId;
     return runs && workloadDriver(card) === "site" ? card : null;
   }
@@ -4738,7 +4738,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** RPC of `SiteDO`: the pages of a Site on a machine have their live sockets there. */
   async siteHookChanged(siteId: string, ...args: [message: HookMessage, principal: string | null]) {
     const graph = loadGraph(this.ctx.storage.sql);
-    const card = graph.cards.get(siteId as CardId);
+    const card = graph.cards.get(siteId);
     const placeId = card && machinePlace(card);
     // In the name of the machine itself, because the hook and whoever made it can be gone.
     const machine = placeId ? findLeaf(graph, "place", placeId) : null;
@@ -4991,14 +4991,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<number> {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
-    const card = graph.cards.get(siteId as CardId);
+    const card = graph.cards.get(siteId);
     const notify =
       card !== undefined && workloadDriver(card) === "site" ? activeConfigOf(card)?.notify : undefined;
     if (card === undefined || notify?.enabled !== true) return 0;
     const address = cardAddress(card);
     if (typeof address === "string") return 0;
     const leaves = notify.recipients.flatMap((id) => {
-      const member = graph.members.get(id as MemberId);
+      const member = graph.members.get(id);
       if (member === undefined) return [];
       return member.kind === "leaf" ? [member.id] : [...(graph.leavesOf.get(member.id) ?? [])];
     });
@@ -5708,7 +5708,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       status: 404,
       body: { ok: false, error: { code: "not-found", message: "No such webhook." } },
     };
-    const card = loadGraph(this.ctx.storage.sql).cards.get(cardId as CardId);
+    const card = loadGraph(this.ctx.storage.sql).cards.get(cardId);
     const action = card === undefined ? undefined : actionsOf(card)[actionName];
     if (action?.trigger !== "webhook" || action.grantedBy === undefined || action.webhookNonce === undefined)
       return refused;
@@ -7411,7 +7411,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (found !== null && (!create || !title)) return { memberId: found, changeId: null };
       if (!create) return { memberId: null, changeId: null };
       if (pauseModeOf(sql) !== "off") return { memberId: found ?? ("paused" as const), changeId: null };
-      const place = graph.cards.get(payload.placeId as CardId);
+      const place = graph.cards.get(payload.placeId);
       const machineLeaf = findLeaf(graph, "place", payload.placeId);
       if (place === undefined || machineLeaf === null)
         throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
@@ -7487,7 +7487,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<Response> {
     const viewer = caller.memberId;
     if (request.method !== "GET") return error(405, "invalid", "Read site metadata with GET.");
-    const card = graph.cards.get(route.cardId as CardId);
+    const card = graph.cards.get(route.cardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
     const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
     const mine = audience?.grants.filter((grant) => callerLeaves(graph, viewer).has(grant.leafId)) ?? [];
@@ -8668,7 +8668,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A card says why its address does not open, so every open map hears of it.
     if (waits() !== waited) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     const ready = dispatched.filter((row) => {
-      const held = result.heldCards.get(row.cardId as CardId);
+      const held = result.heldCards.get(row.cardId);
       if (held === undefined) return true;
       failCapabilitySync(sql, [row], held, result.nextRetryAt);
       return false;

@@ -49,7 +49,7 @@ const graph = buildGraph({
     app("valheim", "games"),
   ],
 });
-const cardOf = (id: string) => graph.cards.get(id as CardId)!;
+const cardOf = (id: string) => graph.cards.get(id)!;
 
 const deployed = (index: number, kind: JobView["kind"] = "deploy"): JobView =>
   demoJob({

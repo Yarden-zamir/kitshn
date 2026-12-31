@@ -1709,7 +1709,7 @@ export function App({
                 <>
                   <Portrait id={snapshot.viewer} size={24} />
                   <span className="top-name">
-                    {ready?.members.get(snapshot.viewer as MemberId)?.name ?? snapshot.viewer}
+                    {ready?.members.get(snapshot.viewer)?.name ?? snapshot.viewer}
                   </span>
                 </>
               )}
@@ -2358,7 +2358,7 @@ export function App({
               const result = importDoDraft(text, window.location.origin, snapshot.graph);
               if (!result.ok) return result.error;
               const { draft } = result;
-              const card = ready.cards.get(draft.cardId as CardId);
+              const card = ready.cards.get(draft.cardId);
               if (!card) return "This Action is unavailable.";
               setActionSelection(selectAction(card, snapshot.viewer, draft.action, draft));
               return null;

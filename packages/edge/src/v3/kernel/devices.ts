@@ -155,7 +155,7 @@ function deviceHome(
 ): DeviceHome {
   if (named.identityId === undefined)
     return { identity: null, set: targetSet(graph, inviter, named.memberSetId) };
-  const member = graph.members.get(named.identityId as MemberId);
+  const member = graph.members.get(named.identityId);
   if (member === undefined) throw new PluginError("not-found", `No member ${named.identityId}.`);
   if (member.kind !== "identity")
     throw new PluginError("invalid", `Member ${named.identityId} is a ${member.kind}, not an identity.`);
@@ -171,7 +171,7 @@ function deviceHome(
  */
 function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): SetMember {
   if (named !== undefined) {
-    const member = graph.members.get(named as MemberId);
+    const member = graph.members.get(named);
     if (member === undefined) throw new PluginError("not-found", `No member ${named}.`);
     if (member.kind !== "set")
       throw new PluginError("invalid", `Member ${named} is a ${member.kind}, not a set.`);
@@ -525,7 +525,7 @@ function inviteRefusal(sql: SqlStorage, record: InviteRecord, now: number, holds
     if (moreThanHeld(graph, then, inviters(sql, record), false, now).length > 0) return gone;
   }
   if (record.request !== undefined) return holds(record.request, now) ? null : gone;
-  if (!graph.members.has(record.createdBy as MemberId)) return gone;
+  if (!graph.members.has(record.createdBy)) return gone;
   const requirements = [{ ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "device.invite" } as const];
   const request = { caller: record.createdBy as MemberId, passkey: true, requirements };
   return evaluateRule(graph, request, now).verdict === "run" ? null : gone;
@@ -560,7 +560,7 @@ function homesNow(graph: Graph, { identityId, memberSetId }: InviteRecord): read
     { id: memberSetId ?? undefined, kind: "set" },
   ].flatMap(({ id, kind }) => {
     if (id === undefined) return [];
-    const member = graph.members.get(id as MemberId);
+    const member = graph.members.get(id);
     return [member?.kind === kind ? member : null];
   });
   return homes.some((home) => home === null) ? null : homes.filter((home) => home !== null);

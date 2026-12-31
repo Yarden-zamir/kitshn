@@ -5,8 +5,7 @@ import type { RowPatch } from "./changes.ts";
 export const isOAuth = (member: { kind: string; verifier?: string } | null | undefined) =>
   member?.kind === "leaf" && member.verifier === "oauth";
 
-export const oauthMember = (graph: Graph, id: string | null) =>
-  id !== null && isOAuth(graph.members.get(id as MemberId));
+export const oauthMember = (graph: Graph, id: string | null) => id !== null && isOAuth(graph.members.get(id));
 
 export const oauthRefusal =
   "This Member is a connected app. It comes and goes with its connection, and belongs to no account.";
@@ -19,7 +18,7 @@ export function checkOAuthChanges(graph: Graph, patch: readonly RowPatch[], conn
   let ended = false;
   for (const row of patch) {
     if (row.table !== "members" || row.id === connects) continue;
-    if (isOAuth(graph.members.get(row.id as MemberId))) return "invalid";
+    if (isOAuth(graph.members.get(row.id))) return "invalid";
     ended ||= isOAuth(row.before?.member);
   }
   return ended ? "ended" : "unchanged";

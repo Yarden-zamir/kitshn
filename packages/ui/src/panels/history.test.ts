@@ -1,7 +1,7 @@
 // The pure rules of the History panel: day groups, durations, the categories shared with the Worker, and the access
 // diff of one change that MatrixDiff shows.
 import { demoJob } from "../rooms/demo-exec.ts";
-import { buildGraph, type Card, type CardId, type Wire, type WireId } from "@kitshn/core/client";
+import { buildGraph, type Card, type Wire, type WireId } from "@kitshn/core/client";
 import { categoriesOf, hasStatus, type ChangeDetail, type HistoryItem } from "@kitshn/core/history";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
@@ -110,7 +110,7 @@ describe("categories", () => {
 });
 
 describe("changeDiff", () => {
-  const riffle = graph.cards.get("riffle" as CardId) as Card;
+  const riffle = graph.cards.get("riffle") as Card;
 
   it("keeps a deleted card's name in the heading and the row ID for copying", () => {
     const before = { ...riffle, name: "Team notes" };

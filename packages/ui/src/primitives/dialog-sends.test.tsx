@@ -1,6 +1,6 @@
 // A dialog stays open while its change is on its way, so nobody misses a refusal or an answer that shows only once.
 // `postOp` tells it, so a new dialog cannot forget it.
-import { buildGraph, type MemberId } from "@kitshn/core/client";
+import { buildGraph } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { startTransition, useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +46,7 @@ const tryToLeave = () => {
 };
 
 const graph = buildGraph(demoGraph(Date.now()));
-const dana = graph.members.get("dana" as MemberId)!;
+const dana = graph.members.get("dana")!;
 const call = (name: string, input: unknown) => callOp(name as never, input as never) as never;
 const snapshotOf = () => demoRoomsSource({ latencyMs: 0, live: false }).load();
 type Snapshot = Awaited<ReturnType<typeof snapshotOf>>;

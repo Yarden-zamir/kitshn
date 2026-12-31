@@ -583,7 +583,7 @@ function Notify({
             <span className="as-row-label">Recipients</span>
             {recipients.length === 0 && <span className="muted">No one yet.</span>}
             {recipients.map((id) => {
-              const member = graph.members.get(id as MemberId);
+              const member = graph.members.get(id);
               return (
                 <span key={id} className="as-chip">
                   {member === undefined ? (

@@ -35,7 +35,6 @@ import {
   type CapabilityKey,
   type Graph,
   type MemberId,
-  type RoomId,
   type Said,
   type StartChange,
   type Target,
@@ -213,7 +212,7 @@ export function askNames(
 ): AskNames {
   const names = plainNames(sql, graph, approver, now, caller);
   if (asked === undefined) return names;
-  const card = (id: string) => graph.cards.get(id as CardId);
+  const card = (id: string) => graph.cards.get(id);
   /** What an answer depends on, where the answer holds more or takes a part of the call. */
   const basis: Readonly<Record<string, (id: string, other: string, last: string) => unknown>> = {
     storedActions: (id) => {
@@ -328,13 +327,13 @@ function plainNames(
       return members.get(leaf)!.has(id);
     });
   const card = (id: string) => {
-    const card = graph.cards.get(id as CardId);
+    const card = graph.cards.get(id);
     return card === undefined || !sees(cardTarget(card.id))
       ? null
       : named(cardTitle(card), id, graph.cards.values());
   };
   const machine = machineNames(graph, card, (id) =>
-    seesMember(id) ? named(people().get(id as MemberId)!.name, id, people().values()) : null,
+    seesMember(id) ? named(people().get(id)!.name, id, people().values()) : null,
   );
   /** The handler as everybody who reads the request may read it (K-2111). Without a machine it names nothing. */
   const shown = (sub: Subscription): UploadHandler => {
@@ -348,18 +347,18 @@ function plainNames(
   return {
     card: (id) => card(id) ?? said`${id}`,
     machineOf(id) {
-      const found = graph.cards.get(id as CardId);
+      const found = graph.cards.get(id);
       const place = found && machinePlace(found);
       return place ? (card(place) ?? said`${place}`) : null;
     },
     room(id) {
-      const room = graph.rooms.get(id as RoomId);
+      const room = graph.rooms.get(id);
       return room === undefined || !sees(roomTarget(room.id))
         ? said`${id}`
         : named(room.name, id, graph.rooms.values());
     },
     member(id) {
-      const member = graph.members.get(id as MemberId);
+      const member = graph.members.get(id);
       return member === undefined || !seesMember(id)
         ? said`${id}`
         : named(people().get(member.id)!.name, id, people().values());
@@ -388,7 +387,7 @@ function plainNames(
     author: () => authorOf(graph, caller),
     caller: () => caller,
     storedActions<A extends object>(cardId: string, actions: Readonly<Record<string, A>>) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       if (card === undefined) return actions;
       const after = stampActions(
         actions as Readonly<Record<string, RecipeAction>>,
@@ -399,11 +398,11 @@ function plainNames(
       return after as Readonly<Record<string, A>>;
     },
     open(id) {
-      const card = graph.cards.get(id as CardId);
+      const card = graph.cards.get(id);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
     },
     uses(id) {
-      const card = graph.cards.get(id as CardId);
+      const card = graph.cards.get(id);
       if (card === undefined) return false;
       const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
       return (
@@ -415,31 +414,31 @@ function plainNames(
     },
     icon: (cardId, icon) => iconProblem(sql, cardId as CardId, icon),
     features(cardId) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return (card && activeConfigOf(card)) ?? {};
     },
     onMachine(cardId) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card !== undefined && machinePlace(card) !== null && workloadIngress(graph, card) !== "lan";
     },
     config(cardId, capability) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card === undefined ? null : capabilityConfig(card, capability as CapabilityKey);
     },
     hostnames(cardId) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card === undefined ? [] : keptHostnames(card);
     },
     hostnamesElsewhere(cardId, capability) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card === undefined ? [] : hostnamesElsewhere(card, capability);
     },
     preview(cardId) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card !== undefined && previewOf(card) !== null;
     },
     builds(cardId) {
-      const from = graph.cards.get(cardId as CardId);
+      const from = graph.cards.get(cardId);
       const repoId = from ? repoIdOf(from) : null;
       if (repoId === null) return [];
       const cards = [...graph.cards.values()].filter((each) =>
@@ -477,7 +476,7 @@ function plainNames(
       return row && (row.encrypted ? "secret" : "value");
     },
     versionAt(cardId) {
-      const card = graph.cards.get(cardId as CardId);
+      const card = graph.cards.get(cardId);
       return card === undefined ? null : versionAt(sql, card);
     },
     branch: (cardId) => workflowOf(sql, cardId as CardId).branch,

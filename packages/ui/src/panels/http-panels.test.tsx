@@ -248,8 +248,8 @@ describe("over the Worker", () => {
           {
             table: "cards",
             id: "riffle",
-            before: graph.cards.get("riffle" as never),
-            after: { ...graph.cards.get("riffle" as never), roomId: "games" },
+            before: graph.cards.get("riffle"),
+            after: { ...graph.cards.get("riffle"), roomId: "games" },
           },
         ],
       },

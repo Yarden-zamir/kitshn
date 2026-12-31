@@ -5,7 +5,7 @@ import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
 import { memberGeneration, changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
 
-import type { MemberId, WireId } from "@kitshn/core/client";
+import type { MemberId } from "@kitshn/core/client";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
@@ -496,7 +496,7 @@ it("runs the Worker's Wire and capability checks on snapshot hits", () =>
     }
     // The ordinary kernel cannot enforce another verification window, so the Wire grants nothing.
     store.putMeta(sql, "graph_snapshot", snapshot.replace(/"defaultAge":\d+/, '"defaultAge":0'));
-    expect(wokenGraph(sql, storage).graph.wires.has("grant" as WireId)).toBe(false);
+    expect(wokenGraph(sql, storage).graph.wires.has("grant")).toBe(false);
   }));
 
 it("reads combined requirements from a snapshot hit as it does from the rows", () =>

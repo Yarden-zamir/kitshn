@@ -171,8 +171,8 @@ export function jobDuration(item: HistoryItem, now: number): number | null {
 
 /** The words of an entry that the search box matches, beyond what the Worker matched. */
 export function searchText(item: HistoryItem, graph: Graph): string {
-  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
-  const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId as RoomId);
+  const card = item.cardId === null ? undefined : graph.cards.get(item.cardId);
+  const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId);
   const own =
     item.kind === "change"
       ? `${item.summary} ${formatChangeText(item.summary, graph)} ${item.linkedAsk?.text ?? ""}`

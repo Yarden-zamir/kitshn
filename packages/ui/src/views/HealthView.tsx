@@ -342,7 +342,7 @@ function Ignored(props: ListProps) {
           />
         ))}
         {idle.map((rule) => {
-          const card = rule.cardId === null ? undefined : graph.cards.get(rule.cardId as CardId);
+          const card = rule.cardId === null ? undefined : graph.cards.get(rule.cardId);
           const name = card === undefined ? "Everywhere" : cardFace(card).title;
           return (
             <Row

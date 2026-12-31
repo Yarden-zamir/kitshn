@@ -77,7 +77,7 @@ export function backupAccess(
     status: 403,
     message: `The machine ${place.placeId} runs no backup or restore of ${repository} now (K-1814).`,
   } as const;
-  if (graph.cards.get(repository as CardId)?.placeId !== place.placeId) return refused;
+  if (graph.cards.get(repository)?.placeId !== place.placeId) return refused;
   const running = sql
     .exec(
       `SELECT 1 FROM jobs WHERE card_id = ? AND place_id = ? AND kind IN ('backup', 'restore')

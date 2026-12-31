@@ -31,7 +31,7 @@ import { entriesPage, siteEntries, standingEntries } from "./site-standing.ts";
 /** The cards that this Undo brings back, as they were. */
 export function returningCards(graph: Graph, patch: readonly RowPatch[]): readonly Card[] {
   return patch.flatMap((entry) => {
-    if (entry.table !== "cards" || entry.before === null || graph.cards.has(entry.id as CardId)) return [];
+    if (entry.table !== "cards" || entry.before === null || graph.cards.has(entry.id)) return [];
     const capabilities = Object.fromEntries(
       patch.flatMap((each) =>
         each.table === "card_capabilities" && each.cardId === entry.id && each.before !== null
@@ -98,7 +98,7 @@ export const returnNeeds = (graph: Graph, cards: readonly Card[], later = false)
     }
     return needs
       .map(inRoom(card))
-      .filter((need) => need.targetKind !== "card" || graph.cards.has(need.targetId as CardId));
+      .filter((need) => need.targetKind !== "card" || graph.cards.has(need.targetId));
   });
 
 /** Why these cards cannot come back with all that works by itself on them, or null. */

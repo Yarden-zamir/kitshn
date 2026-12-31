@@ -65,7 +65,7 @@ export function cutGraph(graph: Graph, reads: ViewReads, viewer: MemberId): Grap
         wires!.has(wire.id) &&
         members.has(wire.who) &&
         (wire.targetKind === "card" ? cards! : rooms!).has(wire.targetId) &&
-        (wire.asks === null || !graph.members.has(wire.asks as MemberId) || members.has(wire.asks)),
+        (wire.asks === null || !graph.members.has(wire.asks) || members.has(wire.asks)),
     ),
   });
 }
@@ -113,7 +113,7 @@ function readsOf(id: MemberId, views: RoomsSnapshot["views"]) {
 function cutFacts(facts: ViewFacts, graph: Graph, hides: (text: string) => boolean): ViewFacts {
   const cards = new Set<string>(graph.cards.keys());
   const wires = new Set<string>(graph.wires.keys());
-  const about = (all: readonly string[]) => all.every((id) => cards.has(id) || graph.rooms.has(id as never));
+  const about = (all: readonly string[]) => all.every((id) => cards.has(id) || graph.rooms.has(id));
   return {
     ...facts,
     graph,
@@ -196,7 +196,7 @@ export function useCut(
     const graph = cutGraph(facts.graph, reads, facts.viewer);
     const hides = namesHidden(facts.graph, graph);
     const read = cutFacts(facts, graph, hides);
-    const seen = (id: string) => graph.cards.has(id as CardId) || graph.rooms.has(id as never);
+    const seen = (id: string) => graph.cards.has(id) || graph.rooms.has(id);
     const moves = new Map(read.moves.map((move) => [move.ask.id, move]));
     /** A change that names what the view may not read says only that it waits. */
     const pendingOf = <T extends ViewCard["pending"]>(pending: T): T => {

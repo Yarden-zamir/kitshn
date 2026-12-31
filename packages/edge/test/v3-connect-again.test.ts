@@ -195,10 +195,10 @@ describe("Connect again", () => {
     });
     const after = await inDb(object, (sql) => loadGraph(sql));
     const rest = (graph: typeof after) => {
-      const { place: _place, ...capabilities } = graph.cards.get("mac" as never)!.capabilities;
+      const { place: _place, ...capabilities } = graph.cards.get("mac")!.capabilities;
       return {
-        card: { ...graph.cards.get("mac" as never), capabilities },
-        app: graph.cards.get("app" as never),
+        card: { ...graph.cards.get("mac"), capabilities },
+        app: graph.cards.get("app"),
         wires: [...graph.wires.values()],
         members: [...graph.members.values()],
       };
