@@ -93,7 +93,7 @@ If a share asks for a recent passkey, an approval waits no longer than the passk
 
 ## Pause and Lockdown
 
-Whoever needs approvals can ask to pause kitshn, and sends the same call again after them. **A Pause ends every open request, every approval that nobody used yet, and everything that rests on approvals:** open terminals, ports and looks, unused codes, and what runs by itself. A Lockdown also ends each approval of new versions of a page for a day. A share that an approval gave for a time goes on.
+Whoever needs approvals can ask to pause kitshn, and sends the same call again after them. **A Pause ends every open request, every approval that nobody used yet, and everything that rests on approvals:** open terminals, ports and looks, unused codes, and what runs by itself. A share that an approval gave goes on.
 
 **Nobody can ask to resume.** Only somebody who may do it without an approval can.
 

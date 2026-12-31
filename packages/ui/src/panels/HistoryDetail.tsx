@@ -538,7 +538,6 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
             <Fact label="Approver">
               <MemberRef graph={graph} id={item.approverId} name={item.approverName} nav={nav} />
             </Fact>
-            <Fact label="Asked for">{item.requestedDuration}</Fact>
           </>
         )}
         {item.chosenDuration !== null && <Fact label="Granted">{item.chosenDuration}</Fact>}

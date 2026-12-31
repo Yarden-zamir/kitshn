@@ -89,8 +89,8 @@ export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
 /**
  * The headers of the CLI that a `forward` passes on: the type, what `/mcp` may answer with, the request id,
- * `INPUT_HEADER` of the Worker, and the Ask headers of an `/op` call (why it asks, its window, and `NO_ASK_HEADER`
- * of Tab completion).
+ * `INPUT_HEADER` of the Worker, and the Ask headers of an `/op` call (why it asks, and `NO_ASK_HEADER` of Tab
+ * completion). An older agent still sends `x-kitshn-ask-duration`. kitshn ignores it, and here it must not stop the call.
  */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   "accept",

@@ -285,7 +285,7 @@ describe.each([
     }),
   );
 
-  it("also where they asked for longer than once", async () => {
+  it("also where an older program asks for a time", async () => {
     const all = await told(combined, "asks owner", async (f, host) => {
       const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
       const response = await f.post("bot", "/op/deploy.ensure_card", JSON.stringify(input), {
