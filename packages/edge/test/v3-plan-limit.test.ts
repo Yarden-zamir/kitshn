@@ -166,10 +166,7 @@ it("sends a reset on a machine socket that already upgraded", async () => {
     });
     try {
       exhaust(state.storage, /.*/);
-      await app.webSocketMessage(
-        socket,
-        JSON.stringify({ type: "session-health", sample: { observedAt: Date.now(), state: "ready" } }),
-      );
+      await app.webSocketMessage(socket, JSON.stringify({ type: "policy-refresh", revision: 1 }));
       expect(closes[0]?.[0]).toBe(PLAN_LIMIT_CLOSE);
       expect(parseReset(closes[0]![1])).toBeGreaterThan(Date.now());
     } finally {
