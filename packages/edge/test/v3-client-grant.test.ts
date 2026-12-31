@@ -319,7 +319,7 @@ describe("whoever connects an app holds what it gets, or their approver does", (
     return { ...app, askId: await app.askId() };
   };
   for (const ops of [null, ["client.grant"]])
-    scenario(`an owner is asked for an app beside a share for: ${ops ?? "all"}`, async (f) => {
+    scenario(`an owner is asked for an app beside a share for: ${ops?.join() ?? "all"}`, async (f) => {
       const app = await start(f, ops);
       const { rows } = (await f.view("kim", app.askId))!;
       expect(rows.map(({ kind, label }) => [kind, label])).toEqual([["approval", "owner"]]);
