@@ -155,6 +155,32 @@ it("keeps an own change after the share is gone, and says nothing new of the car
   expect(await send("nora", `/api/changes/${changeId}`)).toMatchObject({ error: { code: "not-found" } });
 });
 
+it("says of an own change neither a new name nor what became of the thing, once the share is gone", async () => {
+  const { object, op, history, send } = await seed();
+  const rest = { ops: null, needsPasskey: false, asks: null, endsAt: null };
+  const kims = { targetKind: "card", targetId: "trip", who: "kim", level: "view", ...rest };
+  await op("eli", "wire.set", { wireId: null, ...kims });
+  const made = (await op("eli", "card.create", {
+    ...{ name: "Box", roomId: "work", placeId: null, capabilities: { values_meta: {} } },
+  })) as unknown as { cardId: string; changeId: string };
+  const undoable = async () => (await history("eli")).filter(isChange).map((each) => each.undoable);
+  const why = async () =>
+    ((await send("eli", `/api/changes/${made.changeId}`)) as { undoBlockedReason: string }).undoBlockedReason;
+  expect([await undoable(), await why()]).toEqual([[true, true], null]);
+  expect(shares(await history("eli"))).toEqual([["wire.set", "Kim", null, "view"]]);
+  await op("ana", "wire.delete", { wireId: "w-eli" });
+  await op("ana", "member.set", { memberId: "kim", kind: "leaf", name: "Smith", verifier: "person" });
+  const before = await why();
+  await inDb(object, (sql) =>
+    sql.exec("INSERT INTO \"values\" (card_id, key, value) VALUES (?, 'TOKEN', 'x')", made.cardId),
+  );
+  expect(await why()).toBe(before);
+  expect(before).toMatch(/do not see any more/);
+  expect(await undoable()).toEqual([false, false]);
+  expect(shares(await history("eli"))).toEqual([["wire.set", "Kim", null, "view"]]);
+  expect((await history("eli", "?q=smith")).filter(isChange)).toEqual([]);
+});
+
 it("finds no own share by what somebody else made of it later, and shows no hidden card of a setting", async () => {
   const { object, op, history, send } = await seed();
   await inDb(object, (sql) => {
