@@ -53,7 +53,8 @@ import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
-import { impactTargets, policyInput, policyMap, reviewGraphs, type PolicyMap } from "./map.ts";
+import { impactTargets, policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
+import { mapFor } from "./proved.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
@@ -341,8 +342,19 @@ function effects(
   return { lines, bound };
 }
 
-/** Whom and what a share names, for whoever gives it. Something hidden answers like something that is not there. */
-function checkNames(before: State, map: PolicyMap, member: MemberId, wire: PolicyWire, now: number) {
+/**
+ * Whom and what a share names, for whoever gives it. Something hidden answers like something that is not there. `asked`:
+ * people approved exactly this, and whom it names was checked before they were asked. The passkey that showed somebody can
+ * be over since.
+ */
+function checkNames(
+  before: State,
+  map: PolicyMap,
+  member: MemberId,
+  wire: PolicyWire,
+  now: number,
+  asked = false,
+) {
   const { input } = before.source;
   // An agent can hold the whole map, and owns nothing.
   const owners = before.checkK105(now);
@@ -353,9 +365,10 @@ function checkNames(before: State, map: PolicyMap, member: MemberId, wire: Polic
     const visibleLeaf = (id: MemberId) =>
       map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
       (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
-    allow(visibleLeaf(wire.who), { reason: "recipient-not-visible" });
+    allow(asked || visibleLeaf(wire.who), { reason: "recipient-not-visible" });
     for (const row of normalizeWireRequirements(wire)) {
-      if (row.kind === "approval") allow(visibleLeaf(row.memberId), { reason: "approver-not-visible" });
+      if (row.kind === "approval")
+        allow(asked || visibleLeaf(row.memberId), { reason: "approver-not-visible" });
       if (row.kind === "signed-check") allow(owner, { reason: "owners-only" });
     }
   }
@@ -398,11 +411,13 @@ export function checkConditions(
   member: MemberId,
   sent: PolicyWire,
   now: number,
+  { session, asked }: { readonly session: string | null; readonly asked: boolean },
 ) {
   const before = current(s, h, identitySnapshot(s.sql));
   const wire = toPolicyWire(sent);
   const { snapshot } = before;
-  checkNames(before, policyMap(snapshot, member, now, before.source.input), member, wire, now);
+  const { map } = mapFor(s, session, member, asTarget(wire), snapshot, now, before.source.input);
+  checkNames(before, map, member, wire, now, asked);
   const wires = [...snapshot.wires.filter(({ id }) => id !== wire.id), sent];
   const after = current(s, h, { ...snapshot, wires });
   recipients(after, reviewGraphs(after.source.input, snapshot.trust.defaultAgeMs).display, wire, h);
@@ -416,6 +431,7 @@ export function prepare(
   p: Proposal,
   now: number,
   reviewOwner: string,
+  session: string,
 ) {
   const {
     snapshot,
@@ -423,10 +439,12 @@ export function prepare(
   } = before;
   allow(p.revision === snapshot.revision, { reason: "changed" });
   const owner = viewer(before, p.viewer, now);
-  const map = policyMap(snapshot, p.viewer, now, input);
   const change = p.wires?.[0];
   const old = input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;
+  // Whom their passkey showed them here, they can share with here.
+  const about = wire ?? old;
+  const { map } = mapFor(s, session, p.viewer, about ? asTarget(about) : null, snapshot, now, input);
   const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
   const affected = new Set<string>();

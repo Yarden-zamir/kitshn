@@ -2326,7 +2326,7 @@ async function run(
           beforeAsk: () => {
             checkSignedIn(graph, call.input);
             checkApprovers(graph, call.input);
-            checkConditionsOf(sql, caller, call.input, now, plugins);
+            checkConditionsOf(sql, caller, call.input, now, plugins, hash);
           },
         }
       : {}),
@@ -2379,7 +2379,7 @@ async function run(
     if (call.op === "wire.set") {
       checkSignedIn(graph, call.input);
       checkApprovers(graph, call.input);
-      checkConditionsOf(sql, caller, call.input, now, plugins);
+      checkConditionsOf(sql, caller, call.input, now, plugins, hash, approved);
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
     if (share) checkShare(graph, share, now);
@@ -4149,13 +4149,21 @@ function checkConditionsOf(
   wire: OpInput<"wire.set">,
   now: number,
   plugins: PluginRun,
+  hash: string,
+  /** People approved exactly this share. */
+  approved = false,
 ) {
   if (wire.requirements === undefined) return;
   const combined = plugins.combined?.();
   if (!combined?.checkConditions) throw refused({ reason: "switched-off" });
   const { wireId, ...share } = wire;
   try {
-    combined.checkConditions(caller.memberId, { ...share, id: wireId ?? (crypto.randomUUID() as WireId) });
+    combined.checkConditions(
+      caller.memberId,
+      { ...share, id: wireId ?? (crypto.randomUUID() as WireId) },
+      // Whom it names was checked before anybody was asked. The passkey that showed them can be over since.
+      approved || combined.asked(caller, { op: "wire.set", hash }),
+    );
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
     throw new OpFailure("refused", refusalLine(explainTo(sql, caller.memberId, error.refusal, now)));

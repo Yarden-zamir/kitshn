@@ -67,9 +67,14 @@ export interface RequestTransport {
   deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   /** Refuses a share whose conditions nobody could meet, or that names what this Member does not see. */
-  checkConditions?(member: MemberId, wire: PolicyWire): void;
+  checkConditions?(
+    member: MemberId,
+    wire: PolicyWire,
+    /** `session`: the login of the call. What its passkey showed counts too. `asked`: people approved exactly this share. */
+    by: { readonly session: string | null; readonly asked: boolean },
+  ): void;
   /** Whether this Member would get the same review of a share now. A part of what it binds, they do not see. */
-  readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
+  readsSame?(member: MemberId, review: unknown, askKey: Uint8Array, session: string | null): boolean;
   /** `opened`: these too, when they are over. `needs` hears what each answer that this person can give has to prove. */
   list(
     actor: Session,

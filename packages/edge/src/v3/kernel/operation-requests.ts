@@ -1453,6 +1453,13 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const { made } = (id && operationReference(sql, id)) || {};
       return made && stillThere(reviewGraph(loadGraph(sql)), made) ? made : null;
     },
+    /** Whether exactly this call has a request that still runs, also where the call does not need it any more. */
+    asked(caller: Asking, call: Pick<SeveralCall, "op" | "hash">): boolean {
+      const identity = projectIdentity(caller, call.op);
+      if (!hooks.enabled() || !currentIdentity(sessions.sql, identity)) return false;
+      const adapter = requestAdapter(sessions, operationKernel(hooks), { identity, login });
+      return adapter.open({ op: call.op, argsHash: call.hash }) !== null;
+    },
     keepMade: (id: string, made: object) =>
       changeReference(sessions.sql, id, "json_set(projection,'$.made',json(?))", JSON.stringify(made)),
     /** Whether this caller has the card on their map, also through a share with several approvals. */
@@ -1592,7 +1599,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
 }
 export type DeployRequests = ReturnType<typeof deployRequests> & {
   /** `RequestTransport.checkConditions` */
-  checkConditions?(member: MemberId, wire: PolicyWire): void;
+  checkConditions?(member: MemberId, wire: PolicyWire, asked: boolean): void;
   /** `RequestTransport.readsSame` */
   readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
 };

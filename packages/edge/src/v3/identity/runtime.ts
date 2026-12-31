@@ -368,15 +368,15 @@ export function runtimeRequests(
     opens(actor, id) {
       return !!this.shown!(actor.member as MemberId, null)?.(id);
     },
-    checkConditions(member, wire) {
+    checkConditions(member, wire, by) {
       const now = s.now();
       allow(kernel.enabled() && sharing.extendedWrites(), { reason: "switched-off" });
       allow(projectionReady(s.sql, now), { reason: "starting" });
-      checkConditions(s, sharing, member, wire, now);
+      checkConditions(s, sharing, member, wire, now, by);
     },
-    readsSame(member, review, key) {
+    readsSame(member, review, key, session) {
       askKey ??= key;
-      return readsSame(s, sharing, member, review);
+      return readsSame(s, sharing, member, review, session);
     },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {

@@ -101,7 +101,7 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   // Only a stored review can advance the optimistic write revision. Recompute its
   // exact scope below, without using map evidence from a dead login.
   const edit = ticket.frozen ? { ...p, revision: before.snapshot.revision } : p;
-  const { operation, after } = prepare(s, h, before, edit, now, subject);
+  const { operation, after } = prepare(s, h, before, edit, now, subject, session);
   // K-1714. The global revision is a separate storage precondition.
   const { revision: _, ...input } = p;
   const { op, text } = operation.spec;
@@ -139,12 +139,18 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
  * Whether a review still says what its reader saw, with all that it binds: who is in a group, who can open something and
  * who approves. The ordinary call for a share names the review, and the map can change until it arrives.
  */
-export function readsSame(s: Sessions, h: SharingHooks, member: MemberId, read: unknown): boolean {
+export function readsSame(
+  s: Sessions,
+  h: SharingHooks,
+  member: MemberId,
+  read: unknown,
+  session: string | null,
+): boolean {
   if (!isRecord(read)) return false;
   try {
     const { revision } = identitySnapshot(s.sql);
     const proposal = { ...decodeProposal(read["proposal"]), revision };
-    const now = plan(s, h, { proposal, session: "", compares: true });
+    const now = plan(s, h, { proposal, session: session ?? "", compares: true });
     return proposal.viewer === member && now.review.reviewKey === read["reviewKey"];
   } catch (error) {
     if (error instanceof Refused) return false;

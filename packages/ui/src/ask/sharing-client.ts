@@ -170,9 +170,11 @@ export class SharingClient {
         current.revision !== snapshot.revision ||
         result.caller !== map.viewer ||
         ((result.kind === "card" || result.kind === "room") &&
-          ![...result.wires, ...result.inheritedWires].every((w) =>
-            matchesSource(w as Wire, current.wires.get(w.id as WireId)),
-          ))
+          ![...result.wires, ...result.inheritedWires].every((w) => {
+            const source = current.wires.get(w.id as WireId);
+            // The map does not know what only a passkey showed.
+            return matchesSource(w as Wire, source) || (source === undefined && result.people !== undefined);
+          }))
       )
         throw Error("Access changed. Reopen sharing.");
       return result;
@@ -182,7 +184,7 @@ export class SharingClient {
   editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "manageTrust">>(
     snapshot: S,
     signal: AbortSignal,
-  ): S & Pick<IdentitySharing, "review" | "commit" | "status"> {
+  ): S & Pick<IdentitySharing, "review" | "commit" | "status" | "showAll"> {
     const allowed = (p: Proposal) =>
       check(
         snapshot.extendedWrites &&
@@ -193,6 +195,11 @@ export class SharingClient {
       );
     return {
       ...snapshot,
+      showAll: async ({ targetKind, targetId }) => {
+        check(snapshot.viewer === this.client.account.member);
+        const body = targetKind === "room" ? { roomId: targetId } : { cardId: targetId };
+        await this.client.proves("shares", body, signal);
+      },
       review: async (p) => {
         allowed(p);
         const data = await this.send("review", p, signal);

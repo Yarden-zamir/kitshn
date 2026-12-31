@@ -495,6 +495,7 @@ import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./
 import { identitySnapshot } from "../db/identity-store.ts";
 import { readsAsOwner } from "./owners.ts";
 import { policyMap } from "../sharing/map.ts";
+import { asksProved, mapFor, provedTarget } from "../sharing/proved.ts";
 import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
 import type { mcpInventory } from "../reconcile/mcp-inventory.ts";
@@ -1065,8 +1066,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     return {
       ...requests,
-      checkConditions: (member, wire) => runtime.requests!.checkConditions!(member, wire),
-      readsSame: (...call) => runtime.requests!.readsSame!(...call),
+      checkConditions: (member, wire, asked) =>
+        runtime.requests!.checkConditions!(member, wire, { session: login?.sessionRef ?? null, asked }),
+      readsSame: (...call) => runtime.requests!.readsSame!(...call, login?.sessionRef ?? null),
       gate: (...call) => announced(() => requests.gate(...call)),
       endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
@@ -1200,7 +1202,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           // Before the map is read, because it can wait for the login settings.
           const requests = name === READ_MAP ? await this.openRequestsOf(caller.memberId) : undefined;
           const now = s.now();
-          const map = policyMap(identitySnapshot(s.sql), caller.memberId, now);
+          const target = name === "state.access" ? provedTarget(input) : null;
+          const looked = mapFor(s, actor.id, caller.memberId, target, identitySnapshot(s.sql), now);
+          const map = target === null || !asksProved(input) ? looked.before : looked.map;
           if (
             !canReadState(map.authority, caller.memberId) ||
             !isJsonObject(input) ||
@@ -1223,7 +1227,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   undefined,
                   requests,
                 )
-              : policyAccess(s.sql, caller, now, input, map);
+              : policyAccess(s.sql, caller, now, input, {
+                  map,
+                  before: looked.before,
+                  until: looked.until,
+                  // A proof that this read leaves out is as good as none: the button is there, and needs no new passkey.
+                  waits: looked.waits || map !== looked.map,
+                });
           return { result: { ok: true, data }, events: [] };
         }
         // It reads what is there and asks nobody.
