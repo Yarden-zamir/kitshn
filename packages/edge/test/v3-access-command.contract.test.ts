@@ -69,8 +69,12 @@ scenario("a grant, an edit and a revoke go through with the value that their rev
     const done = await run(args, { ...flags, confirm: confirm! });
     expect(done.code, done.said).toBe(0);
     expect(done.said).toContain(args.startsWith("revoke") ? "The share is gone." : "Verified the Wire.");
-    // Used up: the map is another one now.
-    expect((await run(args, { ...flags, confirm: confirm! })).code).toBe(1);
+    // The same command again reads that, and changes nothing.
+    const made = wires();
+    const again = await run(args, { ...flags, confirm: confirm! });
+    expect(again.code, again.said).toBe(0);
+    expect(again.said).toContain("Wire change committed.");
+    expect(wires()).toEqual(made);
   };
   expect(await sees()).toEqual([]);
   await change("grant app kim", { level: "view", permanent: true });

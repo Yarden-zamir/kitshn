@@ -273,7 +273,7 @@ export class TestKitshnV3 extends KitshnV3 {
         allowed: () => true,
         stage: () => undefined,
         providerLeaf: () => null,
-        sharing: { extendedWrites: () => true, changed: () => undefined },
+        sharing: { extendedWrites: () => true },
       },
     };
   }

@@ -13,10 +13,6 @@ const PAST_COMMIT: Readonly<Record<string, readonly [number, string]>> = {
     15,
     "a new kitshn, and an update of it, which also makes the views, their first shares and the Screen",
   ],
-  "db/identity-store.ts": [
-    2,
-    "the sharing page, whose policy lets nobody give more than they hold (`canGrant`)",
-  ],
   "kernel/changes.ts": [8, "`Writer`, which `commit` reads"],
   "kernel/default-shares.ts": [1, "kitshn makes it once, and it only lets Members ask the owners"],
   "kernel/owners.ts": [4, "the first owners, as the installer names them"],

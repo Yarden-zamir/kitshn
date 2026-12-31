@@ -514,6 +514,7 @@ export class Requests {
         text: review.text,
         ...(review.disowned ? { disowned: true as const } : {}),
         ...(review.endedByPause ? { endedByPause: true as const } : {}),
+        ...(review.why ? { why: review.why } : {}),
         effects: decides ? effects : [],
         ...(decision ? { decision: decides ? decision : withoutLines(decision) } : {}),
         expiresAt: review.expiresAt,

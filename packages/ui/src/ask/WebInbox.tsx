@@ -1,5 +1,5 @@
 import { isRecord, methodLabel } from "@kitshn/core/client";
-import { SharingClient } from "./sharing-client.ts";
+import { sendReviewed, SharingClient } from "./sharing-client.ts";
 import { useEffect, useMemo, useState } from "react";
 import type { MemberId, RequestResponse, RequestView } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
@@ -392,8 +392,9 @@ function Connected({
           const { member: viewer, installation } = client.account;
           return client.send("offer", { viewer, installation, request }, signal);
         },
-        share: (revision) =>
-          new SharingClient(client, () => {}).editor(
+        share: (revision) => ({
+          give: (wire, read) => sendReviewed("wire.set", wire, read),
+          ...new SharingClient(client).editor(
             {
               viewer: client.account.member as MemberId,
               revision,
@@ -402,6 +403,7 @@ function Connected({
             },
             signal,
           ),
+        }),
       },
       takeBack: async (requestId) => {
         await takeBack(requestId);

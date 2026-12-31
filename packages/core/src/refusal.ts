@@ -243,6 +243,14 @@ const REASONS = {
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
   "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
+  "verification-off": says(
+    "Combined approvals are off, so there are no settings for verification.",
+    "An owner can turn combined approvals on.",
+  ),
+  "older-program": says(
+    "This command or page is older than your kitshn. Nothing changed.",
+    "Update the command and run it again, or reload the page.",
+  ),
   "signed-out-meanwhile": says(
     "Your login ended while this ran, so it may have happened.",
     "Sign in again and look at the map before you send it again.",

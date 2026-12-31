@@ -638,12 +638,6 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
   describe("a terminal that two people approve", () => {
     /** Who approves together, and who asks. */
     const people = { ana: "", kim: "", bob: "", box: "" };
-    const change = async (wire: object) => {
-      const { viewer, revision } = await send(ANA, "sharing/snapshot", {});
-      const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
-      const review = await send(ANA, "sharing/review", proposal);
-      expect(await send(ANA, "sharing/commit", review)).toEqual({ state: "committed" });
-    };
     /** Bob may do everything on a card or in a Room, each time that Ana and Kim approve. Until the end of `during`. */
     async function shared(
       endsAt: number | null,
@@ -651,18 +645,25 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       targetId: string = placeId,
       targetKind: "card" | "room" = "card",
     ) {
-      const id = crypto.randomUUID();
       // In the order in which kitshn keeps them.
       const requirements = [people.ana, people.kim].sort().map((memberId) => ({
         kind: "approval",
         memberId,
         self: true,
       }));
-      const on = { targetKind, targetId, level: "control", ops: null };
-      await change({ id, who: people.bob, ...on, endsAt, requirements });
+      const share = {
+        targetKind,
+        targetId,
+        who: people.bob,
+        level: "control",
+        ops: null,
+        endsAt,
+        requirements,
+      };
+      const { wireId } = await op("wire.set", { wireId: null, ...share });
       await during();
       // One that ended is gone already.
-      if (endsAt === null) await change({ id, delete: true });
+      if (endsAt === null) await op("wire.delete", { wireId });
     }
     /** Ana and Kim approve what this command of Bob asks. Answers the ID of the request. */
     const both = (command: ReturnType<typeof cli>) =>

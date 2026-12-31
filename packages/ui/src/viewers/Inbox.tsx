@@ -1,4 +1,3 @@
-import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
@@ -106,7 +105,6 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
   return (
     <OverlayPanel heading="Inbox" className="inbox-overlay" onClose={onClose}>
       <div className={cx("inbox-pane", picked === null && "inbox-list")}>
-        <SharingReceipts />
         {picked === null ? (
           <>
             <Listed value={true}>

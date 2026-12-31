@@ -1,39 +1,35 @@
-import { copiedRows } from "./copy.ts";
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT, exportJWK } from "jose";
 import { expect, it } from "vitest";
-import { canonicalJson, EVERYONE_MEMBER_ID, KERNEL_SETS, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import {
+  canonicalJson,
+  EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
+  KITSHN_ROOM_ID,
+  type MemberId,
+  showValue,
+} from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { opensToStrangers, RUN, SAYS } from "./stranger-site.ts";
-import { Refused, Sessions } from "../src/v3/identity/session.ts";
+import { Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
-import { requestAdapter } from "../src/v3/requests/adapter.ts";
-import { sharingAdapter, sharingKernel, sharingRoute } from "../src/v3/sharing/adapter.ts";
+import type { Authenticated } from "../src/v3/requests/adapter.ts";
+import { readsSame, sharingRoute, snapshot } from "../src/v3/sharing/adapter.ts";
 import type { SharingHooks } from "../src/v3/sharing/policy.ts";
+import type { Proposal } from "../src/v3/sharing/proposal.ts";
 import type { V3Env } from "../src/v3/worker.ts";
-
-/** The reason that a call throws, or null. */
-const refusal = (call: () => unknown) => {
-  try {
-    call();
-    return null;
-  } catch (error) {
-    if (error instanceof Refused) return error.refusal.reason;
-    throw error;
-  }
-};
 
 async function fixture(storage: DurableObjectStorage) {
   const { sql } = storage;
   migrateV3(storage);
   migrateV3(storage, "activate-identity");
 
-  sql.exec("CREATE TABLE effects(member TEXT)");
-  const state = { now: 1800000000000, writes: true, fail: false, allowed: false, capable: true };
+  const state = { now: 1800000000000, writes: true, allowed: false, capable: true };
   beginProjectionDrain(sql, 0, true);
   for (const id of ["ana", "bob", "carol"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.org", body: {} });
@@ -90,14 +86,9 @@ async function fixture(storage: DurableObjectStorage) {
     allowed: () => state.allowed,
     providers: () => [],
     stage: () => undefined,
-    changed: (_, __, member) => {
-      sql.exec("INSERT INTO effects VALUES(?)", member);
-      if (state.fail) throw Error("interrupted");
-      return undefined;
-    },
   };
   const ana = await login("ana");
-  const api = sharingAdapter(s, hooks, ana);
+  const api = apiOf(s, hooks, ana);
   const wire = {
     id: crypto.randomUUID(),
     targetKind: "card",
@@ -114,9 +105,38 @@ async function fixture(storage: DurableObjectStorage) {
     requestId: crypto.randomUUID(),
   });
   const edit = () => ({ ...base(), wires: [wire] });
-  const count = () => sql.exec("SELECT * FROM effects").toArray().length;
-  const actions = (auth = ana) => requestAdapter(s, sharingKernel(s, hooks), auth);
-  return { s, sql, ana, api, actions, login, state, owner, base, wire, edit, count, hooks, token, keys };
+  return { s, sql, ana, api, login, state, owner, base, wire, edit, hooks, token, keys };
+}
+/** What the page of this login reads. `save`: the change is made, past every rule for the call that makes it. */
+function apiOf(s: Sessions, hooks: SharingHooks, auth: Authenticated) {
+  const { memberId } = auth.identity;
+  return {
+    snapshot: () => snapshot(s, hooks, memberId),
+    review: async (proposal: unknown) =>
+      (await sharingRoute(s, hooks, auth, "sharing/review", proposal)) as {
+        proposal: Proposal;
+        reviewKey: string;
+        effects: string[];
+      },
+    same: (review: unknown) =>
+      readsSame(s, hooks, memberId, review, auth.login!.sessionRef, callOf(s, review)),
+    save({ proposal }: { proposal: Proposal }) {
+      const { requestId: _, viewer: __, revision: ___, ...edit } = proposal;
+      const { revision } = identitySnapshot(s.sql);
+      const policy = { extendedWrites: true, supported: () => true, authorize: () => true };
+      changeIdentity(s.store, { ...edit, revision }, policy);
+    },
+  };
+}
+/** The call that a page sends for what it read. */
+function callOf(s: Sessions, review: unknown) {
+  const { trust, wires } = (review as { proposal: Proposal }).proposal;
+  if (trust) return { op: "verification.set", input: { defaultAgeMs: trust.defaultAgeMs } };
+  const [wire] = wires!;
+  if (wire && "delete" in wire) return { op: "wire.delete", input: { wireId: wire.id } };
+  const { id, ...share } = wire!;
+  const there = identitySnapshot(s.sql).wires.some((each) => each.id === id);
+  return { op: "wire.set", input: { ...share, wireId: there ? id : null } };
 }
 const because = (reason: string, facts: object = {}) => ({ refusal: { reason, ...facts } });
 function test(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
@@ -133,82 +153,42 @@ test("refuses a restored identity schema without private sharing receipts", asyn
   expect(() => migrateV3(s.store)).toThrow("incomplete");
 });
 
-test("commits an ordinary grant once and recovers a lost reply from private storage", async ({
-  s,
-  ana,
-  api,
-  sql,
-  hooks,
-  edit,
-  count,
-  login,
-}) => {
-  const p = edit();
-  const review = await sharingRoute(s, hooks, ana, "sharing/review", p);
-  expect(review).toMatchObject({ proposal: p });
-  expect(api.commit(review)).toEqual({ state: "committed" });
-  const reopened = sharingAdapter(new Sessions(s.store, s.auth, s.now), hooks, ana);
-  expect(reopened.status(p.requestId)).toEqual({ state: "committed" });
-  expect(reopened.commit(review)).toEqual({ state: "committed" });
-  expect(
-    reopened.commit({ ...review, proposal: { ...p, wires: [{ ...p.wires[0], level: "control" }] } }),
-  ).toEqual({ state: "stale" });
-  expect(sharingAdapter(s, hooks, await login("ana")).status(p.requestId)).toEqual({ state: "stale" });
-  expect(count()).toBe(1);
-  expect(JSON.stringify(copiedRows(sql))).not.toContain(p.requestId);
-  const { requirements: _, ...scope } = p.wires[0]!;
-  expect(api.snapshot().wires).toContainEqual({ ...scope, asks: null, needsPasskey: false });
-});
-test("blocks unauthorized, disabled, tampered, paused and stale edits", async ({
+test("blocks unauthorized, disabled, tampered, paused and outdated edits", async ({
   s,
   api,
   sql,
   hooks,
   edit,
-  count,
   login,
   state,
 }) => {
-  const bob = sharingAdapter(s, hooks, await login("bob"));
+  const bob = apiOf(s, hooks, await login("bob"));
   expect(bob.snapshot()).toMatchObject({ wires: [], manageTrust: false, extendedWrites: false });
   await expect(bob.review({ ...edit(), viewer: "bob" })).rejects.toMatchObject(because("target-gone"));
   await expect(bob.review(edit())).rejects.toMatchObject(because("another-account"));
   const review = await api.review(edit());
-  expect(api.commit({ ...review, effects: ["different"] }).state).toBe("stale");
+  expect(api.same(review)).toBe(true);
+  expect(api.same({ ...review, reviewKey: "different" })).toBe(false);
   state.writes = false;
   expect(api.snapshot().extendedWrites).toBe(false);
-  expect(api.commit(review).state).toBe("stale");
+  expect(api.same(review)).toBe(false);
   state.writes = true;
   putMeta(sql, "pause_mode", "pause");
-  expect(api.commit(review).state).toBe("stale");
+  expect(api.same(review)).toBe(false);
   putMeta(sql, "pause_mode", "off");
   putCard(sql, card("app", { name: "Updated" }));
-  expect(api.commit(review).state).toBe("stale");
-  expect(count()).toBe(0);
+  expect(api.same(review)).toBe(false);
 });
-test("rolls back interruption and refuses lockout, duplicate grants and legacy fields", async ({
-  api,
-  sql,
-  state,
-  edit,
-  count,
-  base,
-  wire,
-}) => {
+test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, edit, base, wire }) => {
   const refused = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
   const before = identitySnapshot(sql).wires;
   await refused({ id: "owner", delete: true }).toMatchObject(because("last-owner"));
   await refused({ ...wire, asks: null }).toMatchObject(because("malformed"));
   const review = await api.review(edit());
-  state.fail = true;
-  expect(() => api.commit(review)).toThrow("interrupted");
-  expect(count()).toBe(0);
-  expect(identitySnapshot(sql).wires).toEqual(before);
-  state.fail = false;
-  expect(api.commit(review).state).toBe("committed");
+  api.save(review);
   await refused({ ...wire, id: crypto.randomUUID() }).toMatchObject(because("already-shared"));
   const remove = await api.review({ ...base(), wires: [{ id: wire.id, delete: true }] });
-  expect(api.commit(remove).state).toBe("committed");
+  api.save(remove);
   expect(identitySnapshot(sql).wires).toEqual(before);
 });
 test("says in plain words who gets what, and never an internal id", async ({ api, sql, base, wire }) => {
@@ -243,7 +223,7 @@ test("says in plain words who gets what, and never an internal id", async ({ api
     'Kim gains control on Room Garden, "Old shed", "Trip planner".',
   ]);
   expect(JSON.stringify(given.effects)).not.toContain(share.id);
-  expect(api.commit(given).state).toBe("committed");
+  api.save(given);
   const weaker = await api.review({ ...base(), wires: [{ ...share, level: "use" }] });
   expect(weaker.effects).toContain(
     'Kim goes from control to use on Room Garden, "Old shed", "Trip planner".',
@@ -251,7 +231,7 @@ test("says in plain words who gets what, and never an internal id", async ({ api
   const plain = { ...wire, id: crypto.randomUUID(), who: "kim", targetId: "trip", level: "control" };
   const second = await api.review({ ...base(), wires: [plain] });
   expect(second.effects).toContain('Kim also has control through another share on "Trip planner".');
-  expect(api.commit(second).state).toBe("committed");
+  api.save(second);
   const gone = await api.review({ ...base(), wires: [{ id: share.id, delete: true }] });
   expect(gone.effects).toContain('Kim loses control on Room Garden, "Old shed".');
   expect(gone.effects).toContain('Kim keeps control through another share on "Trip planner".');
@@ -288,7 +268,6 @@ test("checks recipient capability again and reports lost external routes", async
   state,
   base,
   wire,
-  count,
 }) => {
   const p = {
     ...base(),
@@ -302,8 +281,7 @@ test("checks recipient capability again and reports lost external routes", async
   await expect(api.review(p)).rejects.toMatchObject(
     because("cannot-verify", { who: "bob", devices: [], passkey: null }),
   );
-  expect(api.commit(review).state).toBe("stale");
-  expect(count()).toBe(0);
+  expect(api.same(review)).toBe(false);
 });
 test("refuses private keys, malformed keys and unauthorized pins, and names a new pin in the review", async ({
   api,
@@ -330,10 +308,7 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
   await expect(api.review(proposal({ ...pin.publicKey, n: "abc" }))).rejects.toThrow();
   const { effects } = await api.review(proposal());
   // Somebody who trusts a key has to see the key.
-  expect(effects).toContain(
-    "Trust ci · ci.example.org · built · app · at most 30 seconds old · RS256 · " +
-      canonicalJson(pin.publicKey),
-  );
+  expect(effects).toContainEqual(expect.stringContaining(showValue(canonicalJson(pin.publicKey))));
 });
 test("each refused review says why", async ({ api, sql, state, base, wire, edit, login, s, hooks }) => {
   const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
@@ -365,7 +340,7 @@ test("each refused review says why", async ({ api, sql, state, base, wire, edit,
   await expect(
     api.review({ ...base(), trust: { defaultAgeMs: 600000, providers: [] } }),
   ).rejects.toMatchObject(because("nothing-changed"));
-  const bob = sharingAdapter(s, hooks, await login("bob"));
+  const bob = apiOf(s, hooks, await login("bob"));
   await expect(
     bob.review({ ...base(), viewer: "bob", trust: { defaultAgeMs: 60000, providers: [] } }),
   ).rejects.toMatchObject(because("owners-only"));
@@ -374,54 +349,6 @@ test("each refused review says why", async ({ api, sql, state, base, wire, edit,
   putMeta(sql, "pause_mode", "off");
   state.writes = false;
   await at(wire).toMatchObject(because("switched-off"));
-});
-test("requests fresh proof again after Access expiry and consumes only on exact retry", async ({
-  actions,
-  api,
-  owner,
-  sql,
-  edit,
-  state,
-  count,
-  token,
-}) => {
-  putWire(sql, { ...owner, needsPasskey: true });
-  const review = await api.review(edit());
-  const result = api.commit(review);
-  expect(result.state).toBe("pending");
-  const id = result.parent!;
-  const prove = async () => {
-    const client = actions();
-    const row = client.read(id)!.rows.find((r) => r.actions.includes("verify"))!;
-    const response = { requestId: id, rowId: row.id, nonce: row.nonce!, action: "verify" } as const;
-    const { nonce } = client.issueProof(response, "access");
-    await client.submitProof(response, nonce, { method: "access", token: await token("ana", "step") });
-  };
-  await prove();
-  state.now += 600000;
-  expect(api.commit(review).state).toBe("pending");
-  expect(count()).toBe(0);
-  await prove();
-  expect(api.commit(review).state).toBe("committed");
-  expect(api.commit(review).state).toBe("committed");
-  expect(count()).toBe(1);
-});
-
-it("recovers an exact receipt after eviction and rejects another login", async () => {
-  const stub = (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID());
-  const f = await runInDurableObject(stub, async (_, { storage }) => {
-    const f = await fixture(storage);
-    const review = await f.api.review(f.edit());
-    f.api.commit(review);
-    return { review, hooks: f.hooks, auth: f.s.auth, now: f.s.now, ana: f.ana };
-  });
-  await evictDurableObject(stub);
-  await runInDurableObject(stub, (_, { storage }) => {
-    const api = sharingAdapter(new Sessions(storage, f.auth, f.now), f.hooks, f.ana);
-    expect(api.status(f.review.proposal.requestId)).toEqual({ state: "committed" });
-    expect(api.commit(f.review)).toEqual({ state: "committed" });
-    expect(storage.sql.exec("SELECT * FROM effects").toArray()).toHaveLength(1);
-  });
 });
 test("requires authority over both scopes and refuses a grant above the caller", async ({
   s,
@@ -442,158 +369,35 @@ test("requires authority over both scopes and refuses a grant above the caller",
     targetId: "app",
     ops: ["wire.set"],
   });
-  const api = sharingAdapter(s, hooks, await login("carol"));
+  const api = apiOf(s, hooks, await login("carol"));
   const edit = () => ({ ...base(), viewer: "carol", wires: [wire] });
   await expect(api.review(edit())).rejects.toThrow();
   putWire(sql, { ...owner, id: "share", who: "carol", targetKind: "card", targetId: "app" });
   putWire(sql, { ...owner, id: wire.id, who: "bob", targetKind: "card", targetId: "other" });
   await expect(api.review(edit())).rejects.toThrow();
   putWire(sql, { ...owner, id: "old", who: "carol", targetKind: "card", targetId: "other" });
-  expect(api.commit(await api.review(edit())).state).toBe("committed");
+  api.save(await api.review(edit()));
 });
-test("demands a separate decision from an independently authorized approver", async ({
-  s,
-  hooks,
-  sql,
-  login,
-  owner,
-  wire,
-  base,
-  actions,
-  count,
-}) => {
-  putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
-  putWire(sql, { ...owner, id: "share", who: "carol", targetKind: "card", targetId: "app", asks: "ana" });
-  const carol = await login("carol");
-  const api = sharingAdapter(s, hooks, carol);
-  const review = await api.review({
-    ...base(),
-    viewer: "carol",
-    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana", self: true }] }],
-  });
-  const pending = api.commit(review);
-  expect(pending.state).toBe("pending");
-  const requestId = pending.parent!;
-  const row = actions()
-    .read(requestId)!
-    .rows.find((r) => r.actions.includes("approve"))!;
-  const answer = { requestId, rowId: row.id, nonce: row.nonce!, action: "approve" } as const;
-  expect(refusal(() => actions(carol).answer(answer))).toBe("not-an-approver");
-  expect(actions().answer(answer)).toBe(true);
-  expect(count()).toBe(0);
-  expect(api.commit(review).state).toBe("committed");
-  expect(count()).toBe(1);
-});
-
-test("an exact sharing retry after login loss preserves approvals across unrelated revisions and rollback", async ({
-  s,
-  sql,
-  hooks,
-  login,
-  actions,
-  base,
-  wire,
-  owner,
-  state,
-  count,
-}) => {
-  putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
-  putWire(sql, { ...owner, id: "share", who: "carol", targetKind: "card", targetId: "app", asks: "ana" });
-  const original = await login("carol");
-  const api = sharingAdapter(s, hooks, original);
-  const replacement = sharingAdapter(s, hooks, await login("carol"));
-  const proposal = () => ({
-    ...base(),
-    viewer: "carol",
-    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana", self: true }] }],
-  });
-  const review = await api.review(proposal());
-  const unsubmitted = await api.review(proposal());
-  expect(replacement.commit(review).state).toBe("stale");
-  const { parent } = api.commit(review);
-  const row = actions()
-    .read(parent!)!
-    .rows.find((r) => r.actions.includes("approve"))!;
-  expect(actions().answer({ requestId: parent!, rowId: row.id, nonce: row.nonce!, action: "approve" })).toBe(
-    true,
-  );
-  const expiry = () =>
-    sql.exec("SELECT expires_at FROM request_parents WHERE id=?", parent!).one().expires_at;
-  const deadline = expiry();
-  putCard(sql, card("other"));
-  expect(api.commit(unsubmitted).state).toBe("stale");
-  sql.exec("DELETE FROM auth_sessions WHERE id=?", original.login.sessionRef);
-  expect(actions().read(parent!)?.state).toBe("ready");
-  expect(
-    replacement.commit({ ...review, proposal: { ...review.proposal, requestId: crypto.randomUUID() } }).state,
-  ).toBe("stale");
-  expect(replacement.commit({ ...review, effects: [] }).state).toBe("stale");
-  state.fail = true;
-  expect(() => replacement.commit(review)).toThrow("interrupted");
-  expect(count()).toBe(0);
-  expect(sql.exec("SELECT session FROM sharing_receipts WHERE parent=?", parent!).one().session).toBe(
-    original.login.sessionRef,
-  );
-  state.fail = false;
-  expect(replacement.commit(review).state).toBe("committed");
-  expect(replacement.commit(review).state).toBe("committed");
-  expect(expiry()).toBe(deadline);
-  expect(count()).toBe(1);
-  expect(sharingAdapter(s, hooks, await login("carol")).commit(review).state).toBe("stale");
-});
-
 for (const drift of ["target", "old Wire", "authority", "generation"] as const)
-  test(
-    "a frozen sharing edit refuses changed " + drift,
-    async ({ s, sql, hooks, owner, wire, base, actions, login, count, token }) => {
-      putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
-      const share = {
-        ...owner,
-        id: "share",
-        who: "carol",
-        targetKind: "card",
-        targetId: "app",
-        asks: "ana",
-      } as const;
-      putWire(sql, share);
-      const old = {
-        ...owner,
-        id: wire.id,
-        who: "bob",
-        targetKind: "card",
-        targetId: "app",
-        endsAt: s.now() - 1000,
-      } as const;
-      putWire(sql, old);
-      const api = sharingAdapter(s, hooks, await login("carol"));
-      const review = await api.review({ ...base(), viewer: "carol", wires: [{ id: wire.id, delete: true }] });
-      const { parent } = api.commit(review);
-      const row = actions()
-        .read(parent!)!
-        .rows.find((r) => r.actions.includes("approve"))!;
-      expect(
-        actions().answer({ requestId: parent!, rowId: row.id, nonce: row.nonce!, action: "approve" }),
-      ).toBe(true);
-      if (drift === "target") putCard(sql, card("app", { name: "Renamed" }));
-      if (drift === "old Wire") putWire(sql, { ...old, endsAt: s.now() - 2000 });
-      if (drift === "authority") putWire(sql, { ...share, asks: null });
-      if (drift === "generation") {
-        const next = new Sessions(
-          s.store,
-          { ...s.auth, person: (email) => ({ member: email.split("@")[0]!, generation: "2" }) },
-          s.now,
-        );
-        const renewed = await next.authenticate(await token("carol"));
-        const actor = {
-          identity: { memberId: "carol" as MemberId, plugin: null, preview: false },
-          login: { sessionRef: renewed.session.id, device: "Web" },
-        };
-        expect(sharingAdapter(next, hooks, actor).commit(review).state).toBe("stale");
-        expect(requestAdapter(next, sharingKernel(next, hooks), actor).read(parent!)).toBeNull();
-      } else expect(api.commit(review).state).toBe("stale");
-      expect(count()).toBe(0);
-    },
-  );
+  test("a review says something else after a change of the " + drift, async (f) => {
+    const { s, sql, hooks, owner, wire, base, login } = f;
+    putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
+    const app = { ...owner, targetKind: "card", targetId: "app" } as const;
+    const share = { ...app, id: "share", who: "carol", asks: "ana" } as const;
+    putWire(sql, share);
+    const old = { ...app, id: wire.id, who: "bob", endsAt: s.now() - 1000 } as const;
+    putWire(sql, old);
+    const api = apiOf(s, hooks, await login("carol"));
+    const review = await api.review({ ...base(), viewer: "carol", wires: [{ id: wire.id, delete: true }] });
+    putCard(sql, card("unrelated"));
+    expect(api.same(review)).toBe(true);
+    if (drift === "target") putCard(sql, card("app", { name: "Renamed" }));
+    if (drift === "old Wire") putWire(sql, { ...old, endsAt: s.now() - 2000 });
+    if (drift === "authority") putWire(sql, { ...share, asks: null });
+    const person = (email: string) => ({ member: email.split("@")[0]!, generation: "2" });
+    const now = drift === "generation" ? new Sessions(s.store, { ...s.auth, person }, s.now) : s;
+    expect(readsSame(now, hooks, "carol" as MemberId, review, null, callOf(now, review))).toBe(false);
+  });
 
 test("keeps an owner whom the ordinary rules let in, so Pause and turning identity off still work", async ({
   api,
@@ -630,7 +434,7 @@ test("a share says which command strangers can start, and ends when another hand
   ])
     expect(starts(quiet)).toEqual([]);
   sql.exec("UPDATE event_subscriptions SET spec = replace(spec, ?, 'another')", RUN);
-  expect(api.commit(first).state).toBe("stale");
+  expect(api.same(first)).toBe(false);
   // Bob would need ana's approval, so nobody but the sender ever reads such a review.
   sql.exec("UPDATE event_subscriptions SET owner = 'bob'");
   for (const more of [
@@ -638,9 +442,9 @@ test("a share says which command strangers can start, and ends when another hand
     { level: "control", requirements: [{ kind: "approval", memberId: "ana", self: true }] },
   ] as const) {
     const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", ...more }];
-    expect(api.commit(await api.review({ ...base(), wires })).state).toBe("committed");
+    api.save(await api.review({ ...base(), wires }));
   }
-  const bob = sharingAdapter(s, hooks, await login("bob"));
+  const bob = apiOf(s, hooks, await login("bob"));
   const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", who: EVERYONE_MEMBER_ID }];
   await expect(bob.review({ ...base(), viewer: "bob", wires })).rejects.toMatchObject({
     refusal: { reason: "more-than-you-hold" },

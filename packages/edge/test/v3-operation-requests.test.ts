@@ -15,7 +15,8 @@ import { expect, it, vi, onTestFinished } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity } from "./change-identity.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -636,6 +637,7 @@ const changes: Record<(typeof mapOperations)[number], object> = {
     cards: [{ cardId: "apple", fromRoomId: "garden" }],
   },
   "change.undo": {},
+  "verification.set": { defaultAgeMs: 3_600_000 },
   "pause.set": { paused: true },
   "wire.share": {
     ...samples["wire.share"],
@@ -658,9 +660,10 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   "wire.delete": { wireId: "twigs" },
 };
 // `card.look_end` needs the open look of somebody else ("a look inside" in v3-two-approvals-deploys.test.ts), and a Pause
-// stops what this test does next (v3-pause-approved.test.ts).
+// stops what this test does next (v3-pause-approved.test.ts). `verification.set` looks at the passkey login
+// (v3-verification-set.test.ts).
 for (const [op, named] of mapOperations
-  .filter((op) => op !== "card.look_end" && op !== "pause.set")
+  .filter((op) => !["card.look_end", "pause.set", "verification.set"].includes(op))
   .flatMap((op) => [[op, true] as const, [op, false] as const]))
   test(`${op} asks both people, and runs once after both${named ? ", by its request ID" : ""}`, async (f) => {
     const { call, yes } = await twoPeople(f);

@@ -264,12 +264,12 @@ describe("all shares here", () => {
       f.grant("garden", "owner", { id: "owners", level: "view" });
       f.changed();
       const by = await login(f, "kim");
-      const send = (more: object = {}) =>
+      const send = (more: object = { expectedWire: null }) =>
         by.post(
           "/op/wire.set",
           {
             input: { ...share, wireId: null },
-            reviewedWire: { viewerId: "kim", expectedWire: null, ...more },
+            reviewedWire: { viewerId: "kim", ...more },
           },
           { "Kitshn-Identity": "1", "content-type": "application/json" },
         );
@@ -287,7 +287,13 @@ describe("all shares here", () => {
       });
       expect(read.error).toBeUndefined();
       const { proposal, reviewKey } = read;
-      expect(await by.send({ review: { proposal, reviewKey } })).toMatchObject({ askId: expect.any(String) });
+      const review = { proposal, reviewKey };
+      // As the map sends it, and then as a share for a while and the command line do: only with the review.
+      const asked = { askId: expect.any(String) };
+      expect(await by.send({ expectedWire: null, review })).toMatchObject(asked);
+      expect(await by.send({ review })).toMatchObject(asked);
+      // Without either, nobody knows what the person read.
+      expect(await by.send({})).toMatchObject({ ok: false, error: { code: "invalid" } });
     });
     scenario(
       "count when it was asked, also when the answer comes later than the passkey counts",

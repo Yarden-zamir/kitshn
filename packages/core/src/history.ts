@@ -111,6 +111,7 @@ const CHANGES = {
   "subscriptions.end": "map",
   "sharing.update": "access",
   "identity.trust": "access",
+  "verification.set": "access",
   "login.sign_out": "access",
   "login.sign_out_all": "access",
   "login.untrust_device": "access",
@@ -331,6 +332,8 @@ export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly changed?: true;
   /** `changed`, because a Pause ended it. */
   readonly endedByPause?: true;
+  /** `changed`: why it ended, in words, where the row would say something else. */
+  readonly why?: string;
   /** The viewer made the Ask or answers it, so its Approval page (`/ask/<askId>`) opens for them. */
   readonly readable: boolean;
   readonly op: string;
