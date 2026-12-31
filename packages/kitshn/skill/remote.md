@@ -110,7 +110,7 @@ A folder with `index.html` becomes a site. The address of a folder without it sh
 
 ### When a page needs an approval
 
-The command prints the request link and exits 3. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). One request covers the page, its address, exactly these files and who can open it. Each new version asks again. If the page changes while the request waits, the request ends and the command sends a new one.
+The command prints the request link and exits 3. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). One request covers the page, its address, exactly these files and who can open it. Each new version asks again, unless you have a share of the page that covers it without an approval. If the page changes while the request waits, the request ends and the command sends a new one.
 
 ### When something goes wrong
 
