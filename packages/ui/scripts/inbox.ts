@@ -105,8 +105,11 @@ function requestOf(kind: Kind, id: string, passkey = false): RequestView {
         names: names("Journal"),
         text: "give dana use on the card journal",
         decision: {
-          headline: "Dana can use Journal, with no end.",
-          lines: [line.change("Dana can use Journal, with no end."), line.power("Dana can write entries.")],
+          headline: "Dana gets use on Journal, without an end.",
+          lines: [
+            line.change("Dana gets use on Journal, without an end."),
+            line.power("Dana can write entries."),
+          ],
           undo: "history",
           access: "forever",
         },

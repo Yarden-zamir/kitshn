@@ -7971,7 +7971,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // No copy left during the Pause.
       if (outcome.result.ok) this.copies.wakeMachine();
     }
-    const impact = this.impactOf(outcome.events);
+    const impact = this.updatesOf(outcome.events);
     this.publish(outcome.events, impact);
     if (name === "files.delete") this.startPages();
     for (const { event } of outcome.events)
@@ -8026,7 +8026,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Undefined means no graph event. Null means its scope is unknown. */
-  private impactOf(broadcasts: readonly Broadcast[]) {
+  private updatesOf(broadcasts: readonly Broadcast[]) {
     const changes = broadcasts.flatMap(({ event }) =>
       event.type === "graph.changed" ? [event.changeId] : [],
     );
@@ -8039,7 +8039,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * example `job.updated`) push through the same sockets. Every job state passes here, so a job that failed also
    * goes to the push devices of the people who see it.
    */
-  publish(broadcasts: readonly Broadcast[], impact = this.impactOf(broadcasts)): void {
+  publish(broadcasts: readonly Broadcast[], impact = this.updatesOf(broadcasts)): void {
     if (impact !== undefined) {
       const looks = this.endLooks();
       if (looks) impact = null;

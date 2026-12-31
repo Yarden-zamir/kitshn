@@ -14,15 +14,12 @@ const seeded = (now: number): RequestView[] => [
     op: "wire.set",
     target: "Journal",
     text: "give family use on the card journal: ops (none), asks (none), passkey false, until (none)",
-    effects: [
-      "Family can use Journal, with no end.",
-      "Now that is dana, sam and you. Later members get it too.",
-    ],
+    effects: ["Family gets use on Journal, without an end.", "Later members of Family get this access too."],
     decision: {
-      headline: "Family can use Journal, with no end.",
+      headline: "Family gets use on Journal, without an end.",
       lines: [
-        "Family can use Journal, with no end.",
-        "Now that is dana, sam and you. Later members get it too.",
+        "Family gets use on Journal, without an end.",
+        "Later members of Family get this access too.",
       ].map(line.change),
       undo: "history",
       access: "forever",
@@ -80,7 +77,7 @@ const seeded = (now: number): RequestView[] => [
 /** What the person of the demo asked: one waits for somebody, and one for them to do it again. */
 const asked = (now: number): RequestView[] => {
   const until = now + 30 * 24 * 60 * MINUTE;
-  const headline = `Kim can use Recipes, ${endText(until)}.`;
+  const headline = `Kim gets use on Recipes, ${endText(until)}.`;
   const row = (label: string, answered: boolean) => ({
     id: label,
     kind: "approval" as const,

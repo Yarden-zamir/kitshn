@@ -20,7 +20,6 @@ import {
   machinePlace,
   type MemberId,
   normalizeWireRequirements,
-  type PolicyWire,
   roomTarget,
   type Target,
   targetKey,
@@ -28,7 +27,8 @@ import {
   type WireRequirement,
   workloadDriver,
 } from "@kitshn/core";
-import { givesOf, impactOf, type Names, type ReviewGraphs } from "../sharing/impact.ts";
+import { impactOf, type ReviewGraphs } from "../sharing/impact.ts";
+import { type Names, policyWire } from "../sharing/share-text.ts";
 import { impactTargets, reviewGraphs } from "../sharing/review-graphs.ts";
 import { combinedRequirements, reviewGraph, withShares } from "./graph.ts";
 
@@ -58,12 +58,6 @@ const said = ({ sees }: Real, { lines, loses }: ReturnType<typeof impactOf>): re
 interface NewWire {
   readonly wire: Wire;
   readonly requirements?: readonly WireRequirement[] | undefined;
-}
-/** A share as the policy reads it: with its rows, or in its plain form. */
-function policyWire(wire: Wire, rows: readonly WireRequirement[] | undefined): PolicyWire {
-  if (rows === undefined) return wire;
-  const { asks: _, needsPasskey: __, ...scope } = wire;
-  return { ...scope, requirements: rows } as PolicyWire;
 }
 /** A map as the review of shares takes it. `without`: a share that goes. `more`: one that comes. */
 function side(real: Graph, shown: Graph, ageMs: number, without?: string, more?: NewWire): ReviewGraphs {
@@ -111,14 +105,7 @@ export function wireImpact(
   }
   const roots = [old, more?.wire].flatMap((wire): Target[] => (wire ? [wire] : []));
   const impact = impactOf(side(before, seen, real.ageMs), after, distinct(roots), affected, now, names, {
-    edited: more?.wire.id ?? null,
-    // The line about the share itself says this for the one whom it names.
-    said:
-      more && !old
-        ? { who: more.wire.who, was: null, is: givesOf(more.wire) }
-        : old && !more
-          ? { who: old.who, was: givesOf(old), is: null }
-          : null,
+    share: { old, next: more?.wire },
   });
   return { lines: said(real, impact), addresses: impact.addresses };
 }
@@ -139,10 +126,7 @@ export function ageImpact(shown: Graph, real: Real, nextMs: number, now: number,
   const affected = new Set<string>(follow.map(({ id }) => id));
   const [before, seen] = [real.before, shown].map(asSeen(real, affected)) as [Graph, Graph];
   const [was, is] = [side(before, seen, real.ageMs), side(before, seen, nextMs)];
-  return said(
-    real,
-    impactOf(was, is, distinct(follow.map(asTarget)), affected, now, names, { edited: null, said: null }),
-  );
+  return said(real, impactOf(was, is, distinct(follow.map(asTarget)), affected, now, names, { share: {} }));
 }
 
 /** The shares that a change of the map brings, takes or changes at these places. */
@@ -192,7 +176,7 @@ export function mapImpact(
     affected,
     now,
     names,
-    { edited: null, said: null, unsaid: true, skip },
+    { share: {}, unsaid: true, skip },
   );
 }
 

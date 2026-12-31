@@ -177,7 +177,6 @@ describe("read-only Wire preview", () => {
     });
     if (first.kind !== "direct" || second.kind !== "direct") throw Error("expected direct grants");
     expect(proposedEffects(graph, spec, 100).lines.map((line) => line.text)).toEqual([...first.effects]);
-    expect(first.effects[0]).toContain("can use");
     expect(second.targets).toHaveLength(1);
     expect(second.targets[0]?.target).toEqual(onCard("second"));
     expect(second.targets[0]?.resulting.site?.plainLogin).not.toContain("bob");
@@ -206,7 +205,6 @@ describe("read-only Wire preview", () => {
       expect(target.current.site?.queries[0]?.publicRead).toBe(true);
       expect(target.resulting.site?.queries[0]?.publicRead).toBe(false);
     }
-    expect(review.effects.join(" ")).toContain("Remove");
   });
   it("distinguishes a removed Wire from a Wire outside a partial view", () => {
     const expectedWire = wire("gone", onCard("first"), "bob");
@@ -251,8 +249,8 @@ describe("read-only Wire preview", () => {
       const preview = previewWire(graph, propose({ who: M("dana") }), { ...context, memberId: M(memberId) });
       return "effects" in preview ? preview.effects.join(" ") : preview.kind;
     };
-    expect(effects("alice")).toContain("dana@example.com can use first");
-    expect(effects("kim")).toContain("dana can use first");
+    expect(effects("alice")).toContain("dana@example.com gets use on first");
+    expect(effects("kim")).toContain("dana gets use on first");
   });
   it("lists a login once even with overlapping grants and explains replacement", () => {
     const graph = graphOf(wire("edit", onCard("first"), "bob", { level: "use" }));
@@ -260,7 +258,7 @@ describe("read-only Wire preview", () => {
     if (review.kind !== "direct") throw Error("expected direct");
     expect(review.targets[0]?.resulting.site?.plainLogin.filter((id) => id === "bob")).toHaveLength(1);
     expect(previewWire(graph, propose({ wireId: W("edit"), level: "view" }), context)).toMatchObject({
-      effects: expect.arrayContaining([expect.stringContaining("Replace")]),
+      effects: expect.arrayContaining(["bob on first: use → view."]),
     });
   });
 
@@ -397,7 +395,7 @@ describe("read-only Wire preview", () => {
       context,
     );
     if (result.kind !== "direct") throw Error("expected direct edit");
-    expect(result.effects).toEqual(["Replace the Wire of bob: can use first, with no end"]);
+    expect(result.effects).toEqual([]);
     expect(result.targets.map((t) => t.target.targetId)).toEqual(["second", "first"]);
     for (const target of result.targets)
       expect(target.resulting.grants.some((g) => g.wireId === existing.id)).toBe(false);

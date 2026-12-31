@@ -9,8 +9,6 @@ import {
   canonicalJson,
   cardTarget,
   checkK105,
-  describeOperations,
-  describeRequirements,
   covers,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
@@ -20,13 +18,11 @@ import {
   isSelfReportedSet,
   newStarts,
   KERNEL_SETS,
-  SIGNED_IN_LINE,
   signedInWireProblem,
   normalizeWireRequirements,
   ordinaryConditions,
   supportsVerification,
   targetKey,
-  wireLimit,
   type MemberId,
   type OpInput,
   type PolicyWire,
@@ -35,7 +31,6 @@ import {
   type WireRequirement,
   line,
   type AskLine,
-  utcTime,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire, type TrustSettings } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
@@ -50,10 +45,11 @@ import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
 import { methods } from "../requests/methods.ts";
 import type { Source } from "../requests/planning.ts";
 import { places as listed, targetText, told } from "../kernel/crowd.ts";
-import { givesOf, impactOf, needsText, placeText } from "./impact.ts";
+import { impactOf } from "./impact.ts";
 import { policyInput, type PolicyMap } from "./map.ts";
 import { reviewGraphs } from "./review-graphs.ts";
 import { mapFor } from "./proved.ts";
+import { placeText, shareLines } from "./share-text.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
 import { sameTrust, trustAfter, trustLines, whatEnds } from "./trust.ts";
 
@@ -269,10 +265,6 @@ function checkNames(
   allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
 }
 
-/** All of a share but its conditions. */
-const scopeOf = ({ id, who, targetKind, targetId, level, ops, endsAt }: PolicyWire) =>
-  canonicalJson([id, who, targetKind, targetId, level, ops, endsAt]);
-
 /** What stays true after each change of a share: somebody owns kitshn, also by the ordinary rules. */
 function checkOwners(after: State, now: number) {
   const owners = after.checkK105(now);
@@ -358,12 +350,6 @@ export function prepare(
   const name = (id: MemberId) =>
     id === EVERYONE_MEMBER_ID ? "Anyone on the internet" : names.member(id).text;
   const on = (w: PolicyWire) => placeText(names, asTarget(w));
-  const needs = (w: PolicyWire) => needsText(w, trust.defaultAgeMs, name);
-  const share = (w: PolicyWire, place = "", end = true) => describe(w, place, end, trust.defaultAgeMs);
-  /** The conditions with all that a program needs, for Details. */
-  const terms = (w: PolicyWire) => describeRequirements(w, trust.defaultAgeMs, name);
-  const exactly = (w: PolicyWire) => line.detail(`${name(w.who)}: ${terms(w)}`);
-  const exact = (w: PolicyWire) => canonicalJson(normalizeWireRequirements(w));
   if (p.trust) {
     const { revision: _, ...prior } = snapshot.trust;
     // A redacted Settings form edits only the default. Neither echo nor replace
@@ -399,52 +385,10 @@ export function prepare(
         { reason: "share-gone" },
       );
       add(old);
-      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}.`);
     }
     if (wire) {
       checkNames(before, map, p.viewer, wire, now);
       add(wire);
-      const same = old && old.who === wire.who && targetKey(old) === targetKey(wire);
-      const [had, has] = [same ? needs(old) : null, needs(wire)];
-      const moves = !same || scopeOf(old) !== scopeOf(wire);
-      if (!same)
-        lines.push(
-          (wire.who === EVERYONE_MEMBER_ID ? line.open : line.change)(
-            `${name(wire.who)} gets ${share(wire, " on " + on(wire))}.`,
-          ),
-        );
-      else if (moves) {
-        const end = old.endsAt !== wire.endsAt;
-        say(`${name(wire.who)} on ${on(wire)}: ${share(old, "", end)} → ${share(wire, "", end)}.`);
-      }
-      if (had !== has) {
-        const what = moves ? "it" : `${wire.level} on ${on(wire)}`;
-        say(
-          same
-            ? `From now on ${name(wire.who)} needs ${has ?? "nothing besides this share"} for ${what}. Before: ${had ?? "nothing"}.`
-            : `${name(wire.who)} needs ${has} for it.`,
-        );
-        if (has !== null) lines.push(exactly(wire));
-      } else if (same && exact(old) !== exact(wire))
-        // The short words are the same, and the terms are not: another issuer, or a time of its own.
-        say(
-          `What ${name(wire.who)} needs for ${wire.level} on ${on(wire)} changes. Before: ${terms(old)}. From now on: ${terms(wire)}.`,
-        );
-      if (!old && wire.targetKind === "room") say("This also covers what somebody puts there later.");
-      const approvers = approversIn(wire);
-      const isGroup = (id: MemberId) =>
-        id !== KERNEL_SETS.signedIn.id &&
-        input.members.some((member) => member.id === id && member.kind === "set");
-      if (!same && isGroup(wire.who)) say(`Later members of ${name(wire.who)} get this access too.`);
-      const asked = old ? approversIn(old) : [];
-      for (const id of new Set(approvers.filter((each) => isGroup(each) && !asked.includes(each))))
-        say(`Later members of ${name(id)} can approve its requests too.`);
-      const limit = wireLimit(wire, trust.defaultAgeMs);
-      if (limit !== null)
-        lines.push(
-          line.change("With these requirements, kitshn refuses a few things without asking anyone."),
-          line.detail(limit),
-        );
     }
     // Another level or time ends it too, because nobody agreed to that for the app.
     if (old && connectsApp(s.sql, map.display, old.id)) lines.push(connectionEnds(name(old.who)));
@@ -495,24 +439,17 @@ export function prepare(
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = impactOf(map, proposed, [...targets.values()], affected, now, names, {
-    edited: wire?.id ?? null,
-    said:
-      old && !wire
-        ? { who: old.who, was: givesOf(old), is: null }
-        : wire && !old
-          ? { who: wire.who, was: null, is: givesOf(wire) }
-          : null,
+    share: { old, next: wire ?? undefined },
   });
-  if (
-    wire &&
-    wire.who !== EVERYONE_MEMBER_ID &&
-    leaves.includes(EVERYONE_MEMBER_ID) &&
-    normalizeWireRequirements(wire).length === 0 &&
-    // For an owner the lines below say it with the place.
-    !(map.admin && impact.lines.some(({ kind }) => kind === "public"))
-  )
-    lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
-  if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
+  lines.unshift(
+    ...shareLines(old, wire ?? undefined, {
+      graph: map.display,
+      names,
+      ageMs: trust.defaultAgeMs,
+      sees: ({ targetId }) => map.visible.cards.some(({ id }) => id === targetId),
+      ...(map.admin && { impact: impact.lines }),
+    }),
+  );
   // Only the person who sends this reads it, by what they may see themselves. An approver reads the page of the request.
   if (wire && normalizeWireRequirements(wire).length === 0 && wire.ops === null) {
     const names = askNames(s.sql, map.authority, p.viewer, now, p.viewer);
@@ -541,12 +478,4 @@ export function prepare(
     ]),
     after,
   };
-}
-/** What a share gives, without the limits that it does not have, and without what it needs. `end`: also says when it ends, or that it never does. */
-function describe(w: PolicyWire, place: string, end: boolean, defaultAgeMs: number) {
-  return [
-    w.level + place,
-    ...(w.ops === null ? [] : [describeOperations(w, defaultAgeMs)]),
-    ...(end ? [w.endsAt === null ? "without an end" : "until " + utcTime(w.endsAt)] : []),
-  ].join(", ");
 }
