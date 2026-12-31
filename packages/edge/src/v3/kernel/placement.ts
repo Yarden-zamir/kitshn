@@ -267,6 +267,15 @@ export function findCardByRepoKey(graph: Graph, repoId: string, key: string): Ca
 }
 
 /**
+ * The card that this app of a repository deploys to. An app from before kitshn wrote down whose it is does not say so, but
+ * its ID does, as kitshn made it then, however many apps somebody deleted since.
+ */
+export function cardOfRepo(graph: Graph, repoId: string, repo: string, key: string): CardId | null {
+  const older = graph.cards.get(deriveAppCardId(repoId, repo, key));
+  return findCardByRepoKey(graph, repoId, key) ?? (older && deployingRepo(older) === null ? older.id : null);
+}
+
+/**
  * The number of the repository of a card, when this Member is that repository, or null. The number decides, because a
  * name can move. A repository needs no share for its own checks, workflows and read tokens (`events/own-repo`): its
  * workflows can do all of that already.
