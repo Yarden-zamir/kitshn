@@ -27,7 +27,7 @@ export const approverProblem = (member: Member | undefined): string | null =>
       ? `The approver ${GUEST_MESSAGE}, so that they can approve.`
       : isView(member)
         ? "A view cannot approve requests."
-        : "A connected app or a proxy token cannot approve requests.";
+        : "A connected app cannot approve requests.";
 
 /** How many people one change shares with. */
 export const SHARE_MAX = 20;

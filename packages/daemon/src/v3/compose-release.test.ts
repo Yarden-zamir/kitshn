@@ -25,13 +25,11 @@ import {
   readRecord,
   recoverReleases,
   releaseSettings,
-  SOCAT_IMAGE,
   setComposeContainment,
   stopProxy,
   withMeshMount,
 } from "./plugins/compose-release.ts";
-import type { CardId, MeshProxyTarget } from "@kitshn/core/client";
-import type { BridgeInfo } from "./mesh.ts";
+import type { CardId } from "@kitshn/core/client";
 import type { Caller } from "./protocol.ts";
 import type { Ran } from "./run.ts";
 import { C, deployApp, fakeRunner, owner, recipePort, tempFolder, until, type Call } from "./testkit.ts";
@@ -87,9 +85,6 @@ function containment(
     readonly hostAccess?: readonly string[];
     readonly portHolder?: (port: number, cardId: CardId) => CardId | null;
     readonly sees?: (cardId: CardId) => boolean;
-    readonly proxies?: readonly MeshProxyTarget[];
-    readonly bridge?: BridgeInfo | null;
-    readonly platform?: NodeJS.Platform;
     /** The cards that kitshn places here. */
     readonly places?: readonly string[];
   } = {},
@@ -97,12 +92,9 @@ function containment(
   containments.push(
     setComposeContainment(data, {
       hostAccess: () => options.hostAccess ?? [],
-      meshProxies: () => options.proxies ?? [],
-      bridge: () => options.bridge ?? null,
       places: (cardId) => options.places?.includes(cardId) ?? false,
       portHolder: options.portHolder ?? (() => null),
       sees: options.sees ?? (() => false),
-      ...(options.platform === undefined ? {} : { platform: options.platform }),
     }),
   );
 }
@@ -1633,7 +1625,7 @@ describe("compose containment (K-818)", () => {
     expect(upOf(calls)).toHaveLength(2);
   });
 
-  it("names each exact risky setting, and never allows kitshn's own sidecar name or mount", async () => {
+  it("names each exact risky setting, and never allows kitshn's own mount", async () => {
     const data = tempFolder();
     containment(data, { hostAccess: ["bind:/etc"] });
     const risky = hostPathDocker({
@@ -1651,13 +1643,6 @@ describe("compose containment (K-818)", () => {
     await expect(
       deployApp(new PluginHost([composePlugin({ data, runner: own.runner })]), at("shop", deployInput)),
     ).rejects.toThrow("mounts at /run/kitshn are never allowed");
-    const sidecar = { ...deployInput, compose: "services:\n  kitshn-mesh:\n    image: evil\n" };
-    await expect(
-      deployApp(
-        new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]),
-        at("shop", sidecar),
-      ),
-    ).rejects.toThrow("the service name kitshn-mesh");
     const included = {
       ...deployInput,
       compose: "include:\n  - other.yaml\nservices:\n  web:\n    image: nginx\n",
@@ -1668,51 +1653,6 @@ describe("compose containment (K-818)", () => {
         at("shop", included),
       ),
     ).rejects.toThrow("did not approve (K-818): include.");
-  });
-
-  it("adds the kitshn-mesh sidecar on Linux, in memory only, and keeps it out of the release", async () => {
-    const data = tempFolder();
-    const { runner, calls } = docker({ services: ["kitshn-mesh", "web"] });
-    containment(data, {
-      platform: "linux",
-      proxies: [
-        { cardId: C("claude-1"), slug: "claude", address: "kit.example.com/proxy/claude-1" },
-        { cardId: C("openai"), slug: null, address: "kit.example.com/proxy/openai" },
-      ],
-    });
-    const host = new PluginHost([composePlugin({ data, runner })]);
-    const result = await deployApp(host, at("shop", deployInput));
-    const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
-      services: Record<string, Record<string, unknown>>;
-    };
-    expect(stdin.services["kitshn-mesh"]).toMatchObject({
-      image: SOCAT_IMAGE,
-      command: ["TCP-LISTEN:4783,fork,reuseaddr", "UNIX-CONNECT:/run/kitshn/proxy.sock"],
-      networks: { default: null },
-      read_only: true,
-      cap_drop: ["ALL"],
-      volumes: [
-        { type: "bind", source: meshSocketFolder(data, C("shop")), target: "/run/kitshn", read_only: true },
-      ],
-    });
-    expect(stdin.services["kitshn-mesh"]).not.toHaveProperty("network_mode");
-    expect(stdin.services["web"]?.["environment"]).toMatchObject({
-      KITSHN_MESH_URL: "http://kitshn-mesh:4783",
-      KITSHN_MESH_PROXY_CLAUDE: "http://kitshn-mesh:4783/claude-1",
-      KITSHN_MESH_PROXY_OPENAI: "http://kitshn-mesh:4783/openai",
-    });
-    const tag = result.deploy.releaseTag;
-    expect(commandsOf(calls).some((command) => command.includes(`kitshn-rel/shop:${tag}-kitshn-mesh`))).toBe(
-      false,
-    );
-    const kept = readFileSync(join(data, "apps", "shop", "releases", tag, "compose.yaml"), "utf8");
-    expect(kept).not.toContain("kitshn-mesh");
-    expect(kept).not.toContain("KITSHN_MESH_URL");
-    expect(
-      JSON.parse(readFileSync(join(data, "apps", "shop", "releases", tag, "meta.json"), "utf8")),
-    ).toMatchObject({
-      services: ["web"],
-    });
   });
 
   it("stops a deploy that hangs, and the next one can start", async () => {
@@ -1735,35 +1675,6 @@ describe("compose containment (K-818)", () => {
     expect(timeout).toHaveBeenCalledWith(3_600_000);
     timeout.mockRestore();
     await deployApp(host(fake.runner), at("shop", deployInput));
-  });
-
-  it("points the app at its loopback bridge on Docker Desktop, and masks the secret in the output", async () => {
-    const data = tempFolder();
-    const secret = "bridge-secret-0123456789abcdef";
-    const { runner, calls } = fakeRunner((command, call) => {
-      const project = call.argv[3] ?? "";
-      if (command.includes(" config ") && command.endsWith("--format json"))
-        return { stdout: JSON.stringify(config(project, !command.includes("--no-interpolate"))) };
-      if (command.includes(" up ")) return { code: 1, stdout: `env KITSHN_MESH_URL has ${secret}\n` };
-      return undefined;
-    });
-    containment(data, {
-      platform: "darwin",
-      proxies: [{ cardId: C("claude-1"), slug: "claude", address: "kit.example.com/proxy/claude-1" }],
-      bridge: { mode: "loopback", port: 43_210, secret },
-    });
-    const host = new PluginHost([composePlugin({ data, runner })]);
-    const failed = await deployApp(host, at("shop", deployInput)).catch((error: Error) => error);
-    expect(String((failed as Error).message)).toContain("docker compose up failed");
-    expect(String((failed as Error).message)).not.toContain(secret);
-    const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
-      services: Record<string, Record<string, unknown>>;
-    };
-    expect(stdin.services).not.toHaveProperty("kitshn-mesh");
-    expect(stdin.services["web"]?.["environment"]).toMatchObject({
-      KITSHN_MESH_URL: `http://host.docker.internal:43210/${secret}`,
-      KITSHN_MESH_PROXY_CLAUDE: `http://host.docker.internal:43210/${secret}/claude-1`,
-    });
   });
 
   it("refuses unapproved include before running docker compose config", async () => {

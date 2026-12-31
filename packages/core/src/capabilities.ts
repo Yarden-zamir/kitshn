@@ -167,7 +167,6 @@ export const ViewConfigSchema = CapabilityConfig.check(
 const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = {
   workload: WorkloadConfig,
   place: PlaceConfig,
-  proxy: CapabilityConfig,
   repo: CapabilityConfig,
   zone: CapabilityConfig,
   values_meta: ValuesMetaConfig,

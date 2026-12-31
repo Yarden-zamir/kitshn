@@ -56,7 +56,6 @@ const WHO_KIND: Record<Verifier, IconName> = {
   everyone: "globe",
   oauth: "bot",
   person: "person",
-  proxy_token: "key",
   place: "machine",
   repo: "branch",
   token: "key",

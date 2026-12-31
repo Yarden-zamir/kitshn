@@ -125,14 +125,6 @@ describe("card capabilities", () => {
     expect(setup.open).toHaveBeenCalledWith("secret");
   });
 
-  it.each(["riffle", "attic", "place-edge"])("keeps the existing route on %s", async (id) => {
-    renderCard(id);
-    await userEvent.click(screen.getByText("+ Add capability"));
-    expect(
-      screen.getByRole("button", { name: /^API proxy Use a separate card/ }).hasAttribute("disabled"),
-    ).toBe(true);
-  });
-
   it("opens for somebody who does not see the top Room", async () => {
     const rooms = new Map(graph.rooms);
     rooms.delete("kitshn" as Parameters<typeof rooms.delete>[0]);

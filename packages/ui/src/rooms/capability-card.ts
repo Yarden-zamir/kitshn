@@ -17,7 +17,7 @@ export interface CardSpec {
   readonly placeId?: string | null;
   readonly capabilities?: Partial<Record<CapabilityKey, JsonObject>>;
   readonly links?: readonly CardLink[];
-  /** The Member whose grants a capability spends (a proxy key); none when missing. */
+  /** The Member whose grants a capability spends (an Action); none when missing. */
   readonly grantedBy?: Partial<Record<CapabilityKey, string>>;
 }
 

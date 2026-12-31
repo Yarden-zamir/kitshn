@@ -44,7 +44,6 @@ export const memberIcon = (member: Member): IconName =>
             place: "machine",
             everyone: "globe",
             oauth: "plug",
-            proxy_token: "token",
             view: "eye",
           } as const
         )[member.verifier];

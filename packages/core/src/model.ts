@@ -2,22 +2,19 @@
 // Pure: no I/O. The `effect` import is type-only, so the UI bundle stays free of `effect`.
 import type { Brand } from "effect";
 import type { CardParts } from "./card.ts";
-import { isRestrictedVerifier, type Level, type Verifier } from "./levels.ts";
+import { type Level, type Verifier } from "./levels.ts";
 
 export {
   LEVELS,
-  RESTRICTED_VERIFIERS,
   STANDARD_VERIFIERS,
   VERIFIERS,
   atLeast,
   higherLevel,
-  isRestrictedVerifier,
   isStandardVerifier,
   joinsNoSet,
   CALLER_VERIFIERS,
   type CallerVerifier,
   type Level,
-  type RestrictedVerifier,
   type StandardVerifier,
   type Verifier,
 } from "./levels.ts";
@@ -152,15 +149,6 @@ export const machinePlace = (card: {
   return place === PLACE_EDGE_ID ? null : place;
 };
 
-/** A new proxy takes over mesh routing and writes the card's store link. */
-export function proxySetupProblem(
-  card: Parameters<typeof machinePlace>[0] & Pick<Card, "links">,
-): string | null {
-  if (card.capabilities.proxy !== undefined) return null;
-  if (card.capabilities.place || machinePlace(card)) return "Use a separate card to keep the machine route";
-  return card.links.some((link) => link.relation === "uses") ? "Already uses a linked store" : null;
-}
-
 /**
  * Where a deploy or an event handler runs: one Member (a machine's place leaf or a set of machines), an ordered
  * priority list (the first that has an online machine wins), or the machines in every Member of `allOf`. Each entry
@@ -225,12 +213,11 @@ export type Wire = Target & {
 export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
 
 /**
- * The leaves whose Wires count for this caller. A restricted verifier (`proxy_token`) has no ordinary caller authority,
- * including public grants. A view has only its own: what everybody holds makes no view stronger.
+ * The leaves whose Wires count for this caller. A view has only its own: what everybody holds makes no view stronger.
  */
 export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<MemberId> {
   const member = graph.members.get(caller);
-  if (member?.kind !== "leaf" || isRestrictedVerifier(member.verifier)) return new Set();
+  if (member?.kind !== "leaf") return new Set();
   return new Set(isView(member) ? [caller] : [caller, EVERYONE_MEMBER_ID]);
 }
 

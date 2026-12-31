@@ -69,7 +69,7 @@ import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
 import { withLastingPort } from "./lasting-port.ts";
 import { ReachTable, serveLinks } from "./link.ts";
-import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
+import { CardMeshSockets, meshCards, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
 import { configuredGateway } from "./gateway.ts";
@@ -1128,22 +1128,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
     env: commandEnv,
   });
-  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder, reaches only the proxies of its card, and
-  // sends the signals of its app as events of that card.
+  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder and sends the
+  // signals of its app as events of its card.
   const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
   const cardMesh = new CardMeshSockets({
     ...linkOptions,
     data,
     grants,
     appEvents,
-    // Each forward of a card names it to the proxy, signed by this machine, so the machine needs no Wire on the proxy.
-    cardCall: { placeId, key: () => identity.attestKey() },
   });
-  // K-818: the rollouts of this data folder read the signed approvals and the proxy bridge of each card.
+  // K-818: the rollouts of this data folder read the signed approvals of each card.
   const dropContainment = setComposeContainment(data, {
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
-    meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
-    bridge: (cardId) => cardMesh.bridgeInfo(cardId),
     portHolder,
     sees: (cardId, { verifier, externalId }) =>
       (verifier === "person" || verifier === "token" || verifier === "place") &&
@@ -1210,18 +1206,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         throw new Error("A LAN door did not open.");
       if (
         process.platform !== "win32" &&
-        grants
-          .all()
-          .some((table) => table.meshProxies !== undefined && !cardMesh.cards().includes(table.cardId))
+        meshCards(grants).some((cardId) => !cardMesh.cards().includes(cardId))
       )
         throw new Error("A mesh socket did not open.");
-      if (
-        process.platform !== "linux" &&
-        grants
-          .all()
-          .some((table) => (table.meshProxies ?? []).length > 0 && !cardMesh.bridges().includes(table.cardId))
-      )
-        throw new Error("A proxy bridge did not open.");
     },
   });
   policy.clear();

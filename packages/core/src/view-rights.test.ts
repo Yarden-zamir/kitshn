@@ -61,7 +61,7 @@ describe("property: the page and the kernel agree on what a view may do", () => 
   it("for each person, each view and each thing that they see", () => {
     const failures: string[] = [];
     const seen: Record<string, number> = { run: 0, page: 0, passkey: 0, ask: 0, no: 0 };
-    for (let seed = 1; seed <= 300; seed++) {
+    for (let seed = 1; seed <= 400; seed++) {
       const random = randomGraph(seed);
       const input = {
         ...random,

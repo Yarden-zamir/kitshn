@@ -11,7 +11,6 @@ import {
   getLeaf,
   isApprover,
   EVERYONE_MEMBER_ID,
-  isRestrictedVerifier,
   roomTarget,
   KITSHN_ROOM_ID,
   leavesOf,
@@ -157,9 +156,7 @@ export function index(source: Source, trustVersion: string) {
   const policy = buildWirePolicy(input, settings);
   const actor = (leaf: MemberId): Actor | null => {
     const member = graph.members.get(leaf);
-    return member?.kind === "leaf" && !isRestrictedVerifier(member.verifier)
-      ? { leaf, principal: principalOf(graph, leaf).id }
-      : null;
+    return member?.kind === "leaf" ? { leaf, principal: principalOf(graph, leaf).id } : null;
   };
   function origin(identity: Identity, installation: string, call: Call): Origin {
     const { memberId } = identity;

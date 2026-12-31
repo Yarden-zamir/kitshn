@@ -1,5 +1,5 @@
 // The rules of an outside HTTPS call that kitshn makes for a card: which URL it may call (no SSRF), and which headers a
-// config may set. The proxy (`proxy.configure`), the hooks of Active Sites, the site metadata fetch and the `http`
+// config may set. The hooks of Active Sites, the site metadata fetch and the `http`
 // Actions share them, and the CLI checks a recipe with them before a deploy. Pure: no Schema, no I/O.
 import { SECRET_KEY_PATTERN } from "./card.ts";
 
