@@ -324,6 +324,19 @@ describe("a request that brings a share back", () => {
     });
 });
 
+scenario("a card that comes back says what somebody keeps after a limit ends", async (f) => {
+  start(f);
+  has(f, "view", "ann", "one", { level: "view" });
+  has(f, "use", "ann", "one", { level: "use", endsAt: Date.now() + HOUR });
+  has(f, "yes", "ben", "one", { level: "use", asks: "owner" });
+  const gone = await f.admin.op("card.delete", { cardId: "one" }, undefined, crypto.randomUUID());
+  const { data } = await gone.json<{ data: { changeId: string } }>();
+  const page = await says(f, "change.undo", { changeId: data.changeId });
+  const [ann] = page.filter((text) => text.startsWith("ann "));
+  expect(ann).toMatch(/^ann gains use on "Site one", until .* UTC, and view without that limit\.$/);
+  expect(page).toContain('ben gains use on "Site one", after a yes.');
+});
+
 describe("a request that waits", () => {
   const own = (f: Fixture, op: string, input: object) =>
     f.admin.op(op, input, undefined, crypto.randomUUID());

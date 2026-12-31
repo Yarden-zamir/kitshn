@@ -163,6 +163,14 @@ const limitText = (limits: Limits, ends: (at: number) => string) =>
 
 const until = (end: number) => `until ${utcTime(end)}`;
 
+/** Also what somebody new has below that level without its limit, such as view after the hour of use is over. */
+function withLower(limit: string, was: Has, is: Has, grants: readonly Grant[]) {
+  const free = LEVELS.findLast(
+    (level) => is !== level && covers(is, level) && limitText(limitsOf(grants, level), until) === "",
+  );
+  return limit && was === null && free ? `${limit}, and ${free} without that limit` : limit;
+}
+
 /** What the change does to one person at one place. `stays`: it takes the share, and another one still gives something. */
 type Does = {
   readonly was: Has;
@@ -274,7 +282,7 @@ export function impactOf(
           is,
           // Where the map changes, whoever keeps the same in another way reads nothing.
           stays: was === is && (unsaid ? harder : less),
-          ...(unsaid ? { how: limitText(next_, until) } : {}),
+          ...(unsaid ? { how: withLower(limitText(next_, until), was, is, has) } : {}),
         });
       if (row.size > 0) at.set(id, row);
       limited.set(canonicalJson([id, key]), limitText(next_, until));
