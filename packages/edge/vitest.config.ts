@@ -26,6 +26,7 @@ const kernelTests = [
   "test/v3-deploys.test.ts",
   "test/v3-first-deploy.test.ts",
   "test/v3-new-app.test.ts",
+  "test/v3-older-kitshn.test.ts",
   "test/v3-hidden-repository.contract.test.ts",
   "test/v3-builds.test.ts",
   "test/v3-repo-settings.test.ts",
