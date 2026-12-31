@@ -1,0 +1,98 @@
+// Whoever decides about a request reads who gets something by it, also somebody whom they do not see on their own map. An ID
+// says nothing to them.
+import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { expect } from "vitest";
+import { addMemberEdge, putMember, putRoom, putWire, putValue } from "../src/v3/db/store.ts";
+import { approval, scenario, TWO, type Fixture } from "./two-approvals.ts";
+
+const SAM = "e5eb75ff-41ef-40bf-9fa2-719401595014";
+const FAMILY = "5d1f1f0e-3f3c-4c0b-9c37-0f3f3b7d2c11";
+const sam = (f: Fixture) =>
+  putMember(f.sql, {
+    kind: "leaf",
+    id: SAM,
+    verifier: "person",
+    externalId: "sam@example.com",
+    body: { name: "Sam" },
+  });
+const samsShare = {
+  id: "sams",
+  who: SAM,
+  targetKind: "card",
+  targetId: "app",
+  level: "use",
+  ops: null,
+  endsAt: null,
+  asks: null,
+  needsPasskey: false,
+} as const;
+const samUses = (f: Fixture) => putWire(f.sql, samsShare);
+/** Kim's changes in the garden need a yes, among others of Jo, who sees nothing else. */
+const WAYS = {
+  "one approver": [{ kind: "approval", memberId: "jo", self: true }],
+  "two approvers": TWO,
+  "an approver and a passkey": [
+    { kind: "approval", memberId: "jo", self: false },
+    { kind: "verification", methods: ["access-passkey"], maxAgeMs: null },
+  ],
+} as const;
+const kimAsks = (f: Fixture, requirements: (typeof WAYS)[keyof typeof WAYS]) =>
+  f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements }]);
+/** All that Jo reads about it. */
+const joReads = async (f: Fixture, askId: string | undefined) => {
+  const view = (await f.view("jo", askId!))!;
+  expect(view.rows.some(({ actions }: { actions: readonly string[] }) => actions.includes("approve"))).toBe(
+    true,
+  );
+  return JSON.stringify([view["text"], view["effects"], view["names"]]);
+};
+
+for (const [way, requirements] of Object.entries(WAYS)) {
+  scenario(`with ${way}, the Undo of a share that was taken away names the person`, async (f) => {
+    kimAsks(f, requirements);
+    sam(f);
+    samUses(f);
+    f.changed();
+    const { data } = await f.own("owner", "wire.delete", { wireId: "sams" });
+    const undo = await f.own("kim", "change.undo", { changeId: data.changeId });
+    expect(undo.askId, JSON.stringify(undo)).toBeDefined();
+    const page = await joReads(f, undo.askId);
+    expect(page).toContain("Sam");
+    expect(page).not.toContain(SAM);
+    expect(page).not.toContain("sam@example.com");
+  });
+
+  scenario(`with ${way}, a move names whoever gets something in the other Room`, async (f) => {
+    kimAsks(f, requirements);
+    sam(f);
+    putMember(f.sql, { kind: "set", id: FAMILY, body: { name: "Family" } });
+    addMemberEdge(f.sql, FAMILY, SAM);
+    putRoom(f.sql, { id: "bed", name: "Bed", parentRoomId: "garden" });
+    f.changed();
+    f.shareAll([{ id: "familys", targetId: "bed", who: FAMILY, requirements: [] }]);
+    const { askId } = await f.own("kim", "card.move", { cardId: "app", toRoomId: "bed" });
+    const page = await joReads(f, askId);
+    expect(page).toMatch(/Sam|Family/);
+    for (const id of [SAM, FAMILY]) expect(page).not.toContain(id);
+  });
+}
+
+scenario("the Undo of a deleted repository names it", async (f) => {
+  f.shareAll([{ id: "kims", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [approval("owner")] }]);
+  const repo = {
+    kind: "leaf",
+    id: SAM,
+    verifier: "repo",
+    externalId: "acme/other",
+    body: { name: "acme/other" },
+  } as const;
+  putMember(f.sql, repo);
+  putWire(f.sql, { ...samsShare, level: "control" });
+  putValue(f.sql, { cardId: "app", key: "TOKEN", value: "x", encrypted: false });
+  f.changed();
+  const { data } = await f.own("owner", "member.delete", { memberId: SAM });
+  const { askId } = await f.own("kim", "change.undo", { changeId: data.changeId });
+  const text = JSON.stringify((await f.view("owner", askId!))!["effects"]);
+  expect(text).toMatch(/pull requests of .{0,3}acme\/other/);
+  expect(text).not.toContain(`pull requests of ${SAM}`);
+});

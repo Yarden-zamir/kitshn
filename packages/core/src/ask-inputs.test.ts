@@ -25,6 +25,7 @@ const names: AskNames = {
   card: (id) => said`${id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
+  knows: () => true,
   author: () => "bob",
   caller: () => "bob",
   features: () => ({}),

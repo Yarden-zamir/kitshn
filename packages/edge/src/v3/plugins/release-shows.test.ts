@@ -17,6 +17,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   card: (id) => said`${id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
+  knows: () => true,
   author: () => "bob",
   caller: () => "alice",
   storedActions: (_cardId, actions) => actions,

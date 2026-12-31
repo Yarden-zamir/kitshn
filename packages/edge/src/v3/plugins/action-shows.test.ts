@@ -10,6 +10,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     card: (id) => said`${id}`,
     room: (id) => said`${id}`,
     member: (id) => said`${id}`,
+    knows: () => true,
     author: () => "bob",
     caller: () => "bob",
     features: () => ({}),

@@ -333,12 +333,14 @@ export function previewKeyLines(
     const hidden = news.length - seen.length;
     if (news.length === 0) return [];
     const cards = listed(seen.map(({ text }) => text));
+    // One that comes back with an Undo is not on the map yet.
+    const repo = before.members.has(each.id) ? member(each.id) : said`${each.name}`;
     const which = [
       ...(seen.length > 0 ? [cards.text] : []),
       ...(hidden > 0 ? [`${hidden} that you do not see`] : []),
     ].join(", ");
     return told(
-      `${said`The code of pull requests of ${member(each.id)} can also read keys of`.text}: ${which}. A card can keep its keys out of previews.`,
+      `${said`The code of pull requests of ${repo} can also read keys of`.text}: ${which}. A card can keep its keys out of previews.`,
       [cards],
       line.power,
     );

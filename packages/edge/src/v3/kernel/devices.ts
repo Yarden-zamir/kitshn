@@ -268,10 +268,9 @@ function forgetServiceToken(writer: Writer, leafId: MemberId): void {
   };
 }
 
-/** A Member that not everybody who reads the page sees has its ID for a name. */
+/** With the address too, for whoever sees this Member. */
 function memberName(names: AskNames, graph: Graph, id: string): Said {
-  const seen = names.member(id);
-  return seen.text === id ? seen : nameIn(reviewGraph(graph), graph.members)(id);
+  return !names.knows(id) ? names.member(id) : nameIn(reviewGraph(graph), graph.members)(id);
 }
 
 /** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need control on the top Room, as `member.set`. */

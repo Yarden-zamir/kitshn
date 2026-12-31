@@ -126,7 +126,10 @@ export function addressText(text: string): Said {
 export interface AskNames {
   card(id: string): Said;
   room(id: string): Said;
+  /** The name, also of somebody whom not everybody who reads the request sees: who decides has to know about whom. */
   member(id: string): Said;
+  /** Whether everybody who reads the request sees this Member. Where it only lists who has access, the others just count. */
+  knows(id: string): boolean;
   /** Whom a write of this call records as its author, or null for a caller who did not sign in. */
   author(): string | null;
   /** The id of whoever sends the call. A hook works with their access from then on. */

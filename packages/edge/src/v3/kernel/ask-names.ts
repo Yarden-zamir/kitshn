@@ -228,8 +228,9 @@ export function chosenRelease(
 }
 
 /**
- * Names for the lines of a request. A name shows only when everybody who can answer for the approver may see it, and
- * else the id stays. Two cards or Rooms with one name show their ids too.
+ * Names for the lines of a request. The name of a card or Room shows only when everybody who can answer for the approver
+ * may see it, and else the id stays. A Member always has its name (`shownGraph`), because nobody can decide about an ID. Two
+ * with one name show their ids too.
  */
 export function askNames(
   sql: SqlStorage,
@@ -382,10 +383,9 @@ function plainNames(
     },
     member(id) {
       const member = graph.members.get(id);
-      return member === undefined || !seesMember(id)
-        ? said`${id}`
-        : named(people().get(member.id)!.name, id, people().values());
+      return member === undefined ? said`${id}` : named(people().get(member.id)!.name, id, people().values());
     },
+    knows: (id) => graph.members.has(id) && seesMember(id),
     starts(json) {
       const change = typeof json === "string" ? (JSON.parse(json) as StartChange) : json;
       const finished = "cards" in change ? change : null;

@@ -246,7 +246,7 @@ export function givenCardLines(
   const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
     const known = all.flatMap(({ id, limited }) => {
       const name = names.member(id);
-      return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
+      return !names.knows(id) ? [] : [limited ? said`${name} (limited)` : name];
     });
     const more = all.length - known.length;
     return [...known, ...(more > 0 ? [said`${more} more`] : [])];
