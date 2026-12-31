@@ -196,7 +196,7 @@ export function unknownOp(name: string, ops: readonly string[], scope: Scope = "
 }
 
 const CLIPBOARD = "Use kitshn send or kitshn cp for a file, and kitshn vault for a secret.";
-const NEW_KEY = "Use Connect again on the card of the machine.";
+const NEW_KEY = "Use Connect again on the card of the machine, or machine.join with its placeId.";
 /** The commands that left with 3.0, and what to do in place of each. */
 const GONE_COMMANDS: ReadonlyMap<string, string> = new Map([
   ["clip", CLIPBOARD],

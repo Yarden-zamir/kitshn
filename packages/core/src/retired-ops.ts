@@ -16,7 +16,8 @@ export const RETIRED_KINDS: ReadonlyMap<string, string> = new Map([
   ["routes", "Point your own nginx or Caddy at the port of the app."],
   ["clipboard", "Use kitshn send or kitshn cp for a file, and kitshn vault for a secret."],
 ]);
-const RETIRED = new Map([
+/** Each other operation that left. */
+export const RETIRED: ReadonlyMap<string, string> = new Map([
   ["files.publish", PUBLISH],
   ["files.drop_offline", "Run kitshn send once the machine is connected."],
   ["compose.deploy", WORKER],
