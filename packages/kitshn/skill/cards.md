@@ -146,7 +146,7 @@ Check the recipient, access level, card or Room and expiry before you approve.
 A share that you approve stays in effect until its end, or until someone removes it. So its button says **Approve**. **Approve once** covers only one call.
 Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` and `resubmit` tell the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
 
-A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes if you approve once. If you approve for longer, it controls the Rooms that it makes in that time without asking. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
+A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
 
 A set can include **Everyone**, even through another set. The request then shows **Open to the internet**. **Approve** works only after those lines were on screen.
 The first example gives one person edit access. The second gives public read access through a set.
@@ -198,7 +198,7 @@ Open a card and click the icon beside its name, or choose **Change icon…** in 
 - **Website favicon** follows the first web address on the card, even if automatic favicons are off. Kitshn checks the workload first, then connected plugins. **Refresh** checks that address again. Deployment artwork appears separately. **Built-in symbol** uses the Kitshn default.
 - **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KB. This works on cards without a site too.
 
-You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
+You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or undo the change in **Activity**.
 
 ### Set an icon from the CLI
 
@@ -216,7 +216,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 
 | Group | What you can do |
 | --- | --- |
-| Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
+| Run | Choose one workload. A website or Worker can start on the edge. A Compose app needs a machine. Deploy separately to start the workload. |
 | Connect | Link a GitHub repository, or connect a local or shared port on a machine. Linking a repository also requires control of the top Room. Its card then shows [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy). |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
@@ -272,7 +272,7 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 ## Places on the map
 
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
-- **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
+- **Configured place** shows where Kitshn directs the Card. For Compose apps and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
 - Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.

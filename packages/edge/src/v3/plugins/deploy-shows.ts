@@ -12,6 +12,7 @@ import {
   joined,
   isRecord,
   line,
+  orOnce,
   newAppPage,
   parts,
   said,
@@ -269,7 +270,7 @@ export function givenCardLines(
     ...(openers.length > 0
       ? [line.power(said`These can open what ${deployer} deploys to it: ${openers}.`.text)]
       : []),
-    ...keepsLines({ ...card, several: false, builds: null }, names),
+    ...orOnce(keepsLines({ ...card, several: false, builds: null }, names), []),
     onceSays(
       said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card`
         .text,

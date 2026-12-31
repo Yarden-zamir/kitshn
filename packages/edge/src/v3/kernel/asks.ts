@@ -273,6 +273,8 @@ const AskSpec = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
   kinds: Schema.optionalKey(Schema.Array(LineKindSchema)),
+  /** The texts of `effects` that only a yes for good gives. */
+  forGood: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the page shows as rows, and for each text of `effects` its row and what it says there. */
   things: Schema.optionalKey(Schema.Array(ThingSchema)),
   shared: Schema.optionalKey(SharedSchema),
@@ -484,9 +486,11 @@ export function classified(
     ).map((each) => [each.text, each]),
   );
   const all = [...texts.values()];
+  const forGood = all.flatMap((each) => (each.forGood ? [each.text] : []));
   return {
     effects: [...texts.keys()],
     kinds: all.map(({ kind }) => kind),
+    ...(forGood.length === 0 ? {} : { forGood }),
     ...(things.length === 0
       ? {}
       : {

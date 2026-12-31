@@ -75,7 +75,7 @@ export function addressAsks(
           : said`The pull request chose this address. kitshn has no recipe of this app from its default branch.`
       ).text,
     ),
-    line.power("A yes covers each push until this pull request closes."),
+    { ...line.power("A yes covers each push until this pull request closes."), forGood: true as const },
   ];
 }
 
