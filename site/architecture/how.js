@@ -5,7 +5,7 @@ const PARTS = {
   github: {
     name: "GitHub",
     where: "Your repos",
-    does: "Actions runs kitshn deploy with the run's OIDC token, so you store no deploy keys. The token makes the repo a Member, and Wires decide what it may do. When you approve the Ask of a first deploy, the kitshn GitHub App reruns the waiting run. The App's signed webhook tells kitshn of each push, tag and pull request, which subscriptions build on your machines or, for a fork from a stranger or when every machine is off, on GitHub's. A handler can report its result back to the pull request as a Check Run.",
+    does: "Actions runs kitshn deploy with the run's OIDC token, so you store no deploy keys. The token makes the repo a Member, and Wires decide what it may do. When you approve the Ask of a first deploy, the kitshn GitHub App reruns the waiting run, if you connected it. The App's signed webhook tells kitshn of each push, tag and pull request, which subscriptions build on your machines or, for a fork from a stranger or when every machine is off, on GitHub's. A handler can report its result back to the pull request as a Check Run.",
   },
   you: {
     name: "You, on the map",
@@ -45,7 +45,7 @@ const PARTS = {
   r2: {
     name: "R2",
     where: "Cloudflare",
-    does: "Pages and files, Active Site uploads and encrypted backups of Compose apps. The source of a machine deploy never lands here: it goes to the daemon in a Session.",
+    does: "Pages and files, Active Site uploads, and encrypted backups of Compose apps if you turn them on. The source of a machine deploy never lands here: it goes to the daemon in a Session.",
   },
   daemon: {
     name: "kitshn daemon",
@@ -55,7 +55,7 @@ const PARTS = {
   compose: {
     name: "Compose app",
     where: "Your machine",
-    does: "The daemon checks access and forwards requests to the app’s Unix socket or configured port. App data and logs stay on the machine. Volume backups go to R2.",
+    does: "The daemon checks access and forwards requests to the app’s Unix socket or configured port. App data and logs stay on the machine. Backups go to R2 if you turn them on.",
   },
   live: {
     name: "Local port",
@@ -199,7 +199,7 @@ const JOURNEYS = {
       },
       {
         t: "kitshn creates the card",
-        d: "kitshn creates the card in the Room that you approved (the recipe's suggest is read only on this first deploy) and gives the repo a control Wire on it. The GitHub App reruns the waiting run, and later pushes deploy with no Ask.",
+        d: "kitshn creates the card in the Room that you approved (the recipe's suggest is read only on this first deploy) and gives the repo a control Wire on it. The GitHub App reruns the waiting run if you connected it, else you do. Later pushes deploy with no Ask.",
         go: [["do", "worker", "github"]],
         say: { do: ["+ card  + Wire", "ok"], github: "rerun" },
       },
