@@ -36,7 +36,6 @@ async function openView(hash: string) {
   const diagnostics = vi.spyOn(source.panels, "diagnostics");
   const jobs = vi.spyOn(source.jobs, "list").mockResolvedValue({ ok: true, data: { jobs: [] } });
   const subscribe = vi.spyOn(source, "subscribe");
-  const inbox = vi.spyOn(source, "inbox");
   const load = vi.spyOn(source, "load");
   render(<App demo source={source} />);
   await screen.findByRole("region", { name: "Room Games" });
@@ -48,7 +47,6 @@ async function openView(hash: string) {
     history,
     diagnostics,
     jobs,
-    inbox,
     load,
     push: (event: LiveEvent) => act(async () => send(event)),
     status: (next: LiveStatus) => act(async () => status!(next)),
@@ -206,20 +204,14 @@ it("bypasses a stuck read and ignores its late reply", async () => {
   expect(failed(2)).toBeTruthy();
 });
 
-it("keeps Inbox and access changes immediate while Health batches job events", async () => {
-  const { snapshot, history, diagnostics, inbox, load, push } = await openView("health");
+it("keeps access changes immediate while Health batches job events", async () => {
+  const { snapshot, history, diagnostics, load, push } = await openView("health");
   expect(history).toHaveBeenCalledExactlyOnceWith({ status: "failed", limit: 50, counts: false });
   await push(job("running"));
   await push(job("failed"));
   await advance(500);
   expect(diagnostics).toHaveBeenCalledTimes(1);
   expect(history).toHaveBeenCalledTimes(2);
-  await push({ type: "ask.created", askId: "ask-deploy" });
-  expect(inbox).toHaveBeenCalledTimes(2);
-  load.mockClear();
-  await push({ type: "ask.used", askId: "ask-deploy" });
-  expect(inbox).toHaveBeenCalledTimes(3);
-  expect(load).not.toHaveBeenCalled();
   load.mockResolvedValue({ ...snapshot, viewer: "dana" as never, admin: false });
   await push({ type: "graph.changed", changeId: null });
   expect(screen.getByText("Only owners see all machines and Cloudflare.")).toBeTruthy();
@@ -278,8 +270,8 @@ it("drops old Activity results when change.read is withdrawn without hiding any 
 it.each(["activity", "health", "activity/riffle"])(
   "reads nothing for 100 changes while the tab is hidden, and once when it returns (%s)",
   async (hash) => {
-    const { history, diagnostics, jobs, inbox, load, push } = await openView(hash);
-    const reads = [history, diagnostics, jobs, inbox, load];
+    const { history, diagnostics, jobs, load, push } = await openView(hash);
+    const reads = [history, diagnostics, jobs, load];
     const counts = () => reads.map((read) => read.mock.calls.length);
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const before = counts();
@@ -297,7 +289,6 @@ it.each(["activity", "health", "activity/riffle"])(
     await advance(1_000);
     const extra = counts().map((count, index) => count - before[index]!);
     expect(extra.at(-1)).toBe(1);
-    expect(extra.at(-2)).toBe(1);
     expect(Math.max(...extra)).toBe(1);
     await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
     await advance(1_000);
@@ -313,7 +304,7 @@ it.each([
   "reads everything once after the socket dropped, when the tab is visible (%s)",
   async (hash, views) => {
     const view = await openView(hash);
-    const reads = ["load", "inbox", ...views] as const;
+    const reads = ["load", ...views] as const;
     const counts = () => reads.map((name) => view[name].mock.calls.length);
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const before = counts();

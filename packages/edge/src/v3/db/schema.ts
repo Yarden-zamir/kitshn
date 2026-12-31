@@ -915,7 +915,7 @@ const domain = `substr(${app},instr(${app},':')+1)`;
 export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${domain},1,instr(${domain}||'/','/')-1)) END`;
 export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
 
-/** An approval that its call can still use, or that made a page which waits for its first files (kernel/ask-keep.ts). */
+/** An approval that its call can still use, or that made a page which waits for its first files. Only the index of `asks` has it. */
 export const WAITING_APPROVALS =
   "state='approved' AND (json_extract(spec,'$.usedAt') IS NULL OR json_extract(spec,'$.publish') IS NOT NULL)";
 /** An approval of new versions of a page for a day. */

@@ -100,16 +100,14 @@ export function hashOfRoute(route: ViewRoute): string {
 }
 
 /** What an address of this kitshn names: a request, a view or card of the map, or null for any other page. */
-export function routeOfPath(
-  url: URL,
-): ViewRoute | { readonly askId: AskId; readonly account: boolean } | null {
+export function routeOfPath(url: URL): ViewRoute | { readonly askId: AskId } | null {
   if (url.pathname === "/") return url.search === "" ? routeOfHash(url.hash) : null;
   const name = /^\/ask\/([^/]+)$/.exec(url.pathname)?.[1];
   // The consent of an app has a page of its own.
   if (name === undefined || /^(client|oauth)-/.test(name) || !["", "?request=1"].includes(url.search))
     return null;
   try {
-    return { askId: decodeURIComponent(name) as AskId, account: url.search !== "" };
+    return { askId: decodeURIComponent(name) as AskId };
   } catch {
     return null;
   }

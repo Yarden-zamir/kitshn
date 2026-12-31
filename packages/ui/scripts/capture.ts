@@ -712,8 +712,8 @@ try {
         const page = await context.newPage();
         const show = async () => {
           if (shot === "ask") {
-            await page.goto(`${server.url}ask/ask-prune?demo=1`);
-            await page.getByText(/^\d+ of \d+$/).waitFor();
+            await page.goto(`${server.url}ask/request-script?demo=1`);
+            await page.getByRole("button", { name: /^Approve/ }).waitFor();
           } else {
             await page.goto(`${server.url}?demo=1${shot === "returned" ? "&returned=everything" : ""}`);
             await page.getByRole("application", { name: "Rooms map" }).waitFor();

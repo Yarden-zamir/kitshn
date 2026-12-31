@@ -12,7 +12,7 @@ import type {
 } from "@kitshn/core/client";
 import { HIDDEN_RUN } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
-import { DEMO_VIEWER } from "../ask/demo.ts";
+import { DEMO_VIEWER } from "./demo-viewer.ts";
 import type { EventsSource } from "./events.ts";
 
 const MINUTE = 60_000;

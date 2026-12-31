@@ -1,6 +1,6 @@
 // What proxies left behind: an update, a copy that comes back and Undo keep the cards and bring nothing else back.
 import { runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { TABLES, migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -105,33 +105,28 @@ const LEFT = {
   tokens: [],
 };
 
-describe.each([
-  ["without combined approvals", false],
-  ["with combined approvals", true],
-])("%s", (_name, identity) => {
-  it("an update keeps the card with a note, and ends each token and its share", () =>
-    inEmpty((storage) => {
-      old(storage, identity);
-      migrateV3(storage);
-      expect(left(storage.sql)).toEqual(LEFT);
-      expect(
-        storage.sql.exec("SELECT 1 FROM capability_sync WHERE capability='proxy'").toArray(),
-      ).toHaveLength(0);
-      // Also when the table is wide again, a second update leaves the note there once.
-      widen(storage.sql);
-      migrateV3(storage);
-      expect(left(storage.sql)).toEqual(LEFT);
-    }));
+it("an update keeps the card with a note, and ends each token and its share", () =>
+  inEmpty((storage) => {
+    old(storage, true);
+    migrateV3(storage);
+    expect(left(storage.sql)).toEqual(LEFT);
+    expect(storage.sql.exec("SELECT 1 FROM capability_sync WHERE capability='proxy'").toArray()).toHaveLength(
+      0,
+    );
+    // Also when the table is wide again, a second update leaves the note there once.
+    widen(storage.sql);
+    migrateV3(storage);
+    expect(left(storage.sql)).toEqual(LEFT);
+  }));
 
-  it("a copy from before comes back the same way", async () => {
-    const copy = await inEmpty(async (storage) => {
-      old(storage, identity);
-      return copyOf(storage.sql);
-    });
-    await inEmpty(async (storage) => {
-      await returnInto(storage, copy);
-      expect(left(storage.sql)).toEqual(LEFT);
-    });
+it("a copy from before comes back the same way", async () => {
+  const copy = await inEmpty(async (storage) => {
+    old(storage, true);
+    return copyOf(storage.sql);
+  });
+  await inEmpty(async (storage) => {
+    await returnInto(storage, copy);
+    expect(left(storage.sql)).toEqual(LEFT);
   });
 });
 

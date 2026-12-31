@@ -2,7 +2,6 @@
    no press. So the strip goes with it, behind what stands in it. Each rule that lifts something belongs here, before the
    rules of its press. `lift.test.ts` looks for others. */
 .btn:hover:not(:disabled),
-.ask-place:hover:not(:disabled),
 .ask-entity-link:hover,
 button.entity-chip:hover,
 button.chip:hover,

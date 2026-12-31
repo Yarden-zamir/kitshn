@@ -3,7 +3,7 @@
 // one. On 30 December 2026 an update failed like that where combined approvals were on.
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";
 import { ADDITIONS, migrateV3 } from "../src/v3/db/schema.ts";
@@ -172,138 +172,132 @@ it("ten levels are the limit here", () =>
     expect(levels(sql, "INSERT INTO last VALUES(1)")).toBe(1);
   }));
 
-describe.each([
-  ["with combined approvals", true],
-  ["without combined approvals", false],
-])("%s", (_name, on) => {
-  it.each(["as made", "reversed"] as const)(
-    "every write to every table leaves room for two more triggers, made in the order: %s",
-    (order) =>
-      kitshn(on, (sql) => {
-        inOrder(sql, order);
-        const deep = [...writes(sql)]
-          .map((statement) => ({ levels: levels(sql, statement), statement: statement.slice(0, 60) }))
-          .filter((each) => each.levels > LEVELS - SPARE);
-        expect(deep).toEqual([]);
-      }),
-    60_000,
-  );
-
-  it.each([
-    ["the order of a new kitshn", false],
-    ["the bad order", true],
-  ])("updates a kitshn whose old triggers of meta have %s, and takes nothing twice", (_order, reversed) =>
-    kitshn(on, (sql, storage) => {
-      oldMeta(sql, reversed);
-      const version = getMeta(sql, "v3_schema_version");
-      const rows = () =>
-        ["members", "member_edges", "wires"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
-      const before = rows();
-      // A start that fails at its end leaves nothing, and the next one does all of it.
-      sql.exec(
-        "CREATE TRIGGER stops BEFORE INSERT ON meta WHEN NEW.key='v3_additions' BEGIN SELECT RAISE(ABORT,'stop'); END",
-      );
-      expect(() => update(sql, storage)).toThrow("stop");
-      expect(names(sql, "tbl_name='meta' AND name GLOB 'graph_schema_*'")).toHaveLength(3);
-      sql.exec("DROP TRIGGER stops");
-      update(sql, storage);
-      expect(getMeta(sql, "v3_schema_version")).toBe(version);
-      expect(rows()).toEqual(before);
-      expect(names(sql, "tbl_name='meta'").map(({ name }) => name)).toEqual(
-        ACTIONS.map((action) => `policy_meta_${action}`),
-      );
+it.each(["as made", "reversed"] as const)(
+  "every write to every table leaves room for two more triggers, made in the order: %s",
+  (order) =>
+    kitshn(true, (sql) => {
+      inOrder(sql, order);
+      const deep = [...writes(sql)]
+        .map((statement) => ({ levels: levels(sql, statement), statement: statement.slice(0, 60) }))
+        .filter((each) => each.levels > LEVELS - SPARE);
+      expect(deep).toEqual([]);
     }),
-  );
+  60_000,
+);
 
-  it("removes a Member who approves, also after an update from the bad order", () =>
-    kitshn(on, (sql, storage) => {
-      oldMeta(sql, true);
-      if (on) expect(() => deleteMember(sql, "m0")).toThrow("triggers nested too deep");
-      update(sql, storage);
-      const was = [getMeta(sql, "graph_revision"), getMeta(sql, "policy_epoch")];
-      deleteMember(sql, "m0");
-      // The views of kitshn keep their Wires.
-      expect(sql.exec("SELECT id FROM wires WHERE who NOT GLOB 'view:*'").toArray()).toEqual([]);
-      expect(sql.exec("SELECT 1 FROM member_edges WHERE member_id='m0'").toArray()).toEqual([]);
-      if (on) expect(sql.exec("SELECT 1 FROM wire_requirements").toArray()).toEqual([]);
-      expect(getMeta(sql, "graph_revision")).not.toBe(was[0]);
-      expect(was[1]).toEqual(expect.any(String));
-    }));
+it.each([
+  ["the order of a new kitshn", false],
+  ["the bad order", true],
+])("updates a kitshn whose old triggers of meta have %s, and takes nothing twice", (_order, reversed) =>
+  kitshn(true, (sql, storage) => {
+    oldMeta(sql, reversed);
+    const version = getMeta(sql, "v3_schema_version");
+    const rows = () =>
+      ["members", "member_edges", "wires"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
+    const before = rows();
+    // A start that fails at its end leaves nothing, and the next one does all of it.
+    sql.exec(
+      "CREATE TRIGGER stops BEFORE INSERT ON meta WHEN NEW.key='v3_additions' BEGIN SELECT RAISE(ABORT,'stop'); END",
+    );
+    expect(() => update(sql, storage)).toThrow("stop");
+    expect(names(sql, "tbl_name='meta' AND name GLOB 'graph_schema_*'")).toHaveLength(3);
+    sql.exec("DROP TRIGGER stops");
+    update(sql, storage);
+    expect(getMeta(sql, "v3_schema_version")).toBe(version);
+    expect(rows()).toEqual(before);
+    expect(names(sql, "tbl_name='meta'").map(({ name }) => name)).toEqual(
+      ACTIONS.map((action) => `policy_meta_${action}`),
+    );
+  }),
+);
 
-  /** What a write renews. The old triggers and the ones of today must say the same. */
-  const renews = (sql: SqlStorage, write: string) => {
-    sql.exec("DELETE FROM meta WHERE key='pages_dirty'");
-    const marks = () => ["graph_revision", "policy_epoch"].map((key) => getMeta(sql, key));
-    const was = marks();
-    sql.exec(write);
-    const is = marks();
-    return { graph: is[0] !== was[0], policy: is[1] !== was[1], pages: getMeta(sql, "pages_dirty") !== null };
+it("removes a Member who approves, also after an update from the bad order", () =>
+  kitshn(true, (sql, storage) => {
+    oldMeta(sql, true);
+    expect(() => deleteMember(sql, "m0")).toThrow("triggers nested too deep");
+    update(sql, storage);
+    const was = [getMeta(sql, "graph_revision"), getMeta(sql, "policy_epoch")];
+    deleteMember(sql, "m0");
+    // The views of kitshn keep their Wires.
+    expect(sql.exec("SELECT id FROM wires WHERE who NOT GLOB 'view:*'").toArray()).toEqual([]);
+    expect(sql.exec("SELECT 1 FROM member_edges WHERE member_id='m0'").toArray()).toEqual([]);
+    expect(sql.exec("SELECT 1 FROM wire_requirements").toArray()).toEqual([]);
+    expect(getMeta(sql, "graph_revision")).not.toBe(was[0]);
+    expect(was[1]).toEqual(expect.any(String));
+  }));
+
+/** What a write renews. The old triggers and the ones of today must say the same. */
+const renews = (sql: SqlStorage, write: string) => {
+  sql.exec("DELETE FROM meta WHERE key='pages_dirty'");
+  const marks = () => ["graph_revision", "policy_epoch"].map((key) => getMeta(sql, key));
+  const was = marks();
+  sql.exec(write);
+  const is = marks();
+  return { graph: is[0] !== was[0], policy: is[1] !== was[1], pages: getMeta(sql, "pages_dirty") !== null };
+};
+const KEYS = [
+  "pause_mode",
+  "signed_out_at",
+  "machine-path-audiences",
+  "publishing_zones",
+  "identity-projection-drain",
+  "identity-switch",
+  "v3_additions",
+  "site-hook-client:a",
+  "something_else",
+];
+const META = KEYS.flatMap((key) => [
+  `DELETE FROM meta WHERE key='${key}'`,
+  `INSERT INTO meta VALUES('${key}','0')`,
+  `UPDATE meta SET value='lockdown' WHERE key='${key}'`,
+  `UPDATE meta SET value='7' WHERE key='${key}'`,
+  `INSERT OR REPLACE INTO meta VALUES('${key}','8')`,
+  `INSERT INTO meta VALUES('${key}','9') ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+  `UPDATE meta SET value='lockdown' WHERE key='${key}'`,
+  `DELETE FROM meta WHERE key='${key}'`,
+]);
+const MAP = [
+  "UPDATE rooms SET name='Other' WHERE id='team'",
+  "UPDATE cards SET name='Other' WHERE id='box1'",
+  "UPDATE card_capabilities SET config=config WHERE card_id='box1'",
+  "UPDATE members SET body=body WHERE id='m5'",
+  "DELETE FROM member_edges WHERE member_id='m5'",
+  "UPDATE wires SET ends_at=99 WHERE id='plain'",
+  "INSERT INTO card_tags(card_id,tag) VALUES('box1','archived')",
+  "DELETE FROM cards WHERE id='box2'",
+  "DELETE FROM members WHERE id='m9'",
+  "UPDATE trust_settings SET default_age_ms=default_age_ms+1",
+  "DELETE FROM wires WHERE id='both'",
+  "DELETE FROM wires WHERE id='plain'",
+  "DELETE FROM members WHERE id='m0'",
+  "DELETE FROM rooms WHERE id='empty'",
+];
+const PROJECTED = [
+  "INSERT INTO plugin_kv(plugin_kind,scope_key,blob) VALUES('daemon-exposures','a',x'00')",
+  "DELETE FROM plugin_kv WHERE plugin_kind='daemon-exposures'",
+  "INSERT INTO cf_objects(kind,key) VALUES('dns','a')",
+  "DELETE FROM cf_objects WHERE key='a'",
+];
+it("each write renews what it renewed before: the revision of the map, the rules of the machines and the public pages", async () => {
+  const all = [...META, ...MAP, ...PROJECTED];
+  const say = async (old: boolean) => {
+    const said: string[] = [];
+    await kitshn(true, (sql) => {
+      if (old) oldMeta(sql);
+      for (const write of all) said.push(write + " → " + JSON.stringify(renews(sql, write)));
+    });
+    return said;
   };
-  const KEYS = [
-    "pause_mode",
-    "signed_out_at",
-    "machine-path-audiences",
-    "publishing_zones",
-    "identity-projection-drain",
-    "identity-switch",
-    "v3_additions",
-    "site-hook-client:a",
-    "something_else",
-  ];
-  const META = KEYS.flatMap((key) => [
-    `DELETE FROM meta WHERE key='${key}'`,
-    `INSERT INTO meta VALUES('${key}','0')`,
-    `UPDATE meta SET value='lockdown' WHERE key='${key}'`,
-    `UPDATE meta SET value='7' WHERE key='${key}'`,
-    `INSERT OR REPLACE INTO meta VALUES('${key}','8')`,
-    `INSERT INTO meta VALUES('${key}','9') ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    `UPDATE meta SET value='lockdown' WHERE key='${key}'`,
-    `DELETE FROM meta WHERE key='${key}'`,
-  ]);
-  const MAP = [
-    "UPDATE rooms SET name='Other' WHERE id='team'",
-    "UPDATE cards SET name='Other' WHERE id='box1'",
-    "UPDATE card_capabilities SET config=config WHERE card_id='box1'",
-    "UPDATE members SET body=body WHERE id='m5'",
-    "DELETE FROM member_edges WHERE member_id='m5'",
-    "UPDATE wires SET ends_at=99 WHERE id='plain'",
-    "INSERT INTO card_tags(card_id,tag) VALUES('box1','archived')",
-    "DELETE FROM cards WHERE id='box2'",
-    "DELETE FROM members WHERE id='m9'",
-    ...(on
-      ? ["UPDATE trust_settings SET default_age_ms=default_age_ms+1", "DELETE FROM wires WHERE id='both'"]
-      : []),
-    "DELETE FROM wires WHERE id='plain'",
-    "DELETE FROM members WHERE id='m0'",
-    "DELETE FROM rooms WHERE id='empty'",
-  ];
-  const PROJECTED = [
-    "INSERT INTO plugin_kv(plugin_kind,scope_key,blob) VALUES('daemon-exposures','a',x'00')",
-    "DELETE FROM plugin_kv WHERE plugin_kind='daemon-exposures'",
-    "INSERT INTO cf_objects(kind,key) VALUES('dns','a')",
-    "DELETE FROM cf_objects WHERE key='a'",
-  ];
-  it("each write renews what it renewed before: the revision of the map, the rules of the machines and the public pages", async () => {
-    const all = [...META, ...MAP, ...PROJECTED];
-    const say = async (old: boolean) => {
-      const said: string[] = [];
-      await kitshn(on, (sql) => {
-        if (old) oldMeta(sql);
-        for (const write of all) said.push(write + " → " + JSON.stringify(renews(sql, write)));
-      });
-      return said;
-    };
-    const today = await say(false);
-    expect(today).toEqual(await say(true));
-    // And the comparison compares something.
-    for (const write of MAP) expect(today).toContain(`${write} → {"graph":true,"policy":false,"pages":true}`);
-    for (const key of KEYS.slice(0, 5))
-      expect(today.find((each) => each.startsWith(`UPDATE meta SET value='7' WHERE key='${key}'`))).toContain(
-        '"policy":true',
-      );
-    for (const write of PROJECTED)
-      expect(today).toContain(`${write} → {"graph":false,"policy":true,"pages":false}`);
-  });
+  const today = await say(false);
+  expect(today).toEqual(await say(true));
+  // And the comparison compares something.
+  for (const write of MAP) expect(today).toContain(`${write} → {"graph":true,"policy":false,"pages":true}`);
+  for (const key of KEYS.slice(0, 5))
+    expect(today.find((each) => each.startsWith(`UPDATE meta SET value='7' WHERE key='${key}'`))).toContain(
+      '"policy":true',
+    );
+  for (const write of PROJECTED)
+    expect(today).toContain(`${write} → {"graph":false,"policy":true,"pages":false}`);
 });
 
 it("the first steps of an update make the triggers of meta, before any step that is compiled with them", () => {

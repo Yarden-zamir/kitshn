@@ -18,8 +18,6 @@ import { RequiresRow } from "./Impact.tsx";
 import { moveDiff, moveGate, wireTargetDiff } from "./impact.ts";
 import { MatrixDiff } from "./MatrixDiff.tsx";
 import { MoveTo } from "./MoveTo.tsx";
-import { PendingMoveDiff } from "./PendingMoves.tsx";
-import type { PendingMove } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const graph = () => buildGraph(demoGraph(NOW));
@@ -76,26 +74,6 @@ describe("MoveTo", () => {
     expect(screen.getByRole("status").textContent).toContain("No gate");
     tap();
     expect(onMove).toHaveBeenCalledWith("sites");
-  });
-
-  it("names the gate that a move takes away in the diff of a pending move, and shows no diff of a partial map", () => {
-    const g = graph();
-    const minecraft = g.cards.get("minecraft")!;
-    const move = {
-      subject: { kind: "card", card: minecraft },
-      from: g.rooms.get("games")!,
-      to: g.rooms.get("home-lab")!,
-    } as PendingMove;
-    const { rerender } = render(<PendingMoveDiff graph={g} complete move={move} now={NOW} />);
-    const chip = within(screen.getByRole("group", { name: "Access after the change" }))
-      .getByText("you")
-      .closest(".chip");
-    expect(chip?.className).toContain("diff-wider");
-    expect(chip?.textContent).toContain("no longer asks dana");
-
-    rerender(<PendingMoveDiff graph={g} complete={false} move={move} now={NOW} />);
-    expect(screen.queryByRole("group", { name: "Access after the change" })).toBeNull();
-    expect(screen.getByRole("note").textContent).toContain("You see a part of the map");
   });
 
   it("previews a Room that the rule blocks for the viewer, and does not move there", async () => {

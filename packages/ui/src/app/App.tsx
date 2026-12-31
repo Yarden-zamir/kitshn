@@ -52,15 +52,12 @@ import {
 import { Connections } from "../panels/Connection.tsx";
 import { loginOver, useIdentity } from "../ask/use-identity.ts";
 import { messageOf } from "../panels/load.tsx";
-import { useNow } from "../ask/AskApp.tsx";
-import type { AskNav } from "../ask/AskParts.tsx";
-import type { AskView } from "../ask/model.ts";
+import { useNow } from "../lib/now.ts";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import {
   AUTH_CHANNEL,
   PASSKEY_CHANNEL,
   PASSKEY_START_PATH,
-  SESSION_EXPIRED,
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
@@ -101,7 +98,6 @@ import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import { forgetDrafts } from "../lib/drafts.ts";
-import { KernelReadError } from "../lib/kernel.ts";
 import { onLateAnswer } from "../lib/map-requests.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
@@ -153,12 +149,17 @@ import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { isSessionExpired, moveCards, type PlacesFirst, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
+import { moveCards, type PlacesFirst, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
-import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, LoginOverToast, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
+import {
+  InboxPanel,
+  LoginOverToast,
+  RequestArrived,
+  useDemoRequests,
+  type OpenedAsk,
+} from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -403,14 +404,11 @@ const standsAt = (layout: Layout, rooms: Layout["rooms"]) =>
 
 /** What the live events asked this tab to read since its last read. */
 interface DueReads {
-  readonly inbox: boolean;
-  /** The new Ask that the toast names. */
-  readonly announce: string | null;
   readonly live: boolean;
   readonly system: boolean;
 }
 const NO_SCREENS: NonNullable<RoomsSnapshot["screens"]> = [];
-const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false };
+const NOTHING_DUE: DueReads = { live: false, system: false };
 
 export function App({
   demo,
@@ -426,9 +424,6 @@ export function App({
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [inboxAsks, setAsks] = useState<readonly AskView[]>([]);
-  const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
-  const [toastId, setToastId] = useState<string | null>(null);
   // One selection can need separate approvals to stage and apply. Retry the exact image reference.
   const stagedIcons = useRef(new Map<string, string>());
   const [stagedCount, setStagedCount] = useState(0);
@@ -583,7 +578,7 @@ export function App({
   const loginPrompt = useLoginPrompt();
   // A silent cookie check lets the next gated action open Access on the original gesture.
   useEffect(() => {
-    const probe = source.asks.probePasskey;
+    const probe = source.passkey.probePasskey;
     if (!probe) return;
     probe();
     window.addEventListener("focus", probe);
@@ -593,24 +588,6 @@ export function App({
   useLayoutEffect(() => {
     loadStatusRef.current = store.load.status;
   }, [store.load.status]);
-  const loadInbox = async (announce: string | null) => {
-    // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
-    source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
-    let list: readonly AskView[];
-    try {
-      list = await source.inbox();
-    } catch (error) {
-      // Until the map loads, its own screen explains an expired session, so the Inbox stays quiet.
-      if (isSessionExpired(error)) {
-        if (loadStatusRef.current === "ready") store.setNotice(SESSION_EXPIRED);
-        // Whoever kitshn does not know has no Inbox, and the map says so.
-      } else if (!(error instanceof KernelReadError && error.noMember))
-        store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
-      return;
-    }
-    setAsks(list);
-    if (announce !== null) setToastId(announce);
-  };
   const readDue = useRef(() => {});
   // A read of a website that failed goes again once somebody is back, or the live connection is.
   const { live } = store;
@@ -628,9 +605,8 @@ export function App({
   }, []);
   useLayoutEffect(() => {
     readDue.current = () => {
-      const { inbox, announce, live, system } = due.current;
+      const { live, system } = due.current;
       due.current = NOTHING_DUE;
-      if (inbox) void loadInbox(announce);
       if (live) setLiveTick((tick) => tick + 1);
       if (system) setSystemTick((tick) => tick + 1);
     };
@@ -642,8 +618,6 @@ export function App({
         event.type === "ask.created" || event.type === "ask.answered" || event.type === "ask.used";
       const before = due.current;
       due.current = {
-        inbox: before.inbox || graphChanged || askChanged,
-        announce: event.type === "ask.created" ? event.askId : before.announce,
         live: before.live || graphChanged || askChanged || jobMoved || event.type === "requests.changed",
         system: before.system || graphChanged || askChanged || event.type === "place.status",
       };
@@ -686,7 +660,6 @@ export function App({
   };
 
   useEffect(() => {
-    void loadInbox(null);
     // Loads once per source; later changes arrive as live events.
   }, [source]);
 
@@ -799,6 +772,7 @@ export function App({
   );
   /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
   const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
+  const demoRequests = useDemoRequests(source.requests);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
     store.setNotice(message);
     void store.refresh();
@@ -810,25 +784,18 @@ export function App({
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
-    setToastId(null);
   };
-  /** Opens the Inbox on one request. The queue of a tab that was hidden can be old, so this reads it again. */
-  const openAsk = (id: AskId, account: boolean) => {
-    const next = { id, account, read: false, nonce: Date.now() };
+  /** Opens the Inbox on one request. */
+  const openAsk = (id: AskId) => {
     openInbox();
-    setOpened(next);
-    // The address does not say which way a request asks.
-    const kept = account || !identity ? account : keptAsRequest(id);
-    void Promise.all([kept, loadInbox(null)]).then(([account]) =>
-      setOpened((now) => (now?.nonce === next.nonce ? { ...now, account, read: true } : now)),
-    );
+    setOpened({ id, nonce: Date.now() });
   };
   /** The map's side of a tapped notification (lib/open.ts). null: only a load shows this address. */
   const showInPlace = (url: URL): InPlace | null => {
     if (store.load.status !== "ready") return null;
     const target = routeOfPath(url);
-    if (target === null || ("askId" in target && target.account && !identity)) return null;
-    if ("askId" in target) return { leaves: true, show: () => openAsk(target.askId, target.account) };
+    if (target === null || ("askId" in target && !identity && !source.requests)) return null;
+    if ("askId" in target) return { leaves: true, show: () => openAsk(target.askId) };
     return {
       leaves: hashOfRoute(target) !== hashOfRoute(route),
       show: () => {
@@ -1212,24 +1179,6 @@ export function App({
   );
 
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
-  // A queued Ask can predate the map's display name. Keep the Worker's review and command intact.
-  const asks = useMemo(
-    () =>
-      inboxAsks.map((ask) => {
-        const member = ready?.members.get(ask.caller.id);
-        if (!member || ask.caller.name === member.name) return ask;
-        if (
-          ask.caller.name !== member.id &&
-          (member.kind !== "leaf" || ask.caller.name !== member.externalId)
-        )
-          return ask;
-        return { ...ask, caller: { ...ask.caller, name: member.name } };
-      }),
-    [inboxAsks, ready],
-  );
-  const askToast = asks.find((ask) => ask.id === toastId);
-  const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
-
   useBackCloses(openCard !== null || panel !== null || selected.length >= 2, () => {
     closePanel();
     closeCardPanel();
@@ -1489,26 +1438,10 @@ export function App({
     },
     onInspectMember: inspectMember,
   };
-  /** The caller and target of an Ask in the Inbox. Each one leaves the Inbox for the map. */
-  const askNav: AskNav = {
-    onOpenMember: inspectMember,
-    onOpenCard: (cardId) => entityNav.onOpenCard?.(cardId),
-    onOpenRoom(roomId) {
-      toMap();
-      focusRoom(roomId);
-    },
-  };
-
   // What somebody opens here from outside, such as an agent. The page of a request to an account is in the Inbox too.
-  const findRequest = (id: AskId) => {
-    const account =
-      identity !== undefined &&
-      identity !== null &&
-      [...identity.requests, ...identity.mine].some((each) => each.id === id);
-    return account || asks.some((each) => each.id === id) || myAsks.some((each) => each.id === id)
-      ? () => openAsk(id, account)
-      : null;
-  };
+  const requests = identity ?? demoRequests;
+  const findRequest = (id: AskId) =>
+    [...requests.requests, ...requests.mine].some((each) => each.id === id) ? () => openAsk(id) : null;
   /** The search that a call put there. Another call may take its place, but never what somebody typed. */
   const [calledSearch, setCalledSearch] = useState("");
   const hostNow =
@@ -1626,7 +1559,7 @@ export function App({
             home={homeTab}
             current={route.view}
             onSelect={selectView}
-            inbox={asks.length + (identity?.count ?? 0)}
+            inbox={identity?.count ?? demoRequests.requests.length}
             unknown={noLogin}
             health={health.now.length}
             disabled={ready === null}
@@ -1849,15 +1782,7 @@ export function App({
                 }
                 apps={source.apps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
-                asksToAnswer={asks}
-                myAsks={myAsks}
-                requested={
-                  identity
-                    ? { mine: identity.mine, toAnswer: identity.requests, open: (id) => openAsk(id, true) }
-                    : undefined
-                }
-                askSource={source.asks}
-                onAsksChanged={() => void loadInbox(null)}
+                requested={{ mine: requests.mine, toAnswer: requests.requests, open: openAsk }}
                 onNewRoom={() => setNewRoom(true)}
                 checks={env.checks}
                 issues={issues}
@@ -1912,7 +1837,6 @@ export function App({
                 store={store}
                 actions={store.actions}
                 devices={source.devices}
-                asks={whoAsks}
                 initialMemberId={whoInit.memberId}
                 initialNonce={whoInit.nonce}
                 focused={page.who}
@@ -2019,13 +1943,8 @@ export function App({
                 key={opened?.nonce}
                 opened={opened}
                 identity={identity}
-                asks={asks}
-                source={source.asks}
-                graph={ready}
-                complete={snapshot.admin}
-                graphInput={snapshot.graph}
+                source={source.requests}
                 onClose={toMap}
-                nav={askNav}
               />
             )}
             {iconCard && gates && (
@@ -2391,14 +2310,6 @@ export function App({
 
         {identity && !inboxOpen && !noLogin && <RequestArrived identity={identity} />}
         {identity && !inboxOpen && noLogin && <LoginOverToast identity={identity} />}
-        {/* The other one can be in the middle of a passkey, so this one waits. */}
-        {askToast && !inboxOpen && !identity?.fresh.length && (
-          <AskToast
-            ask={askToast}
-            onOpen={() => openAsk(askToast.id, false)}
-            onDismiss={() => setToastId(null)}
-          />
-        )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {linkedId && !linked && ready && store.load.status === "ready" && (
           <ToastRegion>

@@ -376,31 +376,3 @@ for (const way of WAYS) {
     expect(sent).toHaveBeenCalledTimes(1);
   });
 }
-scenario(
-  "without combined approvals: a detached command starts nothing after signing out everywhere",
-  async (f) => {
-    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
-    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
-    machineOf(f);
-    await setUp(f, "one approver", { ...RESTART, cardId: "box" });
-    f.flags.enabled = false;
-    f.changed();
-    const send = () => f.op("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
-    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    const { askId } = await send();
-    f.advance(1000);
-    putMeta(f.sql, SIGNED_OUT_KEY, String(Date.now()));
-    f.advance(1000);
-    const late = await f.op("jo", "ask.answer", { askId, ...yes });
-    await f.done();
-    expect(late.ok, JSON.stringify(late)).toBe(false);
-    expect(sent).not.toHaveBeenCalled();
-    // They sign in again and ask anew.
-    f.advance(1000);
-    const { askId: next } = await send();
-    expect(next).not.toBe(askId);
-    expect(await f.op("jo", "ask.answer", { askId: next, ...yes })).toMatchObject({ ok: true });
-    await f.done();
-    expect(sent).toHaveBeenCalledTimes(1);
-  },
-);

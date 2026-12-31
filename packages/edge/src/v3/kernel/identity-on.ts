@@ -16,12 +16,6 @@ const stored = (sql: SqlStorage) => Option.getOrNull(decode(getMeta(sql, IDENTIT
 
 export const identitySwitchedOn = (sql: SqlStorage) => identityEnabled(sql) && stored(sql)?.state === "on";
 
-/** An ordinary request from after this time never keeps another one with the ordinary requests. */
-export function switchedOnAt(sql: SqlStorage): number {
-  const now = stored(sql);
-  return (now?.state === "on" && now.since) || Number.MAX_SAFE_INTEGER;
-}
-
 /** Why no passkey counts. Each message is for an owner. */
 export type PasskeyProblem = {
   readonly code: "setup" | "passkey-account" | "passkey-policy" | "passkey-token" | "passkey-policy-unknown";

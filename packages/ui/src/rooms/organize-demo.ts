@@ -22,12 +22,11 @@ type Result = OpResult<Command["name"]>;
 /** A demo map has one viewer. Keep its receipts and one-shot consents for the life of that map. */
 export function demoOrganizer() {
   const done = new Map<string, { input: string; result: Result }>();
-  const approved = new Set<string>();
   return (
     snapshot: RoomsSnapshot,
     call: Command,
     passkey: boolean,
-    ask: (text: string, approver: string, approve: () => void) => Result,
+    ask: (text: string, approver: string) => Result,
     commit: (next: RoomsSnapshot, roomId: RoomId) => ChangeId,
   ): Result => {
     const { input } = call;
@@ -54,17 +53,14 @@ export function demoOrganizer() {
           ? { ok: false, error: { code: "passkey", message: "This change needs your passkey." } }
           : { ok: false, error: { code: "refused", message: "You lack access for this change." } };
       }
-      const consent = canonicalJson({ input, plan });
-      if (verdict.verdict === "ask" && !approved.delete(consent)) {
+      if (verdict.verdict === "ask") {
         const approver = organizeApprover(verdict.pending);
         if (!approver)
           return {
             ok: false,
             error: { code: "refused", message: "No approver covers every part of this change." },
           };
-        return ask(organizeText(plan), graph.members.get(approver)?.name ?? approver, () =>
-          approved.add(consent),
-        );
+        return ask(organizeText(plan), graph.members.get(approver)?.name ?? approver);
       }
       const roomId = crypto.randomUUID() as RoomId;
       const next = organizedGraph(snapshot.graph, plan, roomId);

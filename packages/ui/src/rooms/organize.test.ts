@@ -66,54 +66,20 @@ describe("one organization request", () => {
     }
   });
 
-  it.each(["approve", "deny"] as const)(
-    "keeps the map intact until an answer, and the approval makes the Room (%s)",
-    async (answer) => {
-      const source = demoRoomsSource({ latencyMs: 0, live: false });
-      const spy = vi.spyOn(source, "call");
-      const hook = renderHook(() => useRooms(source, () => {}));
-      await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
-      const before = (await source.load()).graph;
-      const askId = await act(async () => {
-        const pending = await hook.result.current.run(name, input);
-        if (pending.ok || !("askId" in pending)) throw new Error("Missing Ask");
-        return pending.askId;
-      });
-      expect((await source.load()).graph).toEqual(before);
-      expect(hook.result.current.canUndo).toBe(false);
-      await act(async () => {
-        await source.asks.answer(
-          answer === "approve"
-            ? { askId, answer, duration: "once", targetScope: "card", opScope: "op" }
-            : { askId, answer },
-          { passkey: false, keepalive: false },
-        );
-      });
-      if (answer === "deny") {
-        expect(spy).toHaveBeenCalledTimes(1);
-        expect((await source.load()).graph).toEqual(before);
-        return;
-      }
-      expect(spy.mock.calls).toEqual([[name, input]]);
-      const after = (await source.load()).graph;
-      const room = after.rooms.find((room) => room.name === input.name);
-      expect(room?.parentRoomId).toBe("games");
-      expect(after.cards.find((card) => card.id === "minecraft")?.roomId).toBe(room?.id);
-      // The same call again answers what was made.
-      expect(await act(() => hook.result.current.run(name, input))).toMatchObject({
-        ok: true,
-        data: { roomId: room?.id },
-      });
-      expect(await source.call(name, { ...input, name: "Different" })).toMatchObject({
-        ok: false,
-        error: { code: "invalid" },
-      });
-      expect((await source.load()).graph).toEqual(after);
-      act(() => hook.result.current.undo());
-      await waitFor(() => expect(hook.result.current.canUndo).toBe(false));
-      expect((await source.load()).graph).toEqual(before);
-    },
-  );
+  it("keeps the map intact while somebody is asked", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const spy = vi.spyOn(source, "call");
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const before = (await source.load()).graph;
+    await act(async () => {
+      const pending = await hook.result.current.run(name, input);
+      if (pending.ok || !("askId" in pending)) throw new Error("Missing Ask");
+    });
+    expect((await source.load()).graph).toEqual(before);
+    expect(hook.result.current.canUndo).toBe(false);
+    expect(spy.mock.calls).toEqual([[name, input]]);
+  });
 
   it.each([
     ["approved", { state: "consumed", ran: "done" }, "done", 1],

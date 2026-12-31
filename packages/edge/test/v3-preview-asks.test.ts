@@ -2,8 +2,7 @@
 // "once" covers one push.
 import { describe, expect } from "vitest";
 import { evaluateRule, type CardId, type JsonObject, type MemberId, saidOnce } from "@kitshn/core";
-import { getCard, putCard, putMeta, putValue, putWire } from "../src/v3/db/store.ts";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { getCard, putCard, putValue, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
@@ -365,38 +364,37 @@ describe("the address of a preview whose repository needs no approval", () => {
     recipe(f, USUAL);
     expect(await ensure(f, push(10, 10), at(10, "shop-pr-10.example.org"))).toMatchObject({ ok: false });
   });
-  for (const on of [true, false])
-    scenario(
-      `asks whoever is closest to the app and may use the domain, with combined approvals ${on ? "on" : "off"}`,
-      async (f) => {
-        start(f);
-        only(f, null);
-        f.flags.enabled = on;
-        const once = { duration: "once", targetScope: "card", opScope: "op" };
-        const says = async (who: string, askId: string | undefined) =>
-          (await f.op(who, "ask.answer", { askId, answer: "approve", ...once })).ok;
-        // jo fully holds the Room of the app, and nothing of the domain.
-        const first = await ensure(f);
-        expect(await says("jo", first.askId)).toBe(false);
-        expect(await says("owner", first.askId)).toBe(true);
-        expect(await ensure(f)).toMatchObject({ ok: true });
-        // With the domain, jo decides, also about an address that no preview had yet.
-        f.grant("zone-example_com", "jo", { id: "jo-zone", targetKind: "card", level: "use" });
-        f.changed();
-        const other = at(6, "beta.example.com");
-        const second = await ensure(f, push(2, 6), other);
-        expect(second, JSON.stringify(second)).toMatchObject({ ok: false, askId: expect.any(String) });
-        expect(await says("jo", second.askId)).toBe(true);
-        expect(await ensure(f, push(2, 6), other)).toMatchObject({ ok: true });
-        // An answer that comes after the right is gone counts no more.
-        const last = at(7, "gamma.example.com");
-        const third = await ensure(f, push(3, 7), last);
-        f.sql.exec("DELETE FROM wires WHERE id='jo-zone'");
-        f.changed();
-        await says("jo", third.askId);
-        expect(await ensure(f, push(3, 7), last)).toMatchObject({ ok: false });
-      },
-    );
+  scenario(
+    "asks whoever is closest to the app and may use the domain, with combined approvals on",
+    async (f) => {
+      start(f);
+      only(f, null);
+
+      const once = { duration: "once", targetScope: "card", opScope: "op" };
+      const says = async (who: string, askId: string | undefined) =>
+        (await f.op(who, "ask.answer", { askId, answer: "approve", ...once })).ok;
+      // jo fully holds the Room of the app, and nothing of the domain.
+      const first = await ensure(f);
+      expect(await says("jo", first.askId)).toBe(false);
+      expect(await says("owner", first.askId)).toBe(true);
+      expect(await ensure(f)).toMatchObject({ ok: true });
+      // With the domain, jo decides, also about an address that no preview had yet.
+      f.grant("zone-example_com", "jo", { id: "jo-zone", targetKind: "card", level: "use" });
+      f.changed();
+      const other = at(6, "beta.example.com");
+      const second = await ensure(f, push(2, 6), other);
+      expect(second, JSON.stringify(second)).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(await says("jo", second.askId)).toBe(true);
+      expect(await ensure(f, push(2, 6), other)).toMatchObject({ ok: true });
+      // An answer that comes after the right is gone counts no more.
+      const last = at(7, "gamma.example.com");
+      const third = await ensure(f, push(3, 7), last);
+      f.sql.exec("DELETE FROM wires WHERE id='jo-zone'");
+      f.changed();
+      await says("jo", third.askId);
+      expect(await ensure(f, push(3, 7), last)).toMatchObject({ ok: false });
+    },
+  );
   scenario("asks nobody for an address that the preview cannot have", async (f) => {
     start(f);
     only(f, null);
@@ -468,38 +466,6 @@ describe("the address of a preview whose repository needs no approval", () => {
       expect(await send(own), op).not.toContain("has the address");
     }
   });
-
-  scenario("takes no answer that lasts, with combined approvals off", async (f) => {
-    start(f);
-    only(f, null);
-    recipe(f, USUAL);
-    f.flags.enabled = false;
-    const other = at(5, "login.example.com");
-    const { askId } = await ensure(f, push(1), other);
-    const answer = { askId, answer: "approve", duration: "forever", targetScope: "card", opScope: "op" };
-    expect((await f.op("owner", "ask.answer", answer)).error?.message).toBe(
-      "This request needs a one-time approval.",
-    );
-    expect(await f.op("owner", "ask.answer", { ...answer, duration: "once" })).toMatchObject({ ok: true });
-    expect(await ensure(f, push(1), other)).toMatchObject({ ok: true });
-  });
-  scenario("asks one owner also with combined approvals off", async (f) => {
-    start(f);
-    only(f, null);
-    f.flags.enabled = false;
-    const asked = await ensure(f);
-    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
-    const answer = {
-      askId: asked.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    };
-    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
-    expect(await ensure(f)).toMatchObject({ ok: true });
-    expect(await ensure(f, push(3, 6), at(6, "site-pr-6.example.com"))).toMatchObject({ ok: false });
-  });
 });
 describe("other terms, by a share for this one operation", () => {
   for (const [what, ends] of [
@@ -545,26 +511,6 @@ describe("other terms, by a share for this one operation", () => {
       ops: ["deploy.preview_ensure"],
     });
   });
-});
-
-scenario("a read that asks nobody after the start leaves the yes to an older one", async (f) => {
-  f.unshare();
-  f.grant("garden", "bot", { id: "asks", asks: "owner" });
-  const turn = (on: boolean) => {
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
-    f.flags.enabled = on;
-    f.changed();
-  };
-  const job = (jobId: string) => f.op("bot", "jobs.get", { cardId: "site", jobId });
-  turn(false);
-  const { askId } = await job("a");
-  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
-  f.advance(1000);
-  turn(true);
-  expect(await job("b")).toMatchObject({ ok: false, error: { code: "refused" } });
-  // It runs on its yes, and only then finds out that there is no such Job.
-  expect(await job("a")).toMatchObject({ error: { code: "not-found" } });
 });
 
 scenario(

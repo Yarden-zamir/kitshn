@@ -7,7 +7,7 @@ import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import { notePasskeyTrust, PROVIDER_STANDS_IN } from "./identity/passkey-trust.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
-import { identitySwitchedOn, type PasskeyProblem } from "./kernel/identity-on.ts";
+import { type PasskeyProblem } from "./kernel/identity-on.ts";
 import { devIdentity, isLocalhost, LOCAL_POLICY, LocalLogin } from "./local-login.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
@@ -327,9 +327,8 @@ const POLICY_WAIT_MS = 3_000;
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected installationPolicy(): RuntimePolicy | null {
-    const { sql } = this.ctx.storage;
     return {
-      enabled: () => identitySwitchedOn(sql),
+      enabled: () => true,
       // `operations` already stores the prompts of a changed request; no other installation work belongs to it.
       stage: () => undefined,
       // No `allowed`: signed checks need an installed provider for each issuer, and there is none yet.

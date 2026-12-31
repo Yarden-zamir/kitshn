@@ -1,19 +1,9 @@
-// Deploys, releases and pages where one approver is enough: who is asked, and what becomes of a request from before.
-import type { MemberId } from "@kitshn/core";
+// Deploys, releases and pages where one approver is enough: who is asked.
 import { describe, expect } from "vitest";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { END_OLDER_REQUESTS } from "../src/v3/db/schema.ts";
-import { addMemberEdge, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putMember } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, FILES, type Fixture, approval, byRun, scenario } from "./two-approvals.ts";
+import { FILES, type Fixture, approval, scenario } from "./two-approvals.ts";
 
-const turn = (f: Fixture, on: boolean) => {
-  putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
-  f.flags.enabled = on;
-  // As the change-over does (`turnOn`).
-  if (on) f.sql.exec(END_OLDER_REQUESTS);
-  f.changed();
-};
 const ensure = (f: Fixture, driver = "site", more: object = {}, who = "bot") =>
   f.op(who, "deploy.ensure_card", {
     cardId: "web",
@@ -49,60 +39,51 @@ const sees = async (f: Fixture, id: string | undefined) => {
 const ZONE = { hostnames: ["web.example.com"] };
 
 describe("who can give a new app", () => {
-  for (const on of [false, true])
+  scenario("a group approves, and one of its people can give the zone (on)", async (f) => {
+    f.unshare();
+    putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+    for (const who of ["owner", "kim"]) addMemberEdge(f.sql, "team", who);
+    f.grant("garden", "kim");
+    f.grant("garden", "bot", { asks: "team" });
+    f.changed();
+    const asked = await ensure(f, "site", ZONE);
+    expect(asked.askId).toBeDefined();
+    expect(await yes(f, "owner", asked.askId)).toMatchObject({ ok: true });
+    expect(await ensure(f, "site", ZONE)).toMatchObject({ ok: true, data: { created: true } });
+  });
+  for (const [first, second] of [
+    ["kim", "owner"],
+    ["owner", "kim"],
+  ])
     scenario(
-      `a group approves, and one of its people can give the zone (${on ? "on" : "off"})`,
+      `two shares, one asks ${first} and one ${second}, and only the owner can give the zone (on)`,
       async (f) => {
         f.unshare();
-        putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
-        for (const who of ["owner", "kim"]) addMemberEdge(f.sql, "team", who);
         f.grant("garden", "kim");
-        f.grant("garden", "bot", { asks: "team" });
-        turn(f, on);
+        f.grant("garden", "bot", { id: "a", asks: first });
+        f.grant("garden", "bot", { id: "b", asks: second });
+        f.changed();
         const asked = await ensure(f, "site", ZONE);
+        const kim = await yes(f, "kim", asked.askId);
+        const after = kim.ok ? await ensure(f, "site", ZONE) : null;
+        // Kim cannot give the zone, so the yes of kim alone makes no app there.
+        expect(after?.ok ?? false).toBe(false);
         expect(asked.askId).toBeDefined();
-        expect(await yes(f, "owner", asked.askId)).toMatchObject({ ok: true });
-        expect(await ensure(f, "site", ZONE)).toMatchObject({ ok: true, data: { created: true } });
       },
     );
-  for (const on of [false, true])
-    for (const [first, second] of [
-      ["kim", "owner"],
-      ["owner", "kim"],
-    ])
-      scenario(
-        `two shares, one asks ${first} and one ${second}, and only the owner can give the zone (${on ? "on" : "off"})`,
-        async (f) => {
-          f.unshare();
-          f.grant("garden", "kim");
-          f.grant("garden", "bot", { id: "a", asks: first });
-          f.grant("garden", "bot", { id: "b", asks: second });
-          turn(f, on);
-          const asked = await ensure(f, "site", ZONE);
-          const kim = await yes(f, "kim", asked.askId);
-          const after = kim.ok ? await ensure(f, "site", ZONE) : null;
-          // Kim cannot give the zone, so the yes of kim alone makes no app there.
-          expect(after?.ok ?? false).toBe(false);
-          expect(asked.askId).toBeDefined();
-        },
-      );
-  for (const on of [false, true])
-    scenario(
-      `the owner can give all, and another share of the machine asks kim (${on ? "on" : "off"})`,
-      async (f) => {
-        machines(f, "box");
-        f.unshare();
-        f.grant("garden", "bot", { asks: "owner" });
-        f.grant("box", "kim", { targetKind: "card" });
-        f.grant("box", "bot", { targetKind: "card", asks: "kim" });
-        turn(f, on);
-        const asked = await ensure(f, "compose");
-        const said = await yes(f, "owner", asked.askId, on ? {} : { placeId: "box" });
-        expect(said).toMatchObject({ ok: true });
-        const made = await ensure(f, "compose");
-        expect(made).toMatchObject({ ok: true, data: { created: true } });
-      },
-    );
+  scenario("the owner can give all, and another share of the machine asks kim (on)", async (f) => {
+    machines(f, "box");
+    f.unshare();
+    f.grant("garden", "bot", { asks: "owner" });
+    f.grant("box", "kim", { targetKind: "card" });
+    f.grant("box", "bot", { targetKind: "card", asks: "kim" });
+    f.changed();
+    const asked = await ensure(f, "compose");
+    const said = await yes(f, "owner", asked.askId, {});
+    expect(said).toMatchObject({ ok: true });
+    const made = await ensure(f, "compose");
+    expect(made).toMatchObject({ ok: true, data: { created: true } });
+  });
 });
 
 describe("a page with a new address", () => {
@@ -182,209 +163,23 @@ scenario("whoever the shares ask for everything comes before somebody who would 
   f.grant("zone-example_com", "bot", { id: "zone", targetKind: "card", asks: "owner" });
   f.grant("garden", "bot", { id: "room", asks: "owner" });
   f.grant("kitshn", "jo", { id: "jo" });
-  turn(f, true);
+  f.changed();
   const asked = await ensure(f, "compose", ZONE);
   expect(await sees(f, asked.askId)).toEqual(["jo"]);
   expect(await yes(f, "jo", asked.askId)).toMatchObject({ ok: true });
   expect(await ensure(f, "compose", ZONE)).toMatchObject({ ok: true, data: { created: true } });
 });
 
-describe("a new app that somebody asked for before the start", () => {
-  const CALLS: Record<string, object> = {
-    "with nothing else": {},
-    "with a share": { suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] } },
-    "with an address": ZONE,
-  };
-  for (const who of ["bot", "kim"])
-    for (const [what, more] of Object.entries(CALLS))
-      for (const approved of [false, true])
-        scenario(
-          `${who}, ${what}: asks once more after the start, ${approved ? "also with a yes from before" : "and goes on"}`,
-          async (f) => {
-            f.unshare();
-            f.grant("garden", who, { asks: "owner" });
-            turn(f, false);
-            const { askId } = await ensure(f, "site", more, who);
-            if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
-            f.advance(1000);
-            turn(f, true);
-            const again = await ensure(f, "site", more, who);
-            expect(again).toMatchObject({ ok: false, identityRequest: true });
-            expect(again.askId).not.toBe(askId);
-            expect(await yes(f, "owner", again.askId)).toMatchObject({ ok: true });
-            expect(await ensure(f, "site", more, who)).toMatchObject({ ok: true, data: { created: true } });
-          },
-        );
-  scenario("another app asks for itself", async (f) => {
-    f.unshare();
-    f.grant("garden", "bot", { asks: "owner" });
-    turn(f, false);
-    await ensure(f);
-    f.advance(1000);
-    turn(f, true);
-    expect(await ensure(f, "site", { cardId: "other", key: "other" })).toMatchObject({
-      identityRequest: true,
-    });
-  });
+scenario("a page that more people can open since its start goes live", async (f) => {
+  f.unshare();
+  f.grant("garden", "bot", { asks: "owner" });
+  f.changed();
+  const { askId } = await f.deploy();
+  expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+  const { revision } = (await f.deploy()).data;
+  await f.upload(revision);
+  f.shareWith("everyone", { level: "view" });
+  f.changed();
+  const live = await f.activate(revision);
+  expect(live.ok).toBe(true);
 });
-
-describe("a repeated call whose older request ended with the start", () => {
-  const bundle = {
-    file: "compose.yaml",
-    port: null,
-    environment: "production",
-    recipeKey: "app",
-    dump: null,
-    files: { count: 1, digest: "a".repeat(64) },
-    envNames: ["TOKEN"],
-  };
-  const CALLS: Record<string, object> = {
-    "deploy.ensure_card": {
-      cardId: "web",
-      key: "app",
-      driver: "site",
-      hostnames: [],
-      suggest: { room: "Garden" },
-    },
-    "deploy.start": { cardId: "app", hostnames: ["app.example.com"], bundle },
-  };
-  for (const [op, input] of Object.entries(CALLS))
-    scenario(`${op}: finds the one new request, runs after its yes, and may be sent again`, async (f) => {
-      f.unshare();
-      f.grant("garden", "bot", { asks: "owner" });
-      f.grant("shed", "bot", { id: "machine", asks: "owner" });
-      turn(f, false);
-      const key = f.thumbprint;
-      const id = crypto.randomUUID();
-      const send = async () =>
-        (
-          await f.post(
-            "bot",
-            "/op/" + op,
-            JSON.stringify(op === "deploy.start" ? { ...input, key } : input),
-            {
-              "x-kitshn-request-id": id,
-            },
-          )
-        ).json<Answer>();
-      const old = await send();
-      expect(old.askId, JSON.stringify(old)).toBeDefined();
-      expect((await send()).askId).toBe(old.askId);
-      turn(f, true);
-      const next = await send();
-      expect(next, JSON.stringify(next)).toMatchObject({ ok: false, askId: expect.any(String) });
-      expect(next.askId).not.toBe(old.askId);
-      expect((await send()).askId).toBe(next.askId);
-      const open = () =>
-        f.sql.exec("SELECT id FROM request_parents").toArray().length +
-        f.sql.exec("SELECT id FROM asks WHERE state='pending'").toArray().length;
-      expect(open()).toBe(1);
-      expect(await yes(f, "owner", next.askId)).toMatchObject({ ok: true });
-      const ran = await send();
-      expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
-      const again = await send();
-      expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
-      expect(open()).toBe(1);
-    });
-});
-describe("a request from before, and a newer push", () => {
-  const TWO_FILES = { "index.html": "two" };
-  const worker = async (f: Fixture, id: string, files = FILES) =>
-    f.run(id, files, { name: "cf-app.deploy", input: await f.workerPlan(files) });
-  const app = (f: Fixture, id: string, digest: string) =>
-    f.run(id, FILES, {
-      name: "deploy.ensure_card",
-      input: {
-        key: "app",
-        driver: "site",
-        hostnames: [],
-        suggest: { room: "Garden" },
-        releaseDigest: digest.repeat(64),
-      },
-    });
-  const KINDS: Record<string, [(f: Fixture) => Promise<Answer>, (f: Fixture) => Promise<Answer>]> = {
-    "a Site": [(f) => f.run("1"), (f) => f.run("2", TWO_FILES)],
-    "a Worker": [(f) => worker(f, "1"), (f) => worker(f, "2", TWO_FILES)],
-    "a new app": [(f) => app(f, "1", "a"), (f) => app(f, "2", "b")],
-  };
-  for (const [what, [old, next]] of Object.entries(KINDS))
-    for (const start of [false, true])
-      byRun(
-        `${what}: the newer push ends the older request${start ? ", with the start in between" : ""}`,
-        async (f) => {
-          f.unshare();
-          f.grant("garden", "shop", { asks: "owner" });
-          turn(f, false);
-          const first = await old(f);
-          expect(first.askId, JSON.stringify(first)).toBeDefined();
-          if (start) turn(f, true);
-          const second = await next(f);
-          const late = await yes(f, "owner", first.askId);
-          await f.settle();
-          expect(second.askId, JSON.stringify(second)).toBeDefined();
-          // Without the start in between, the old system keeps an older request for a Site or a Worker.
-          if (!start && what !== "a new app") return;
-          expect(late.ok).toBe(false);
-          expect(f.github.started).toEqual([]);
-          if (!start) return;
-          expect(second).toMatchObject({ identityRequest: true });
-          expect(await (await f.page("owner", first.askId!)).json()).toMatchObject({ changed: true });
-          expect(await yes(f, "owner", second.askId)).toMatchObject({ ok: true });
-          await f.settle();
-          expect(f.github.started).toEqual(["2"]);
-        },
-      );
-  for (const what of Object.keys(KINDS))
-    byRun(`${what}: the same run asks once more after the start, and goes on by itself`, async (f) => {
-      f.unshare();
-      f.grant("garden", "shop", { asks: "owner" });
-      turn(f, false);
-      const [old] = KINDS[what]!;
-      const before = await old(f);
-      turn(f, true);
-      expect(await yes(f, "owner", before.askId)).toMatchObject({ ok: false });
-      const first = await old(f);
-      expect(first, JSON.stringify(first)).toMatchObject({ identityRequest: true });
-      expect(await yes(f, "owner", first.askId)).toMatchObject({ ok: true });
-      await f.settle();
-      const done = await old(f);
-      expect(f.github.started).toEqual(["1"]);
-      expect(done.askId).toBeUndefined();
-    });
-  for (const what of Object.keys(KINDS))
-    byRun(`${what}: asks once with the system on, and only the newest push goes on by itself`, async (f) => {
-      f.unshare();
-      f.grant("garden", "shop", { asks: "owner" });
-      f.changed();
-      const [old, next] = KINDS[what]!;
-      const first = await old(f);
-      expect(first).toMatchObject({ identityRequest: true });
-      const second = await next(f);
-      // Whoever approves a new app decides about its settings. Those of a newer push are the same.
-      if (what === "a new app") expect(second.askId).toBe(first.askId);
-      else expect(await yes(f, "owner", first.askId)).toMatchObject({ ok: false });
-      expect(await yes(f, "owner", second.askId)).toMatchObject({ ok: true });
-      await f.settle();
-      const done = await next(f);
-      expect(f.github.started).toEqual(["2"]);
-      expect(done.askId).toBeUndefined();
-    });
-});
-void (null as unknown as MemberId);
-for (const on of [false, true])
-  scenario(
-    `a page that more people can open since its start goes live as before #1132 (${on ? "on" : "off"})`,
-    async (f) => {
-      f.unshare();
-      f.grant("garden", "bot", { asks: "owner" });
-      turn(f, on);
-      const { askId } = await f.deploy();
-      expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
-      const { revision } = (await f.deploy()).data;
-      await f.upload(revision);
-      f.shareWith("everyone", { level: "view" });
-      f.changed();
-      const live = await f.activate(revision);
-      expect(live.ok).toBe(true);
-    },
-  );

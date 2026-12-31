@@ -27,8 +27,7 @@ import {
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import * as store from "../db/store.ts";
-import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
-import { askState } from "./ask-state.ts";
+import { askUrl, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { Writer } from "./changes.ts";
 import { findLeaf, nameOf, reviewMember } from "./graph.ts";
 import { pluginOwnsTunnel } from "./hosts.ts";
@@ -164,9 +163,8 @@ function proposal(sql: SqlStorage, graph: Graph, caller: Caller, request: Reques
   }
   sql.exec("DELETE FROM client_connections WHERE expires_at < ?", now - 86400000);
   // A kitshn that never had combined approvals has no table of their requests.
-  const open = store.identityEnabled(sql)
-    ? " AND NOT EXISTS (SELECT 1 FROM request_parents p WHERE p.id=json_extract(body,'$.askId') AND p.closed IS NOT NULL)"
-    : "";
+  const open =
+    " AND NOT EXISTS (SELECT 1 FROM request_parents p WHERE p.id=json_extract(body,'$.askId') AND p.closed IS NOT NULL)";
   const count = sql
     .exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM client_connections WHERE initiator=? AND entry=? AND state IN ('pending','waiting') AND expires_at>?" +
@@ -281,17 +279,13 @@ function stateOf(
   }
   if (c.expiresAt <= now) return "expired";
   if (c.askId) {
-    const ask = store.getAsk(sql, c.askId);
-    // One of combined approvals. The next look at it closes one that can connect nothing any more, and the app hears it now.
-    if (!ask)
-      return closedAs(sql, c.askId) ?? (proposalProblem(sql, graph, c, now) === null ? c.state : "expired");
-    if (askState(sql, graph, ask, now) === "expired") return "expired";
-    if (ask.state !== "pending") return "denied";
+    // The next look at it closes one that can connect nothing any more, and the app hears it now.
+    return closedAs(sql, c.askId) ?? (proposalProblem(sql, graph, c, now) === null ? c.state : "expired");
   }
   return c.state;
 }
 
-/** How a request of combined approvals ended without a connection, in the words that the app knows. null: it is open. */
+/** How a request ended without a connection, in the words that the app knows. null: it is open. */
 function closedAs(sql: SqlStorage, id: string): "denied" | "expired" | null {
   const [row] = sql
     .exec<{ closed: string | null }>("SELECT closed FROM request_parents WHERE id=?", id)
@@ -303,9 +297,6 @@ function closedAs(sql: SqlStorage, id: string): "denied" | "expired" | null {
 /** Who ended a denied request. Its page tells nobody else's name, so somebody else is just missing here. */
 function endedBy(sql: SqlStorage, c: Connection): Connection["endedBy"] {
   if (c.endedBy || !c.askId) return c.endedBy;
-  const ask = store.getAsk(sql, c.askId);
-  // Only its caller can end one without an answer.
-  if (ask) return ask.state === "denied" && decodeSpec(ask.spec).answer === null ? "you" : undefined;
   const [row] = sql
     .exec<{ by: string | null }>(
       `SELECT json_extract(r.projection,'$.takenBackBy') AS by FROM request_parents p
@@ -500,36 +491,6 @@ export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Write
     retired = true;
   }
   return retired;
-}
-
-export function closeClientAsk(sql: SqlStorage, ask: store.Ask, state: "denied" | "revoked") {
-  const spec = decodeSpec(ask.spec);
-  if (!spec.client) return;
-  const c = read(sql, spec.client.id);
-  if (c?.askId !== ask.id) return;
-  c.state = state;
-  save(sql, c);
-}
-
-export function approveClient(
-  sql: SqlStorage,
-  graph: Graph,
-  writer: Writer,
-  askId: AskId,
-  bound: NonNullable<AskSpec["client"]>,
-  now: number,
-) {
-  const c = read(sql, bound.id);
-  if (
-    !c ||
-    c.askId !== askId ||
-    c.state !== "waiting" ||
-    !c.selection ||
-    c.selection.labels !== namedNow(graph, c) ||
-    canonicalJson(wires(c)) !== canonicalJson(bound.wires)
-  )
-    throw refused("This connection no longer matches the request.");
-  return apply(sql, graph, c, writer, now);
 }
 
 function decide(
@@ -753,24 +714,14 @@ function disconnect(
     if (cardId !== null) throw refused("Cancel the entire pending request.");
     // Somebody else can have said no a moment before.
     const denied = stateOf(sql, graph, c, now) === "denied";
-    const ask = c.askId && store.getAsk(sql, c.askId);
-    if (c.askId && !ask && closedAs(sql, c.askId) === null) {
+    if (c.askId && closedAs(sql, c.askId) === null) {
       const who = caller.plugin ? "The app no longer waits for it" : "Whoever asked cancelled the connection";
       plugins.combined?.()?.end(c.askId, `${who}, so nothing happened.`);
     }
-    const events: OpOutcome["events"] =
-      ask && ask.state === "pending" && store.decideAsk(sql, ask.id, "denied")
-        ? [
-            {
-              event: { type: "ask.answered", askId: ask.id as AskId, state: "denied" },
-              to: askAudience(graph, ask, now),
-            },
-          ]
-        : [];
     if (!denied) c.endedBy = caller.plugin ? "app" : "you";
     c.state = "denied";
     save(sql, c);
-    return { result, events };
+    return { result, events: [] };
   }
   const ids = selected.targets.filter((t) => cardId === null || t.cardId === cardId);
   if (!ids.length) return { result, events: [] };

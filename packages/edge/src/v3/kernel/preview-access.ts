@@ -22,7 +22,7 @@ import { operationSet } from "@kitshn/core/client";
 import { evaluateRule } from "./acting.ts";
 import { appRight } from "./app-rights.ts";
 import { clientOf } from "./machine-client.ts";
-import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
+import { deleteWire, getWire, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
@@ -208,7 +208,6 @@ export const approvedPreviews = (graph: Graph) =>
   });
 /** Ends those whom nobody stands by any more. `all`: a Pause and an end of combined approvals end each of them. */
 export function endPreviews(sql: SqlStorage, all = false): boolean {
-  if (!identityEnabled(sql)) return false;
   let ended = false;
   for (const { id, request } of approvedPreviews(loadGraph(sql))) {
     if (!all && approvalStands(sql, request, PREVIEW_PART)) continue;

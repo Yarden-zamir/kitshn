@@ -2,8 +2,6 @@
 import { LINE_KINDS, OPERATION_LEVELS, type RequestView } from "@kitshn/core";
 import { cleanup, render } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { ApprovalCard } from "./ApprovalCard.tsx";
-import { asksOf } from "./demo-calls.ts";
 import { RequestPrompt } from "./RequestPrompt.tsx";
 
 const ops = Object.keys(OPERATION_LEVELS);
@@ -32,7 +30,7 @@ const pages = [
   ["rows and a command", { things }, { command }],
 ] as const;
 
-it.each(pages)("the page for several approvers says each line: %s", (_, more, request) => {
+it.each(pages)("the page says each line: %s", (_, more, request) => {
   const lines = linesOf("things" in more);
   for (const op of ops) {
     const decision = { headline: null, lines, undo: "nothing", access: "none", ...more };
@@ -57,35 +55,6 @@ it.each(pages)("the page for several approvers says each line: %s", (_, more, re
         }
         onRespond={async () => {}}
         onClose={() => {}}
-      />,
-    );
-    const said = container.textContent!;
-    expect([op, lines.filter(({ text }) => !said.includes(text))]).toEqual([op, []]);
-    cleanup();
-  }
-});
-
-it.each([
-  ["a list", {}],
-  ["rows", { things }],
-])("the page for one approver says each line: %s", (_, more) => {
-  const lines = linesOf("things" in more);
-  for (const op of ops) {
-    const decision = { headline: "Does it", lines, undo: "nothing", access: "none", ...more };
-    const [ask] = asksOf(
-      [["ask", op, "control", ["blog", "Blog"], null, "do it", decision as never]],
-      Date.now(),
-    );
-    const { container } = render(
-      <ApprovalCard
-        ask={ask!}
-        position={0}
-        total={1}
-        now={Date.now()}
-        busy={false}
-        onAnswer={() => {}}
-        onRevoke={() => {}}
-        onGo={() => {}}
       />,
     );
     const said = container.textContent!;

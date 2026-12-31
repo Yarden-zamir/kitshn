@@ -51,7 +51,6 @@ import {
   decodeSpec,
   ownRequest,
 } from "./asks.ts";
-import { askState, endOf } from "./ask-state.ts";
 import {
   decodePatch,
   movedLogin,
@@ -752,12 +751,14 @@ function askItems(context: Reading, scope: Scope, filter: Filter, need: number, 
       const roomId = target?.targetKind === "room" ? target.targetId : null;
       const callerName = context.named(ask.caller);
       const approverName = mine?.approver ?? context.named(ask.approver);
-      const state = ask.state === "pending" ? askState(sql, graph, ask, now) : ask.state;
+      // Nobody can answer it any more.
+      const state = ask.state === "pending" ? "expired" : ask.state;
       const canceled = state === "denied" && spec.answer === null;
       // A newer request took its place, or the app that it asked for exists now.
       const instead = spec.exists === true || spec.replaced === true;
-      const ended = state === "expired" ? endOf(sql, graph, ask, spec, now) : null;
-      const changed = state === "expired" && (instead || ended === "changed" || ended === "paused");
+      const paused = state === "expired" && spec.endedByPause === true;
+      const changed =
+        state === "expired" && (instead || paused || spec.changed === true || spec.newer !== undefined);
       const told = typedFor(graph, ask, spec, viewer, now, state === "expired");
       const text = told(mine?.text ?? spec.text);
       const intent = told(spec.intent);
@@ -781,7 +782,7 @@ function askItems(context: Reading, scope: Scope, filter: Filter, need: number, 
         state,
         canceled,
         ...(changed ? { changed } : {}),
-        ...(ended === "paused" ? { endedByPause: true } : {}),
+        ...(paused ? { endedByPause: true } : {}),
         readable,
         op: spec.op,
         text,

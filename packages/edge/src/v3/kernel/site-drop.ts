@@ -18,9 +18,7 @@ import { createHmac } from "node:crypto";
 import { filesProblem } from "@kitshn/core/paths";
 import { OpFailure, type Caller } from "./op.ts";
 import { fingerprint } from "./asks.ts";
-import { replacedBy } from "./ask-state.ts";
 import { operationReference } from "./operation-references.ts";
-import * as store from "../db/store.ts";
 import { pruneAt, reserveSite } from "./release-store.ts";
 
 type Create = OpInput<"card.create">;
@@ -85,7 +83,7 @@ export function findDrop(sql: SqlStorage, member: MemberId, id: string) {
 
 /** The request that made this page, where combined approvals asked for it. null: an ordinary one, or none. */
 export const requestOfDrop = (sql: SqlStorage, { ask_id: id }: Pick<DropRow, "ask_id">) =>
-  id !== null && store.identityEnabled(sql) && operationReference(sql, id) ? id : null;
+  id !== null && operationReference(sql, id) ? id : null;
 
 /** So long the first files of a page can take, once somebody approved it. */
 export const FILES_WAIT_MS = 24 * 60 * 60_000;
@@ -131,8 +129,7 @@ export function bindDrop(
       previous &&
       previous.ask_id !== ask &&
       // The gate found it for exactly this call and this caller.
-      !(ask !== null && requestOfDrop(sql, { ask_id: ask })) &&
-      !(previous.ask_id !== null && ask !== null && replacedBy(sql, previous.ask_id, ask))
+      !(ask !== null && requestOfDrop(sql, { ask_id: ask }))
     )
       throw new OpFailure("refused", "Check the original approval in Activity.");
     sql.exec(
@@ -151,9 +148,8 @@ export function bindDrop(
     );
     if (card) reserveSite(sql, card);
     if (card && ask) {
-      sql.exec("UPDATE asks SET spec=json_set(spec,'$.publish.cardId',?) WHERE id=?", card, ask);
       // Without a file by then, the Card goes (site-prune.ts).
-      pruneAt(sql, card, store.getAsk(sql, ask)?.expiresAt ?? now + FILES_WAIT_MS);
+      pruneAt(sql, card, now + FILES_WAIT_MS);
     }
   };
 }

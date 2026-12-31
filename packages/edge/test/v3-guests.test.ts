@@ -274,7 +274,7 @@ it("says with a mark of its own that kitshn has nobody for this login, and only 
   const dana = { verifier: "person", externalId: "dana@example.com" };
   const reads = async (who: Identity) =>
     Promise.all(
-      ["/api/state", "/api/asks/pending"].map(async (path) => {
+      ["/api/state", "/api/history"].map(async (path) => {
         const answer = await request(object, who, path);
         return [answer.status, answer.headers.get(MEMBER_HEADER)];
       }),
@@ -311,8 +311,6 @@ describe("who reads an email address (state/addresses)", () => {
     [
       ...(who.verifier === "person" ? [await post(object, who, "/api/state")] : []),
       await post(object, who, "/api/history"),
-      await post(object, who, "/api/asks/pending"),
-      await post(object, who, "/api/asks/mine"),
       JSON.stringify(await op(object, who, "state.read", {})),
       JSON.stringify(await op(object, who, "state.access", { _passive: true, cardId: "menu" })),
       JSON.stringify(await op(object, who, "diagnostics.read", { cardId: "menu" })),

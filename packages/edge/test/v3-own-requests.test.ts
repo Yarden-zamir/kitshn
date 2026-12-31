@@ -5,7 +5,7 @@ import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { expect, it } from "vitest";
 import { addMemberEdge, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
+import type { AskView } from "./ask-view.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { inDb, stub, wire } from "./kernel.ts";

@@ -3,8 +3,7 @@ import type { HistoryAskItem, HistoryItem, HistoryResponse } from "@kitshn/core/
 import { describe, expect } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { REQUEST_HISTORY_REPAIR } from "../src/v3/db/request-schema.ts";
-import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import {
   approval,
@@ -219,28 +218,6 @@ scenario("Expired is only for time that ran out", async (f) => {
   expect(found.get(other)).toMatchObject({ state: "expired", changed: true });
   expect((await sam.inbox(other))[0]).toMatchObject({ state: "stale" });
   expect(rows(await sam.history("?q=changed")).map(({ askId }) => askId)).toEqual([other]);
-});
-
-scenario("an ordinary request says Changed when another one or the app itself took its place", async (f) => {
-  putWire(f.sql, { ...owner, id: "sams", who: "sam", targetId: "garden", asks: "owner" });
-  const sam = await f.login("sam", true);
-  // It is from before combined approvals were on.
-  const says = (state: string) => putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
-  f.flags.enabled = false;
-  says("off");
-  expect((await sam.legacy("/op/room.rename", input)).ok).toBe(true);
-  f.flags.enabled = true;
-  says("on");
-  const row = async () => rows(await f.admin.history())[0];
-  expect(await row()).toMatchObject({ state: "pending" });
-  const [{ id }] = f.sql.exec<{ id: string }>("SELECT id FROM asks").toArray() as [{ id: string }];
-  f.sql.exec("UPDATE asks SET state='expired' WHERE id=?", id);
-  expect(await row()).not.toHaveProperty("changed");
-  for (const mark of ["replaced", "exists", "changed"]) {
-    f.sql.exec(`UPDATE asks SET spec=json_set(spec,'$.${mark}',json('true')) WHERE id=?`, id);
-    expect(await row()).toMatchObject({ state: "expired", changed: true });
-    f.sql.exec(`UPDATE asks SET spec=json_remove(spec,'$.${mark}') WHERE id=?`, id);
-  }
 });
 
 scenario("the Room filter finds a request about a card that the person sees", async (f) => {

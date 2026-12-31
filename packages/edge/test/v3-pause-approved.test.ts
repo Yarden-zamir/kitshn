@@ -85,16 +85,6 @@ for (const [way, several] of [
     });
   });
 
-scenario(
-  "an approval of a Pause for longer than once is refused, because it would let them resume too",
-  async (f) => {
-    setUp(f, false);
-    f.flags.enabled = false;
-    const { askId } = await f.op("bot", "pause.set", { paused: true });
-    expect(await answer(f, askId, "1h")).toMatchObject({ ok: false });
-    expect(await answer(f, askId)).toMatchObject({ ok: true });
-  },
-);
 scenario("a code that waits for its computer ends with a Pause that several people approved", async (f) => {
   setUp(f, true);
   const join = () => f.op("bot", "machine.join", { name: "Attic" });

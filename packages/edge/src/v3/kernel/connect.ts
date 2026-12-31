@@ -3828,8 +3828,7 @@ export function cardAccess(
       const row = matches.find((r) => r.aud === aud)!;
       // K-415: the passkey login of a Site is an application of its own. A shared AUD proves nothing.
       const login = row.domain.endsWith(LOGIN_PASSKEY_PATH);
-      if (login && !store.identityEnabled(sql) && !rows.some((other) => other !== row && other.aud === aud))
-        return { ...plain, passkey: true };
+
       if (!proofs || !row.policies || !row.keys || rows.some((other) => other !== row && other.aud === aud))
         return plain;
       const interval = proofs.interval(

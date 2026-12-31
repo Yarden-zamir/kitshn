@@ -105,33 +105,7 @@ describe("the list", () => {
     const { myAsks } = await read(f, "bot");
     expect(ids(myAsks)).toEqual([]);
   });
-  scenario("off and on again, with an approver who left meanwhile", async (f) => {
-    person(f, "sam");
-    f.grant("garden", "sam");
-    f.share([approval("sam"), approval("jo")]);
-    f.changed();
-    const { askId } = await rename(f, "Orchard");
-    f.flags.enabled = false;
-    // Off: whoever asked hears why it is over. To anybody else it was never there.
-    const over = await f.page("bot", askId!);
-    expect([over.status, JSON.stringify(await over.json())]).toEqual([
-      410,
-      expect.stringContaining("Somebody turned combined approvals off"),
-    ]);
-    f.grant("shed", "kim", { id: "elsewhere", level: "view" });
-    expect((await f.page("kim", askId!)).status).toBe(404);
-    expect(ids((await f.op("bot", "state.read", {})).data.myAsks)).toEqual([]);
-    f.sql.exec("DELETE FROM wires WHERE who IN ('sam','bot')");
-    await f.op("owner", "member.delete", { memberId: "sam" });
-    f.flags.enabled = true;
-    f.changed();
-    const answers = [];
-    for (const who of ["bot", "kim", "owner", "jo"])
-      answers.push(
-        await f.op(who, "state.read", {}).catch((error: unknown) => ({ ok: false, thrown: String(error) })),
-      );
-    for (const answer of answers) expect(answer).toMatchObject({ ok: true });
-  });
+
   scenario("access that goes while kitshn waits for the login settings does not show any more", async (f) => {
     f.share(TWO);
     f.changed();

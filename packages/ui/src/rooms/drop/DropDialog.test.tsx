@@ -265,7 +265,7 @@ describe("DropDialog", () => {
     expect(calls).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Fix this" }));
     const link = await screen.findByRole("link", { name: /^See the request/ });
-    expect(link.getAttribute("href")).toBe("/ask/ask-1");
+    expect(link.getAttribute("href")).toBe("/ask/ask-1?request=1");
     expect(calls.at(-1)).toMatchObject({ op: "zones.lend", input: needs.call.input, noAsk: false });
     answers["zones.lend"] = { ok: true, data: {} };
     await user.click(screen.getByRole("button", { name: "Go on" }));

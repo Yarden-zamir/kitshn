@@ -20,11 +20,11 @@ function List({ read }: { readonly read: (call: ReadCall) => Promise<string> }) 
   return <Blocked load={list} what="the list" who="Dana and Robin" />;
 }
 /** The server: it asks only for a call that may ask, and answers once everybody approved. */
-const server = (combined = true) => {
+const server = () => {
   const at = { approved: false };
   const read = vi.fn(async (call: ReadCall) => {
     if (call.interactive === false) throw new PluginOpRefused("Nobody was asked.", false, "approval");
-    if (!at.approved) throw new PluginOpRefused("It waits.", false, null, { askId: "one", combined });
+    if (!at.approved) throw new PluginOpRefused("It waits.", false, null, { askId: "one" });
     return "the tokens";
   });
   return { at, read };
@@ -119,23 +119,6 @@ it("lets the person look again where the page does not hear about the request", 
   at.approved = true;
   fireEvent.click(await screen.findByRole("button", { name: "Show" }));
   await waitFor(() => expect(screen.getByText("the tokens")).toBeTruthy());
-});
-
-it("does not take an ordinary request for ended, because this page never hears about it", async () => {
-  watch = watching();
-  const { at, read } = server(false);
-  render(<List read={read} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Ask" }));
-  await screen.findByText("Waiting for approval. Press Show once somebody approved.");
-  expect(screen.getByRole("link", { name: "See the request" }).getAttribute("href")).toBe("/ask/one");
-  watch.update([]);
-  expect(screen.queryByText(/ended/)).toBeNull();
-  // Too early: it goes on waiting.
-  fireEvent.click(screen.getByRole("button", { name: "Show" }));
-  await screen.findByRole("button", { name: "Show" });
-  at.approved = true;
-  fireEvent.click(screen.getByRole("button", { name: "Show" }));
-  await screen.findByText("the tokens");
 });
 
 /** Files whose reads never answer `approval`, or that show nothing of their own about a refusal. */

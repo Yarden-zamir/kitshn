@@ -80,7 +80,7 @@ it("lets somebody who sees no list ask for a domain by an address in it", async 
   await user.type(screen.getByRole("textbox", { name: "Domain or address" }), "Shop.Garden.example");
   await user.click(add);
   const link = await screen.findByRole("link", { name: /See the request/ });
-  expect(link.getAttribute("href")).toBe("/ask/one");
+  expect(link.getAttribute("href")).toBe("/ask/one?request=1");
   expect(ops.sent()[0]!.input).toEqual({ hostname: "shop.garden.example" });
 });
 

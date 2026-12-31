@@ -122,48 +122,43 @@ const all = (f: Fixture) =>
     "meta WHERE key='graph_revision'",
   ].map((from) => f.sql.exec(`SELECT * FROM ${from}`).toArray());
 
-for (const on of [false, true])
-  describe(`with combined approvals ${on ? "on" : "off"}`, () => {
-    const setUp = (f: Fixture) => {
-      f.unshare();
-      f.grant("garden", "kim", { asks: "owner" });
-      f.grant("garden", "jo");
-      putMeta(
-        f.sql,
-        IDENTITY_SWITCH_KEY,
-        JSON.stringify(on ? { state: "on", since: Date.now() + 1 } : { state: "off" }),
-      );
-      f.flags.enabled = on;
-      f.changed();
-    };
-    for (const [name, { says, make, cardId = "app", who = "owner" }] of Object.entries(REASONS))
-      scenario(`the look says it when ${name}`, async (f) => {
-        setUp(f);
-        await make(f);
-        f.changed();
-        const before = all(f);
-        const said = await look(f, who, cardId);
-        expect(said).toMatchObject({
-          data: { decision: "refused", reason: "card-stays", message: expect.stringMatching(says) },
-        });
-        // Nobody asks an owner for a deletion that cannot work.
-        if (cardId === "app")
-          expect(await look(f, "kim", cardId)).toMatchObject({ data: { reason: "card-stays" } });
-        expect(all(f)).toEqual(before);
-        const gone = await f.op(who, "card.delete", { cardId });
-        expect(gone.error?.message).toBe(said.data.message);
-        expect(getCard(f.sql, cardId)).not.toBeNull();
-      });
+describe("with combined approvals on", () => {
+  const setUp = (f: Fixture) => {
+    f.unshare();
+    f.grant("garden", "kim", { asks: "owner" });
+    f.grant("garden", "jo");
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on", since: Date.now() + 1 }));
 
-    scenario("the look lets a card go that nothing keeps, and changes nothing", async (f) => {
+    f.changed();
+  };
+  for (const [name, { says, make, cardId = "app", who = "owner" }] of Object.entries(REASONS))
+    scenario(`the look says it when ${name}`, async (f) => {
       setUp(f);
+      await make(f);
+      f.changed();
       const before = all(f);
-      expect(await look(f, "owner", "app")).toMatchObject({ data: { decision: "ready" } });
-      expect(await look(f, "kim", "app")).toMatchObject({ data: { decision: "approval" } });
+      const said = await look(f, who, cardId);
+      expect(said).toMatchObject({
+        data: { decision: "refused", reason: "card-stays", message: expect.stringMatching(says) },
+      });
+      // Nobody asks an owner for a deletion that cannot work.
+      if (cardId === "app")
+        expect(await look(f, "kim", cardId)).toMatchObject({ data: { reason: "card-stays" } });
       expect(all(f)).toEqual(before);
-      expect(await f.op("owner", "card.delete", input)).toMatchObject({ ok: true });
+      const gone = await f.op(who, "card.delete", { cardId });
+      expect(gone.error?.message).toBe(said.data.message);
+      expect(getCard(f.sql, cardId)).not.toBeNull();
     });
+
+  scenario("the look lets a card go that nothing keeps, and changes nothing", async (f) => {
+    setUp(f);
+    const before = all(f);
+    expect(await look(f, "owner", "app")).toMatchObject({ data: { decision: "ready" } });
+    expect(await look(f, "kim", "app")).toMatchObject({ data: { decision: "approval" } });
+    expect(all(f)).toEqual(before);
+    expect(await f.op("owner", "card.delete", input)).toMatchObject({ ok: true });
   });
+});
 
 describe("a reason that nobody wrote down", () => {
   scenario("keeps the card in the look too", async (f) => {

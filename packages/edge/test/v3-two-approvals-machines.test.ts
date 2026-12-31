@@ -615,25 +615,6 @@ describe("a Worker under a share that needs two approvals", () => {
       expect(outcomes(f)).toEqual(["committed"]);
     });
 
-  scenario("uses no approvals up for a request ID that already has another request", async (f) => {
-    const call = async () =>
-      (
-        await f.post("bot", "/op/cf-app.deploy", JSON.stringify(await f.workerPlan()), {
-          "x-kitshn-request-id": "one",
-        })
-      ).json<Answer>();
-    f.share([approval("owner")]);
-    f.flags.enabled = false;
-    expect((await call()).askId).toEqual(expect.any(String));
-    f.flags.enabled = true;
-    f.share(TWO);
-    const other = await f.deployWorker();
-    await both(f, other.askId);
-    expect(await call()).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(f.requests()).toEqual([null]);
-    expect(await f.deployWorker()).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
-  });
-
   scenario("is refused without such a share, before kitshn asks Cloudflare", async (f) => {
     f.unshare();
     expect(await f.deployWorker()).toMatchObject({ ok: false, error: { code: "refused" } });
@@ -2030,99 +2011,6 @@ it("checking a healthy request cannot renew the grace of another failing request
   expect(prepare).toHaveBeenCalledTimes(1);
 });
 
-for (const op of ["compose.logs_live", "exec.run"]) {
-  scenario(
-    "ordinary approval and Session survive restart with combined approvals off for " + op,
-    async (f) => {
-      f.unshare();
-      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-      f.flags.enabled = false;
-      f.grant("garden", "bot", { asks: "owner" });
-      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
-      f.sites.plugins = [
-        {
-          plugin: "compose",
-          version: "3.0.0",
-          external: false,
-          capability: { workload: ["compose"] },
-          ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
-        },
-      ];
-      f.restart();
-      const call = () =>
-        f.op(
-          "bot",
-          op,
-          op === "exec.run"
-            ? { cardId: "box", argv: ["ls"], key: f.thumbprint }
-            : { cardId: "app", key: f.thumbprint },
-        );
-      const asked = await call();
-      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      expect(
-        await f.op("owner", "ask.answer", {
-          askId: asked.askId,
-          answer: "approve",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-        }),
-      ).toMatchObject({ ok: true });
-      const opened = await call();
-      expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
-      const job = opened.data.jobId;
-      const context = JSON.parse(
-        f.sql.exec<{ context: string }>("SELECT context FROM passes WHERE job_id=?", job).one().context,
-      );
-      expect(context).toMatchObject({ caller: "bot", approval: { by: "owner" } });
-      // The merge base wrote this context, with neither a basis nor a request.
-      const requirements = [
-        {
-          targetKind: "card",
-          targetId: op === "exec.run" ? "box" : "app",
-          level: op === "exec.run" ? "control" : "use",
-          op,
-        },
-      ];
-      const oldGate = {
-        caller: "bot",
-        requirements,
-        passkey: false,
-        approval: { by: "owner", approver: "owner", passkey: false, pending: requirements },
-      };
-      const oldContext = { ...oldGate, stores: [], preview: false };
-      expect(context).toEqual(oldContext);
-      expect(
-        f.sql.exec("SELECT json_extract(spec,'$.names.asked') AS names FROM asks LIMIT 1").one().names,
-      ).toBeNull();
-      f.sql.exec("UPDATE passes SET context=? WHERE job_id=?", JSON.stringify(oldContext), job);
-      f.restart();
-      expect(await f.opens(opened.data)).toMatchObject({ ok: true });
-      f.report(job, { kind: "start" });
-      const sessions = f.sql
-        .exec<{ gates: string }>(
-          "SELECT json_extract(progress,'$.sessions') AS gates FROM jobs WHERE id=?",
-          job,
-        )
-        .one().gates;
-      expect(JSON.parse(sessions)).toEqual([oldGate]);
-      f.sql.exec(
-        "UPDATE jobs SET progress=json_set(progress,'$.sessions',json(?)) WHERE id=?",
-        JSON.stringify([oldGate]),
-        job,
-      );
-      f.restart();
-      const revoked = (graph: ReturnType<typeof loadGraph>) =>
-        revokedJobs(f.sql, graph, Date.now(), () => false).get("box" as never) ?? [];
-      expect(revoked(loadGraph(f.sql))).toEqual([]);
-      // This is what both revisions currently do after activation followed by deactivation.
-      expect(currentProjection(f.sql)!.compileOffline(revoked)).toEqual([job]);
-      f.sql.exec("DELETE FROM wires WHERE id='garden-bot'");
-      expect(revoked(loadGraph(f.sql))).toEqual([job]);
-    },
-  );
-}
-
 scenario("a machine plugin Session carries both approvals through restart", async (f) => {
   f.sites.plugins = [
     {
@@ -2425,29 +2313,6 @@ describe("what an hour inside leaves alone", () => {
       code: "invalid",
     });
   });
-  scenario("ordinary map approval works end to end with the switch off", async (f) => {
-    f.unshare();
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    f.grant("garden", "kim", { asks: "owner" });
-    f.restart();
-    const read = () => f.op("kim", "jobs.list", { cardId: "app" });
-    const asked = await read();
-    expect(asked.askId).toBeDefined();
-    expect(asked.identityRequest).toBeUndefined();
-    expect(
-      await f.op("owner", "ask.answer", {
-        askId: asked.askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      }),
-    ).toMatchObject({ ok: true });
-    expect(await read()).toMatchObject({ ok: true });
-    expect(f.requests()).toEqual([]);
-    expect((await read()).askId).toBeDefined();
-  });
 });
 
 for (const timed of [false, true])
@@ -2511,16 +2376,13 @@ describe("a service or a machine whose only share needs several approvals", () =
     expect(f.requests()).toEqual([]);
     expect(await f.op("bot", "jobs.list", { cardId: "app" })).toMatchObject(asks);
   });
-  scenario("sees nothing after the share ended, or while combined approvals are off", async (f) => {
+  scenario("sees nothing after the share ended", async (f) => {
     f.unshare();
     f.changed();
     expect((await state(f)).cards).toEqual([]);
     f.share(TWO);
     f.changed();
     expect(ids((await state(f)).cards)).toContain("app");
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.changed();
-    expect((await state(f)).cards).toEqual([]);
   });
   scenario("sees both approvers by name, as each request says them", async (f) => {
     const seen = await state(f);
@@ -3850,31 +3712,6 @@ describe("one exact thing on a machine", () => {
         expect((await as("new.access", "ssh-agent.sign", data)).ok).toBe(false);
         expect((await as("studio.access", "ssh-agent.sign", data)).ok).toBe(false);
       });
-      scenario(
-        "a signature that somebody asked for before is answered there, and nothing asks beside it",
-        async (f) => {
-          one(f);
-          f.flags.enabled = false;
-          f.changed();
-          const first = await sign(f);
-          expect(first.askId).toBeTruthy();
-          f.flags.enabled = true;
-          f.changed();
-          expect((await sign(f)).askId).toBe(first.askId);
-          const yes = {
-            askId: first.askId,
-            answer: "approve",
-            duration: "once",
-            targetScope: "card",
-            opScope: "op",
-          };
-          expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
-          expect(await sign(f)).toMatchObject({ ok: true });
-          // That one was good for one signature.
-          expect((await sign(f)).error!.message).toContain("Nobody approved this key for this now");
-          expect(f.requests()).toEqual([]);
-        },
-      );
     });
 
     scenario("tells somebody without a share nothing, and does not ask the machine", async (f) => {
@@ -4745,28 +4582,24 @@ describe("a look into the data of a Site", () => {
       expect(f.requests()).toEqual([]);
     });
 
-    for (const combined of [true, false])
-      scenario(
-        `asks the one approver of a share, with combined approvals ${combined ? "on" : "off"}`,
-        async (f) => {
-          await withData(f);
-          f.unshare();
-          f.flags.enabled = combined;
-          f.grant("garden", "bot", { id: "use", level: "use" });
-          f.grant("garden", "bot", { id: "control", asks: "owner" });
-          f.changed();
-          const call = { ifVersion: await revision(f) };
-          expect((await change(f, {})).error?.message).toContain("ifVersion");
-          const asked = await change(f, call);
-          expect(asked).toMatchObject(asks);
-          const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-          expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...yes })).toMatchObject({
-            ok: true,
-          });
-          expect(await change(f, call)).toMatchObject({ ok: true });
-          expect(await left(f)).toBe(0);
-        },
-      );
+    scenario("asks the one approver of a share, with combined approvals on", async (f) => {
+      await withData(f);
+      f.unshare();
+
+      f.grant("garden", "bot", { id: "use", level: "use" });
+      f.grant("garden", "bot", { id: "control", asks: "owner" });
+      f.changed();
+      const call = { ifVersion: await revision(f) };
+      expect((await change(f, {})).error?.message).toContain("ifVersion");
+      const asked = await change(f, call);
+      expect(asked).toMatchObject(asks);
+      const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...yes })).toMatchObject({
+        ok: true,
+      });
+      expect(await change(f, call)).toMatchObject({ ok: true });
+      expect(await left(f)).toBe(0);
+    });
 
     scenario("holds for a Site on a machine", async (f) => {
       await withData(f);
@@ -5927,30 +5760,26 @@ describe("an update that waits for what is open", () => {
     expect(await send()).toMatchObject({ ok: true, data: { closed: 2 } });
   });
 
-  for (const on of [true, false])
-    scenario(`asks one approver once, combined approvals ${on ? "on" : "off"}`, async (f) => {
-      machineOf(f);
-      open(f, "one");
-      open(f, "two");
-      f.unshare();
-      if (!on) {
-        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-        f.flags.enabled = false;
-      }
-      f.grant("garden", "bot", { asks: "owner" });
-      f.changed();
-      const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
-      // No update waits yet, so nobody is asked.
-      const early = await send();
-      expect(early).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
-      f.sites.updateWaits = ["one", "two"];
-      const { askId } = await send();
-      const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-      expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
-      f.sites.updateWaits = ["two"];
-      expect(await send()).toMatchObject({ ok: true, data: { closed: 1 } });
-      expect(closed(f)).toEqual(["closes two"]);
-    });
+  scenario("asks one approver once, combined approvals on", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    open(f, "two");
+    f.unshare();
+
+    f.grant("garden", "bot", { asks: "owner" });
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+    // No update waits yet, so nobody is asked.
+    const early = await send();
+    expect(early).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
+    f.sites.updateWaits = ["one", "two"];
+    const { askId } = await send();
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    f.sites.updateWaits = ["two"];
+    expect(await send()).toMatchObject({ ok: true, data: { closed: 1 } });
+    expect(closed(f)).toEqual(["closes two"]);
+  });
 
   scenario("asks nobody when no update waits", async (f) => {
     machineOf(f);

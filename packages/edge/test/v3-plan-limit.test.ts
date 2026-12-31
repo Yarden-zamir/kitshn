@@ -103,7 +103,7 @@ it("returns the reset when SQL fails inside dispatch on an already running objec
   const mcp = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask.read", arguments: input } };
   expect((await call("/op/ask.read", input)).status).toBe(404);
   expect((await call("/mcp", mcp)).status).toBe(200);
-  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /SELECT \* FROM asks WHERE id/));
+  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /request_operation_refs/));
   for (const response of [await call("/op/ask.read", input), await call("/mcp", mcp)]) {
     expect(response.status, await response.text()).toBe(503);
     expect(planReset(response)).not.toBeNull();

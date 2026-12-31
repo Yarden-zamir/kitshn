@@ -36,9 +36,9 @@ import type {
   PauseMode,
 } from "@kitshn/core/client";
 import type { IdentityReview } from "../ask/identity-sharing.ts";
-import type { AskView } from "../ask/model.ts";
-import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
-import { decodeAsk, getJson } from "../lib/kernel.ts";
+import type { RequestSource } from "../ask/RequestInbox.tsx";
+import { httpPasskey, type PasskeySource } from "../lib/passkey-source.ts";
+import { getJson } from "../lib/kernel.ts";
 import { AccessAnswer } from "../ask/sharing-client.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
@@ -200,13 +200,11 @@ export interface RoomsSource {
     onEvent: (event: LiveEvent) => void,
     onStatus: (status: LiveStatus) => void,
   ) => () => void;
-  readonly asks: AskSource;
+  readonly passkey: PasskeySource;
+  /** The requests of the demo, which has no sign-in. */
+  readonly requests?: RequestSource;
   /** The reads and actions of the operational panels. */
   readonly panels: PanelsSource;
-  /** The pending Asks that this viewer can answer. */
-  readonly inbox: () => Promise<readonly AskView[]>;
-  /** The pending Asks that this viewer made, such as a move that waits for an approval. */
-  readonly mine: () => Promise<readonly AskView[]>;
   /**
    * The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source.
    * `passkey` runs its ops through the passkey Access app (K-1723).
@@ -384,13 +382,6 @@ function seedFromState(
 
 const httpSiteMeta = createSiteMetaStore(httpFetchMeta);
 
-/** The pending Asks that this viewer made, as UI views. Here, not in ask/source.ts: only the map reads them. */
-async function myAskViews(): Promise<readonly AskView[]> {
-  const body = await getJson("/api/asks/mine");
-  if (!isRecord(body) || !Array.isArray(body.asks)) throw new Error("/api/asks/mine: no asks list");
-  return body.asks.map((ask) => toAskView(decodeAsk(ask)));
-}
-
 export const httpRoomsSource: RoomsSource = {
   // oxlint-disable-next-line no-restricted-globals -- It only looks whether the way to a machine is open.
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
@@ -471,10 +462,8 @@ export const httpRoomsSource: RoomsSource = {
     });
     return connection.close;
   },
-  asks: httpSource,
+  passkey: httpPasskey,
   panels: httpPanelsSource,
-  inbox: pendingAskViews,
-  mine: myAskViews,
   logs: (card, opts) => cardLogs(card, undefined, opts),
   apps: httpAppOps,
   jobs: httpJobs,

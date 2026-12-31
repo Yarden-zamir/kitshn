@@ -130,8 +130,6 @@ const ROUTE_OPS: readonly (readonly [string, string])[] = [
   ["/api/stores/", "stores.checks"],
   ["/api/cards/", "cards.meta"],
   ["/device/machines", "device.machines"],
-  ["/api/asks/pending", "asks.pending"],
-  ["/api/asks/mine", "asks.mine"],
   ["/api/asks/", "asks"],
   ["/asks/", "asks"],
 ];

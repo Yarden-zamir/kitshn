@@ -156,25 +156,21 @@ async function tried(
 }
 
 describe("whoever changes the map and has to ask", () => {
-  for (const several of [false, true])
-    it(
-      `gives nobody more than they and their approvers hold, with combined approvals ${several ? "on" : "off"}`,
-      { timeout: 60_000 + maps * 2_000 },
-      async () => {
-        const ran = new Map<string, number>();
-        const findings: string[] = [];
-        for (let map = first; map < first + maps; map++) {
-          const finding = await tried(map, several, ran);
-          if (finding !== null) findings.push(finding);
-        }
-        console.warn(JSON.stringify([...ran]), findings.length);
-        expect(findings.length, findings.slice(0, 3).join("\n\n")).toBe(0);
-        if (maps >= 24)
-          expect([...ran.keys()].sort()).toEqual(
-            several ? ["alone", "one yes", "several"] : ["alone", "one yes"],
-          );
-      },
-    );
+  it(
+    "gives nobody more than they and their approvers hold, with combined approvals on",
+    { timeout: 60_000 + maps * 2_000 },
+    async () => {
+      const ran = new Map<string, number>();
+      const findings: string[] = [];
+      for (let map = first; map < first + maps; map++) {
+        const finding = await tried(map, true, ran);
+        if (finding !== null) findings.push(finding);
+      }
+      console.warn(JSON.stringify([...ran]), findings.length);
+      expect(findings.length, findings.slice(0, 3).join("\n\n")).toBe(0);
+      if (maps >= 24) expect([...ran.keys()].sort()).toEqual(["alone", "one yes", "several"]);
+    },
+  );
   it(
     "gives nobody more than they hold, with shares that need a passkey among them",
     { timeout: 60_000 + maps * 2_000 },

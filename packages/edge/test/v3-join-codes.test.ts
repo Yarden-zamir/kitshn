@@ -1,9 +1,6 @@
 // Every kind of join code against everything that ends one: before it is made, after it, and while a computer uses it.
 import { newMachineKey } from "@kitshn/core/machine";
 import { describe, expect } from "vitest";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { getPluginKv, putMeta, putPluginKv } from "../src/v3/db/store.ts";
-import { JOIN_KIND } from "../src/v3/kernel/join.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Fixture, HOUR, approval, both, machineOf, scenario } from "./two-approvals.ts";
 
@@ -42,7 +39,7 @@ const yes = (f: Fixture, askId: string | undefined, more: object = {}) =>
     ...more,
   });
 
-type Kind = "one, off" | "one, on" | "several" | "none";
+type Kind = "one" | "several" | "none";
 const give = (f: Fixture, kind: Kind) =>
   kind === "several"
     ? void f.share([approval("jo"), approval("owner")])
@@ -51,10 +48,6 @@ const setUp = (f: Fixture, kind: Kind) => {
   machineOf(f);
   cloudflare(f);
   if (kind !== "several") f.unshare();
-  if (kind === "one, off") {
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-  }
   give(f, kind);
   f.changed();
 };
@@ -90,7 +83,7 @@ const EVENTS: Record<string, (f: Fixture, kind: Kind, askId: string | undefined)
 };
 
 describe("codes", () => {
-  for (const kind of ["one, off", "one, on", "several", "none"] as const)
+  for (const kind of ["one", "several", "none"] as const)
     for (const [why, event] of Object.entries(EVENTS))
       scenario(`${kind}: ${why}`, async (f) => {
         setUp(f, kind);
@@ -109,7 +102,7 @@ describe("codes", () => {
         expect(clientOf(f) === old).toBe(!goesOn);
       });
 
-  for (const kind of ["one, off", "one, on", "several"] as const)
+  for (const kind of ["one", "several"] as const)
     for (const [why, event] of Object.entries(EVENTS)) {
       scenario(`${kind}: ${why}, while Cloudflare answers`, async (f) => {
         setUp(f, kind);
@@ -137,53 +130,21 @@ describe("codes", () => {
         });
     }
 
-  for (const approved of [true, false])
-    scenario(`a code from before the update, approved: ${approved}`, async (f) => {
-      setUp(f, "one, off");
-      const { token } = await (async () => {
-        const { askId } = await joins(f);
-        await approve(f, "one, off", askId);
-        return (await joins(f)).data as { token: string };
-      })();
-      const [row] = f.sql
-        .exec<{ k: string }>("SELECT scope_key AS k FROM plugin_kv WHERE plugin_kind=?", JOIN_KIND)
-        .toArray();
-      const record = JSON.parse(new TextDecoder().decode(getPluginKv(f.sql, JOIN_KIND, row!.k)!)) as Record<
-        string,
-        unknown
-      >;
-      for (const key of ["request", "login", "signIn"]) delete record[key];
-      record["approved"] = approved;
-      putPluginKv(
-        f.sql,
-        JOIN_KIND,
-        row!.k,
-        new TextEncoder().encode(JSON.stringify(record)).buffer as ArrayBuffer,
-      );
-      f.changed();
-      // A new request does not see it.
-      f.advance(1000);
-      await joins(f);
-      const { status } = await trade(f, token);
-      expect(status).toBe(approved ? 200 : 403);
-    });
-
-  for (const kind of ["one, off", "one, on"] as const)
-    scenario(`${kind}: a cut off on one approval, and the owner gets the machine back`, async (f) => {
-      setUp(f, kind);
-      const input = { placeId: "box", cutOff: true };
-      const { askId } = await joins(f, input);
-      await approve(f, kind, askId);
-      const got = await joins(f, input);
-      await f.op("owner", "pause.set", { paused: true });
-      await f.op("owner", "pause.set", { paused: false });
-      expect((await trade(f, got.data.token)).status).toBe(404);
-      const own = await f.op("owner", "machine.join", AGAIN);
-      expect((await trade(f, own.data.token)).status).toBe(200);
-    });
+  scenario("a cut off on one approval, and the owner gets the machine back", async (f) => {
+    setUp(f, "one");
+    const input = { placeId: "box", cutOff: true };
+    const { askId } = await joins(f, input);
+    await approve(f, "one", askId);
+    const got = await joins(f, input);
+    await f.op("owner", "pause.set", { paused: true });
+    await f.op("owner", "pause.set", { paused: false });
+    expect((await trade(f, got.data.token)).status).toBe(404);
+    const own = await f.op("owner", "machine.join", AGAIN);
+    expect((await trade(f, own.data.token)).status).toBe(200);
+  });
 
   scenario("Sign out everywhere: who can", async (f) => {
-    setUp(f, "one, off");
+    setUp(f, "one");
     for (const who of ["bot", "jo", "kim"]) {
       const response = await f.post(who, "/api/sessions/sign-out-all", "{}");
       expect(response.status).toBe(403);
@@ -200,7 +161,7 @@ describe("codes", () => {
     expect((await trade(f, token)).status).toBe(404);
   });
   scenario("Sign out everywhere while Cloudflare answers", async (f) => {
-    setUp(f, "one, off");
+    setUp(f, "one");
     const { token } = (await f.op("owner", "machine.join", AGAIN)).data as { token: string };
     const old = clientOf(f);
     cloudflare(f, () => f.post("owner", "/api/sessions/sign-out-all", "{}"));
@@ -241,45 +202,42 @@ describe("codes", () => {
 });
 
 describe("one approver, as several", () => {
-  for (const kind of ["one, off", "one, on"] as const)
-    scenario(`${kind}: an approval that somebody takes back before the code gives none`, async (f) => {
-      setUp(f, kind);
-      const { askId } = await joins(f);
-      await approve(f, kind, askId);
-      const back = await f.op("bot", "ask.cancel", { askId });
-      const next = await joins(f);
-      expect([back.ok, next.ok]).toEqual([true, false]);
-    });
-  for (const kind of ["one, off", "one, on"] as const)
-    scenario(`${kind}: an approval for a new machine gives one code, which ends with a Pause`, async (f) => {
-      setUp(f, kind);
-      const input = { name: "x", roomId: "garden" };
+  scenario("an approval that somebody takes back before the code gives none", async (f) => {
+    setUp(f, "one");
+    const { askId } = await joins(f);
+    await approve(f, "one", askId);
+    const back = await f.op("bot", "ask.cancel", { askId });
+    const next = await joins(f);
+    expect([back.ok, next.ok]).toEqual([true, false]);
+  });
+  scenario("an approval for a new machine gives one code, which ends with a Pause", async (f) => {
+    setUp(f, "one");
+    const input = { name: "x", roomId: "garden" };
+    const { askId } = await joins(f, input);
+    if (!(await yes(f, askId, { duration: "1h", targetScope: "room" })).ok) await yes(f, askId);
+    const { token } = (await joins(f, input)).data as { token: string };
+    const second = await joins(f, input);
+    await f.op("owner", "pause.set", { paused: true });
+    await f.op("owner", "pause.set", { paused: false });
+    expect([second.ok, (await trade(f, token)).status]).toEqual([false, 404]);
+  });
+  scenario(
+    "an approval from before a Pause cuts nothing off, and whoever needs nobody still does",
+    async (f) => {
+      setUp(f, "one");
+      const input = { placeId: "box", cutOff: true };
       const { askId } = await joins(f, input);
-      if (!(await yes(f, askId, { duration: "1h", targetScope: "room" })).ok) await yes(f, askId);
-      const { token } = (await joins(f, input)).data as { token: string };
-      const second = await joins(f, input);
+      await approve(f, "one", askId);
       await f.op("owner", "pause.set", { paused: true });
+      const old = clientOf(f);
+      expect(await joins(f, input)).toMatchObject({ ok: false, error: { code: "paused" } });
+      expect([old, clientOf(f)]).toEqual([expect.any(String), old]);
+      // Whoever needs nobody gets a code, and it waits.
+      const own = await f.op("owner", "machine.join", input);
+      expect(clientOf(f)).toBeUndefined();
+      expect((await trade(f, own.data.token)).status).toBe(423);
       await f.op("owner", "pause.set", { paused: false });
-      expect([second.ok, (await trade(f, token)).status]).toEqual([false, 404]);
-    });
-  for (const kind of ["one, off", "one, on"] as const)
-    scenario(
-      `${kind}: an approval from before a Pause cuts nothing off, and whoever needs nobody still does`,
-      async (f) => {
-        setUp(f, kind);
-        const input = { placeId: "box", cutOff: true };
-        const { askId } = await joins(f, input);
-        await approve(f, kind, askId);
-        await f.op("owner", "pause.set", { paused: true });
-        const old = clientOf(f);
-        expect(await joins(f, input)).toMatchObject({ ok: false, error: { code: "paused" } });
-        expect([old, clientOf(f)]).toEqual([expect.any(String), old]);
-        // Whoever needs nobody gets a code, and it waits.
-        const own = await f.op("owner", "machine.join", input);
-        expect(clientOf(f)).toBeUndefined();
-        expect((await trade(f, own.data.token)).status).toBe(423);
-        await f.op("owner", "pause.set", { paused: false });
-        expect((await trade(f, own.data.token)).status).toBe(200);
-      },
-    );
+      expect((await trade(f, own.data.token)).status).toBe(200);
+    },
+  );
 });

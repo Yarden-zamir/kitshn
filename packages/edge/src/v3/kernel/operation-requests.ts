@@ -52,7 +52,7 @@ import {
 import { signedOutSince } from "./content.ts";
 import { askPerson, isPerson, loginsOf } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
-import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
+import { addChange, getJob } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import type { StateSummary } from "../shared/reads.ts";
 import {
@@ -112,27 +112,15 @@ import { noteNo, noteShares } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
 import { saidYesNow } from "./acting.ts";
 import { viewStillMay } from "./through-view.ts";
-import {
-  awaitsCall,
-  endRestart,
-  oweRestart,
-  owePress,
-  pressOf,
-  restartOf,
-  runState,
-  type Run,
-} from "./run-restarts.ts";
+import { endRestart, oweRestart, owePress, pressOf, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
   GONE_MESSAGE,
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
-  NEWER_RUN_ASKS,
   MoreThanHeld,
   NO_ASK_HINT,
   describeAsk,
-  endOlder,
-  olderOf,
   type Describing,
   type Caller,
   type Gated,
@@ -352,7 +340,7 @@ function saidNo(sql: SqlStorage, id: string, now: number): void {
 function operationKernelFor(hooks: OperationHooks, start?: Start) {
   const { sessions: s } = hooks;
   const stored = (id: string) => operationReference(s.sql, id);
-  const enabled = () => hooks.enabled() && identityEnabled(s.sql);
+  const enabled = () => hooks.enabled();
   const kernel: Kernel = {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
@@ -912,22 +900,11 @@ export function gateSeveral(
   // A command starts by itself. For anything else, the run that asked goes on after the approval.
   const asks = call.run ? undefined : repoRunOf(graph, caller);
   const deployed = app?.cardId;
-  /** The requests from before combined approvals that a deploy takes the place of. */
-  const older = (hash: string) =>
-    isDeploy(op)
-      ? olderOf(
-          sql,
-          caller.memberId,
-          { op, hash, app: deploys?.makes ?? call.asked?.key, on: call.requirements[0]! },
-          s.now(),
-        )
-      : [];
-  const ofNewerRun = (id: string) => {
-    const { repoRun } = decodeSpec(getAsk(sql, id)!.spec);
-    return repoRun !== undefined && repoRun.runId !== asks!.runId && newerRun(repoRun, asks!);
-  };
-  if (asks && deployed && (newerAsks(sql, deployed, asks) || older(call.hash).some(ofNewerRun)))
-    throw new OpFailure("refused", NEWER_RUN_ASKS);
+  if (asks && deployed && newerAsks(sql, deployed, asks))
+    throw new OpFailure(
+      "refused",
+      "Refused: a newer run of this repository already asks to deploy this app.",
+    );
   if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
     throw new OpFailure(
       "refused",
@@ -1069,7 +1046,7 @@ export function gateSeveral(
       }),
       proposes: !!instead || (!!gives && !maintenance.staysWithin(caller.memberId, gives, s.now())),
     });
-    return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+    return { kind: "run", id: null, page: null, use: () => {}, again: () => null };
   }
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
@@ -1081,7 +1058,7 @@ export function gateSeveral(
       ran.values === values &&
       canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
     )
-      return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
+      return { kind: "run", id, page: null, use: () => {}, again: () => null };
   }
   if (isTerminal(op)) {
     // The same terminal again within its hour.
@@ -1095,7 +1072,7 @@ export function gateSeveral(
       open.until > s.now() &&
       connectedAgain(graph, open.review.spec) === null
     )
-      return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
+      return { kind: "run", id, page: null, use: () => {}, again: () => null };
   }
   const page = pageOf(caller);
   /** A request that the call found and that ended by it. */
@@ -1146,7 +1123,7 @@ export function gateSeveral(
     }
   });
   if (outcome.state === "direct")
-    return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+    return { kind: "run", id: null, page: null, use: () => {}, again: () => null };
   if (outcome.state === "refused" && call.window) return null;
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
   if (outcome.state === "often") {
@@ -1181,8 +1158,6 @@ export function gateSeveral(
     changeReference(sql, id, "json_set(projection,'$.run',json(?))", JSON.stringify(run));
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
-  // So does one from before combined approvals.
-  endOlder(sql, older(call.hash), id);
   if (state === "pending")
     return {
       kind: "ask",
@@ -1202,7 +1177,6 @@ export function gateSeveral(
   return {
     kind: "run",
     id,
-    approval: null,
     page: { spec, readers },
     use() {
       explained(() => adapter.take(id));
@@ -1761,10 +1735,8 @@ function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> 
 
 const consumed = (sql: SqlStorage, id: string) =>
   sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='consumed'", id).toArray().length > 0;
-/** When somebody asked one person or several, or null for a request that is gone. */
+/** When somebody asked, or null for a request that is gone. */
 export const requestedAt = (sql: SqlStorage, id: string): number | null => {
-  const ask = getAsk(sql, id);
-  if (ask !== null) return ask.createdAt;
   const [row] = sql.exec<{ end: number }>("SELECT expires_at AS end FROM request_parents WHERE id=?", id);
   return row === undefined ? null : row.end - ASK_TTL_MS;
 };
@@ -1774,16 +1746,13 @@ export const howItEnded = (sql: SqlStorage, { job, ran }: Pick<PastPage, "job" |
   (job === undefined ? null : howItRan(sql, job)) ??
   (ran === "runs" || ran === "starts" || ran === "waits" ? "unsure" : ran);
 
-/** What became of the button press that made a request to one person or to several, whoever still has its page open. */
+/** What became of the button press that made a request, whoever still has its page open. */
 export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | "why"> | null {
   const press = pressOf(sql, id);
   if (!press) return null;
   if (press.due !== undefined) {
     // Its next try is noted, but the approval can be over by now, as after a Pause.
-    const ask = getAsk(sql, id);
-    const now = Date.now();
-    const waits = ask ? awaitsCall(ask, decodeSpec(ask.spec), now) : awaitsRetry(sql, id, now);
-    if (!waits || pauseModeOf(sql) !== "off") return null;
+    if (!awaitsRetry(sql, id, Date.now()) || pauseModeOf(sql) !== "off") return null;
   }
   const ran = press.job
     ? (howItRan(sql, press.job) ?? "unsure")

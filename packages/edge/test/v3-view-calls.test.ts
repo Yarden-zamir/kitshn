@@ -358,7 +358,7 @@ describe("what a handler checks inside", () => {
     for (const name of ["state.read", "state.access"])
       expect(await f.own("owner", name, {}, { view: MAP }), name).toMatchObject({ status: 403 });
     const get = { method: "GET" };
-    for (const path of ["state", "history", "asks/mine", "asks/pending", "plugins", "sessions", "machines"])
+    for (const path of ["state", "history", "plugins", "sessions", "machines"])
       expect(await f.onPage("owner", MAP, "/api/" + path, undefined, get), path).toMatchObject({
         status: 403,
         error: { message: expect.stringContaining("takes no call of a view") },

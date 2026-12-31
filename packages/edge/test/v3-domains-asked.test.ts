@@ -2,7 +2,7 @@
 import { type NextStep, utcTime } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { deleteWire, getCard, putWire } from "../src/v3/db/store.ts";
 import { makeDefaultShares } from "../src/v3/kernel/default-shares.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -63,247 +63,231 @@ const yes = async (f: Fixture, combined: boolean, id: string, who = "owner") => 
 };
 const needs = (answer: Answer) => (answer.error as { needs?: NextStep } | undefined)?.needs;
 
-describe.each([
-  ["with combined approvals", true],
-  ["without combined approvals", false],
-])("%s", (_name, combined) => {
-  it("an agent asks an owner for a domain by the default share, and gets it for a day", () =>
-    inside(combined, async (f) => {
-      const input = { hostname: HOST };
-      const asked = await f.op("bot", "domains.add", input);
-      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      const text = await lines(f, combined, asked.askId!);
-      for (const part of [
-        "nothing here publishes at garden.example",
-        HOST,
-        "They may use every free address of this domain, not only the one they named. An address that they take stays.",
-      ])
-        expect(text).toContain(part);
-      // Whoever only controls a Room does not decide about the domains of all of kitshn.
-      if (combined) expect(await f.view("jo", asked.askId!)).toBeUndefined();
-      await yes(f, combined, asked.askId!);
-      const added = await f.op("bot", "domains.add", input);
-      expect(added.data).toMatchObject({ name: GARDEN.name });
-      expect(runtimeZones(f.sql)).toEqual([{ name: GARDEN.name, id: GARDEN.id }]);
-      expect(wiresOf(f)).toMatchObject([{ who: "bot", level: "use" }]);
-      expect(wiresOf(f)[0]!.endsAt! - Date.now()).toBeLessThanOrEqual(DOMAIN_USE_MS);
-    }));
+it("an agent asks an owner for a domain by the default share, and gets it for a day", () =>
+  inside(true, async (f) => {
+    const input = { hostname: HOST };
+    const asked = await f.op("bot", "domains.add", input);
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    const text = await lines(f, true, asked.askId!);
+    for (const part of [
+      "nothing here publishes at garden.example",
+      HOST,
+      "They may use every free address of this domain, not only the one they named. An address that they take stays.",
+    ])
+      expect(text).toContain(part);
+    // Whoever only controls a Room does not decide about the domains of all of kitshn.
+    expect(await f.view("jo", asked.askId!)).toBeUndefined();
+    await yes(f, true, asked.askId!);
+    const added = await f.op("bot", "domains.add", input);
+    expect(added.data).toMatchObject({ name: GARDEN.name });
+    expect(runtimeZones(f.sql)).toEqual([{ name: GARDEN.name, id: GARDEN.id }]);
+    expect(wiresOf(f)).toMatchObject([{ who: "bot", level: "use" }]);
+    expect(wiresOf(f)[0]!.endsAt! - Date.now()).toBeLessThanOrEqual(DOMAIN_USE_MS);
+  }));
 
-  it("a new app of a repository asks once for the app and its domain, and no share is made for the domain", () =>
-    inside(combined, async (f) => {
-      const run = () => f.run("1", undefined, { name: "deploy.ensure_card", input: app });
-      const asked = await run();
-      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      const text = await lines(f, combined, asked.askId!);
-      expect(text).toContain(`Adds the new domain garden.example to this kitshn, for ${HOST}.`);
-      expect(text).toContain(HOST);
-      expect(text).not.toContain("one day after");
-      expect(runtimeZones(f.sql)).toEqual([]);
-      await yes(f, combined, asked.askId!);
-      const made = await run();
-      expect(made.data).toMatchObject({ created: true, domains: [GARDEN.name] });
-      expect(runtimeZones(f.sql)).toHaveLength(1);
-      expect(getCard(f.sql, made.data.cardId)?.capabilities.workload?.config).toMatchObject({
-        hostnames: [HOST],
-      });
-      expect(wiresOf(f)).toEqual([]);
-      // Its next deploy keeps the address, and another one in the domain needs a yes again.
-      expect((await run()).data).toMatchObject({ created: false });
-    }));
+it("a new app of a repository asks once for the app and its domain, and no share is made for the domain", () =>
+  inside(true, async (f) => {
+    const run = () => f.run("1", undefined, { name: "deploy.ensure_card", input: app });
+    const asked = await run();
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    const text = await lines(f, true, asked.askId!);
+    expect(text).toContain(`Adds the new domain garden.example to this kitshn, for ${HOST}.`);
+    expect(text).toContain(HOST);
+    expect(text).not.toContain("one day after");
+    expect(runtimeZones(f.sql)).toEqual([]);
+    await yes(f, true, asked.askId!);
+    const made = await run();
+    expect(made.data).toMatchObject({ created: true, domains: [GARDEN.name] });
+    expect(runtimeZones(f.sql)).toHaveLength(1);
+    expect(getCard(f.sql, made.data.cardId)?.capabilities.workload?.config).toMatchObject({
+      hostnames: [HOST],
+    });
+    expect(wiresOf(f)).toEqual([]);
+    // Its next deploy keeps the address, and another one in the domain needs a yes again.
+    expect((await run()).data).toMatchObject({ created: false });
+  }));
 
-  it("an agent who needs no approval for the app gets the call that asks for the domain, and goes on after it", () =>
-    inside(combined, async (f) => {
-      room(f);
-      const deploy = () =>
-        f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
-      const refused = await deploy();
-      expect(refused.error?.code).toBe("refused");
-      expect(needs(refused)).toMatchObject({
-        what: expect.stringContaining(HOST),
-        where: expect.stringMatching(/^https:/),
-        call: { op: "domains.add", input: { hostname: HOST } },
-      });
-      const { op, input } = needs(refused)!.call!;
-      const { askId } = await f.op("bot", op, input);
-      await yes(f, combined, askId!);
-      expect((await f.op("bot", op, input)).ok).toBe(true);
-      expect((await deploy()).data).toMatchObject({ created: true });
-    }));
+it("an agent who needs no approval for the app gets the call that asks for the domain, and goes on after it", () =>
+  inside(true, async (f) => {
+    room(f);
+    const deploy = () =>
+      f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
+    const refused = await deploy();
+    expect(refused.error?.code).toBe("refused");
+    expect(needs(refused)).toMatchObject({
+      what: expect.stringContaining(HOST),
+      where: expect.stringMatching(/^https:/),
+      call: { op: "domains.add", input: { hostname: HOST } },
+    });
+    const { op, input } = needs(refused)!.call!;
+    const { askId } = await f.op("bot", op, input);
+    await yes(f, true, askId!);
+    expect((await f.op("bot", op, input)).ok).toBe(true);
+    expect((await deploy()).data).toMatchObject({ created: true });
+  }));
 
-  it.each([
-    ["an hour", HOUR, HOUR],
-    ["no end", null, DOMAIN_USE_MS],
-  ])(
-    "a yes of somebody whose right has %s gives no more than that, and the page says it",
-    (_right, has, gives) =>
-      inside(combined, async (f) => {
-        const now = Date.now();
-        for (const { id, who } of loadGraph(f.sql).wires.values())
-          if (who === "all:members") deleteWire(f.sql, id);
-        const edge = { targetKind: "card", targetId: "place-edge", ops: ["domains.add"] } as const;
-        const endsAt = has && now + has;
-        room(f, { ...edge, id: "jo-adds", who: "jo", endsAt });
-        room(f, { ...edge, id: "bot-asks", asks: "jo" });
-        // The end of a share that has nothing to do with it changes nothing.
-        room(f, { id: "kim-room", who: "kim", endsAt: now + HOUR / 2 });
-        room(f, { ...edge, id: "kim-edge", who: "kim", endsAt: now + HOUR / 2 });
-        f.changed();
-        const add = () => f.op("bot", "domains.add", { hostname: HOST });
-        const { askId } = await add();
-        const text = await lines(f, combined, askId!, "jo");
-        expect(text).toContain("every free address of this domain");
-        if (endsAt)
-          expect(text).toContain(`ends on ${utcTime(endsAt)}. With their yes, the use ends then too.`);
-        else expect(text).not.toContain("With their yes");
-        await yes(f, combined, askId!, "jo");
-        const until = (has ? now : Date.now()) + gives;
-        expect((await add()).data).toMatchObject({ state: "added", until });
-        expect(wiresOf(f)).toMatchObject([{ who: "bot", endsAt: until }]);
-      }),
-  );
-
-  it("a use ends with the share that asked for it", () =>
-    inside(combined, async (f) => {
-      const endsAt = Date.now() + HOUR;
-      for (const wire of loadGraph(f.sql).wires.values())
-        if (wire.who === "all:members") putWire(f.sql, { ...wire, endsAt });
+it.each([
+  ["an hour", HOUR, HOUR],
+  ["no end", null, DOMAIN_USE_MS],
+])(
+  "a yes of somebody whose right has %s gives no more than that, and the page says it",
+  (_right, has, gives) =>
+    inside(true, async (f) => {
+      const now = Date.now();
+      for (const { id, who } of loadGraph(f.sql).wires.values())
+        if (who === "all:members") deleteWire(f.sql, id);
+      const edge = { targetKind: "card", targetId: "place-edge", ops: ["domains.add"] } as const;
+      const endsAt = has && now + has;
+      room(f, { ...edge, id: "jo-adds", who: "jo", endsAt });
+      room(f, { ...edge, id: "bot-asks", asks: "jo" });
+      // The end of a share that has nothing to do with it changes nothing.
+      room(f, { id: "kim-room", who: "kim", endsAt: now + HOUR / 2 });
+      room(f, { ...edge, id: "kim-edge", who: "kim", endsAt: now + HOUR / 2 });
       f.changed();
       const add = () => f.op("bot", "domains.add", { hostname: HOST });
       const { askId } = await add();
-      expect(await lines(f, combined, askId!)).toContain(
-        `ends on ${utcTime(endsAt)}, and the use ends then too`,
-      );
-      await yes(f, combined, askId!);
-      expect((await add()).data).toMatchObject({ until: endsAt });
-    }));
+      const text = await lines(f, true, askId!, "jo");
+      expect(text).toContain("every free address of this domain");
+      if (endsAt)
+        expect(text).toContain(`ends on ${utcTime(endsAt)}. With their yes, the use ends then too.`);
+      else expect(text).not.toContain("With their yes");
+      await yes(f, true, askId!, "jo");
+      const until = (has ? now : Date.now()) + gives;
+      expect((await add()).data).toMatchObject({ state: "added", until });
+      expect(wiresOf(f)).toMatchObject([{ who: "bot", endsAt: until }]);
+    }),
+);
 
-  it("a yes for the bucket counts that came after the owner turned R2 on, and only the owner read about it", () =>
-    inside(combined, async (f) => {
-      Object.assign(f.cloudflare, { error: 400, bound: true });
-      const create = () => f.op("bot", "storage.create_bucket", {});
-      const asked = await create();
-      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      expect(JSON.stringify(asked)).not.toMatch(/R2|cloudflare/i);
-      const text = await lines(f, combined, asked.askId!);
-      for (const part of ["kitshn cannot create the bucket yet", "Cloudflare R2 can cost money"])
-        expect(text).toContain(part);
-      f.cloudflare.error = 0;
-      await yes(f, combined, asked.askId!);
-      expect((await create()).data).toMatchObject({ state: "created" });
-    }));
+it("a use ends with the share that asked for it", () =>
+  inside(true, async (f) => {
+    const endsAt = Date.now() + HOUR;
+    for (const wire of loadGraph(f.sql).wires.values())
+      if (wire.who === "all:members") putWire(f.sql, { ...wire, endsAt });
+    f.changed();
+    const add = () => f.op("bot", "domains.add", { hostname: HOST });
+    const { askId } = await add();
+    expect(await lines(f, true, askId!)).toContain(`ends on ${utcTime(endsAt)}, and the use ends then too`);
+    await yes(f, true, askId!);
+    expect((await add()).data).toMatchObject({ until: endsAt });
+  }));
 
-  it("a first deploy from a computer asks once for the app and its domain", () =>
-    inside(combined, async (f) => {
-      room(f, { asks: "owner" });
-      const input = { ...app, claim: { repo: "acme/shop" }, suggest: { room: "Garden" } };
-      const deploy = () => f.op("bot", "deploy.ensure_card", input);
-      const { askId } = await deploy();
-      const text = await lines(f, combined, askId!);
-      for (const part of [GARDEN.name, "kitshn did not check that"]) expect(text).toContain(part);
-      await yes(f, combined, askId!);
-      const { data } = await deploy();
-      expect(data).toMatchObject({ created: true, domains: [GARDEN.name] });
-      expect(runtimeZones(f.sql).map(({ name }) => name)).toContain(GARDEN.name);
-      expect(getCard(f.sql, data.cardId)).toMatchObject({ roomId: "garden" });
-    }));
+it("a yes for the bucket counts that came after the owner turned R2 on, and only the owner read about it", () =>
+  inside(true, async (f) => {
+    Object.assign(f.cloudflare, { error: 400, bound: true });
+    const create = () => f.op("bot", "storage.create_bucket", {});
+    const asked = await create();
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(JSON.stringify(asked)).not.toMatch(/R2|cloudflare/i);
+    const text = await lines(f, true, asked.askId!);
+    for (const part of ["kitshn cannot create the bucket yet", "Cloudflare R2 can cost money"])
+      expect(text).toContain(part);
+    f.cloudflare.error = 0;
+    await yes(f, true, asked.askId!);
+    expect((await create()).data).toMatchObject({ state: "created" });
+  }));
 
-  it("and where its share needs no yes for the app, it gets the call that asks for the domain", () =>
-    inside(combined, async (f) => {
-      room(f);
-      const input = { ...app, claim: { repo: "acme/shop" }, suggest: { room: "Garden" } };
-      const deploy = () => f.op("bot", "deploy.ensure_card", input);
-      const call = needs(await deploy())?.call;
-      expect(call).toEqual({ op: "domains.add", input: { hostname: HOST } });
-      const { askId } = await f.op("bot", call!.op, call!.input);
-      await yes(f, combined, askId!);
-      expect((await f.op("bot", call!.op, call!.input)).ok).toBe(true);
-      expect((await deploy()).data).toMatchObject({ created: true });
-    }));
+it("a first deploy from a computer asks once for the app and its domain", () =>
+  inside(true, async (f) => {
+    room(f, { asks: "owner" });
+    const input = { ...app, claim: { repo: "acme/shop" }, suggest: { room: "Garden" } };
+    const deploy = () => f.op("bot", "deploy.ensure_card", input);
+    const { askId } = await deploy();
+    const text = await lines(f, true, askId!);
+    for (const part of [GARDEN.name, "kitshn did not check that"]) expect(text).toContain(part);
+    await yes(f, true, askId!);
+    const { data } = await deploy();
+    expect(data).toMatchObject({ created: true, domains: [GARDEN.name] });
+    expect(runtimeZones(f.sql).map(({ name }) => name)).toContain(GARDEN.name);
+    expect(getCard(f.sql, data.cardId)).toMatchObject({ roomId: "garden" });
+  }));
 
-  it("reads the same for a domain that kitshn has and one that it does not, whoever approves the app", async () => {
-    const names = ["hidden.example", GARDEN.name, "nothing.example"];
-    for (const share of ["jo", "owner", "no share of the Room", "no share for a domain either"]) {
-      const told = new Set<string>();
-      for (const name of names)
-        await inside(combined, async (f) => {
-          const hidden = { ...GARDEN, name: names[0]!, id: "d".repeat(32) };
-          f.cloudflare.zones = [GARDEN, hidden];
-          expect((await f.op("owner", "domains.add", { name: hidden.name })).ok).toBe(true);
-          if (share === "jo" || share === "owner") room(f, { asks: share });
-          if (share === "no share for a domain either")
-            for (const { id, who } of loadGraph(f.sql).wires.values())
-              if (who === "all:members") deleteWire(f.sql, id);
-          f.changed();
-          const input = { ...app, hostnames: ["shop." + name], claim: { repo: "acme.co/shop" } };
-          const answer = await f.op("bot", "deploy.ensure_card", { ...input, suggest: { room: "Garden" } });
-          const own = answer.askId && (await f.op("bot", "ask.read", { askId: answer.askId })).data;
-          const said = JSON.stringify([answer, own])
-            .replaceAll(name, "NAME")
-            .replaceAll(/\d{13}/g, "TIME");
-          told.add(answer.askId ? said.replaceAll(answer.askId, "ID") : said);
-        });
-      expect([...told], share).toHaveLength(1);
-    }
-  });
+it("and where its share needs no yes for the app, it gets the call that asks for the domain", () =>
+  inside(true, async (f) => {
+    room(f);
+    const input = { ...app, claim: { repo: "acme/shop" }, suggest: { room: "Garden" } };
+    const deploy = () => f.op("bot", "deploy.ensure_card", input);
+    const call = needs(await deploy())?.call;
+    expect(call).toEqual({ op: "domains.add", input: { hostname: HOST } });
+    const { askId } = await f.op("bot", call!.op, call!.input);
+    await yes(f, true, askId!);
+    expect((await f.op("bot", call!.op, call!.input)).ok).toBe(true);
+    expect((await deploy()).data).toMatchObject({ created: true });
+  }));
 
-  it("goes on where whoever approves the app may not give its new domain", () =>
-    inside(combined, async (f) => {
-      room(f, { asks: "jo" });
-      const deploy = () =>
-        f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
-      if (combined) {
-        const first = await deploy();
-        // An owner can give both, so one yes is enough.
-        expect(await lines(f, combined, first.askId!)).toContain(GARDEN.name);
-        await yes(f, combined, first.askId!);
-        expect((await deploy()).data).toMatchObject({ created: true, domains: [GARDEN.name] });
-        return;
-      }
-      const input = { hostname: HOST };
-      const { askId } = await f.op("bot", "domains.add", input);
-      await yes(f, combined, askId!);
-      expect((await f.op("bot", "domains.add", input)).ok).toBe(true);
-      const second = await deploy();
-      expect(await lines(f, combined, second.askId!, "jo")).toContain(HOST);
-    }));
-
-  it("an owner deploys to a new domain without any question, and the answer names the domain", () =>
-    inside(combined, async (f) => {
-      expect((await f.op("owner", "deploy.ensure_card", { ...app, cardId: "shop" })).data).toMatchObject({
-        created: true,
-        domains: [GARDEN.name],
+it("reads the same for a domain that kitshn has and one that it does not, whoever approves the app", async () => {
+  const names = ["hidden.example", GARDEN.name, "nothing.example"];
+  for (const share of ["jo", "owner", "no share of the Room", "no share for a domain either"]) {
+    const told = new Set<string>();
+    for (const name of names)
+      await inside(true, async (f) => {
+        const hidden = { ...GARDEN, name: names[0]!, id: "d".repeat(32) };
+        f.cloudflare.zones = [GARDEN, hidden];
+        expect((await f.op("owner", "domains.add", { name: hidden.name })).ok).toBe(true);
+        if (share === "jo" || share === "owner") room(f, { asks: share });
+        if (share === "no share for a domain either")
+          for (const { id, who } of loadGraph(f.sql).wires.values())
+            if (who === "all:members") deleteWire(f.sql, id);
+        f.changed();
+        const input = { ...app, hostnames: ["shop." + name], claim: { repo: "acme.co/shop" } };
+        const answer = await f.op("bot", "deploy.ensure_card", { ...input, suggest: { room: "Garden" } });
+        const own = answer.askId && (await f.op("bot", "ask.read", { askId: answer.askId })).data;
+        const said = JSON.stringify([answer, own])
+          .replaceAll(name, "NAME")
+          .replaceAll(/\d{13}/g, "TIME");
+        told.add(answer.askId ? said.replaceAll(answer.askId, "ID") : said);
       });
-    }));
-
-  it("a new app whose domain is not at Cloudflare asks too, and only the owner reads what is missing", () =>
-    inside(combined, async (f) => {
-      f.cloudflare.zones = [];
-      const run = () => f.run("1", undefined, { name: "deploy.ensure_card", input: app });
-      const { askId } = await run();
-      expect(await lines(f, combined, askId!)).toContain(
-        "kitshn cannot add the domain of shop.garden.example yet",
-      );
-      await yes(f, combined, askId!);
-      // The yes is not used up, and the run says what a person has to do.
-      const answer = await run();
-      expect(needs(answer)).toMatchObject({
-        what: expect.stringContaining("Buy one"),
-        next: expect.any(String),
-      });
-      expect(runtimeZones(f.sql)).toEqual([]);
-    }));
-
-  it("a domain that a Worker took between the request and the yes is not added", () =>
-    inside(combined, async (f) => {
-      const { askId } = await f.op("bot", "domains.add", { hostname: HOST });
-      f.cloudflare.routes = ["*.garden.example/*"];
-      vi.setSystemTime(Date.now() + 61_000);
-      await yes(f, combined, askId!);
-      const answer = await f.op("bot", "domains.add", { hostname: HOST });
-      expect(answer.ok).toBe(false);
-      expect(runtimeZones(f.sql)).toEqual([]);
-    }));
+    expect([...told], share).toHaveLength(1);
+  }
 });
+
+it("goes on where whoever approves the app may not give its new domain", () =>
+  inside(true, async (f) => {
+    room(f, { asks: "jo" });
+    const deploy = () =>
+      f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
+
+    const first = await deploy();
+    // An owner can give both, so one yes is enough.
+    expect(await lines(f, true, first.askId!)).toContain(GARDEN.name);
+    await yes(f, true, first.askId!);
+    expect((await deploy()).data).toMatchObject({ created: true, domains: [GARDEN.name] });
+    return;
+  }));
+
+it("an owner deploys to a new domain without any question, and the answer names the domain", () =>
+  inside(true, async (f) => {
+    expect((await f.op("owner", "deploy.ensure_card", { ...app, cardId: "shop" })).data).toMatchObject({
+      created: true,
+      domains: [GARDEN.name],
+    });
+  }));
+
+it("a new app whose domain is not at Cloudflare asks too, and only the owner reads what is missing", () =>
+  inside(true, async (f) => {
+    f.cloudflare.zones = [];
+    const run = () => f.run("1", undefined, { name: "deploy.ensure_card", input: app });
+    const { askId } = await run();
+    expect(await lines(f, true, askId!)).toContain("kitshn cannot add the domain of shop.garden.example yet");
+    await yes(f, true, askId!);
+    // The yes is not used up, and the run says what a person has to do.
+    const answer = await run();
+    expect(needs(answer)).toMatchObject({
+      what: expect.stringContaining("Buy one"),
+      next: expect.any(String),
+    });
+    expect(runtimeZones(f.sql)).toEqual([]);
+  }));
+
+it("a domain that a Worker took between the request and the yes is not added", () =>
+  inside(true, async (f) => {
+    const { askId } = await f.op("bot", "domains.add", { hostname: HOST });
+    f.cloudflare.routes = ["*.garden.example/*"];
+    vi.setSystemTime(Date.now() + 61_000);
+    await yes(f, true, askId!);
+    const answer = await f.op("bot", "domains.add", { hostname: HOST });
+    expect(answer.ok).toBe(false);
+    expect(runtimeZones(f.sql)).toEqual([]);
+  }));
 
 it("a yes counts that came after the owner added the domain at Cloudflare", () =>
   inside(true, async (f) => {

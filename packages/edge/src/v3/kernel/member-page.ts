@@ -1192,21 +1192,13 @@ export function memberLines(
     "SELECT count(*) AS n FROM event_subscriptions WHERE owner=? AND retired_at IS NULL",
     id,
   );
-  const asks = count(
+  const several = count(
     sql,
-    "SELECT count(*) AS n FROM asks WHERE state='pending' AND (caller=?1 OR approver=?1)",
-    id,
-  );
-  // The ones that several people decide, by them or for them to read.
-  const several = store.identityEnabled(sql)
-    ? count(
-        sql,
-        `SELECT count(*) AS n FROM request_parents p WHERE p.closed IS NULL AND p.expires_at>?2 AND (p.caller=?1 OR EXISTS
+    `SELECT count(*) AS n FROM request_parents p WHERE p.closed IS NULL AND p.expires_at>?2 AND (p.caller=?1 OR EXISTS
           (SELECT 1 FROM request_operation_refs r, json_each(r.projection,'$.review.readers') e WHERE r.parent=p.id AND e.value=?1))`,
-        id,
-        now,
-      )
-    : 0;
+    id,
+    now,
+  );
   // The logins of one account go on without each other.
   const account = plan.graph.identityOf.get(id);
   const others = account === undefined ? [] : loginsOf(plan.before, account).filter((each) => each !== id);
@@ -1238,10 +1230,10 @@ export function memberLines(
           ),
         ]
       : []),
-    ...(asks + several > 0
+    ...(several > 0
       ? [
           line.final(
-            said`${many(asks + several, "open request")} of theirs end. Undo does not bring them back.`.text,
+            said`${many(several, "open request")} of theirs end. Undo does not bring them back.`.text,
           ),
         ]
       : []),

@@ -2,7 +2,6 @@ import { type AskId, base64url } from "@kitshn/core/client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import MobileInbox, { WebInbox } from "./WebInbox.tsx";
-import { keptAsRequest } from "./source.ts";
 import { TRY_AGAIN_MS } from "../lib/try-again.ts";
 import { useIdentity } from "./use-identity.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
@@ -1108,22 +1107,6 @@ it("holds the page while the passkey sheet is open, for a proof and for an enrol
   await act(async () => sheet.reject(new Error("Cancelled")));
   await screen.findByText(/Enrollment unconfirmed/);
   await waitFor(() => expect(reloadView().held).toBe(false));
-});
-
-it.each([
-  ["one that combined approvals keep", 200, { id: "r1", request: true }, true],
-  ["one that this browser does not see yet", 404, {}, true],
-  ["one from before", 200, { id: "r1" }, false],
-  ["one while kitshn does not answer", 500, {}, false],
-])("/ask/<id> finds the page of %s", async (_, status, body, combined) => {
-  document.head.append(enabled);
-  const fetch = vi.fn(async () => Response.json(body, { status }));
-  vi.stubGlobal("fetch", fetch);
-  expect(await keptAsRequest("r1" as AskId)).toBe(combined);
-  // Where combined approvals are off, there is only the ordinary page.
-  enabled.remove();
-  expect(await keptAsRequest("r1" as AskId)).toBe(false);
-  expect(fetch).toHaveBeenCalledOnce();
 });
 
 it("answers in a browser that keeps nothing for a page", async () => {

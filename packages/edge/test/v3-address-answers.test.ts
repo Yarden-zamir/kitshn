@@ -172,127 +172,122 @@ async function told(
   return all;
 }
 
-describe.each([
-  ["with combined approvals", true],
-  ["without combined approvals", false],
-])("%s", (_name, combined) => {
-  describe.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"])(
-    "a caller whose share: %s",
-    (shares) => {
-      it.each(Object.keys(CALLS))("%s says the same for every domain", async (name) => {
-        const all = await told(combined, shares, CALLS[name]!);
-        expect([...all].slice(1), [...all][0]).toEqual([]);
-        // Nothing that they read names the card of a domain.
-        expect([...all][0]).not.toContain("CARD");
-      });
-    },
-  );
-
-  // With two addresses, neither the one that it names nor the kind of answer tells anything about the other.
-  it.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"])(
-    "two addresses in one call, for a caller whose share: %s",
-    async (shares) => {
-      for (const [name, call] of Object.entries(PAIRS))
-        for (const pair of [
-          (host: string) => [host, "z.other.example"],
-          (host: string) => ["z.other.example", host],
-        ]) {
-          const all = await told(combined, shares, (f, host) => call(f, pair(host)));
-          expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
-        }
-    },
-    30_000,
-  );
-
-  it("a field that the operation does not have changes nothing", async () => {
-    for (const extra of [
-      { ingress: "lan" },
-      { config: { driver: "compose" } },
-      { capabilities: { workload: { driver: "compose" } } },
-    ]) {
-      const calls: Record<string, (f: Fixture, hostnames: string[]) => Promise<Answer>> = {
-        "release.deploy": async (f, hostnames) => {
-          const manifest = await manifestOf(FILES, { hostnames });
-          return f.op("bot", "release.deploy", { cardId: "site", manifest, ...extra });
-        },
-      };
-      for (const [name, call] of Object.entries(calls)) {
-        const all = await told(combined, "asks nobody", (f, host) => call(f, ["z.other.example", host]));
-        expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
-        expect([...all][0]).toContain("z.other.example here yet");
-      }
-    }
-  });
-
-  it("a page with files names the call that asks for its domain, and whoever sees the domain asks once", () =>
-    inside(combined, async (f) => {
-      f.unshare();
-      share(f, "garden", "owner");
-      f.changed();
-      const call = { op: "domains.add", input: { hostname: HOST } };
-      expect((await CALLS[PAGE]!(f, HOST)).error).toMatchObject({ code: "refused", needs: { call } });
-      zone(f, "bot", "owner");
-      expect((await CALLS[PAGE]!(f, HOST)).askId).toEqual(expect.any(String));
-    }));
-
-  it("whoever may add domains reads that kitshn does not have this one", () =>
-    inside(combined, async (f) => {
-      const manifest = await manifestOf(FILES, { hostnames: ["shop." + GARDEN.name] });
-      expect((await f.op("owner", "release.deploy", { cardId: "site", manifest })).error).toMatchObject({
-        message: `kitshn does not have the domain of shop.${GARDEN.name} yet. Add it with domains.add.`,
-        needs: { call: { op: "domains.add", input: { hostname: "shop." + GARDEN.name } } },
-      });
-    }));
-
-  it("names the domain that is missing", () =>
-    inside(combined, async (f) => {
-      f.unshare();
-      share(f, "garden", null);
-      f.changed();
-      const input = { ...ensure, driver: "compose", hostnames: ["nas.example.com", HOST] };
-      const { error } = await f.op("bot", "deploy.ensure_card", input);
-      expect(JSON.stringify(error)).not.toContain("domain of nas.example.com");
-      const config = { driver: "compose", hostnames: ["nas.corp.internal", HOST] };
-      const set = { cardId: "app", capability: "workload", config };
-      expect((await f.op("bot", "card.set_capability", set)).error?.message).toContain(
-        `domain of ${HOST} here`,
-      );
-    }));
-
-  it.skipIf(combined)("whoever sees the domain, or approves their own request, reads that need", () =>
-    inside(combined, async (f) => {
-      f.unshare();
-      share(f, "garden", "owner");
-      zone(f, "bot", "owner");
-      const page = async (who: string, host: string) => {
-        const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
-        const { askId } = await f.op(who, "deploy.ensure_card", input);
-        return JSON.parse(await (await f.page(who, askId!)).text()) as {
-          requirements: { targetId: string }[];
-          oneUse: boolean;
-        };
-      };
-      expect((await page("bot", HOST)).requirements.map(({ targetId }) => targetId)).toContain(
-        "zone-hidden_example",
-      );
-      // Kim may add domains, and their share of the Room asks themself.
-      f.grant("garden", "kim", { id: "kim-room", asks: "kim" });
-      f.grant("place-edge", "kim", { id: "kim-edge", targetKind: "card" });
-      f.changed();
-      const own = await page("kim", "shop." + GARDEN.name);
-      expect(own.requirements.map(({ targetId }) => targetId)).toContain("place-edge");
-      expect(own.oneUse).toBe(true);
-    }),
-  );
-
-  it("also where an older program asks for a time", async () => {
-    const all = await told(combined, "asks owner", async (f, host) => {
-      const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
-      const response = await f.post("bot", "/op/deploy.ensure_card", JSON.stringify(input), {
-        "x-kitshn-ask-duration": "hour",
-      });
-      return response.json<Answer>();
+describe.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"])(
+  "a caller whose share: %s",
+  (shares) => {
+    it.each(Object.keys(CALLS))("%s says the same for every domain", async (name) => {
+      const all = await told(true, shares, CALLS[name]!);
+      expect([...all].slice(1), [...all][0]).toEqual([]);
+      // Nothing that they read names the card of a domain.
+      expect([...all][0]).not.toContain("CARD");
     });
-    expect([...all].slice(1), [...all][0]).toEqual([]);
+  },
+);
+
+// With two addresses, neither the one that it names nor the kind of answer tells anything about the other.
+it.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"])(
+  "two addresses in one call, for a caller whose share: %s",
+  async (shares) => {
+    for (const [name, call] of Object.entries(PAIRS))
+      for (const pair of [
+        (host: string) => [host, "z.other.example"],
+        (host: string) => ["z.other.example", host],
+      ]) {
+        const all = await told(true, shares, (f, host) => call(f, pair(host)));
+        expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
+      }
+  },
+  30_000,
+);
+
+it("a field that the operation does not have changes nothing", async () => {
+  for (const extra of [
+    { ingress: "lan" },
+    { config: { driver: "compose" } },
+    { capabilities: { workload: { driver: "compose" } } },
+  ]) {
+    const calls: Record<string, (f: Fixture, hostnames: string[]) => Promise<Answer>> = {
+      "release.deploy": async (f, hostnames) => {
+        const manifest = await manifestOf(FILES, { hostnames });
+        return f.op("bot", "release.deploy", { cardId: "site", manifest, ...extra });
+      },
+    };
+    for (const [name, call] of Object.entries(calls)) {
+      const all = await told(true, "asks nobody", (f, host) => call(f, ["z.other.example", host]));
+      expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
+      expect([...all][0]).toContain("z.other.example here yet");
+    }
+  }
+});
+
+it("a page with files names the call that asks for its domain, and whoever sees the domain asks once", () =>
+  inside(true, async (f) => {
+    f.unshare();
+    share(f, "garden", "owner");
+    f.changed();
+    const call = { op: "domains.add", input: { hostname: HOST } };
+    expect((await CALLS[PAGE]!(f, HOST)).error).toMatchObject({ code: "refused", needs: { call } });
+    zone(f, "bot", "owner");
+    expect((await CALLS[PAGE]!(f, HOST)).askId).toEqual(expect.any(String));
+  }));
+
+it("whoever may add domains reads that kitshn does not have this one", () =>
+  inside(true, async (f) => {
+    const manifest = await manifestOf(FILES, { hostnames: ["shop." + GARDEN.name] });
+    expect((await f.op("owner", "release.deploy", { cardId: "site", manifest })).error).toMatchObject({
+      message: `kitshn does not have the domain of shop.${GARDEN.name} yet. Add it with domains.add.`,
+      needs: { call: { op: "domains.add", input: { hostname: "shop." + GARDEN.name } } },
+    });
+  }));
+
+it("names the domain that is missing", () =>
+  inside(true, async (f) => {
+    f.unshare();
+    share(f, "garden", null);
+    f.changed();
+    const input = { ...ensure, driver: "compose", hostnames: ["nas.example.com", HOST] };
+    const { error } = await f.op("bot", "deploy.ensure_card", input);
+    expect(JSON.stringify(error)).not.toContain("domain of nas.example.com");
+    const config = { driver: "compose", hostnames: ["nas.corp.internal", HOST] };
+    const set = { cardId: "app", capability: "workload", config };
+    expect((await f.op("bot", "card.set_capability", set)).error?.message).toContain(
+      `domain of ${HOST} here`,
+    );
+  }));
+
+it.skipIf(true)("whoever sees the domain, or approves their own request, reads that need", () =>
+  inside(true, async (f) => {
+    f.unshare();
+    share(f, "garden", "owner");
+    zone(f, "bot", "owner");
+    const page = async (who: string, host: string) => {
+      const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
+      const { askId } = await f.op(who, "deploy.ensure_card", input);
+      return JSON.parse(await (await f.page(who, askId!)).text()) as {
+        requirements: { targetId: string }[];
+        oneUse: boolean;
+      };
+    };
+    expect((await page("bot", HOST)).requirements.map(({ targetId }) => targetId)).toContain(
+      "zone-hidden_example",
+    );
+    // Kim may add domains, and their share of the Room asks themself.
+    f.grant("garden", "kim", { id: "kim-room", asks: "kim" });
+    f.grant("place-edge", "kim", { id: "kim-edge", targetKind: "card" });
+    f.changed();
+    const own = await page("kim", "shop." + GARDEN.name);
+    expect(own.requirements.map(({ targetId }) => targetId)).toContain("place-edge");
+    expect(own.oneUse).toBe(true);
+  }),
+);
+
+it("also where an older program asks for a time", async () => {
+  const all = await told(true, "asks owner", async (f, host) => {
+    const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
+    const response = await f.post("bot", "/op/deploy.ensure_card", JSON.stringify(input), {
+      "x-kitshn-ask-duration": "hour",
+    });
+    return response.json<Answer>();
   });
+  expect([...all].slice(1), [...all][0]).toEqual([]);
 });

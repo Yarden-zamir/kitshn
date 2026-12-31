@@ -59,7 +59,7 @@ const chips = (diffs: readonly { readonly diff: TierDiff }[]) =>
 describe("memberSummaries", () => {
   it("marks only the permanent owners of K-105, never a scoped Wire on the top Room", () => {
     const { graph } = demo();
-    const rows = new Map(memberSummaries(graph, [], NOW).map((row) => [row.member.id, row]));
+    const rows = new Map(memberSummaries(graph, NOW).map((row) => [row.member.id, row]));
     // `you` holds a passkey control Wire on kitshn, which still counts; `ops-bot` holds `ops: ["*"]`.
     expect(rows.get(M("you"))?.owner).toBe(true);
     expect(rows.get(M("ops-bot"))?.owner).toBe(false);
@@ -70,7 +70,7 @@ describe("memberSummaries", () => {
   });
 
   const names = (graph: Graph, query: string) =>
-    filterMembers(memberSummaries(graph, [], NOW), query).map(({ member, holds }) => [member.name, holds]);
+    filterMembers(memberSummaries(graph, NOW), query).map(({ member, holds }) => [member.name, holds]);
 
   it("finds a Member by what its row shows, and by nothing that it hides", () => {
     const { graph } = demo();
@@ -182,7 +182,7 @@ describe("accounts", () => {
 
   it("files an account under Accounts, finds it by its sign-ins, and names it on each sign-in", () => {
     const { graph } = withAccounts();
-    const rows = memberSummaries(graph, [], NOW);
+    const rows = memberSummaries(graph, NOW);
     const account = rows.find((row) => row.member.id === "dana-account");
     expect([account?.kind, account?.sub]).toEqual(["identity", "dana, Dana's Pixel"]);
     expect(filterMembers(rows, "pixel").map((row) => row.member.id)).toContain("dana-account");
@@ -342,7 +342,7 @@ it("counts what Everyone gets in the reach of a connected app, and keeps it out 
   const everyone = memberReach(graph, EVERYONE_MEMBER_ID, NOW).cards;
   expect(everyone.size).toBeGreaterThan(0);
   expect(memberReach(graph, id, NOW).cards).toEqual(everyone);
-  expect(memberSummaries(graph, [], NOW).find((r) => r.member.id === id)).toMatchObject({ kind: "oauth" });
+  expect(memberSummaries(graph, NOW).find((r) => r.member.id === id)).toMatchObject({ kind: "oauth" });
   const target = input.cards.find((card) => !everyone.has(card.id))!;
   const scoped = buildGraph({
     ...input,

@@ -590,15 +590,6 @@ inside("a limited share changes no answer to a subscription, for a missing Card 
   unshare();
 });
 
-inside("while combined approvals are off, a limited share says that it gives no access", async (storage) => {
-  const { share } = setup(storage, false);
-  share(TWO);
-  for (const name of ["room.rename", "card.delete", "release.deploy"])
-    expect(reason(await call(storage, name, inputs[name] ?? { cardId: "c1" }))).toMatch(
-      /You hold a share here, but it gives no access while combined approvals are off\.$/,
-    );
-});
-
 inside(
   "a visible machine under combined approvals can receive a share of a separately controlled card",
   async (storage) => {
@@ -668,15 +659,15 @@ inside(
   },
 );
 
-/** One share that asks the owner. What each operation then asks, whom, and in which system. */
-async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
+/** One share that asks the owner. What each operation then asks, and whom. */
+async function whomEachAsks(by: "an agent" | "a person") {
   const asked = new Map<string, string>();
   const silent = new Map<string, string>();
   await runInDurableObject(
     (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
     async (_, { storage }) => {
       const { sql } = storage;
-      setup(storage, on);
+      setup(storage);
       putRoom(sql, { id: "empty", name: "Empty", parentRoomId: null });
       const app = (id: string, driver: string, placeId: string, rest: object = {}) =>
         putCard(
@@ -735,33 +726,26 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
       };
       const { login, plugins } = await signedIn(storage);
       const registry = plainRegistry(storage);
-      const how = !on ? {} : by === "a person" ? { ...plugins, login } : await withRequests(storage);
+      const how = by === "a person" ? { ...plugins, login } : await withRequests(storage);
       for (const name of Object.keys(contracts(storage).all)) {
         const own = { compose: "compose", site: "site", "cf-app": "worker", place: "m1" };
         const of = own[name.split(".")[0] as keyof typeof own];
         const given = more[name] ?? { cardId: "c1" };
         const input = of && (given as { cardId?: string }).cardId === "c1" ? { ...given, cardId: of } : given;
         const outcome = await call(storage, name, input, "sam", NO_ASK_HINT, { ...how, registry });
-        const [old] = sql.exec<{ approver: string }>("SELECT approver FROM asks").toArray();
         const rows = sql.exec<{ who: string }>(
-          "SELECT json_extract(requirement,'$.label') AS who FROM request_rows",
+          "SELECT json_extract(requirement,'$.label') AS who FROM request_rows ORDER BY 1",
         );
-        const fresh = on ? rows.toArray().map(({ who }) => who) : [];
-        if (old) asked.set(name, "old: " + old.approver);
-        else if (fresh.length > 0) asked.set(name, "new: " + fresh.sort().join());
+        const people = rows.toArray().map(({ who }) => who);
+        if (people.length > 0) asked.set(name, people.join());
         else silent.set(name, outcome.result.ok ? "runs" : reason(outcome));
-        sql.exec("DELETE FROM asks");
-        if (on) sql.exec("DELETE FROM request_parents");
+        sql.exec("DELETE FROM request_parents");
       }
     },
   );
   return { asked, silent };
 }
 
-/** What still asks one approver in the old way. It has to be empty before the old way goes. */
-const OLD_WAY: Record<string, string> = {};
-/** With a card, they ask for a look at it. Before, they answered with less, or that there is no such Job. */
-const LOOKS = ["card.look", "jobs.output", "subscriptions.list", "deliveries.list"];
 /** What this test never gets to ask for. Another test does, with the real thing. */
 const NOT_REACHED = [
   // It needs an Access application, an open look, a Job, an Action, a port or a key of a machine.
@@ -809,26 +793,11 @@ const NOT_REACHED = [
 ].sort();
 
 for (const by of ["an agent", "a person"] as const)
-  it(`one approver: ${by} asks the same person in the new way as in the old one, for every operation`, async () => {
-    const off = await whomEachAsks(by, false);
-    const on = await whomEachAsks(by, true);
-    const [before, after] = [Object.fromEntries(off.asked), Object.fromEntries(on.asked)];
-    expect(Object.keys(before).filter((name) => before[name] !== "old: owner")).toEqual([]);
-    expect(Object.keys(after).filter((name) => after[name] !== "new: owner")).toEqual(
-      Object.keys(after).filter((name) => Object.hasOwn(OLD_WAY, name)),
-    );
-    expect(Object.keys(OLD_WAY).filter((name) => after[name] !== "old: owner")).toEqual([]);
-    // The key is asked for once (`exec.ssh_key`), and no signature by itself. Nobody could close live logs for hours.
-    expect(
-      Object.keys(before)
-        .filter((name) => !Object.hasOwn(after, name) && name !== "site.undo_go_back")
-        .sort(),
-    ).toEqual(["cf-app.logs_live", "ssh-agent.sign"]);
-    expect(on.silent.get("cf-app.logs_live")).toContain("Ask for a look at it instead.");
-    expect(
-      Object.keys(after)
-        .filter((name) => !Object.hasOwn(before, name))
-        .sort(),
-    ).toEqual([...LOOKS].sort());
-    expect([...on.silent.keys()].sort()).toEqual(NOT_REACHED);
+  it(`one approver: ${by} asks that person, for every operation`, async () => {
+    const { asked, silent } = await whomEachAsks(by);
+    expect([...asked].filter(([, who]) => who !== "owner")).toEqual([]);
+    // Nobody could close live logs for hours.
+    expect(silent.get("cf-app.logs_live")).toContain("Ask for a look at it instead.");
+    // The key is asked for once (`exec.ssh_key`), and no signature by itself.
+    expect([...silent.keys()].sort()).toEqual(NOT_REACHED);
   });

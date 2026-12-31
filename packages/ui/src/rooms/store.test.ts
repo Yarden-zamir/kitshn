@@ -706,7 +706,7 @@ describe("moveCards", () => {
     let fail: (error: Error) => void = () => {};
     const failed = new Promise<void>((_, reject) => (fail = reject));
     const preparePasskey = vi.fn<() => Promise<void> | null>().mockReturnValueOnce(failed);
-    const source: RoomsSource = { ...demo, asks: { ...demo.asks, preparePasskey } };
+    const source: RoomsSource = { ...demo, passkey: { preparePasskey } };
     const hook = renderHook(() => useRooms(source, () => {}));
     await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
     const call = vi.spyOn(source, "call");
@@ -930,7 +930,8 @@ describe("moveCards", () => {
     if (moved.ok || !("askId" in moved)) throw new Error("expected askId");
     const cancelled = await source.call("ask.cancel", { askId: moved.askId });
     expect(cancelled).toEqual({ ok: true, data: {} });
-    expect((await source.mine()).some((ask) => ask.id === moved.askId)).toBe(false);
+    const waits = (await source.requests!.load()).requests.filter(({ state }) => state === "pending");
+    expect(waits.some(({ id }) => id === moved.askId)).toBe(false);
   });
 
   it("handles a batch referencing a missing card or Wire without throwing or wedging live reloads", async () => {

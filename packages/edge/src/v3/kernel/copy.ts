@@ -32,7 +32,6 @@ import { loadGraph } from "./graph.ts";
 import { syncSchedules } from "./schedules.ts";
 import { copySealKey } from "./secrets.ts";
 import { open, seal, storeKey } from "../plugins/stores.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
 import { PLAN_JSON } from "./release-store.ts";
 
 /**
@@ -284,7 +283,7 @@ const kindsOf = (sql: SqlStorage) =>
  */
 export function captureCopy(sql: SqlStorage, { address, account }: CopyOrigin): Captured {
   const text = new Chunks().add(
-    `{"form":${COPY_FORM},"schema":${Number(store.getMeta(sql, V3_VERSION_KEY))},"combinedApprovals":${identitySwitchedOn(sql)},"address":${JSON.stringify(address)},"account":${JSON.stringify(account)},"tables":{`,
+    `{"form":${COPY_FORM},"schema":${Number(store.getMeta(sql, V3_VERSION_KEY))},"combinedApprovals":true,"address":${JSON.stringify(address)},"account":${JSON.stringify(account)},"tables":{`,
   );
   const unknown = store.hasTable(sql, "plugin_kv")
     ? kindsOf(sql).flatMap((kind) => (fateOfKind(kind) === null ? [`plugin_kv ${kind}`] : []))
@@ -570,13 +569,11 @@ function leaveAccount(sql: SqlStorage, now: number): void {
 
 /** What a copy leaves out because it follows from the rest. The next alarm and the machines find out what is left. */
 function makeAgain(sql: SqlStorage, now: number): void {
-  if (store.identityEnabled(sql)) {
-    sql.exec("DELETE FROM member_generations");
-    sql.exec(
-      "INSERT INTO member_generations SELECT id, hex(randomblob(16)) FROM members WHERE verifier = 'person'",
-    );
-    sql.exec("UPDATE trust_settings SET revision = hex(randomblob(16))");
-  }
+  sql.exec("DELETE FROM member_generations");
+  sql.exec(
+    "INSERT INTO member_generations SELECT id, hex(randomblob(16)) FROM members WHERE verifier = 'person'",
+  );
+  sql.exec("UPDATE trust_settings SET revision = hex(randomblob(16))");
   // A daemon refuses rules with a lower number than its last ones. That number grows by a million for each connection.
   // This one grows by a million each second, so it is ahead of all of them, also after a second return.
   sql.exec(

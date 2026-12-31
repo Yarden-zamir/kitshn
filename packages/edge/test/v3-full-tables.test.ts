@@ -2,8 +2,7 @@ import type { HistoryResponse } from "@kitshn/core/history";
 import { reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
 import { storageKey } from "../src/v3/db/cost.ts";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { putMeta, putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
+import { putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { HISTORY_LOOKS } from "../src/v3/kernel/history.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
@@ -11,7 +10,7 @@ import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
-import { approvals, dev, kernel, op } from "./worker.ts";
+import { dev, kernel, op } from "./worker.ts";
 
 /**
  * What a read costs once the tables are as full as they get: a small map in a test has no old Jobs, changes, requests
@@ -90,15 +89,39 @@ async function fill<T>(before?: (box: Awaited<ReturnType<typeof machine>>) => Pr
     return answer.askId!;
   };
   // Those of an older kitshn stay for their 90 days beside the new ones.
-  const older = (asks: boolean) =>
-    inKernel((_, sql) => {
-      Object.assign(approvals, { on: !asks });
-      putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: asks ? "off" : "on" }));
-    });
-  await older(true);
-  const rename = await asked("room.rename", { roomId: "garden", name: "Asked" });
-  const quiet = await asked("card.set_data", { cardId: QUIET, notes: "Asked" });
-  await older(false);
+  const [rename, quiet] = ["older-rename", "older-quiet"];
+  await inKernel((_, sql) => {
+    for (const [id, shape, target] of [
+      [rename, "room.rename", "room:garden"],
+      [quiet, "card.set_data", `card:${QUIET}`],
+    ])
+      sql.exec(
+        `INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+         VALUES(?,'sam',?,?,?,'hash','owner','expired',?,?)`,
+        id,
+        shape,
+        target,
+        JSON.stringify({
+          op: shape,
+          text: "Asked",
+          requirements: [
+            {
+              targetKind: target!.split(":")[0],
+              targetId: target!.split(":")[1],
+              level: "control",
+              op: shape,
+            },
+          ],
+          pending: [],
+          usedAt: null,
+          intent: null,
+          requestedDuration: "once",
+          answer: null,
+        }),
+        Date.now(),
+        Date.now(),
+      );
+  });
   const newer = await asked("room.rename", { roomId: "garden", name: "Asked again" });
   expect(await op("ask.cancel", { askId: newer }, SAM)).toMatchObject({ ok: true });
   await inKernel((_, sql) => {

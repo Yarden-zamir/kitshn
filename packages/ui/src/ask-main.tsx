@@ -3,9 +3,7 @@ import type { AskId } from "@kitshn/core/client";
 import { Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { PlanBoundary } from "./lib/PlanBoundary.tsx";
-import { AskApp } from "./ask/AskApp.tsx";
 import { animatePresses } from "./lib/press.ts";
-import { httpSource, keptAsRequest, type AskSource } from "./ask/source.ts";
 import { OpenPrompt } from "./primitives/OpenPrompt.tsx";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
 import "./styles/tokens.css";
@@ -21,7 +19,6 @@ const demo = new URLSearchParams(window.location.search).get("demo") === "1";
 // The Worker validates the id; the page only needs the path segment.
 const fromPath = window.location.pathname.split("/")[2];
 
-const DeployAsk = lazy(() => import("./ask/DeployAsk.tsx"));
 const MobileInbox = lazy(() => import("./ask/WebInbox.tsx"));
 const RequestInbox = lazy(async () => ({ default: (await import("./ask/RequestInbox.tsx")).RequestInbox }));
 
@@ -64,13 +61,8 @@ const start = async () => {
     );
     return;
   }
-  const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;
   const requests = demo ? (await import("./ask/demo-requests.ts")).demoRequests() : null;
-  const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
-  // An older link says it itself. Every other one is the same address, whichever way the request asks.
-  const several =
-    new URLSearchParams(location.search).get("request") === "1" ||
-    (askId !== null && !demo && (await keptAsRequest(askId)));
+  const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "request-share" : null) as AskId | null;
   createRoot(root).render(
     <PlanBoundary>
       <ReloadPrompt />
@@ -80,7 +72,7 @@ const start = async () => {
           {mapLink}
           <p className="ask-note">This link has no request.</p>
         </main>
-      ) : several ? (
+      ) : (
         <main className="ask">
           {mapLink}
           <Suspense fallback={<p className="ask-note">Loading request…</p>}>
@@ -91,16 +83,6 @@ const start = async () => {
             )}
           </Suspense>
         </main>
-      ) : (
-        <AskApp
-          askId={askId}
-          source={source}
-          deployOf={(props) => (
-            <Suspense fallback={props.screen({ approve: "Approve", onApprove: null })}>
-              <DeployAsk {...props} />
-            </Suspense>
-          )}
-        />
       )}
     </PlanBoundary>,
   );

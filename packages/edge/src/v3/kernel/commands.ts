@@ -14,8 +14,7 @@ import {
   operationSet,
   type OpError,
 } from "@kitshn/core";
-import { replacedBy } from "./ask-state.ts";
-import { getAsk, getMember, identityEnabled } from "../db/store.ts";
+import { getAsk, getMember } from "../db/store.ts";
 import { currentIdentity, operationReference, projectIdentity } from "./operation-references.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
@@ -77,43 +76,40 @@ export async function commandStatus(
     if (!link)
       throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
     const ask = { outcome: "ask", op: link.op, askId: link.id };
-    if (identityEnabled(sql)) {
-      const request = sql
-        .exec<{ closed: string | null; closed_at: number | null; outcome: string | null }>(
-          `SELECT p.closed,p.closed_at,r.outcome FROM request_parents p
+    const request = sql
+      .exec<{ closed: string | null; closed_at: number | null; outcome: string | null }>(
+        `SELECT p.closed,p.closed_at,r.outcome FROM request_parents p
          LEFT JOIN request_receipts r ON r.parent=p.id
          WHERE p.id=? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
          AND json_extract(p.frozen,'$.origin.reference.kind')='command'
          AND json_extract(p.frozen,'$.origin.reference.scope')=?
          AND json_extract(p.frozen,'$.origin.reference.binding')=?`,
-          link.id,
-          caller.memberId,
-          link.op,
-          scope,
-          link.binding,
-        )
-        .toArray()[0];
-      if (request) {
-        const reference = operationReference(sql, link.id);
-        if (
-          reference &&
-          (caller.cause ||
-            !currentIdentity(sql, reference.identity) ||
-            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller, link.op)))
-        )
-          throw new CommandError("not-found", "No receipt for this request.");
-        if (request.closed === "consumed" && request.outcome)
-          return success({
-            id: link.id,
-            op: link.op,
-            acceptedAt: request.closed_at,
-            outcome: request.outcome,
-            result: null,
-          });
-        return success(ask);
-      }
+        link.id,
+        caller.memberId,
+        link.op,
+        scope,
+        link.binding,
+      )
+      .toArray()[0];
+    if (request) {
+      const reference = operationReference(sql, link.id);
+      if (
+        reference &&
+        (caller.cause ||
+          !currentIdentity(sql, reference.identity) ||
+          canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller, link.op)))
+      )
+        throw new CommandError("not-found", "No receipt for this request.");
+      if (request.closed === "consumed" && request.outcome)
+        return success({
+          id: link.id,
+          op: link.op,
+          acceptedAt: request.closed_at,
+          outcome: request.outcome,
+          result: null,
+        });
+      return success(ask);
     }
-    if (getAsk(sql, link.id)?.caller === caller.memberId) return success(ask);
     throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
   }
   return success({
@@ -203,16 +199,9 @@ export class Command {
     return { result: { ok: true, data: JSON.parse(row.result) as unknown }, events: [] };
   }
 
-  /**
-   * A changed gate, a new direct grant or a different approval cannot resume this request. A request that ended before
-   * anybody approved it goes on as the one that took its place.
-   */
+  /** A changed gate, a new direct grant or a different approval cannot resume this request. */
   requireExactAsk(id: string | undefined) {
-    if (
-      this.linkedAsk !== undefined &&
-      this.linkedAsk !== id &&
-      !(id !== undefined && replacedBy(this.sql, this.linkedAsk, id))
-    )
+    if (this.linkedAsk !== undefined && this.linkedAsk !== id)
       throw new CommandError(
         "refused",
         "This request already has an Ask. Read it before taking further action.",

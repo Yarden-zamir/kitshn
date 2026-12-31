@@ -1,4 +1,3 @@
-import { startsOlder } from "./older-start.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
@@ -19,15 +18,7 @@ import { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { changeIdentity } from "./change-identity.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import {
-  markCapabilityDesired,
-  pendingCapabilitySync,
-  putCard,
-  putMember,
-  putMeta,
-  putCfObject,
-  putWire,
-} from "../src/v3/db/store.ts";
+import { putCard, putMember, putMeta, putCfObject, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, EDGE_SITE } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -74,99 +65,6 @@ function seed(storage: DurableObjectStorage) {
   );
   return loadGraph(sql);
 }
-it("rechecks resumed and refresh sockets after the fence", async () => {
-  startsOlder();
-  await runInDurableObject(db(), async (_, { storage }) => {
-    const graph = seed(storage);
-    const { sql } = storage;
-    const now = Date.now();
-    let attachment = { phase: "v3", placeId: place, protocol: "4.8.0", plugins: [], version: "dev" };
-    const sent: WorkerMessage[] = [];
-    const socket = {
-      readyState: WebSocket.OPEN,
-      deserializeAttachment: () => attachment,
-      serializeAttachment: (a: typeof attachment) => (attachment = a),
-      send: (text: string) => sent.push(Schema.decodeUnknownSync(WorkerMessage)(JSON.parse(text))),
-    } as unknown as WebSocket;
-    const bridge = () =>
-      new ConnectBridge(
-        { storage, getWebSockets: () => [socket] } as unknown as DurableObjectState,
-        { hosts: [], release: "local", teamDomain: "example.com" },
-        () => {},
-      );
-    markCapabilityDesired(sql, place, "place", 1);
-    const pendingPlace = () => pendingCapabilitySync(sql).filter((row) => row.cardId === place);
-    const beforeDrain = bridge();
-    await beforeDrain.pushGrants(graph, now);
-    const old = sent[0]!;
-    if (old.type !== "grants") throw Error("missing legacy lease");
-    sent.length = 0;
-    beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
-    await beforeDrain.message(
-      socket,
-      JSON.stringify({ type: "policy-applied", revision: old.policy!.revision }),
-      () => graph,
-    );
-    expect(pendingPlace()).toHaveLength(1);
-    migrateV3(storage, "activate-identity");
-    changeIdentity(
-      storage,
-      {
-        revision: identitySnapshot(sql).revision,
-        wires: [
-          { ...wire, targetId: "app" },
-          { ...wire, id: "short", level: "view", targetId: "app", requirements: [], endsAt: now + 5000 },
-        ],
-      },
-      policy,
-    );
-    for (const protocol of ["", "4.3.0", "4.6.0", "4.7.99", "5.0.0"]) {
-      attachment = { ...attachment, protocol };
-      const resumed = bridge();
-      await resumed.pushGrants(graph, now);
-      await resumed.message(socket, JSON.stringify({ type: "policy-refresh" }), () => graph);
-      expect(resumed.connected(place)).toBe(false);
-      expect(sent).toEqual([]);
-    }
-    attachment = { ...attachment, protocol: "4.8.0" };
-    const active = bridge();
-    const message = (body: object) => active.message(socket, JSON.stringify(body), () => loadGraph(sql));
-    await message({ type: "policy-refresh" });
-    expect(sent).toHaveLength(1);
-    const first = sent[0]!;
-    if (first.type !== "grants") throw Error("missing lease");
-    expect(first.policy?.identityProjection).toBe(true);
-    expect(first.tables.find((t) => t.cardId === "app")).toMatchObject({
-      siteRoute: true,
-      rows: [{ level: "view", needsPasskey: false }],
-    });
-    expect(first.policy?.transitions[0]?.value.tables.find((t) => t.cardId === "app")?.rows).toEqual([]);
-    const ack = (revision: number) => message({ type: "policy-applied", revision });
-    markCapabilityDesired(sql, place, "place", 1);
-    await ack(first.policy!.revision);
-    expect(pendingPlace()).toHaveLength(1);
-    await message({ type: "policy-refresh" });
-    const next = sent.at(-1)!;
-    if (next.type !== "grants") throw Error("missing renewed lease");
-    await ack(first.policy!.revision);
-    expect(pendingPlace()).toHaveLength(1);
-    changeIdentity(
-      storage,
-      {
-        revision: identitySnapshot(sql).revision,
-        trust: { defaultAgeMs: CONTENT_MFA_MS, providers: [] },
-      },
-      policy,
-    );
-    await ack(next.policy!.revision);
-    expect(pendingPlace()).toHaveLength(1);
-    await message({ type: "policy-refresh" });
-    const latest = sent.at(-1)!;
-    if (latest.type !== "grants") throw Error("missing current lease");
-    await ack(latest.policy!.revision);
-    expect(pendingPlace()).toEqual([]);
-  });
-});
 const asks = (memberId: string) =>
   ({ kind: "approval", memberId: memberId as MemberId, self: true }) as const;
 const verifies = wire.requirements[0];

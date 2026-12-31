@@ -322,6 +322,6 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
 - Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.
-- A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
+- A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after an owner approves (see [Move an app to a site](places.md#move-an-app-to-a-site)).
 
 [Where a card runs](places.md) explains places and sites on a machine.

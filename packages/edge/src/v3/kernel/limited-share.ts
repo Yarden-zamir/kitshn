@@ -19,7 +19,6 @@ import { lastYesMakes } from "./operation-references.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
 import { isEnrollment, type Share } from "./share.ts";
 
 /** The reason to add when only a share with a passkey covers `needs`, and the caller is no person. null: that is not it. */
@@ -77,7 +76,7 @@ export function limitedShare(
   const asksPage = (id: string) =>
     combinedRequirements(review, id)?.some((row) => row.kind === "page") === true;
   if ([...held].every(asksPage)) return refusalSentence({ reason: "no-page" });
-  if (!identitySwitchedOn(sql)) return refusalSentence({ reason: "share-is-off" });
+
   if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   // A deploy asks by itself, so this share is not why it was refused.
   if (needs.every(({ op }) => deployOperations.some((each) => each === op))) return null;

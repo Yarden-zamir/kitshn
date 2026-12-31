@@ -30,7 +30,6 @@ import {
   type Wire,
   KERNEL_SETS,
 } from "@kitshn/core/client";
-import type { AskView } from "../ask/model.ts";
 import { applyCall, localRefusal } from "./apply.ts";
 import { cardFace } from "./face.ts";
 import { wireTargetDiff, type TierDiff } from "./impact.ts";
@@ -99,15 +98,6 @@ export function placeCardOf(graph: Graph, member: Member): Card | null {
   return graph.cards.get(member.externalId as Card["id"]) ?? null;
 }
 
-/** The pending Asks that a Member made or answers. */
-export const pendingAsksOf = (member: Member, asks: readonly AskView[]): AskView[] =>
-  asks.filter(
-    (ask) =>
-      ask.state.status === "pending" &&
-      (ask.caller.id === member.id ||
-        (ask.approverId === undefined ? ask.approver === member.name : ask.approverId === member.id)),
-  );
-
 /** One row of the directory. */
 export interface MemberSummary {
   readonly member: Member;
@@ -118,7 +108,6 @@ export interface MemberSummary {
   readonly reach: number | "global";
   /** An active Wire to it, or to a set that holds it, needs a passkey. */
   readonly passkey: boolean;
-  readonly pendingAsks: number;
   /** The muted second line. */
   readonly sub: string;
   /** The names of what it holds. The row shows only the first ones. */
@@ -146,7 +135,7 @@ function subOf(graph: Graph, member: Member): string {
 }
 
 /** One summary per Member, sorted by name. */
-export function memberSummaries(graph: Graph, asks: readonly AskView[], now: number): MemberSummary[] {
+export function memberSummaries(graph: Graph, now: number): MemberSummary[] {
   const k105 = checkK105(graph, now);
   const owners = new Set(k105.ok ? k105.owners : []);
   const counts = memberRoomCounts(graph, now);
@@ -163,7 +152,6 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
         owner: owners.has(member.id),
         reach: global ? "global" : (counts.get(member.id) ?? 0),
         passkey: passkeyWires.some((wire) => wireReaches(graph, wire.who, member.id)),
-        pendingAsks: pendingAsksOf(member, asks).length,
         sub: subOf(graph, member),
         childNames: childrenOf(member).map((id) => graph.members.get(id)?.name ?? id),
       };

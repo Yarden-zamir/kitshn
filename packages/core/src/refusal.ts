@@ -160,26 +160,9 @@ const REASONS = {
     next: state === "consumed" || state === "denied" ? null : "Send it again if you still need it.",
   })),
   "already-answered": says("Somebody already answered this part.", "Look at the request again."),
-  "app-exists": says("This app exists already, so there is nothing left to decide.", null),
-  "person-only": says(
-    "Only a person can approve this request.",
-    "Open it in a browser where you are signed in.",
-  ),
-  "not-your-request": says(
-    "Only who sent this request can cancel it.",
-    "If it waits for you, you can deny it.",
-  ),
   "not-yours-to-take-back": says(
     "Only the one who asked, or an owner of what it is about, can take this request back.",
     "If it waits for you, you can deny it.",
-  ),
-  "not-your-approval": says(
-    "Only the person who approved this can take it back.",
-    "Remove the share on the map instead.",
-  ),
-  "revoke-lacks-level": says(
-    "You no longer have all the access that you gave with this approval.",
-    "Ask an owner to remove the share on the map.",
   ),
   "asker-lost-access": says(
     "Whoever asked for this no longer has the access that it needs.",
@@ -207,18 +190,6 @@ const REASONS = {
     "The deploy stopped while it went live, and another version is live now. It may be older or newer than this one.",
     "Check the app before you deploy again.",
   ),
-  "app-cannot-approve": says(
-    "A request of your own needs you, not this app.",
-    "Open it in a browser where you are signed in.",
-  ),
-  /** `approver`: the name of the group that has to approve. null: it is this person. */
-  "own-request": own<{ readonly approver: string | null }>(({ approver }) => ({
-    message: "You can't approve your own request here.",
-    next:
-      approver === null
-        ? "Somebody else has to approve it."
-        : `Somebody else from ${approver} has to approve it.`,
-  })),
   "approver-lacks-level": says(
     "You can't approve more than your own access allows.",
     "Ask an owner for more access, or to change who approves this.",
@@ -245,7 +216,6 @@ const REASONS = {
     "Verify, then approve.",
   ),
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
-  "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
   "verification-off": says(
     "Combined approvals are off, so there are no settings for verification.",
@@ -311,10 +281,6 @@ const REASONS = {
   "share-asks-to-verify": says(
     "Your share here asks for a passkey, which only a person can give.",
     "Ask an owner for a share that needs only approvals, or none.",
-  ),
-  "share-is-off": says(
-    "You hold a share here, but it gives no access while combined approvals are off.",
-    null,
   ),
   "ask-in-map": says(
     "You hold a share here, but this call cannot ask for its approvals.",

@@ -183,26 +183,6 @@ describe("whom it asks", () => {
     });
 });
 
-describe("an Undo that gives access back", () => {
-  scenario("is not approved by the one who gets the access", async (f) => {
-    setUp(f);
-    f.grant("garden", "kim", { id: "kims" });
-    f.grant("app", "kim", { id: "back", targetKind: "card", level: "use" });
-    f.grant("garden", "bot", { id: "asks", asks: "kim" });
-    f.changed();
-    const { data } = await f.op("owner", "wire.delete", { wireId: "back" });
-    const undo = () => f.op("bot", "change.undo", { changeId: data.changeId });
-    const old = await today(f, undo);
-    const now = await undo();
-    const asked = await able(f, now.askId);
-    expect({
-      asked,
-      same: now.askId === undefined && now.error?.message === old.answer.error?.message,
-      old: old.approver,
-    }).toMatchObject(old.approver ? { asked: [old.approver] } : { same: true });
-  });
-});
-
 describe("what the caller reads", () => {
   /** Everything that kitshn says to them: the request, the map, History, their inbox and the same call again. */
   const reads = async (f: Fixture, who: string, askId: string, call: () => Promise<Answer>) => {
@@ -284,30 +264,3 @@ scenario(
     });
   },
 );
-
-describe("a repository that asks for a new app", () => {
-  const more = {
-    cardId: undefined,
-    key: "app",
-    driver: "site",
-    hostnames: ["web.example.com"],
-    suggest: { room: "Garden" },
-  };
-  scenario("reads no name of an owner", async (f) => {
-    setUp(f);
-    person(f, "kim", "Kimberley");
-    f.grant("garden", "shop", { id: "shops", asks: "kim" });
-    f.changed();
-    const { cardId: _, ...input } = more;
-    const call = () => f.run("9001", undefined, { name: "deploy.ensure_card", input });
-    const old = await today(f, call);
-    expect(old.answer.askId, JSON.stringify(old.answer)).toBeTruthy();
-    const { askId } = await call();
-    expect(await able(f, askId)).toEqual(["maxine"]);
-    const text = JSON.stringify(
-      (await f.run("9001", undefined, { name: "ask.read", input: { askId } })).data,
-    );
-    const at = text.search(/maxine|kimberley|"kim"/i);
-    expect(at < 0 ? "" : text.slice(Math.max(0, at - 90), at + 60)).toBe("");
-  });
-});

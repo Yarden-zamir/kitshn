@@ -75,7 +75,7 @@ describe("view nav", () => {
       vi.spyOn(source.jobs, "list"),
       vi.spyOn(source, "actionSchedules"),
       vi.spyOn(source.apps, "diagnostics"),
-      vi.spyOn(source.asks, "answer"),
+      vi.spyOn(source.requests!, "respond"),
     ];
     render(<App demo source={source} />);
     await ready();
@@ -287,12 +287,11 @@ describe("view nav", () => {
 
   it("shows the waiting count and closes the card panel when opening Inbox", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const pending = await source.inbox();
     render(<App demo source={source} />);
     await ready();
     fireEvent.keyDown(screen.getByRole("button", { name: /^riffle/ }), { key: "Enter" });
     await screen.findByRole("dialog", { name: "riffle" });
-    const inbox = await within(nav()).findByRole("button", { name: `Inbox, ${pending.length} waiting` });
+    const inbox = await within(nav()).findByRole("button", { name: /^Inbox, [1-9]\d* waiting$/ });
     await userEvent.click(inbox);
     expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "riffle" })).toBeNull();
@@ -300,39 +299,5 @@ describe("view nav", () => {
     expect(window.location.hash).toBe("#inbox");
     window.history.back();
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
-  });
-});
-
-describe("Inbox links", () => {
-  /** The first request of claude-laptop about riffle. */
-  const requestOf = (inbox: HTMLElement) =>
-    [...inbox.querySelectorAll<HTMLElement>(".decision")].find((each) =>
-      ["claude-laptop", "riffle"].every((name) => within(each).queryByRole("button", { name })),
-    );
-  const openInbox = async () => {
-    await userEvent.click(await within(nav()).findByRole("button", { name: /^Inbox, / }));
-    const inbox = await screen.findByRole("dialog", { name: "Inbox" });
-    await waitFor(() => expect(requestOf(inbox)).toBeTruthy());
-    return requestOf(inbox)!;
-  };
-
-  it("leaves the Inbox for Who on the caller, and for the card panel on the target", async () => {
-    renderApp();
-    await ready();
-    await userEvent.click(within(await openInbox()).getByRole("button", { name: "claude-laptop" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
-    const who = await screen.findByRole("dialog", { name: /^Who/ });
-    expect(
-      within(within(who).getByRole("listbox", { name: "Members" })).getByRole("option", {
-        name: /^claude-laptop/,
-        selected: true,
-      }),
-    ).toBeTruthy();
-    expect(window.location.hash).toBe("");
-
-    await userEvent.click(within(await openInbox()).getByRole("button", { name: "riffle" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
-    expect(await screen.findByRole("dialog", { name: "riffle" })).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: /^Who/ })).toBeNull();
   });
 });

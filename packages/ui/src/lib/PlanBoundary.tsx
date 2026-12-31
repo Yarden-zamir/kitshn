@@ -67,7 +67,7 @@ function LimitNotice({ reset, resume }: { reset: number; resume: (value: null) =
       setStatus("Checking access…");
       try {
         // Only a read can resume the map. Never replay a command that might have committed.
-        await readJson("/api/asks/mine", {
+        await readJson("/api/push", {
           signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
           cache: "no-store",
         });

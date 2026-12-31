@@ -86,7 +86,7 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import { type AskView } from "../src/v3/kernel/asks.ts";
+import type { AskView } from "./ask-view.ts";
 import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
@@ -4194,7 +4194,6 @@ describe("demo seed and /api/state", () => {
         "admin",
         "pauseMode",
         "pageClosures",
-        "pendingAsksCount",
         "placements",
         "recipeCards",
         "storesRevision",
@@ -4305,7 +4304,7 @@ describe("everyone", () => {
     for (const [path, init] of [
       ["/api/state", {}],
       ["/api/cards/app/meta", {}],
-      ["/api/asks/pending", {}],
+      ["/api/asks/any", {}],
       ["/asks/any", {}],
       ["/api/changes", {}],
       ["/api/history", {}],
@@ -7597,7 +7596,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const object = await seedDeploy();
     const newco = { verifier: "repo", externalId: "newco/thing", oidcRepoId: "4242" };
     // A read makes no leaf.
-    expect((await request(object, newco, "/api/asks/pending")).status).toBe(403);
+    expect((await request(object, newco, "/api/state")).status).toBe(403);
     expect(await inDb(object, (sql) => getMember(sql, "repo:newco/thing"))).toBeNull();
     // An op call makes the leaf with the GitHub id of its repo, even when the rule then refuses the op, and no set.
     expect((await op(object, newco, "card.set_data", { cardId: "app", notes: "x" })).status).toBe(403);

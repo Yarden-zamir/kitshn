@@ -253,19 +253,15 @@ describe("whom it asks", () => {
       expect(await f.approve("kim", askId)).toEqual({ accepted: true });
     },
   );
-  for (const self of [true, false])
-    scenario(
-      `the one of the group for their own token, where the share ${self ? "allows" : "forbids"} it`,
-      async (f) => {
-        team(f, self);
-        putMember(f.sql, { kind: "identity", id: "account", body: { name: "Kim" } } as never);
-        for (const id of ["kim", "bot"]) addMemberEdge(f.sql, "account", id);
-        f.changed();
-        f.told.length = 0;
-        expect(await asks(f, await share(f, NEW))).toEqual([self ? "kim" : "maxine"]);
-        expect(f.told).toEqual([self ? "kim" : "maxine"]);
-      },
-    );
+  scenario("the one of the group for their own token, where the share allows it", async (f) => {
+    team(f, true);
+    putMember(f.sql, { kind: "identity", id: "account", body: { name: "Kim" } } as never);
+    for (const id of ["kim", "bot"]) addMemberEdge(f.sql, "account", id);
+    f.changed();
+    f.told.length = 0;
+    expect(await asks(f, await share(f, NEW))).toEqual(["kim"]);
+    expect(f.told).toEqual(["kim"]);
+  });
   scenario("nobody, where no owner can give it", async (f) => {
     setUp(f);
     // Both need an approval themselves now.
@@ -472,20 +468,4 @@ describe("the limits count", () => {
       error: { message: expect.stringContaining("60 new requests in the last hour") },
     });
   });
-});
-
-scenario("a request from before is answered where it was made, and nothing asks beside it", async (f) => {
-  setUp(f);
-  f.flags.enabled = false;
-  const first = await share(f);
-  expect(first.askId).toBeTruthy();
-  f.flags.enabled = true;
-  f.changed();
-  expect((await share(f)).askId).toBe(first.askId);
-  expect(f.requests()).toEqual([]);
-  const yes = { askId: first.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("maxine", "ask.answer", yes)).toMatchObject({ ok: true });
-  await f.settle();
-  expect(made(f)).toBe(1);
-  expect(f.requests()).toEqual([]);
 });

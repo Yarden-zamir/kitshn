@@ -131,26 +131,6 @@ for (const [way, requirements] of [
     });
   });
 
-scenario("it has the fields of an ordinary request, each of the same kind", async (f) => {
-  f.share([approval("owner")]);
-  f.changed();
-  const kinds = async (on: boolean) => {
-    f.flags.enabled = on;
-    const { askId } = await rename(f, "Name " + on);
-    const lists = [(await read(f, "bot")).myAsks, (await read(f, "owner")).asksToAnswer];
-    return lists.map((list: any[]) =>
-      Object.fromEntries(
-        Object.entries(list.find(({ id }) => id === askId)).map(([key, value]) => [
-          key,
-          value === null ? "null" : Array.isArray(value) ? "list" : typeof value,
-        ]),
-      ),
-    );
-  };
-  const before = await kinds(false);
-  expect(await kinds(true)).toEqual(before);
-});
-
 scenario("100 open requests cost state.read no more than they have to", async (f) => {
   const callers = Array.from({ length: 4 }, (_, n) => "agent" + n);
   for (const id of callers)

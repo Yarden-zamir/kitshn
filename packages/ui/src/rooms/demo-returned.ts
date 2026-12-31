@@ -14,7 +14,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { DEMO_VIEWER } from "../ask/demo.ts";
+import { DEMO_VIEWER } from "./demo-viewer.ts";
 import { leftToDo, type ReturnedSource } from "../panels/returned.ts";
 import type { RoomsSnapshot } from "./source.ts";
 

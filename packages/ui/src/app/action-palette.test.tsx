@@ -1,9 +1,7 @@
-import type { AskId, CardId, MemberId } from "@kitshn/core/client";
+import type { AskId, MemberId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { demoAsks } from "../ask/demo.ts";
-import type { AskView } from "../ask/model.ts";
 import { httpRunAction, type RunAction } from "../rooms/actions.ts";
 import { capabilityCard } from "../rooms/capability-card.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -47,23 +45,6 @@ async function fixture(extra: readonly ReturnType<typeof capabilityCard>[] = [])
   let notify: (event: LiveEvent) => void;
   const runAction = vi.fn<RunAction>(async () => ({ ok: true, data: { kind: "started", jobId: "job-1" } }));
   const load = vi.fn(async () => snapshot);
-  const pending = demoAsks(Date.now())[0]!;
-  const asks: AskView[] = [
-    { ...pending, card: { id: "list" as CardId, name: "Groceries" }, op: "action.search" },
-    {
-      ...pending,
-      id: "unspent" as AskId,
-      card: { id: "shared" as CardId, name: "Groceries" },
-      op: "action.search",
-      state: {
-        status: "approved",
-        by: "dana",
-        byYou: false,
-        choice: { duration: "once", targetScope: "card", opScope: "op" },
-        wire: { kind: "none" },
-      },
-    },
-  ];
   const source: RoomsSource = {
     ...demo,
     load,
@@ -72,17 +53,13 @@ async function fixture(extra: readonly ReturnType<typeof capabilityCard>[] = [])
       notify = onEvent;
       return demo.subscribe(onEvent, onStatus);
     },
-    mine: async () => asks,
   };
   const passive = [
     vi.spyOn(source, "call"),
-    vi.spyOn(source.asks, "answer"),
-    vi.spyOn(source.asks, "revoke"),
+    vi.spyOn(source.requests!, "respond"),
     vi.spyOn(source.apps, "diagnostics"),
     vi.spyOn(source.jobs, "list"),
     vi.spyOn(source, "actionSchedules"),
-    vi.spyOn(source, "inbox"),
-    vi.spyOn(source, "mine"),
   ];
   render(<App demo source={source} />);
   await screen.findByRole("region", { name: "Room Games" });
@@ -94,7 +71,6 @@ async function fixture(extra: readonly ReturnType<typeof capabilityCard>[] = [])
     checkPassive() {
       expect(load).toHaveBeenCalledTimes(1);
       for (const spy of [...passive, runAction]) expect(spy).not.toHaveBeenCalled();
-      expect(asks.map((ask) => ask.state.status)).toEqual(["pending", "approved"]);
     },
     reload: async (patch: Partial<RoomsSnapshot>) => {
       snapshot = { ...snapshot, ...patch };

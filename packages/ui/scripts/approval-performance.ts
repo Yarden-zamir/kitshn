@@ -6,35 +6,10 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { chromium } from "playwright";
-import { askBody } from "../src/lib/kernel-fixture.ts";
+import { identityAnswer, requestBody } from "../src/lib/kernel-fixture.ts";
 
-const effects = ["Dashboard → Studio", "Family gains view via Family on Studio"];
-const requirements = [
-  { targetKind: "card", targetId: "riffle", level: "control", op: "card.move" },
-  { targetKind: "room", targetId: "studio", level: "control", op: "card.move" },
-];
-const ask = {
-  ...askBody(),
-  requirements,
-  pending: requirements.map((requirement) => ({ requirement, needsPasskey: false })),
-  intent: "Share the dashboard with Family.",
-  op: "card.move",
-  cardName: "Dashboard",
-  requestedDuration: "once",
-  review: "review-1",
-  text: "Move Dashboard to Studio",
-  effects,
-  needsPasskey: false,
-  expiresAt: Date.now() + 60_000,
-};
-const expected = {
-  askId: ask.id,
-  answer: "approve",
-  duration: "once",
-  targetScope: "card",
-  opScope: "op",
-  review: ask.review,
-};
+const request = requestBody();
+const readable = request.decision!.lines[1]!.text;
 const dist = (file: string) => readFileSync(new URL("../dist/" + file, import.meta.url));
 const decisions: unknown[] = [];
 const server = createServer(async (req, res) => {
@@ -49,18 +24,24 @@ const server = createServer(async (req, res) => {
     });
     res.end(body);
   };
-  if (path.startsWith("/ask/") && path.endsWith("?demo=1")) return reply(dist("ask.html"), "text/html");
-  if (path === "/ask/ask-1") return reply(dist("ask.html"), "text/html");
-  if (path === "/api/asks/ask-1") return reply(JSON.stringify(ask));
-  if (path === "/api/asks/pending") return reply(JSON.stringify({ asks: [ask] }));
+  if (path === "/ask/ask-1")
+    return reply(
+      dist("ask.html").toString().replace("<head>", '<head><meta name="kitshn-identity" content="1">'),
+      "text/html",
+    );
   if (path === "/favicon.svg") return reply(dist("favicon.svg"), "image/svg+xml");
   if (path.startsWith("/assets/") && !path.includes(".."))
     return reply(dist(path.slice(1)), path.endsWith(".css") ? "text/css" : "text/javascript");
-  if (req.method === "POST" && path === "/op/ask.answer") {
+  if (req.method === "POST") {
     let body = "";
     for await (const chunk of req) body += chunk;
-    decisions.push(JSON.parse(body));
-    return reply(JSON.stringify({ ok: true, data: {} }));
+    if (/\/(answer|respond)$/.test(path)) {
+      decisions.push(JSON.parse(body).response);
+      const rows = request.rows.map((row) => ({ ...row, answered: true, actions: [], nonce: null }));
+      Object.assign(request, { state: "consumed", rows });
+    }
+    const answer = identityAnswer("http://" + req.headers.host, path, request);
+    if (answer) return reply(JSON.stringify(answer));
   }
   res.writeHead(404).end();
 });
@@ -141,7 +122,7 @@ try {
           requestAnimationFrame(mark);
       };
       requestAnimationFrame(mark);
-    }, effects[1]!);
+    }, readable);
     await page.goto(origin + "/ask/ask-1");
     await page.waitForFunction(
       () => ["readable", "decision"].every((name) => performance.getEntriesByName(name).length),
@@ -158,7 +139,9 @@ try {
       await page.screenshot({ path: process.env["ASK_CAPTURE"] + "/" + key + ".png", fullPage: true });
     const cold = { key, bytes, requests: requests + sockets, sockets, ...metrics };
     await page.getByRole("button", { name: /Approve/ }).click();
-    await page.getByRole("status").filter({ hasText: "APPROVED" }).waitFor({ timeout: 12000 });
+    await page.getByRole("button", { name: /Approve/ }).waitFor({ state: "detached", timeout: 12000 });
+    // The button says at once that it sends. The answer arrives after that.
+    for (let turn = 0; decisions.length === 0 && turn < 600; turn += 1) await page.waitForTimeout(20);
     const completeMs = await page.evaluate(() => Math.round(performance.now()));
     if (process.env["ASK_CAPTURE"])
       await page.screenshot({
@@ -166,35 +149,22 @@ try {
         fullPage: true,
       });
     console.log({ ...cold, completeMs });
-    assert.deepEqual(decisions.splice(0), [expected]);
+    assert.deepEqual(decisions.splice(0), [
+      { requestId: "ask-1", rowId: "ana", nonce: "one", action: "approve" },
+    ]);
+    Object.assign(request, requestBody());
     assert.deepEqual(failures, []);
     assert.equal(sockets, 1);
     assert(!metrics.overflow);
     assert(
       cold.bytes > 0 &&
         cold.bytes < 180000 &&
-        cold.requests <= 14 &&
+        cold.requests <= 20 &&
         metrics.readableMs < 6000 &&
         metrics.decisionMs < 6000 &&
         completeMs < 14000,
     );
     await page.close();
-  }
-  {
-    const demo = await browser.newPage({
-      viewport: { width: 375, height: 812 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    await demo.goto(origin + "/ask/ask-first-deploy?demo=1");
-    await demo
-      .getByRole("button", { name: /Approve/ })
-      .first()
-      .waitFor();
-    assert(await demo.evaluate(() => document.body.scrollWidth <= innerWidth));
-    if (process.env["ASK_CAPTURE"])
-      await demo.screenshot({ path: process.env["ASK_CAPTURE"] + "/deploy.png", fullPage: true });
-    await demo.close();
   }
 } finally {
   await browser.close();

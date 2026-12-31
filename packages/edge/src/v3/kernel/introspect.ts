@@ -56,7 +56,6 @@ import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
 import { acceptProblem } from "@kitshn/core/attest";
 import {
-  AskSummary,
   CardStatusView,
   CardView,
   CfObjectView,
@@ -89,10 +88,8 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { readsAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
-import { answerableAsks, callerAsks } from "./ask-state.ts";
 import type { MachineReport } from "./connect.ts";
-import { cardTitle, combinedRequirements, loadGraph, nameOf, wholeGraph } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -413,23 +410,6 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
 });
 
 type Requests = { readonly mine: StateSummary["myAsks"]; readonly toAnswer: StateSummary["asksToAnswer"] };
-const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId): typeof AskSummary.Type => {
-  const view = askView(ask, graph, now, { viewer });
-  return {
-    id: view.id,
-    callerName: view.callerName,
-    approverName: view.approverName,
-    op: view.op,
-    text: view.text,
-    effects: view.effects,
-    cardId: view.cardId,
-    roomId: view.roomId,
-    intent: view.intent,
-    createdAt: view.createdAt,
-    expiresAt: view.expiresAt,
-  };
-};
-
 export function readStateSummary(
   source: Pick<IntrospectSource, "repos" | "sql" | "registry" | "deployment" | "machine" | "update">,
   graph: Graph,
@@ -494,14 +474,8 @@ export function readStateSummary(
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
     })),
-    asksToAnswer: [
-      ...answerableAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
-      ...requests.toAnswer,
-    ],
-    myAsks: [
-      ...callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
-      ...requests.mine,
-    ],
+    asksToAnswer: requests.toAnswer,
+    myAsks: requests.mine,
   };
 }
 
@@ -737,26 +711,9 @@ function readAccess(
     if (map) return unavailable;
     const result = previewWire(graph, input.call, {
       ...context,
-      pending: callerAsks(sql, graph, memberId, now),
+      pending: [],
       ...(input.expectedWire && { expectedWire: input.expectedWire }),
     });
-    // Withdrawal is a separate, all-grants operation. Only link the original approver to a readable Ask.
-    if ("previous" in result && result.previous && input.call.op === "wire.delete") {
-      const origin = grantOrigin(result.previous, combinedRequirements(graph, result.previous.id));
-      const row = sql
-        .exec<{ id: string }>(
-          `SELECT a.id FROM asks a, json_each(a.spec, '$.answer.grants') g
-        WHERE a.state='approved' AND json_extract(a.spec,'$.answer.by')=?
-          AND json_extract(g.value,'$.id')=? AND json_extract(g.value,'$.revision')=? LIMIT 1`,
-          memberId,
-          origin.id,
-          origin.revision,
-        )
-        .toArray()[0];
-      const ask = row && store.getAsk(sql, row.id);
-      if (ask && (readsAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
-        return { ...identity, ...result, approvalId: ask.id };
-    }
     return { ...identity, ...result };
   }
   const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now, map);
@@ -1063,7 +1020,12 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
       cards: graph.cards.size,
       members: graph.members.size,
       wires: graph.wires.size,
-      pendingAsks: pendingAsks(sql, now).length,
+      pendingAsks: sql
+        .exec<{ n: number }>(
+          "SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND expires_at>?",
+          now,
+        )
+        .one().n,
     },
     cloudflare: {
       counts,

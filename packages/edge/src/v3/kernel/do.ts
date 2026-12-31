@@ -9,11 +9,11 @@ import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
-import { samePerson } from "./ask-keep.ts";
 import { hasProof } from "../identity/proof.ts";
 import { noRequest } from "@kitshn/core";
 import { endConnections } from "./client-grants.ts";
 import { pruneAsks } from "./ask-prune.ts";
+import { samePerson } from "./person-gate.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -36,7 +36,6 @@ import {
 import { uuid } from "../sharing/proposal.ts";
 import { isMapOperation, operationReference } from "./operation-references.ts";
 import {
-  pressed,
   requestedAt,
   openRequests,
   requestAsAsk,
@@ -46,7 +45,6 @@ import {
   inTime,
   type OperationRequest,
   type DeployRequests,
-  newRequestFor,
   startsLater,
 } from "./operation-requests.ts";
 import {
@@ -61,13 +59,7 @@ import { invalidate, transport, type IdentityBindings, type Transport } from "..
 import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
-import {
-  identitySwitchedOn,
-  movedFor,
-  passkeyOnly,
-  type PasskeyProblem,
-  sharesSinceMove,
-} from "./identity-on.ts";
+import { movedFor, passkeyOnly, type PasskeyProblem, sharesSinceMove } from "./identity-on.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { Copies, within } from "./copies.ts";
@@ -113,7 +105,6 @@ import {
   type EventOpOutput,
   type OpOutput,
   eventOps,
-  type AskId,
   type ChangeId,
   type Card,
   type CardId,
@@ -266,10 +257,9 @@ import {
   type StartRow,
 } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
-import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec, markUsed } from "./asks.ts";
+import { askUrl, sha256Hex } from "./asks.ts";
 import { isPerson } from "./person-gate.ts";
 import { memberGeneration } from "../db/identity-store.ts";
-import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
@@ -292,7 +282,7 @@ import { lookEnds, looksToEnd } from "./looks.ts";
 import { standsFor, closedAt, endLostStanding } from "./standing.ts";
 import { dropAppRights } from "./app-rights.ts";
 import { approvedPreviews, endOnce, endPreviews } from "./preview-access.ts";
-import { askReason, requestEnds } from "./same-computer.ts";
+import { requestEnds } from "./same-computer.ts";
 import {
   approvedEntries,
   buttonName,
@@ -491,7 +481,6 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { readsAsOwner } from "./owners.ts";
 import { policyMap } from "../sharing/map.ts";
 import { asksProved, mapFor, provedTarget } from "../sharing/proved.ts";
-import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
 import type { mcpInventory } from "../reconcile/mcp-inventory.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
@@ -517,9 +506,7 @@ import {
   type Deployment,
   type IntrospectSource,
 } from "./introspect.ts";
-import { newerRequest } from "./first-deploy.ts";
 import {
-  awaitsCall,
   hastenCommands,
   nextRestart,
   NotStarted,
@@ -568,7 +555,6 @@ import {
   type PluginCaller,
   startGoesOn,
   ownRepoOf,
-  noAsk,
   isRemovedAgent,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
@@ -576,7 +562,6 @@ import {
   DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
   cleanJoins,
-  codeHolds,
   codeRequests,
   endCode,
   exchangeJoin,
@@ -594,7 +579,6 @@ import {
   MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
   failureTells,
-  askPushes,
   deliveryPush,
   devicesOf,
   jobEndPush,
@@ -1007,7 +991,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** What the marker of a new page says. */
   private identityOn(): boolean {
-    return store.identityEnabled(this.ctx.storage.sql) && !!this.identityBindings()?.runtime;
+    return !!this.identityBindings()?.runtime;
   }
 
   /** Why no passkey counts here now, by the settings of this Worker and a look at Cloudflare; the base class has no Access. */
@@ -1021,7 +1005,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** null while combined approvals are off. */
   private combined(): { runtime: Transport; hooks: ReturnType<typeof operations> } | null {
     // Where they never ran, nothing else is read.
-    const runtime = store.identityEnabled(this.ctx.storage.sql) ? this.identityRuntime() : null;
+    const runtime = this.identityRuntime();
     const policy = runtime?.bindings.runtime;
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
@@ -1154,7 +1138,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private identityRuntime(): Transport | null {
     const bindings = this.identityBindings();
-    if (!bindings || !store.identityEnabled(this.ctx.storage.sql)) return null;
+    if (!bindings) return null;
     const { runtime } = bindings;
     if (!runtime) return transport(this.ctx.storage, bindings);
     const policy: typeof runtime = {
@@ -2852,7 +2836,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     return (
       login !== undefined &&
-      store.identityEnabled(sql) &&
       sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", login).toArray().length > 0
     );
   }
@@ -2921,10 +2904,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const problem = await this.passkeyProblem();
     // The same cases as `passkeyRefusal`, so Health never stays quiet about a passkey that kitshn refuses.
     if (problem?.code === "passkey-token") {
-      if (store.identityEnabled(sql) || passkeyTrustedFrom(sql) === Infinity)
-        return { text: problem.message, at: "token" };
+      return { text: problem.message, at: "token" };
     } else if (passkeyTrustedFrom(sql) === Infinity) return { text: PROVIDER_STANDS_IN, at: "account" };
-    else if (problem && problem.code !== "passkey-policy-unknown" && store.identityEnabled(sql))
+    else if (problem && problem.code !== "passkey-policy-unknown")
       return { text: problem.message, at: problem.code === "setup" ? "setup" : "app" };
     return null;
   }
@@ -2951,22 +2933,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     host: string,
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
-    const enabled = store.identityEnabled(sql);
-    if (pausesNow(sql, op, input)) return enabled ? "unchecked" : null;
+    if (pausesNow(sql, op, input)) return "unchecked";
     // During a move kitshn looks only at the passkey login of the new address.
-    if (enabled && host === this.oldHost())
+    if (host === this.oldHost())
       return error(403, "refused", "kitshn moves to another address. Use your passkey there.");
     // While the account let a sign-in provider stand in for the passkey, this login proved none.
     const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
     // No other code: a browser would ask for the passkey at once, and Cloudflare would hand out the same login.
     const wait = () => error(403, "refused", refusalSentence({ reason: "passkey-from-before" }));
     const never = () => passkeyTrustedFrom(sql) === Infinity;
-    if (!enabled) {
-      // The approvals from before promise no more than the passkey itself, so only a login that proves none is refused.
-      const problem = await this.passkeyProblem();
-      if (never()) return this.passkeyDoesNotCount(caller.externalId, problem?.message ?? PROVIDER_STANDS_IN);
-      return early() ? wait() : null;
-    }
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
     const problem = old() ? null : await this.passkeyProblem();
     if (problem !== null)
@@ -3494,19 +3469,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes a new Ask to the devices of its approvers (`askPushes`), so a tap opens `/ask/<askId>` on a phone. */
-  private async pushAsk(askId: AskId): Promise<void> {
-    const sql = this.ctx.storage.sql;
-    const ask = store.getAsk(sql, askId);
-    if (ask === null) return;
-    const graph = loadGraph(sql);
-    await Promise.all(
-      askPushes(sql, graph, ask, Date.now()).map(({ targets, message }) =>
-        this.deliverPush(targets, message, { urgency: "high", event: `ask:${askId}` }),
-      ),
-    );
-  }
-
   /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in Activity (`jobPushes`). */
   private async pushFailedJob(jobId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -3946,25 +3908,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Whether the approvals of a request still wait for their call. */
   private approvalWaits(request: string): { readonly lasting: boolean } | null {
     const sql = this.ctx.storage.sql;
-    const ask = store.getAsk(sql, request);
-    if (!ask)
-      return store.identityEnabled(sql) && awaitsRetry(sql, request, Date.now()) ? { lasting: false } : null;
-    const spec = decodeSpec(ask.spec);
-    return awaitsCall(ask, spec, Date.now()) ? { lasting: spec.answer?.duration !== "once" } : null;
+    return awaitsRetry(sql, request, Date.now()) ? { lasting: false } : null;
   }
   /** Ends the approval of a press that nobody needs any more. false: it was used, or it ended before. */
-  private endPressApproval(request: string, needed: boolean): boolean {
-    const { sql } = this.ctx.storage;
-    const waits = this.approvalWaits(request);
-    if (!waits) return false;
-    if (store.getAsk(sql, request) === null) this.deployRequests()?.end(request);
-    else if (waits.lasting || !needed) markUsed(sql, request as AskId, Date.now());
-    // As a request whose call would do something else now: the next press asks anew.
-    else
-      sql.exec(
-        "UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json('true')) WHERE id=?",
-        request,
-      );
+  private endPressApproval(request: string): boolean {
+    if (!this.approvalWaits(request)) return false;
+    this.deployRequests()?.end(request);
     return true;
   }
   /**
@@ -4004,7 +3953,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const action = new SiteAction(sql, this.siteActions, id, person, site, button, host);
       const over = (why: string) => {
         action.notStarted(request, "failed");
-        this.endPressApproval(request, true);
+        this.endPressApproval(request);
         settlePress(sql, request, { why });
         this.requestChanged(request);
         return new NotStarted(why, true);
@@ -4056,11 +4005,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   /** The open pages of a request read it again. */
   private requestChanged(request: string): void {
-    const { sql } = this.ctx.storage;
-    const ask = store.getAsk(sql, request);
-    if (!ask) return invalidate(this.ctx, this.identityRuntime(), { requests: [request], members: [] });
-    const to = askAudience(loadGraph(sql), ask, Date.now());
-    this.publish([{ event: { type: "graph.changed", changeId: null }, to }]);
+    invalidate(this.ctx, this.identityRuntime(), { requests: [request], members: [] });
   }
   /**
    * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
@@ -4178,10 +4123,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
       refusal: (caller, call, approved) => this.refusal(caller, call, approved),
-      map: (viewer, now) =>
-        identitySwitchedOn(this.ctx.storage.sql)
-          ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
-          : undefined,
+      map: (viewer, now) => policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now),
       requests: (viewer) => this.openRequestsOf(viewer),
       flags: () => ({
         reconcileEnabled: this.cloudflare() !== null,
@@ -4306,7 +4248,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       storage: this.ctx.storage,
       connections: this.apps,
       several: (person, now) => {
-        if (!identitySwitchedOn(sql)) return () => false;
         const map = policyMap(identitySnapshot(sql), person, now);
         return (cardId) => map.canReview(cardTarget(cardId), "wire.set");
       },
@@ -4477,9 +4418,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                         return () => {
                           const start = startOf(sql, job);
                           if (!start) return this.release!.goesOn(job, passkey);
-                          const live = liveOf(sql, start.card_id);
-                          const [graph, at] = [loadGraph(sql), Date.now()];
-                          return startGoesOn(sql, start, approved, live, graph, at, () => requests);
+                          return startGoesOn(
+                            start,
+                            approved,
+                            liveOf(sql, start.card_id),
+                            Date.now(),
+                            () => requests,
+                          );
                         };
                       },
                     },
@@ -4604,7 +4549,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     unproven: (answer: T) => boolean,
   ): Promise<T> {
     const first = serve();
-    if (!login?.passkey || !store.identityEnabled(this.ctx.storage.sql) || !unproven(first)) return first;
+    if (!login?.passkey || !unproven(first)) return first;
     const access = this.bridge()?.machineAccess;
     if (!access) return first;
     // An observation covers only logins of an earlier whole second.
@@ -4898,7 +4843,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               siteAction: {
                 action,
                 approval: approval || null,
-                notNeeded: (request: string) => this.endPressApproval(request, false),
+                notNeeded: (request: string) => this.endPressApproval(request),
               },
             }
           : {}),
@@ -4943,13 +4888,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private siteAskStateServed(askId: string, leafId: MemberId): store.Ask["state"] | null {
     if (leafId === EVERYONE_MEMBER_ID) return null;
     const { sql } = this.ctx.storage;
-    const ask = store.getAsk(sql, askId as AskId);
-    if (ask === null) {
-      // As for one approver, an approval that ran stays one.
-      const state = severalState(sql, askId, leafId);
-      return state === "consumed" ? "approved" : state;
-    }
-    return ask.caller !== leafId ? null : askState(sql, loadGraph(sql), ask, Date.now());
+    // An approval that ran stays one.
+    const state = severalState(sql, askId, leafId);
+    return state === "consumed" ? "approved" : state;
   }
 
   /**
@@ -6400,50 +6341,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (changed) this.restartRuns();
       }
     }
-    const checkBody =
-      url.pathname === "/op/stores.check" &&
-      request.method === "POST" &&
-      forwarded.value.verifier === "person" &&
-      !forwarded.value.passkey &&
-      !forwarded.value.preview &&
-      !hasLoginCookie(request.headers) &&
-      ![
-        ATTEST_HEADER,
-        PLUGIN_HEADER,
-        "Kitshn-Identity",
-        "Kitshn-Login",
-        "x-kitshn-request-parent",
-        INTENT_HEADER,
-        VIEW_HEADER,
-      ].some((h) => request.headers.has(h))
-        ? await readText(request)
-        : undefined;
-    const check = checkBody === undefined ? undefined : parseJson(checkBody);
-    let remember: { key: string; changes: number; until: number } | undefined;
-    if (
-      check &&
-      Option.isSome(check) &&
-      isJsonObject(check.value) &&
-      Object.keys(check.value).every((k) => k === "cardId" || k === "env")
-    ) {
-      tag.op = "stores.check";
-      tag.card = cardOfInput(check.value);
-      const key = digest(
-        JSON.stringify([
-          forwarded.value,
-          request.headers.get(ACCESS_JWT_HEADER),
-          request.headers.get(NO_ASK_HEADER),
-          checkBody,
-        ]),
-      );
-      const changes = store.totalChanges(sql);
-      const hit = this.checked.get(key);
-      if (hit && hit.changes === changes && Date.now() < hit.until)
-        return new Response(hit.result, { headers: { "content-type": "application/json" } });
-      // Identity has its own session checks, even if the client omitted a login handle.
-      if (!store.identityEnabled(sql))
-        remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
-    }
     // A login handle is optional on legacy operations. A signed-out Access assertion stays signed out even when the client
     // omits the handle. `admit` says it too, but some answers below come before it.
     // A Worker from before an update names no login yet, so the token says it.
@@ -6485,7 +6382,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ? Option.none()
       : bytes
         ? parseJson(request.headers.get(INPUT_HEADER))
-        : (check ?? (await readJson(request)));
+        : await readJson(request);
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
@@ -6561,13 +6458,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       !passive &&
       parentId === undefined &&
       ![ATTEST_HEADER, PLUGIN_HEADER].some((h) => request.headers.has(h)) &&
-      store.identityEnabled(sql) &&
       this.identityRuntime()?.bindings.runtime?.enabled() === true;
     const automated =
       forwarded.value.verifier !== "person" &&
       postOp &&
-      (publicOp ? isMapOperation(opName) : parentId !== undefined || opName === "command.status") &&
-      store.identityEnabled(sql)
+      (publicOp ? isMapOperation(opName) : parentId !== undefined || opName === "command.status")
         ? this.identityRuntime()
         : null;
     // Read the body before taking the authority snapshot. Map checks never enroll a caller or create an Ask.
@@ -6834,7 +6729,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return error(423, "paused", "kitshn is in lockdown, so it takes no call from a visitor with no login.");
     const opPath = opCall || path === "/mcp";
     // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
-    const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
+    const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX);
     const makesLeaf = !keepIdentity && (postOp || tool !== null);
     const resolved = await this.callerOf(request, graph, forwardedCaller, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
@@ -7013,14 +6908,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           (await this.copies.file((outcome.result.data as { readonly name: string }).name)) ??
           error(503, "offline", "The storage did not give the copy. Try again.")
         );
-      // A one-use approval, enrollment or concurrent edit writes and disqualifies this result.
-      if (remember && outcome.result.ok && remember.changes === store.totalChanges(sql)) {
-        const result = JSON.stringify(outcome.result);
-        if (result.length <= 16_384) {
-          if (this.checked.size >= 256) this.checked.clear();
-          this.checked.set(remember.key, { changes: remember.changes, until: remember.until, result });
-        }
-      }
       if (memberId === EVERYONE_MEMBER_ID) return anonymousAnswer(outcome);
       return answer(this.withRoutes(request, opName, outcome));
     }
@@ -7059,54 +6946,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       return this.putLayout(request, readingGraph(sql, graph), caller, now);
     }
-    if (path === "/api/asks/pending" && request.method === "GET") {
-      const asks = answerableAsks(sql, graph, memberId, now);
-      const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
-      const appOf = (ask: store.Ask) => askingApp(sql, graph, ask.caller as MemberId, memberId, now);
-      return Response.json({
-        asks: asks.map((ask) => askView(ask, graph, now, { ...options, app: appOf(ask) })),
-      });
-    }
-    if (path === "/api/asks/mine" && request.method === "GET") {
-      const asks = callerAsks(sql, graph, memberId, now);
-      const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
-      return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
-    }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
-      const askId = path.slice(ASKS_PREFIX.length);
-      const ask = store.getAsk(sql, askId);
-      const combined = ask === null ? this.combined() : null;
-      const request =
+      const combined = this.combined();
+      const id = path.slice(ASKS_PREFIX.length);
+      const found =
         combined &&
-        (await requestStatus(combined.hooks, memberId, askId, this.deployment()?.host ?? null, true));
-      if (request) return Response.json(requestAsAsk(request));
-      // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
-      if (
-        ask === null ||
-        memberId === EVERYONE_MEMBER_ID ||
-        (ask.caller !== memberId && !readsAsk(graph, ask, memberId, now))
-      ) {
-        const missing = noAsk(sql, askId as AskId, memberId as MemberId);
-        return missing.code === "not-found"
-          ? error(404, "not-found", noRequest(store.historyKept(sql).days))
-          : error(410, missing.code, missing.message);
-      }
-      const newer = newerRequest(sql, ask);
-      const why = askReason(sql, graph, ask, now);
-      return Response.json(
-        askView(ask, graph, now, {
-          app: askingApp(sql, graph, ask.caller as MemberId, memberId, now),
-          viewer: memberId,
-          restart: restartOf(sql, ask.id),
-          press: pressed(sql, ask.id) ?? (why === null ? null : { why }),
-          machineStatus: (id) => this.machineStatus(id),
-          ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
-          newer:
-            newer !== null && (newer.caller === memberId || readsAsk(graph, newer, memberId, now))
-              ? newer.id
-              : newRequestFor(sql, ask, memberId),
-        }),
-      );
+        (await requestStatus(combined.hooks, memberId, id, this.deployment()?.host ?? null, true));
+      return found
+        ? Response.json(requestAsAsk(found))
+        : error(404, "not-found", noRequest(store.historyKept(sql).days));
     }
     // What a page of a person only reads. Their passkey stands before a change, and each of those is a call of its own.
     const reads = request.method === "GET" && verifier === "person" ? readingGraph(sql, graph) : graph;
@@ -7201,13 +7049,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       prepare: async () => {
         if (codeRequests(this.ctx.storage.sql).length > 0) await inTime(this.deployRequests()?.prepare());
       },
-      holds: (request, at) =>
-        codeHolds(
-          this.ctx.storage.sql,
-          request,
-          at,
-          (id) => this.deployRequests()?.holds(allOf(id), at) === true,
-        ),
+      holds: (request, at) => this.deployRequests()?.holds(allOf(request), at) === true,
     };
     if (path === JOIN_EXCHANGE_PATH) {
       const response = await this.settle(await exchangeJoin(request, context));
@@ -7937,8 +7779,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const impact = this.updatesOf(outcome.events);
     this.publish(outcome.events, impact);
     if (name === "files.delete") this.startPages();
-    for (const { event } of outcome.events)
-      if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
     if (outcome.storedAskReference || (caller.siteAction && !outcome.result.ok))
       await this.scheduleAlarm(null);
@@ -8025,10 +7865,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
       const asked = event.kind === "exec.run" || event.kind === "action";
-      const progress =
-        asked && store.identityEnabled(this.ctx.storage.sql)
-          ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress
-          : null;
+      const progress = asked ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress : null;
       // The page of the request that started it says how it goes.
       if (isRecord(progress) && typeof progress["request"] === "string")
         invalidate(this.ctx, this.identityRuntime(), { requests: [progress["request"]], members: [] });
@@ -8133,8 +7970,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { id } of over) lookEnds(sql, id, now);
     // A code that lost an approval never works again, also when somebody gives it back.
     for (const request of codeRequests(sql))
-      if (!codeHolds(sql, request, now, (id) => on && this.sessionHolds(allOf(id), now)))
-        endCode(sql, request, now);
+      if (!on || !this.sessionHolds(allOf(request), now)) endCode(sql, request, now);
     // Its address goes away with it.
     if (over.some(({ terminal }) => terminal === "localhost.share"))
       this.ctx.waitUntil(

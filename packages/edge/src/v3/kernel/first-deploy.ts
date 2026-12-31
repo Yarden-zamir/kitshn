@@ -13,10 +13,7 @@ import {
   effectiveAudience,
   hasFullControl,
   KITSHN_ROOM_ID,
-  line,
   roomTarget,
-  showValue,
-  type AskLine,
   type CardId,
   type Graph,
   type MemberId,
@@ -24,26 +21,18 @@ import {
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
-import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { endNo, noHolds, noOf } from "./noes.ts";
-import { decodeSpec, type AskSpec } from "./asks.ts";
-import { followed } from "./ask-state.ts";
+import { noHolds, noOf } from "./noes.ts";
+import { type AskSpec } from "./asks.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
 import { canAnswer, loginsOf, isPerson, mapHolders } from "./person-gate.ts";
 import {
   addMachineText,
-  findCardByRepoKey,
   fittingPlaces,
   runOnText,
   type PlaceCandidate,
   type PlaceRuntimeInfo,
 } from "./placement.ts";
-import { awaitsCall, endRestart } from "./run-restarts.ts";
-import { defaultWires, suggestedWires } from "./suggest.ts";
-
-/** How each text of a first deploy starts. It names the card, so it finds every request for the same app. */
-export const firstDeployText = (op: string, cardId: CardId) => `${op} ${cardId}: create `;
 
 export interface FirstDeploy {
   readonly cardId: CardId;
@@ -55,179 +44,10 @@ export interface FirstDeploy {
   readonly machines?: readonly Requirement[];
 }
 
-export interface ChangedAnswer {
-  readonly approver: MemberId;
-  /** Why the request comes again, for the approver. */
-  readonly line: AskLine;
-}
-
-/** Somebody approved it, also where a Pause ended that before anybody used it. */
-const ANSWERED_YES =
-  "(state = 'approved' OR (json_extract(spec,'$.endedByPause') AND json_type(spec,'$.answer') = 'object'))";
-
-/** The approvals of the first deploys whose text starts so, or of this app, the newest answer first. */
-const answersTo = (
-  sql: SqlStorage,
-  { caller, op }: { readonly caller: string; readonly op: string },
-  text: string,
-  app: string | null = null,
-) =>
-  sql
-    .exec<{ id: string }>(
-      // A Pause ends an approval, and not what its approver wanted.
-      `SELECT id FROM asks WHERE ${ANSWERED_YES} AND caller = ? AND shape = ?
-         AND (substr(json_extract(spec, '$.text'), 1, ?) = ? OR json_extract(spec, '$.app') = ?)
-       ORDER BY coalesce(json_extract(spec, '$.answer.at'), created_at) DESC, rowid DESC`,
-      caller,
-      op,
-      text.length,
-      text,
-      app,
-    )
-    .toArray()
-    .map(({ id }) => {
-      const ask = store.getAsk(sql, id)!;
-      return { ask, spec: decodeSpec(ask.spec) };
-    });
-/** What the recipe suggested. An answer to another suggestion says nothing about this one. */
-const suggestionOf = ({ deploy, placeCriteria }: AskSpec) =>
-  canonicalJson([
-    deploy?.roomId,
-    deploy?.missingRoom,
-    sorted(suggestedWires(deploy?.wires ?? [])),
-    placeCriteria && { ...placeCriteria, site: undefined },
-  ]);
-
-/**
- * Which old answers `changedAnswer` still goes by, for the clean-up (ask-prune.ts): for each suggestion the last one that
- * changed something, or the later one that took such a change back, for as long as the change is there. Any other answer
- * says what a deploy does anyway.
- */
-export function answersThatCount(sql: SqlStorage): (id: string) => boolean {
-  const groups = new Map<string, ReadonlySet<string>>();
-  return (id) => {
-    const ask = store.getAsk(sql, id);
-    if (ask === null) return false;
-    const spec = decodeSpec(ask.spec);
-    const until = spec.text.indexOf(": create ");
-    if (!spec.deploy || until < 0) return false;
-    const text = spec.text.slice(0, until) + ": create ";
-    const group = canonicalJson([ask.caller, ask.shape, text]);
-    let count = groups.get(group);
-    if (!count) {
-      const all = answersTo(sql, { caller: ask.caller, op: ask.shape }, text).map((each) => ({
-        id: each.ask.id,
-        suggestion: suggestionOf(each.spec),
-        changed: changesOf(each.spec, null).length > 0,
-        revoked: each.spec.revoked === true,
-      }));
-      count = new Set(
-        [...Map.groupBy(all, ({ suggestion }) => suggestion).values()].flatMap((same) => {
-          // A withdrawn one decides nothing, and its machine can be the one that the next deploy takes anyway.
-          const last = same.findIndex(({ revoked }) => !revoked);
-          return same.flatMap(({ id: each, changed }, at) =>
-            (last < 0 || at <= last) &&
-            (changed || (at === last && same.slice(at).some((older) => older.changed)))
-              ? [each]
-              : [],
-          );
-        }),
-      );
-      groups.set(group, count);
-    }
-    return count.has(id);
-  };
-}
-
-/**
- * An approval that a deploy without it would not repeat. The newest answer decides for each suggestion, so an approver
- * can take a change back, and an approval for another recipe says nothing about this one. A used or replaced approval
- * counts too: it still says what its approver wanted. A new release makes another request, so the exact input does not
- * matter here.
- */
-export function changedAnswer(
-  sql: SqlStorage,
-  { caller, op }: { readonly caller: MemberId; readonly op: string },
-  first: FirstDeploy,
-): ChangedAnswer | null {
-  const decided = new Set<string>();
-  for (const { ask, spec } of answersTo(sql, { caller, op }, firstDeployText(op, first.cardId), first.app)) {
-    const suggestion = suggestionOf(spec);
-    if (decided.has(suggestion)) continue;
-    const changes = changesOf(spec, first.placeId);
-    if (changes.length > 0)
-      return {
-        approver: ask.approver as MemberId,
-        line: line.change(
-          `An earlier approval ${changes.join(" and ")}. It no longer counts, so choose again.`,
-        ),
-      };
-    // A withdrawn approval allows nothing, so it does not take an older change back.
-    if (!spec.revoked) decided.add(suggestion);
-  }
-  return null;
-}
-
-/** The shares themselves, whatever their order in the recipe. */
-const sorted = (wires: readonly unknown[]) => canonicalJson(wires.map(canonicalJson).sort());
-
-/** What the approver decided that a deploy without the answer could do in another way. */
-function changesOf({ deploy, answer }: AskSpec, placeId: CardId | null): string[] {
-  if (!deploy || !answer) return [];
-  const changes: string[] = [];
-  const suggested = deploy.wires.filter((wire) => suggestedWires([wire]).length > 0);
-  const approved = answer.wires ?? defaultWires(deploy.wires);
-  const people = new Set(approved.map((wire) => canonicalJson(wire.who)));
-  const without = suggested.filter((wire) => !people.has(canonicalJson(suggestedWires([wire])[0]!.who)));
-  if (without.length > 0) {
-    const names = without.slice(0, 3).map((wire) => `${showValue(wire.label)} (${wire.level})`);
-    changes.push(
-      `left out ${names.join(", ")}${without.length > names.length ? ` and ${without.length - names.length} more` : ""}`,
-    );
-  } else if (sorted(approved) !== sorted(suggestedWires(deploy.wires))) changes.push("changed the shares");
-  // A new Room needs more than the access of most callers, so without the answer the card may go to another one.
-  const { room } = answer;
-  if (deploy.missingRoom !== null || (room && !("roomId" in room && room.roomId === deploy.roomId)))
-    changes.push("chose the Room");
-  if (answer.choice != null && answer.choice !== placeId) changes.push("chose the machine");
-  return changes;
-}
-
-/**
- * Who answers a caller that already holds the access: an approver that its Wires name now, the earlier one first. Only
- * one with somebody who can approve the call at this moment, by the rule that judges the answer. null: nobody can.
- */
-export function approverAgain(
-  graph: Graph,
-  { memberId, passkey }: { readonly memberId: MemberId; readonly passkey: boolean },
-  requirements: readonly Requirement[],
-  { earlier, machines }: { readonly earlier: MemberId; readonly machines: FirstDeploy["machines"] },
-  now: number,
-): MemberId | null {
-  const leaves = callerLeaves(graph, memberId);
-  const named = requirements.flatMap((need) =>
-    effectiveAudience(graph, asTarget(need), now).grants.flatMap((grant) =>
-      leaves.has(grant.leafId) && covers(grant, need, passkey) ? (askedMember(grant.asks) ?? []) : [],
-    ),
-  );
-  const calls = machines ? machines.map((machine) => [...requirements, machine]) : [requirements];
-  const canApprove = (approverId: MemberId) =>
-    canAnswer(graph, loginsOf(graph, approverId), { caller: memberId, passkey, approverId }, calls, now);
-  const order = named.includes(earlier) ? [earlier, ...named] : [...named, earlier];
-  return [...new Set(order)].find(canApprove) ?? null;
-}
-
 // ── A new app of a trusted repository (`deploys/new-app`) ───────────────────────────────
 
 /** What a production run of a trusted repository asks for: the app of this key, or the builds of a recipe (builds.ts). */
 export const appOf = (repoId: string, key: string) => `${repoId}:${key}`;
-
-/** Whether the app of this request exists, so no answer changes anything any more. */
-export function appExists(graph: Graph, ask: store.Ask): boolean {
-  const { app, repoRun, exists } = decodeSpec(ask.spec);
-  if (exists || app === undefined || !repoRun || ask.state !== "pending") return exists === true;
-  return findCardByRepoKey(graph, repoRun.repoId, app.slice(app.indexOf(":") + 1)) !== null;
-}
 
 /** What starts something in a recipe, on which machines and with which keys. Its command, limits and files are no need. */
 type Starts = Pick<SubscriptionSpec, "on"> & {
@@ -395,64 +215,6 @@ export const newerRun = (a: RepoApp["run"], b: RepoApp["run"]) =>
       ? a.runId > b.runId
       : a.runId.length > b.runId.length;
 
-const requestsWhere = (sql: SqlStorage, where: string, ...values: SqlStorageValue[]): store.Ask[] =>
-  sql
-    .exec<store.AskRow>(`SELECT * FROM asks WHERE ${where}`, ...values)
-    .toArray()
-    .map(store.ask);
-
-/** The open requests for an app. The unary `+` keeps SQLite on the few open rows: an app keeps every old request. */
-export const openRequests = (sql: SqlStorage, app: string, now: number): store.Ask[] =>
-  requestsWhere(sql, "state = 'pending' AND expires_at > ? AND +json_extract(spec,'$.app') = ?", now, app);
-
-/** The approvals for an app that its run did not use yet. */
-const unusedApprovals = (sql: SqlStorage, app: string, now: number): store.Ask[] =>
-  requestsWhere(
-    sql,
-    "state = 'approved' AND expires_at > ? AND +json_extract(spec,'$.app') = ?",
-    now,
-    app,
-  ).filter((ask) => awaitsCall(ask, decodeSpec(ask.spec), now));
-
-/** One yes for each app: another one that nobody used yet counts no longer, and nothing starts its run. */
-export function replaceApprovals(
-  sql: SqlStorage,
-  app: string,
-  except: string | undefined,
-  now: number,
-): void {
-  for (const { id } of unusedApprovals(sql, app, now))
-    if (id !== except) {
-      sql.exec("UPDATE asks SET spec=json_set(spec,'$.superseded',json('true')) WHERE id=?", id);
-      endRestart(sql, id);
-    }
-}
-
-/**
- * The app exists now, so nothing asks for it any more. Runs in the transaction that creates its Card. `approvalId`: the
- * approval that this creation spent.
- */
-export function endRequests(sql: SqlStorage, app: string, approvalId: string | undefined, now: number): void {
-  for (const { id } of openRequests(sql, app, now))
-    sql.exec("UPDATE asks SET state='expired', spec=json_set(spec,'$.exists',json('true')) WHERE id=?", id);
-  replaceApprovals(sql, app, approvalId, now);
-  endNo(sql, app);
-}
-
-/** The request that took the place of `ask`: the newest one for its app, else the one of the same call. */
-export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null {
-  const spec = decodeSpec(ask.spec);
-  const { app } = spec;
-  if (app === undefined) return followed(sql, spec);
-  const [row] = sql
-    .exec<store.AskRow>(
-      "SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-      app,
-    )
-    .toArray();
-  return row === undefined || row.id === ask.id ? null : store.ask(row);
-}
-
 /** What a request to an owner remembers of its app, so that their no holds for the next push. */
 export interface AskedApp {
   readonly key: string;
@@ -465,18 +227,4 @@ export interface AskedApp {
 export function ownerSaidNo(sql: SqlStorage, app: RepoApp): string | null {
   const no = noOf(sql, app);
   return no === null ? null : `Refused: ${noHolds(no)}`;
-}
-
-/**
- * Why this run may not ask now, or null. A later run that already asks keeps its request, and so does its yes, so an old
- * run cannot put an older release in its place. And a no of the owner holds for the same needs.
- */
-export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: number): string | null {
-  const open = openRequests(sql, app.key, now).map((ask) => decodeSpec(ask.spec));
-  const newer = (spec: AskSpec) => spec.repoRun !== undefined && newerRun(spec.repoRun, app.run);
-  if (open.some(newer)) return "Refused: a newer run of this repository already asks. A yes starts that run.";
-  if (unusedApprovals(sql, app.key, now).some((ask) => newer(decodeSpec(ask.spec))))
-    return "Refused: a newer run of this repository already has the approval.";
-  if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
-  return ownerSaidNo(sql, app);
 }

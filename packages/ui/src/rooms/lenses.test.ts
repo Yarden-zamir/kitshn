@@ -15,7 +15,7 @@ import {
 } from "@kitshn/core/client";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
 import { describe, expect, it } from "vitest";
-import { DEMO_VIEWER } from "../ask/demo.ts";
+import { DEMO_VIEWER } from "./demo-viewer.ts";
 import { cardLevels } from "./card-level.ts";
 import { canCheckEnv } from "../viewers/stores.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";

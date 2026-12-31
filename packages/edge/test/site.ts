@@ -2,7 +2,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
 import { putMember, putRoom, putWire } from "../src/v3/db/store.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
+import type { AskView } from "./ask-view.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";

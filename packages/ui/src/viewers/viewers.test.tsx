@@ -1,10 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { demoDeployAsks } from "../ask/demo-deploy.ts";
-import { fakeSource, makeAsk } from "../ask/fixture.ts";
-import { demoGraph } from "../rooms/demo.ts";
-import { buildGraph, type AskId, type CardId, type GraphInput } from "@kitshn/core/client";
+import type { CardId } from "@kitshn/core/client";
 import { reloadView } from "../lib/reload.ts";
 import {
   HIDDEN_STREAM_MS,
@@ -356,68 +353,11 @@ describe("AddressPill with an address that is no web URL", () => {
   });
 });
 
-const EMPTY_INPUT = { rooms: [], cards: [], wires: [], members: [] };
-const EMPTY_GRAPH = buildGraph(EMPTY_INPUT);
-
 describe("Inbox", () => {
-  it("embeds the Approval card for the queue", async () => {
-    const expiresAt = Date.now() + 600_000;
-    const asks = [makeAsk({ expiresAt }), makeAsk({ id: "ask-2" as AskId, expiresAt })];
-    const { source } = fakeSource(asks);
-    render(
-      <InboxPanel
-        asks={asks}
-        source={source}
-        graph={EMPTY_GRAPH}
-        complete
-        graphInput={EMPTY_INPUT}
-        onClose={() => {}}
-      />,
-    );
-    expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
-    // Two wait, and each has its own buttons. Nothing has to be opened first.
-    expect(await screen.findAllByRole("button", { name: /^Approve/ })).toHaveLength(2);
-    expect(screen.getAllByRole("button", { name: "Deny" })).toHaveLength(2);
-  });
-
-  it("links the caller and target only when the viewer's map holds them", async () => {
-    const nav = { onOpenMember: vi.fn(), onOpenCard: vi.fn(), onOpenRoom: vi.fn() };
-    const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId, card: null })];
-    const links = async (input: GraphInput) => {
-      const { source } = fakeSource(asks);
-      const view = render(
-        <InboxPanel
-          asks={asks}
-          source={source}
-          graph={buildGraph(input)}
-          complete
-          graphInput={input}
-          onClose={() => {}}
-          nav={nav}
-        />,
-      );
-      await waitFor(() => expect(document.querySelectorAll(".decision")).toHaveLength(2));
-      const names = [...document.querySelectorAll(".decision")].map((each) =>
-        [...each.querySelectorAll(".ask-entity-link")].map((link) => link.textContent),
-      );
-      view.unmount();
-      return names;
-    };
-    expect(await links(demoGraph(Date.now()))).toEqual([
-      ["claude-laptop", "riffle"],
-      ["claude-laptop", "Room Home lab"],
-    ]);
-    // A caller, card or Room missing from the viewer's map stays plain text, so a click never opens the wrong thing.
-    expect(await links(EMPTY_INPUT)).toEqual([[], []]);
-  });
-
-  it("shows every request with its buttons, whichever way it is approved, and keeps an answered one", async () => {
-    const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
-    const source = { ...fakeSource(asks).source, requests: demoRequests() };
-    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
-    render(<InboxPanel asks={asks} {...props} />);
-    // One in the way from before, one approval and one verification.
-    await waitFor(() => expect(document.querySelectorAll(".inbox-list .decision")).toHaveLength(3));
+  it("shows every request with its buttons, and keeps an answered one", async () => {
+    render(<InboxPanel source={demoRequests()} onClose={() => {}} />);
+    // One approval and one verification.
+    await waitFor(() => expect(document.querySelectorAll(".inbox-list .decision")).toHaveLength(2));
     const titles = () => screen.getAllByRole("heading", { level: 2 }).map((each) => each.textContent);
     const before = titles();
     const journal = within(screen.getByText(/1 of 2 approved/).closest<HTMLElement>(".decision")!);
@@ -429,38 +369,8 @@ describe("Inbox", () => {
     expect(screen.queryByRole("button", { name: "Close request" })).toBeNull();
   });
 
-  it("shows the only request at once, also when it arrives after the Inbox opened, and a new one last", async () => {
-    const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
-    const { source } = fakeSource(asks);
-    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
-    const { rerender, unmount } = render(<InboxPanel asks={[]} {...props} />);
-    rerender(<InboxPanel asks={asks} {...props} />);
-    expect(await screen.findByRole("button", { name: "Deny" })).toBeTruthy();
-    // It ends later than the first one. Where it opens on both, that would put it on top.
-    const later = makeAsk({
-      id: "ask-2" as AskId,
-      intent: "The second one",
-      expiresAt: Date.now() + 900_000,
-    });
-    const names = () =>
-      [...document.querySelectorAll(".decision")].map((each) => /The second one/.test(each.textContent!));
-    rerender(<InboxPanel asks={[later, ...asks]} {...props} />);
-    await waitFor(() => expect(names()).toEqual([false, true]));
-    unmount();
-  });
-
   it("lists what this person asked apart from what they answer, with whom it waits for", async () => {
-    const source = { ...fakeSource([]).source, requests: demoRequests() };
-    render(
-      <InboxPanel
-        asks={[]}
-        source={source}
-        graph={EMPTY_GRAPH}
-        complete
-        graphInput={EMPTY_INPUT}
-        onClose={() => {}}
-      />,
-    );
+    render(<InboxPanel source={demoRequests()} onClose={() => {}} />);
     const mine = within(await screen.findByRole("region", { name: "You asked" }));
     expect(mine.getAllByRole("button").map((each) => each.textContent)).toEqual([
       expect.stringMatching(/Recipes.*Waiting for Robin\.$/),
@@ -479,9 +389,7 @@ describe("Inbox", () => {
   });
 
   it("rests the buttons of a request that comes by itself, and leaves the focus where it is", async () => {
-    const source = { ...fakeSource([]).source, requests: demoRequests() };
-    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
-    render(<InboxPanel asks={[]} {...props} />);
+    render(<InboxPanel source={demoRequests()} onClose={() => {}} />);
     const focused = document.activeElement;
     const [deny] = await screen.findAllByRole("button", { name: "Deny" });
     expect(deny).toHaveProperty("disabled", true);
@@ -490,16 +398,7 @@ describe("Inbox", () => {
   });
 
   it("says when no Ask waits", () => {
-    render(
-      <InboxPanel
-        asks={[]}
-        source={fakeSource([]).source}
-        graph={EMPTY_GRAPH}
-        complete
-        graphInput={EMPTY_INPUT}
-        onClose={() => {}}
-      />,
-    );
+    render(<InboxPanel onClose={() => {}} />);
     expect(screen.getByText("Nothing waits for your answer.")).toBeTruthy();
   });
 
@@ -511,39 +410,9 @@ describe("Inbox", () => {
   ] as const)("never says that nothing waits while it does not know: %s", (state, text) => {
     const signIn = vi.fn();
     const nothing = { requests: [], asked: [], mine: [], fresh: [], count: 0, known: false };
-    render(
-      <InboxPanel
-        asks={[]}
-        identity={{ ...nothing, state, signIn } as never}
-        source={fakeSource([]).source}
-        graph={EMPTY_GRAPH}
-        complete
-        graphInput={EMPTY_INPUT}
-        onClose={() => {}}
-      />,
-    );
+    render(<InboxPanel identity={{ ...nothing, state, signIn } as never} onClose={() => {}} />);
     expect(screen.getAllByText(text)).toHaveLength(1);
     expect(screen.queryByText(/Nothing waits/)).toBeNull();
-  });
-
-  it("reviews a first deploy as /ask does: Room, Wires, access diff and Approve · Create", async () => {
-    const asks = demoDeployAsks(Date.now()).slice(0, 1);
-    const { source } = fakeSource(asks);
-    const graph = demoGraph(Date.now());
-    render(
-      <InboxPanel
-        asks={asks}
-        source={source}
-        graph={buildGraph(graph)}
-        complete
-        graphInput={graph}
-        onClose={() => {}}
-      />,
-    );
-    expect(await screen.findByRole("button", { name: "Room: Create new Room Homelab" })).toBeTruthy();
-    expect(screen.getByRole("list", { name: "Wires of the new card" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "What the new app gets" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Approve · Create/ })).toBeTruthy();
   });
 });
 

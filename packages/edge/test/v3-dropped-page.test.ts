@@ -180,22 +180,6 @@ for (const [way, requirements] of Object.entries(WAYS))
     });
   });
 
-scenario("a page that was asked for before combined approvals were on goes on in the old way", async (f) => {
-  f.share([approval("owner")]);
-  f.changed();
-  f.flags.enabled = false;
-  const page = await drop();
-  const { askId, identityRequest } = await create(f, page);
-  expect(identityRequest).toBeUndefined();
-  f.flags.enabled = true;
-  expect((await create(f, page)).askId).toBe(askId);
-  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
-  const { cardId } = (await create(f, page)).data;
-  expect(await files(f, page, cardId)).toMatchObject({ ok: true });
-  expect(f.requests()).toEqual([]);
-});
-
 scenario(
   "whoever may see the request that holds an address reads where to deny it, and nobody else",
   async (f) => {

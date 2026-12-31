@@ -382,7 +382,7 @@ export function AppDeleteDialog({
       if (closed.current) return;
       if (result.ok) return onDelete(data ? "data" : "app");
       const { text, askId } = outcomeOf(result, "");
-      const waits = "identityRequest" in result && result.identityRequest === true;
+      const waits = "askId" in result;
       setOutcome({
         text: `The card stays. ${text}${waits ? " Delete the card once the app is gone." : ""}`,
         askId,

@@ -121,7 +121,7 @@ const starting = Object.entries(STARTS).flatMap(([kind, start]) =>
     // The Worker makes the call itself, and always waits for its end.
     kind === "http Action" && mode !== "done"
       ? []
-      : (["two approvers", "one approver", "one approver, combined approvals off"] as const).map((who) => ({
+      : (["two approvers", "one approver"] as const).map((who) => ({
           ...start,
           kind,
           mode,
@@ -403,22 +403,6 @@ scenario("without a share, a Card that exists and one that does not read the sam
       ok: false,
       error: { code: "refused", message: noCard("site") },
     });
-});
-
-scenario("a release from before the update uses its approval up when it goes live", async (f) => {
-  f.share([approval("owner")]);
-  f.flags.enabled = false;
-  const askId = (await f.deploy()).askId!;
-  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
-  f.flags.enabled = true;
-  const { spec } = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", askId).one();
-  const { revision } = (await f.deploy()).data;
-  // Its request ended while the files arrived.
-  f.sql.exec("UPDATE asks SET expires_at=1, spec=? WHERE id=?", spec, askId);
-  await f.upload(revision);
-  expect(await f.activate(revision)).toMatchObject({ ok: true });
-  expect(f.sql.exec("SELECT json_extract(spec,'$.usedAt') AS at FROM asks").one()["at"]).not.toBeNull();
 });
 
 scenario("a release outlives its request, and never goes live without it", async (f) => {
@@ -2426,12 +2410,6 @@ it("has a call for each kind that can be asked", () => {
 for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
   scenario(`really starts after everybody approved, once: ${kind}, ${mode}, ${who}`, async (f) => {
     if (who === "one approver") f.share([approval("owner")]);
-    if (who === "one approver, combined approvals off") {
-      f.unshare();
-      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-      f.flags.enabled = false;
-      f.grant("garden", "bot", { asks: "owner" });
-    }
     const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
     const outside = vi.mocked(globalThis.fetch);
@@ -2448,16 +2426,8 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
 
     const asked = await call();
     expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-    // One approver answers a new request, or an Ask as before.
-    const combined = asked.identityRequest === true;
     if (who === "two approvers") await both(f, asked.askId);
-    else if (combined) await f.approve("owner", asked.askId);
-    else {
-      const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-      const answer = await f.op("owner", "ask.answer", { askId: asked.askId, ...once });
-      expect(answer).toMatchObject({ ok: true });
-    }
-    if (who.endsWith("off")) expect(combined).toBe(false);
+    else await f.approve("owner", asked.askId);
     if (mode === "started") {
       // Nobody waits for a detached command, so the last approval starts it.
       await f.done();
@@ -2474,12 +2444,11 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
       expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
       expect(await f.opens(answer.data)).toMatchObject({ ok: false });
     } else expect(starts()).toBe(1);
-    if (combined)
-      expect(await f.view("owner", asked.askId!)).toMatchObject({
-        state: "consumed",
-        // The machine reports the start of a Session itself.
-        ran: { done: "well", started: "runs", session: "starts" }[mode],
-      });
+    expect(await f.view("owner", asked.askId!)).toMatchObject({
+      state: "consumed",
+      // The machine reports the start of a Session itself.
+      ran: { done: "well", started: "runs", session: "starts" }[mode],
+    });
     // Its approvals are used, so the next one asks again.
     expect((await call()).askId).not.toBe(asked.askId);
     expect(starts()).toBe(mode === "session" ? 0 : 1);
@@ -2680,34 +2649,6 @@ describe("a detached command that waits for its machine", () => {
     reply.resolve();
     await back(5 * 60_000);
     expect(started()).toBeLessThanOrEqual(1);
-  });
-
-  scenario("keeps its input with combined approvals off, also through an ordinary request", async (f) => {
-    f.unshare();
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    f.grant("garden", "bot", { asks: "owner" });
-    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
-    const call = () =>
-      f.op("bot", "exec.run", {
-        cardId: "box",
-        argv: ["cat"],
-        stdin: true,
-        stdinByDefault: "drop",
-        key: f.thumbprint,
-      });
-    const { askId } = await call();
-    expect(
-      await f.op("owner", "ask.answer", {
-        askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      }),
-    ).toMatchObject({ ok: true });
-    const result = await call();
-    expect(await f.opens(result.data)).toMatchObject({ ok: true, job: { spec: { stdin: true } } });
   });
 
   scenario("does not start when its hour ends during the last check", async (f) => {
@@ -3348,24 +3289,6 @@ describe("a look inside for an hour", () => {
     },
   );
 
-  scenario("asks one approver for the hour as well, and only where combined approvals are on", async (f) => {
-    for (const on of [true, false]) {
-      f.unshare();
-      if (!on) {
-        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-        f.flags.enabled = false;
-        f.restart();
-      }
-      f.grant("garden", "kim", { asks: "owner" });
-      const hour = await look(f, ["jobs.list"], "kim");
-      expect(hour.identityRequest).toBe(on ? true : undefined);
-      expect(hour.askId === undefined).toBe(!on);
-      const asked = await f.op("kim", "jobs.list", { cardId });
-      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      expect(f.asks().find(({ id }) => id === asked.askId)).toBeDefined();
-      if (on) f.share(TWO);
-    }
-  });
   scenario("reading one's own Job still needs no approval", async (f) => {
     const at = Date.now();
     putJob(f.sql, {

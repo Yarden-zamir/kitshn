@@ -43,7 +43,7 @@ import {
 } from "../rooms/model.ts";
 import { markWords, pendingMarks, type MarkTone, type PendingAction } from "../rooms/pending-actions.ts";
 import { pendingActionPlan } from "../rooms/PendingActions.tsx";
-import { flightMoves, type MovePath, type PendingMove } from "../rooms/pending-moves.ts";
+import { flightMoves, type MovePath } from "../rooms/pending-moves.ts";
 import { cardViewOf } from "./card-view.ts";
 import { checksAddress } from "../rooms/site-face.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
@@ -55,7 +55,7 @@ export interface DrawnFacts {
   readonly now: number;
   readonly activity: ReadonlyMap<CardId, Activity>;
   readonly actions: readonly PendingAction[];
-  readonly pending: readonly PendingMove[];
+  readonly pending: readonly ViewMove[];
   /** How each card is, so every view and Health say the same. */
   readonly levels: ReadonlyMap<CardId, CardLevel>;
 }

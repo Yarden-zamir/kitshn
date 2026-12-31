@@ -100,7 +100,6 @@ import { executionContext, neverStarted, runOfJob, type Broadcast } from "./even
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
 import { unattendedGraph } from "./unattended.ts";
@@ -244,7 +243,7 @@ function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement
         look.cardId === cardId &&
         look.ops.includes(call.op ?? ""),
     );
-  if (waits && identitySwitchedOn(sql) && (!asksNobody(call.op ?? "", caller) || looks())) return;
+  if (waits && (!asksNobody(call.op ?? "", caller) || looks())) return;
   const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
   throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${cardId}.`}`);
 }
@@ -722,12 +721,7 @@ async function runOnce(
     gated = answer;
   }
   plan.check();
-  const askId = approved?.askId ?? (gated?.approval?.id as AskId | undefined);
-  const basis: Basis = askId
-    ? { kind: "ask", id: askId }
-    : gated?.id
-      ? { kind: "request", id: gated.id }
-      : OWN_SHARES;
+  const basis: Basis = gated?.id ? { kind: "request", id: gated.id } : OWN_SHARES;
   if (caller.onlyOn !== undefined) {
     if (gated?.id !== caller.onlyOn) throw new OpFailure("refused", ANOTHER_SHARE);
     if (caller.current?.() === false) throw refused({ reason: "request-closed", state: "expired" });
@@ -1802,13 +1796,12 @@ function dispatchAllowed(
         approval !== basis.id ||
         approvalCovers(sql, graph, caller.memberId, approval, name, requirements, Date.now()))
     );
-  const approved = basis.kind === "ask";
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements },
     Date.now(),
   ).verdict;
-  return verdict === "run" || (verdict === "ask" && approved);
+  return verdict === "run";
 }
 
 interface LaunchInput {
@@ -1952,8 +1945,6 @@ function launchPlan(input: LaunchInput): Plan {
       store.putJob(sql, job);
       linkJob(sql, basis, jobId);
       // Save the link atomically. Only the acknowledgement below proves dispatch.
-      if (basis.kind === "ask" && options.detach)
-        sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, basis.id);
       caller.siteAction?.action.trackJob(job.id);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       input.onJob?.(jobId);

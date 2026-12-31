@@ -1,5 +1,4 @@
 // A tap on a notification, from the page's side: the map shows the target in place, and unfinished work stays.
-import type { AskId } from "@kitshn/core/client";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,29 +60,12 @@ describe("the map", () => {
     return notes as HTMLTextAreaElement;
   };
 
-  it("opens the named approval in the Inbox, also when it is not the first and the tab had not read it", async () => {
-    const source = await start();
-    const asks = await source.inbox();
-    expect(asks.length).toBeGreaterThan(1);
-    const last = asks.at(-1)!;
-    const read = vi.spyOn(source, "inbox").mockResolvedValue(asks);
-    expect(await tap(`/ask/${last.id}`)).toBe(true);
-    expect(read).toHaveBeenCalledOnce();
-    expect(await within(inbox()!).findByText(`${asks.length} of ${asks.length}`)).toBeTruthy();
-    // A second tap moves to its own request.
-    expect(await tap(`/ask/${asks[0]!.id}`)).toBe(true);
-    expect(await within(inbox()!).findByText(`1 of ${asks.length}`)).toBeTruthy();
-  });
-
-  it("waits for the new queue before it says that a request is closed", async () => {
-    const source = await start();
-    const queue = Promise.withResolvers<Awaited<ReturnType<typeof source.inbox>>>();
-    const asks = await source.inbox();
-    vi.spyOn(source, "inbox").mockReturnValue(queue.promise);
-    await tap("/ask/ask-new");
-    expect(within(inbox()!).getByText("Loading the request…")).toBeTruthy();
-    await act(async () => queue.resolve([...asks, { ...asks[0]!, id: "ask-new" as AskId }]));
-    expect(await within(inbox()!).findByText(`${asks.length + 1} of ${asks.length + 1}`)).toBeTruthy();
+  it("opens the named request in the Inbox, and a second tap moves to its own one", async () => {
+    await start();
+    expect(await tap("/ask/request-asked")).toBe(true);
+    expect(await within(inbox()!).findByText(/^Kim can use Recipes/)).toBeTruthy();
+    expect(await tap("/ask/request-share")).toBe(true);
+    expect(await within(inbox()!).findByText("Family can use Journal, with no end.")).toBeTruthy();
   });
 
   it("opens a view and a card in place", async () => {
@@ -102,7 +84,7 @@ describe("the map", () => {
   it("keeps a draft: another window opens the request, and the map itself needs none", async () => {
     await start();
     const notes = await draft();
-    expect(await tap("/ask/ask-deploy")).toBe(false);
+    expect(await tap("/ask/request-share")).toBe(false);
     expect(await tap("/#activity")).toBe(false);
     expect(screen.queryByText(PROMPT)).toBeNull();
     expect(await tap("/")).toBe(true);
@@ -114,7 +96,7 @@ describe("the map", () => {
     await start();
     const notes = await draft();
     installed();
-    expect(await tap("/ask/ask-deploy")).toBe(true);
+    expect(await tap("/ask/request-share")).toBe(true);
     expect(screen.getByText(PROMPT)).toBeTruthy();
     expect(notes.value).toContain("Half a thought");
     await userEvent.click(screen.getByRole("button", { name: "Open it" }));
@@ -125,7 +107,7 @@ describe("the map", () => {
   it("shows a request while a change only waits for its approval, which no view holds", async () => {
     await start();
     act(() => void holdPage(ASK_HOLD_MS));
-    expect(await tap("/ask/ask-deploy")).toBe(true);
+    expect(await tap("/ask/request-share")).toBe(true);
     expect(inbox()).toBeTruthy();
   });
 
@@ -134,7 +116,7 @@ describe("the map", () => {
     await userEvent.keyboard("{Control>}k{/Control}");
     await waitFor(() => expect(document.querySelector("dialog[open]")).toBeTruthy());
     installed();
-    await tap("/ask/ask-deploy");
+    await tap("/ask/request-share");
     expect(screen.getByText(PROMPT).closest("dialog[open]")).toBeTruthy();
     await userEvent.keyboard("{Control>}k{/Control}");
     await waitFor(() => expect(screen.getByText(PROMPT).closest("dialog")).toBeNull());

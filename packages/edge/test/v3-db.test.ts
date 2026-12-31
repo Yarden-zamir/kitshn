@@ -32,12 +32,9 @@ import {
 } from "../src/v3/db/schema.ts";
 import {
   type Member,
-  PENDING_ASKS_PER_CALLER,
   type Wire,
   addChange,
   addMemberEdge,
-  createAsk,
-  decideAsk,
   deleteCard,
   deleteMember,
   deleteRoom,
@@ -1225,47 +1222,6 @@ describe("timed wires", () => {
         .map((row) => row.detail)
         .join("\n");
       expect(plan).toContain("wires_ends_at");
-    }));
-});
-
-describe("asks", () => {
-  const newAsk = (id: string, argsHash = id) => ({
-    id,
-    caller: "agent",
-    shape: "call",
-    target: "card:app",
-    spec: { op: "compose.deploy" },
-    argsHash,
-    approver: "ana",
-    expiresAt: NOW + DAY,
-  });
-  const setup = (sql: SqlStorage) => {
-    putMember(sql, leaf("agent"));
-    putMember(sql, leaf("ana"));
-  };
-
-  it("return the pending duplicate instead of a second ask", () =>
-    withDb((sql) => {
-      setup(sql);
-      expect(createAsk(sql, newAsk("a1", "h"), NOW).kind).toBe("created");
-      const again = createAsk(sql, newAsk("a2", "h"), NOW);
-      expect(again).toMatchObject({ kind: "duplicate", ask: { id: "a1" } });
-      expect(createAsk(sql, newAsk("a3", "other"), NOW).kind).toBe("created");
-    }));
-
-  it("cap the pending asks of a caller, and free a slot when one expires or is answered", () =>
-    withDb((sql) => {
-      setup(sql);
-      for (let index = 0; index < PENDING_ASKS_PER_CALLER; index++)
-        expect(createAsk(sql, newAsk(`a${index}`), NOW).kind).toBe("created");
-      expect(createAsk(sql, newAsk("over"), NOW).kind).toBe("capped");
-      expect(decideAsk(sql, "a0", "denied")?.state).toBe("denied");
-      expect(decideAsk(sql, "a0", "approved")).toBeNull();
-      expect(createAsk(sql, newAsk("fits"), NOW).kind).toBe("created");
-      expect(createAsk(sql, newAsk("over"), NOW).kind).toBe("capped");
-      sql.exec("UPDATE asks SET expires_at = ? WHERE id = 'a1'", NOW);
-      // The expired ask frees its slot and its dedupe key.
-      expect(createAsk(sql, newAsk("a1-again", "a1"), NOW).kind).toBe("created");
     }));
 });
 

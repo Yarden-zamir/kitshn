@@ -278,10 +278,6 @@ export const wireGrant = (target: Target, wire: ApprovedWire, now: number): Plai
   endsAt: wire.expiresIn === null ? null : now + expiresInMs(wire.expiresIn),
 });
 
-/** Whether an approval writes a new Member, which needs `control` on the Room `kitshn`. */
-export const createsMembers = (wires: readonly ApprovedWire[] | undefined) =>
-  (wires ?? []).some((wire) => "create" in wire.who);
-
 /** Writes the approved Room of a new card in `writer`: a new top-level Room when asked, unless one has that name now. */
 export function writeRoom(writer: Writer, graph: Graph, room: ApprovedRoom | null, fallback: RoomId): RoomId {
   if (room === null) return fallback;

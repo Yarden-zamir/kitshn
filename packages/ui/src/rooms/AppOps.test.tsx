@@ -966,7 +966,7 @@ describe("card.delete of an app card", () => {
     expect(deletes(call)).toEqual([]);
     // A second press would only find the same request.
     const again = warn.queryByRole("button", { name: "Remove app and delete card" });
-    expect(again === null).toBe("identityRequest" in answer);
+    expect(again === null).toBe("askId" in answer);
   });
 
   it.each([

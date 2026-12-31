@@ -2,7 +2,6 @@ import { safely } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
-import { identityEnabled } from "../db/store.ts";
 import { identitySnapshot, trustSettings } from "../db/identity-store.ts";
 import {
   operationKernel,
@@ -69,7 +68,7 @@ function authenticated(s: Sessions, actor: Session): Authenticated {
 export function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
   return {
     sessions: s,
-    enabled: () => identityEnabled(s.sql) && policy.enabled() === true,
+    enabled: () => policy.enabled() === true,
     stage: (change) => {
       stagePrompts(s.sql, change, s.now());
       return policy.stage(change);

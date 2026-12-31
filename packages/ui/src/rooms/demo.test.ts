@@ -1,7 +1,6 @@
 // The `?demo=1` source acts as the Worker does, so the demo never shows what kitshn would not do.
 import type { ChangeId, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { demoSource } from "../ask/demo.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { demoSql } from "./demo-site.ts";
 
@@ -28,37 +27,36 @@ describe("demo Undo", () => {
   });
 });
 
-describe("demo Asks", () => {
-  it("keeps a move that the rule answers with an Ask pending, in the queue that /ask shares, until it is approved", async () => {
-    const source = demoRoomsSource({ latencyMs: 0, live: false });
+describe("demo requests", () => {
+  const start = async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false, moves: true });
     const roomOf = async (id: string) =>
       (await source.load()).graph.cards.find((card) => card.id === id)?.roomId;
+    const open = async () =>
+      (await source.requests!.load()).requests.filter(({ state }) => state === "pending").map(({ id }) => id);
+    return { source, roomOf, open };
+  };
+  it("keeps a move that the rule answers with a request waiting, until somebody takes it back", async () => {
+    const { source, roomOf, open } = await start();
     const before = await roomOf("docs");
     // You hold control on Games through a Wire that asks dana.
     const asked = await source.call("card.move", { cardId: "docs", toRoomId: "games" as RoomId } as never);
     if (asked.ok || !("askId" in asked)) throw new Error("the move did not ask");
+    expect(await open()).toContain(asked.askId);
+    await source.requests!.takeBack(asked.askId);
+    expect(await open()).not.toContain(asked.askId);
     expect(await roomOf("docs")).toBe(before);
-    expect((await source.mine()).map((ask) => ask.id)).toContain(asked.askId);
-    // `/ask/<askId>?demo=1` reads the same queue.
-    const page = demoSource();
-    expect((await page.load(asked.askId)).map((ask) => ask.id)).toContain(asked.askId);
-
-    await source.asks.answer(
-      { askId: asked.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" },
-      { passkey: false, keepalive: false },
-    );
-    expect(await roomOf("docs")).toBe("games");
-    expect((await source.mine()).map((ask) => ask.id)).not.toContain(asked.askId);
-    expect((await page.load(asked.askId)).map((ask) => ask.id)).not.toContain(asked.askId);
   });
 
-  it("drops a denied Ask and changes nothing", async () => {
-    const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const asked = await source.call("card.move", { cardId: "docs", toRoomId: "games" as RoomId } as never);
-    if (asked.ok || !("askId" in asked)) throw new Error("the move did not ask");
-    await source.asks.answer({ askId: asked.askId, answer: "deny" }, { passkey: false, keepalive: false });
-    expect((await source.load()).graph.cards.find((card) => card.id === "docs")?.roomId).not.toBe("games");
-    expect(await source.mine()).not.toContainEqual(expect.objectContaining({ id: asked.askId }));
+  it.each([
+    ["approve", "home-lab"],
+    ["deny", "sites"],
+  ] as const)("%s the move of an agent", async (action, room) => {
+    const { source, roomOf, open } = await start();
+    const requestId = "request-move-docs";
+    await source.requests!.respond({ requestId, rowId: "approver", nonce: "demo", action });
+    expect(await open()).not.toContain(requestId);
+    expect(await roomOf("docs")).toBe(room);
   });
 });
 

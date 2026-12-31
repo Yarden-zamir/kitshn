@@ -159,129 +159,117 @@ const opsOf = (sql: SqlStorage) =>
   );
 const capabilitiesOf = (sql: SqlStorage) => Object.keys(store.getCard(sql, "seats")!.capabilities);
 
-describe.each([
-  ["without combined approvals", false],
-  ["with combined approvals", true],
-])("an update %s", (_name, identity) => {
-  it("drops what only accounts used, and makes no Wire wider", () =>
-    inEmpty((storage) => {
-      const { sql } = storage;
-      old(storage, identity);
-      // Without the update this version could read nothing.
-      expect(() => store.getCard(sql, "seats")).toThrow("bad capability accounts");
-      migrateV3(storage);
+it("drops what only accounts used, and makes no Wire wider", () =>
+  inEmpty((storage) => {
+    const { sql } = storage;
+    old(storage, true);
+    // Without the update this version could read nothing.
+    expect(() => store.getCard(sql, "seats")).toThrow("bad capability accounts");
+    migrateV3(storage);
 
-      expect(capabilitiesOf(sql)).toEqual(["external:manager"]);
-      expect(opsOf(sql)).toEqual(LEFT);
-      const graph = loadGraph(sql);
-      expect(graph.cards.get("seats")?.capabilities).toEqual({
-        "external:manager": { version: 1, config: { type: "x" }, grantedBy: null },
-      });
-      if (identity) {
-        const all = store.policyGraphRows(sql).wires;
-        const asks = Object.fromEntries(
-          all.flatMap((each) => (each.id.startsWith("asks-") ? [[each.id, each]] : [])),
-        );
-        expect(Object.keys(asks)).toEqual(["asks-all", "asks-both"]);
-        expect(asks["asks-all"]).toMatchObject({ ops: null });
-        // It still asks the same person.
-        expect(asks["asks-both"]).toMatchObject({
-          ops: ["card.look"],
-          requirements: [{ kind: "approval", memberId: "mixed-person" }],
-        });
-        expect(() => sql.exec("UPDATE wire_requirements SET scoped_ops = NULL")).toThrow("requires revision");
-        expect(sql.exec("SELECT count(*) AS n FROM wire_requirements").one()["n"]).toBe(2);
-        expect(
-          sql
-            .exec("SELECT id, closed, closed_at > 1 AS at, attempt FROM request_parents ORDER BY id")
-            .toArray(),
-        ).toEqual([
-          { id: "look", closed: null, at: null, attempt: "{}" },
-          { id: "sign-in", closed: "stale", at: 1, attempt: null },
-        ]);
-        expect(sql.exec("SELECT parent FROM request_prompts").toArray()).toEqual([{ parent: "look" }]);
-      }
-      const guests = sql.exec("SELECT id FROM members WHERE json_extract(body,'$.guest')=1").toArray();
-      expect(guests).toEqual([{ id: "guest-of-both" }]);
-      expect(sql.exec("SELECT id FROM event_subscriptions").toArray()).toEqual([{ id: "job.ended" }]);
-      expect(JSON.parse(store.getMeta(sql, "notify_mutes:owner")!)).toEqual({
-        ask: "forever",
-        "camera.off": 9e12,
-      });
-      expect(store.getMeta(sql, "notify_mutes:mixed-person")).toBe('{"job":"forever"}');
-      expect(sql.exec("SELECT id, state FROM asks ORDER BY id").toArray()).toEqual([
-        { id: "accounts.login", state: "expired" },
-        { id: "card.look", state: "expired" },
-      ]);
-      expect(sql.exec("SELECT 1 FROM capability_sync WHERE capability='accounts'").toArray()).toEqual([]);
-      expect(() =>
-        sql.exec(
-          "INSERT INTO card_capabilities (card_id, capability, config) VALUES ('seats', 'accounts', '{}')",
-        ),
-      ).toThrow("CHECK");
-    }));
+    expect(capabilitiesOf(sql)).toEqual(["external:manager"]);
+    expect(opsOf(sql)).toEqual(LEFT);
+    const graph = loadGraph(sql);
+    expect(graph.cards.get("seats")?.capabilities).toEqual({
+      "external:manager": { version: 1, config: { type: "x" }, grantedBy: null },
+    });
 
-  it("leaves nothing of them in a kitshn that comes back from an older copy", async () => {
-    const copy = await inEmpty(async (storage) => {
-      old(storage, identity);
-      return copyOf(storage.sql);
+    const all = store.policyGraphRows(sql).wires;
+    const asks = Object.fromEntries(
+      all.flatMap((each) => (each.id.startsWith("asks-") ? [[each.id, each]] : [])),
+    );
+    expect(Object.keys(asks)).toEqual(["asks-all", "asks-both"]);
+    expect(asks["asks-all"]).toMatchObject({ ops: null });
+    // It still asks the same person.
+    expect(asks["asks-both"]).toMatchObject({
+      ops: ["card.look"],
+      requirements: [{ kind: "approval", memberId: "mixed-person" }],
     });
-    expect(new TextDecoder().decode(copy)).toContain("accounts.use.max");
-    await inEmpty(async (storage) => {
-      await returnInto(storage, copy);
-      expect(capabilitiesOf(storage.sql)).toEqual(["external:manager"]);
-      expect(opsOf(storage.sql)).toEqual(LEFT);
+    expect(() => sql.exec("UPDATE wire_requirements SET scoped_ops = NULL")).toThrow("requires revision");
+    expect(sql.exec("SELECT count(*) AS n FROM wire_requirements").one()["n"]).toBe(2);
+    expect(
+      sql.exec("SELECT id, closed, closed_at > 1 AS at, attempt FROM request_parents ORDER BY id").toArray(),
+    ).toEqual([
+      { id: "look", closed: null, at: null, attempt: "{}" },
+      { id: "sign-in", closed: "stale", at: 1, attempt: null },
+    ]);
+    expect(sql.exec("SELECT parent FROM request_prompts").toArray()).toEqual([{ parent: "look" }]);
+
+    const guests = sql.exec("SELECT id FROM members WHERE json_extract(body,'$.guest')=1").toArray();
+    expect(guests).toEqual([{ id: "guest-of-both" }]);
+    expect(sql.exec("SELECT id FROM event_subscriptions").toArray()).toEqual([{ id: "job.ended" }]);
+    expect(JSON.parse(store.getMeta(sql, "notify_mutes:owner")!)).toEqual({
+      ask: "forever",
+      "camera.off": 9e12,
     });
+    expect(store.getMeta(sql, "notify_mutes:mixed-person")).toBe('{"job":"forever"}');
+    expect(sql.exec("SELECT id, state FROM asks ORDER BY id").toArray()).toEqual([
+      { id: "accounts.login", state: "expired" },
+      { id: "card.look", state: "expired" },
+    ]);
+    expect(sql.exec("SELECT 1 FROM capability_sync WHERE capability='accounts'").toArray()).toEqual([]);
+    expect(() =>
+      sql.exec(
+        "INSERT INTO card_capabilities (card_id, capability, config) VALUES ('seats', 'accounts', '{}')",
+      ),
+    ).toThrow("CHECK");
+  }));
+
+it("leaves nothing of them in a kitshn that comes back from an older copy", async () => {
+  const copy = await inEmpty(async (storage) => {
+    old(storage, true);
+    return copyOf(storage.sql);
+  });
+  expect(new TextDecoder().decode(copy)).toContain("accounts.use.max");
+  await inEmpty(async (storage) => {
+    await returnInto(storage, copy);
+    expect(capabilitiesOf(storage.sql)).toEqual(["external:manager"]);
+    expect(opsOf(storage.sql)).toEqual(LEFT);
   });
 });
 
-describe.each([
-  ["without combined approvals", false],
-  ["with combined approvals", true],
-])("the guests of an update %s", (_name, identity) => {
-  const share = (sql: SqlStorage, id: string, who: string, ops: readonly string[], asks: string | null) => {
-    const each = { id, targetKind: "card" as const, targetId: "seats", who, level: "use" as const, ops };
-    if (identity && asks !== null)
-      store.insertExtendedWire(sql, { ...each, endsAt: null }, [
-        { kind: "approval", memberId: asks as never, self: true },
-      ]);
-    else store.putWire(sql, { ...each, needsPasskey: false, asks, endsAt: null });
-  };
+const share = (sql: SqlStorage, id: string, who: string, ops: readonly string[], asks: string | null) => {
+  const each = { id, targetKind: "card" as const, targetId: "seats", who, level: "use" as const, ops };
+  if (asks !== null)
+    store.insertExtendedWire(sql, { ...each, endsAt: null }, [
+      { kind: "approval", memberId: asks as never, self: true },
+    ]);
+  else store.putWire(sql, { ...each, needsPasskey: false, asks, endsAt: null });
+};
 
-  it("takes along only a guest who loses their last share by it, and never the share of somebody else", () =>
-    inEmpty((storage) => {
-      const { sql } = storage;
-      old(storage, identity);
-      const guests = ["approver", "asked-for-gone", "had-approvals", "had-nothing"];
-      for (const id of guests)
-        store.putMember(sql, {
-          id,
-          kind: "leaf",
-          verifier: "person",
-          externalId: `${id}@example.com`,
-          body: { name: id, guest: true },
-        });
-      const slot = ["accounts.use.max"];
-      share(sql, "slot-of-approver", "approver", slot, null);
-      share(sql, "asks-approver", "plugin-person", ["card.look"], "approver");
-      share(sql, "slot-of-asked", "asked-for-gone", slot, null);
-      share(sql, "gone-asks-asked", "plugin-person", slot, "asked-for-gone");
-      share(sql, "slot-with-approval", "had-approvals", slot, "owner");
-      migrateV3(storage);
+it("takes along only a guest who loses their last share by it, and never the share of somebody else", () =>
+  inEmpty((storage) => {
+    const { sql } = storage;
+    old(storage, true);
+    const guests = ["approver", "asked-for-gone", "had-approvals", "had-nothing"];
+    for (const id of guests)
+      store.putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier: "person",
+        externalId: `${id}@example.com`,
+        body: { name: id, guest: true },
+      });
+    const slot = ["accounts.use.max"];
+    share(sql, "slot-of-approver", "approver", slot, null);
+    share(sql, "asks-approver", "plugin-person", ["card.look"], "approver");
+    share(sql, "slot-of-asked", "asked-for-gone", slot, null);
+    share(sql, "gone-asks-asked", "plugin-person", slot, "asked-for-gone");
+    share(sql, "slot-with-approval", "had-approvals", slot, "owner");
+    migrateV3(storage);
 
-      const ids = (table: string) =>
-        sql
-          .exec<{ id: string }>(`SELECT id FROM ${table}`)
-          .toArray()
-          .map(({ id }) => id);
-      expect(ids("members").filter((id) => guests.includes(id))).toEqual(["approver", "had-nothing"]);
-      expect(ids("wires")).toContain("asks-approver");
-      expect(ids("wires").filter((id) => /slot-|gone-/.test(id))).toEqual([]);
-      expect(store.policyGraphRows(sql).wires.find(({ id }) => id === "asks-approver")?.ops).toEqual([
-        "card.look",
-      ]);
-    }));
-});
+    const ids = (table: string) =>
+      sql
+        .exec<{ id: string }>(`SELECT id FROM ${table}`)
+        .toArray()
+        .map(({ id }) => id);
+    expect(ids("members").filter((id) => guests.includes(id))).toEqual(["approver", "had-nothing"]);
+    expect(ids("wires")).toContain("asks-approver");
+    expect(ids("wires").filter((id) => /slot-|gone-/.test(id))).toEqual([]);
+    expect(store.policyGraphRows(sql).wires.find(({ id }) => id === "asks-approver")?.ops).toEqual([
+      "card.look",
+    ]);
+  }));
 
 it("cleans up again after an older version came back and somebody used accounts there", () =>
   inEmpty((storage) => {

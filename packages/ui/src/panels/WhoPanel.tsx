@@ -3,7 +3,6 @@
 // the map lens. A Member row, or the name in the Inspector, drags onto the map to wire the Member there.
 import type { Graph, MemberId, RoomId } from "@kitshn/core/client";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import type { AskView } from "../ask/model.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -28,7 +27,6 @@ export interface WhoPanelProps {
   readonly actions?: readonly PendingAction[] | undefined;
   readonly devices: DevicesSource;
   /** The pending Asks that the viewer answers and those that the viewer made. */
-  readonly asks: readonly AskView[];
   /** The Member that the panel opens on. */
   readonly initialMemberId: MemberId | null;
   /** A new value asks an open panel to show `initialMemberId` again, as a Member chip or highlight pill does. */
@@ -56,7 +54,7 @@ const typing = (target: EventTarget | null) =>
 
 export function WhoPanel(props: WhoPanelProps) {
   const { graph, snapshot, now } = props;
-  const summaries = useMemo(() => memberSummaries(graph, props.asks, now), [graph, props.asks, now]);
+  const summaries = useMemo(() => memberSummaries(graph, now), [graph, now]);
   const [picked, setPicked] = useState<MemberId | null>(props.initialMemberId);
   const [query, setQuery] = useState("");
   const found = useMemo(() => filterMembers(summaries, query), [summaries, query]);
@@ -203,7 +201,6 @@ export function WhoPanel(props: WhoPanelProps) {
               store={props.store}
               changing={memberPending(props.actions ?? [], selected.id)}
               devices={props.devices}
-              asks={props.asks}
               focused={focused}
               headingId={headingId}
               onSelect={select}

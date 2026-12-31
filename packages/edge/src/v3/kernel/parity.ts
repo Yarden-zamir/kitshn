@@ -27,8 +27,6 @@ import {
   capabilityConfig,
   cardLook,
   isMachineCard,
-  targetKey,
-  wantWords,
   base64url,
   unbase64url,
   QUIET_HOURS,
@@ -44,7 +42,6 @@ import { goneApp } from "../oauth/connections.ts";
 import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
@@ -69,7 +66,7 @@ import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
 import { Quiet, quietHours, ringing, timesSaid, type Thing, type Told } from "./quiet.ts";
 import type { LibraryItem } from "../shared/reads.ts";
-import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
+import { READ_MAP, canReadState, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import type { FailureTells } from "./schedules.ts";
 import { cardIssuesOf, seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
@@ -397,31 +394,6 @@ export const isViewerIssueMuted = (
   now: number,
 ): boolean => isIssueMuted(viewerMutes(sql, viewer, now), kind, cardId, now);
 
-/** The name of the card or Room of a request, or null when it is gone or `viewer` does not see it. */
-function askTargetName(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): string | null {
-  const target = askTarget(decodeSpec(ask.spec));
-  if (target === undefined) return null;
-  const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
-  const room = target.targetKind === "room" ? graph.rooms.get(target.targetId) : undefined;
-  if ((card === undefined && room === undefined) || !seesTarget(graph, viewer, target, now)) return null;
-  const name = card ? cardTitle(card) : `Room ${room!.name}`;
-  // A caller can write the name, so it cannot start a line of its own or turn the text around.
-  return name.replace(/[\p{Bidi_Control}\p{Cc}]/gu, " ");
-}
-
-/**
- * What a request wants, in words: `agent-7 wants to deploy shop`. `name` is null for an approver who does not see the
- * card or Room that they answer for.
- */
-function askTitle(graph: Graph, ask: store.Ask, name: string | null): string {
-  const spec = decodeSpec(ask.spec);
-  const target = askTarget(spec);
-  const kind = target?.targetKind ?? "card";
-  const [first] = spec.requirements;
-  const part = first && target && targetKey(first) !== targetKey(target);
-  return `${nameOf(graph, ask.caller)} wants to ${wantWords(spec.op, { kind, part })} ${name ?? (kind === "card" ? "a card" : "a Room")}`;
-}
-
 /** The settings of the viewer: Settings shows them, and Health leaves out what they muted. */
 const notifications = ({ sql, viewer, now }: ParityContext): Response =>
   Response.json({ mutes: activeMutes(readMutes(sql, viewer), now), quietHours: quietHours(sql, viewer) });
@@ -612,57 +584,10 @@ export function devicesOf(sql: SqlStorage, viewers: readonly MemberId[]): PushDe
   );
 }
 
-/**
- * The devices that hear of a new Ask: those of each leaf that can answer it (the rule of `answerableAsks`) and that did
- * not mute or snooze Asks.
- */
-function askPushTargets(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushDeviceTarget[] {
-  return askedAudience(graph, ask, now)
-    .filter((viewer) => viewer !== ask.caller)
-    .filter((viewer) => activeMutes(readMutes(sql, viewer), now).ask === undefined)
-    .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
-}
-
 /** A push message holds at most 3993 bytes (push.ts); a UTF-16 unit is at most 3 bytes, so these limits keep it under. */
 const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 900;
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
-
-/** The exact call and the intent in an Ask push show only their start: a tap shows all of both. */
-const PUSH_CALL_MAX = 200;
-const PUSH_INTENT_MAX = 80;
-
-/**
- * The pushes of a new Ask, in the shape that `packages/ui/public/sw.js` shows: one with the name of its card or Room for
- * the approvers who see it, and one without for the others. The title says what the caller wants. The body leads with
- * the trusted text of the call; the intent of the caller comes after it, cut short, so a long intent cannot push the
- * real call off a lock screen. A tap opens `path`, the Approval UI of the Ask, which shows the whole intent apart from
- * the call.
- */
-export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushBatch[] {
-  const spec = decodeSpec(ask.spec);
-  const id = `ask:${ask.id}`;
-  const said = (viewer: MemberId) => {
-    const told = typedFor(graph, ask, spec, viewer, now)({ text: spec.text, intent: spec.intent });
-    const call = clip(told.text, PUSH_CALL_MAX);
-    const title = askTitle(shownGraph(graph, viewer, now), ask, askTargetName(graph, ask, viewer, now));
-    const body = told.intent === null ? call : `${call}\nThey say: ${clip(told.intent, PUSH_INTENT_MAX)}`;
-    return { title: clip(title, PUSH_TITLE_MAX), body: clip(body, PUSH_BODY_MAX) };
-  };
-  const alike = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
-    JSON.stringify(said(viewer)),
-  );
-  return [...alike.values()].map((targets) => ({
-    targets,
-    message: {
-      id,
-      // A newer request for the same app takes the place of the older one, also on a phone.
-      tag: spec.app === undefined ? id : `ask:${spec.app}`,
-      ...said(targets[0]!.viewer),
-      path: `/ask/${encodeURIComponent(ask.id)}`,
-    },
-  }));
-}
 
 /**
  * The devices that hear of a failed job or an offline machine: those of each person who did not mute or snooze `kind`
@@ -1092,12 +1017,6 @@ export function cardIssuePush(
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
   return targets.length === 0 ? null : { targets, message: issuePushPayload(cardId, cardTitle(card), issue) };
 }
-
-/** How the Durable Object sends one batch (`deliverPush`): `event` becomes the topic of the push. */
-export type SendPushBatch = (
-  batch: PushBatch,
-  options: { readonly urgency: "normal" | "high"; readonly event: string },
-) => Promise<unknown>;
 
 /** The most devices that hear of one report of issues (K-406). */
 export const MAX_ISSUE_PUSH_TARGETS = 40;

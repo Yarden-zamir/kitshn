@@ -3166,20 +3166,19 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     });
   };
 
-  for (const on of [true, false])
-    scenario(`a call of an ordinary Site reads as on main, feature ${on ? "on" : "off"}`, async (f) => {
-      await ready(f);
-      expect(await set(f, active, "owner")).toMatchObject({ ok: true });
-      f.flags.enabled = on;
-      await send(f);
-      const cost = async (work: () => Promise<unknown>) => (await f.costOf(work)).rowsRead;
-      // `main` reads five for each of them.
-      expect([
-        await cost(() => send(f)),
-        await cost(() => send(f, "mail")),
-        await cost(() => calls(f)),
-      ]).toEqual([5, 5, 5]);
-    });
+  scenario("a call of an ordinary Site reads as on main, feature on", async (f) => {
+    await ready(f);
+    expect(await set(f, active, "owner")).toMatchObject({ ok: true });
+
+    await send(f);
+    const cost = async (work: () => Promise<unknown>) => (await f.costOf(work)).rowsRead;
+    // `main` reads five for each of them.
+    expect([
+      await cost(() => send(f)),
+      await cost(() => send(f, "mail")),
+      await cost(() => calls(f)),
+    ]).toEqual([5, 5, 5]);
+  });
 
   scenario("a deploy with a changed webhook asks for it, and the old one works until then", async (f) => {
     await ready(f);
@@ -4290,7 +4289,7 @@ describe("what the buttons of a Site keep to", () => {
   });
   for (const kind of ["button", "webhook"])
     scenario(
-      `on: somebody on a share of one approver deploys the same recipe again, with a ${kind}`,
+      `somebody on a share of one approver deploys the same recipe again, with a ${kind}`,
       async (f) => {
         await ready(f);
         await f.op("owner", "secrets.set", { cardId: "vault", key: "CI", value: "x", preview: false });
@@ -4316,41 +4315,31 @@ describe("what the buttons of a Site keep to", () => {
           return answer;
         };
         f.grant("garden", "kim", { asks: "jo" });
-        f.flags.enabled = false;
         f.changed();
-        const before = await deploy();
-        expect(before, JSON.stringify(before)).toMatchObject({ ok: true });
-        f.flags.enabled = true;
-        f.changed();
-        const after = await deploy();
-        expect(after).toMatchObject({ ok: true });
+        for (const _ of [1, 2]) expect(await deploy()).toMatchObject({ ok: true });
       },
     );
-  for (const on of [true, false])
-    scenario(
-      `${on ? "on" : "off"}: a deploy with a passkey login on a share that needs a passkey`,
-      async (f) => {
-        await ready(f);
-        f.grant("garden", "kim", { needsPasskey: true });
-        f.flags.enabled = on;
-        f.changed();
-        const input = {
-          cardId,
-          manifest: await manifestOf(FILES, { hostnames: [], active: { ops: { lamp: kv } } as never }),
-        };
-        const answer = await f.as(
-          {
-            verifier: "person",
-            externalId: "kim@example.com",
-            passkey: true,
-            issuedAt: Math.floor(Date.now() / 1000),
-          },
-          "release.deploy",
-          input,
-        );
-        expect(answer).toMatchObject({ ok: true });
+  scenario("on: a deploy with a passkey login on a share that needs a passkey", async (f) => {
+    await ready(f);
+    f.grant("garden", "kim", { needsPasskey: true });
+
+    f.changed();
+    const input = {
+      cardId,
+      manifest: await manifestOf(FILES, { hostnames: [], active: { ops: { lamp: kv } } as never }),
+    };
+    const answer = await f.as(
+      {
+        verifier: "person",
+        externalId: "kim@example.com",
+        passkey: true,
+        issuedAt: Math.floor(Date.now() / 1000),
       },
+      "release.deploy",
+      input,
     );
+    expect(answer).toMatchObject({ ok: true });
+  });
   // A daemon from #1012 keeps `approval` of a hook and drops the one of a button. `release.confirm` compares digests.
   it("the version of a machine from #1012 is one that kitshn knows", () => {
     const hook = { target: { kind: "card", cardId: "m", path: "/in" }, grantedBy: "bot", approval: "r" };
@@ -4578,19 +4567,9 @@ describe("what the buttons of a Site keep to", () => {
     for (const [key, value] of Object.entries({ CI: "x", URL: "https://hooks.example.org/x" }))
       await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
   };
-  scenario(
-    "a passkey and an approver: with the feature on, the deploy needs a login of kitshn",
-    async (f) => {
-      await ready(f);
-      await keys(f);
-      f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
-      f.changed();
-      expect(await deploys(f, recipes["button"]!, "one")).toContain("has no login of kitshn");
-      expect(f.requests()).toEqual([]);
-    },
-  );
+
   for (const [share, more] of Object.entries(shares))
-    scenario(`${share}: the same with the feature on and off, twice, and from before`, async (f) => {
+    scenario(`${share}: the same each time`, async (f) => {
       await ready(f);
       await keys(f);
       f.grant("garden", "kim", more);
@@ -4598,19 +4577,11 @@ describe("what the buttons of a Site keep to", () => {
       const out: Record<string, string[]> = {};
       for (const [name, recipe] of Object.entries(recipes)) {
         const row: string[] = [];
-        for (const [at, on] of [
-          [1, false],
-          [2, true],
-          [3, true],
-        ] as const) {
-          f.flags.enabled = on;
-          f.changed();
-          row.push(await deploys(f, recipe, `${name}${at}`));
-        }
+        for (const at of [1, 2]) row.push(await deploys(f, recipe, `${name}${at}`));
         out[name] = row;
         await set(f, {}, "owner");
-        // New, with the feature on.
-        row.push(await deploys(f, recipe, `${name}4`));
+        // New again.
+        row.push(await deploys(f, recipe, `${name}3`));
         await set(f, {}, "owner");
       }
       for (const [name, row] of Object.entries(out))
@@ -6464,35 +6435,6 @@ describe("a deploy of a Site brings what runs by itself", () => {
       expect(await f.own("kim", "site.configure", { cardId, active: config })).toMatchObject(asks);
     },
   );
-
-  scenario("without approvals by several people, a deploy does not notice its functions", async (f) => {
-    await ready(f);
-    f.unshare();
-    f.flags.enabled = false;
-    f.grant("garden", "bot", { asks: "owner" });
-    f.changed();
-    const commit = (letter: string) => ({
-      subscriptions: {
-        source: "acme/shop",
-        specs: [{ ...welcome, handler: { ...welcome.handler, revision: letter.repeat(40) } }],
-      },
-    });
-    for (const send of [
-      (more: object) => f.deployWorker(FILES, more),
-      (more: object) => f.deployApp("a", {}, more),
-    ]) {
-      const plain = await send({});
-      expect(plain, JSON.stringify(plain)).toMatchObject(asks);
-      const page = async (id: string) => (await f.op("owner", "ask.read", { askId: id })).data;
-      const { effects, decision } = await page(plain.askId!);
-      for (const letter of ["a", "b"]) {
-        const asked = await send(commit(letter));
-        expect(asked.askId).toBe(plain.askId);
-        const now = await page(asked.askId!);
-        expect([now.effects, now.decision]).toEqual([effects, decision]);
-      }
-    }
-  });
 
   scenario("a Worker that breaks at any step brings its functions once, when it is live", async (f) => {
     await ready(f);
