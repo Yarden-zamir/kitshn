@@ -100,7 +100,7 @@ import {
   type LoadedRecipe,
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
-import { approvalWait, withApprovals } from "./approval.ts";
+import { afterChangeOver, approvalWait, withApprovals } from "./approval.ts";
 import { throughUpdate } from "./through-update.ts";
 import { SessionError, sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
@@ -2211,7 +2211,11 @@ function serverOf(
       : identityClient(new URL(server).origin, store, fetcher, io, quiet);
   const target: remote.Remote = {
     client: remote.githubMasked(
-      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.renew),
+      afterChangeOver(
+        opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.renew),
+        io,
+        approvalMs,
+      ),
       io,
     ),
     io,
