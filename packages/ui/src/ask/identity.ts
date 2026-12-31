@@ -467,7 +467,10 @@ export class Identity {
   async logout(signal: AbortSignal) {
     try {
       await this.refresh(signal);
-      const passkey = await this.send("logout", {}, signal, true).catch(() => null);
+      // Without a passkey login Cloudflare answers with its login page, and then there is nothing to sign out.
+      const passkey = await this.send("logout", {}, signal, true).catch((error: unknown) =>
+        needsWindow(error) ? { accepted: true } : null,
+      );
       const result = await this.send("logout", {}, signal);
       check(result.accepted === true && passkey?.accepted === true);
     } finally {

@@ -211,6 +211,8 @@ export const VIEW_HEADER = "x-kitshn-view";
  * it (`access/person-at-page`).
  */
 export const PAGE_HEADER = "x-kitshn-page";
+/** The Member whom the page shows as signed in. Another tab can have signed this browser in as somebody else since. */
+export const VIEWER_HEADER = "x-kitshn-viewer";
 /** Their yes: the `change` of the question that they read. It counts for this page, this call and this request ID. */
 export const YES_HEADER = "x-kitshn-yes";
 /** How long a question takes a yes. Somebody who comes back later reads it again. */

@@ -193,18 +193,9 @@ describe("who may give it", () => {
     setUp(f);
     const offered = await offerOf(f, "jo", await third(f));
     expect(await give(f, "jo", offered)).toMatchObject({ state: "committed" });
-    expect((await give(f, "jo", offered)).error).toBeDefined();
-    expect(shares(f)).toBe(1);
-  });
-  scenario("any change of a card elsewhere ends the offer that is on the screen", async (f) => {
-    setUp(f);
-    const id = await third(f);
-    const offered = await offerOf(f, "jo", id);
-    expect(await f.op("owner", "card.set_data", { cardId: "box", name: "Studio two" })).toMatchObject({
-      ok: true,
+    expect((await give(f, "jo", offered)).error).toMatchObject({
+      message: expect.stringMatching(/already exists/),
     });
-    const late = await give(f, "jo", offered);
-    expect(late.error).toBeDefined();
-    expect(await give(f, "jo", await offerOf(f, "jo", id))).toMatchObject({ state: "committed" });
+    expect(shares(f)).toBe(1);
   });
 });

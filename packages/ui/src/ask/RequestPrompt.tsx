@@ -53,6 +53,7 @@ import {
 import { Decision, Pill, TitleMust } from "./Decision.tsx";
 import { countdown, runNeedsYou } from "./model.ts";
 import "./request.css";
+import type { MovingRequest } from "./use-identity.ts";
 
 export interface RequestPromptProps {
   readonly request: RequestView;
@@ -96,9 +97,11 @@ export function validThrough(request: RequestView) {
   return request.rows.reduce((end, row) => Math.min(end, row.validUntil ?? end), request.expiresAt);
 }
 
-/** What a person decides on. An answer of somebody else changes nothing about it. */
-export const readOf = (request: RequestView) =>
-  JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
+/** What a person decides on. An answer of somebody else changes nothing about it, and neither does what only the map adds. */
+export function readOf(shown: MovingRequest) {
+  const { movesTo: _, ...request } = shown;
+  return JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
+}
 
 export function useRequestClock() {
   const [now, setNow] = useState(() => Date.now());

@@ -55,8 +55,7 @@ function look(plain: number, roots: readonly Target[]) {
   const before = counted(input.wires as readonly PolicyWire[]);
   const after = counted([...input.wires, ...shares] as readonly PolicyWire[]);
   const { lines } = impactOf(before, after, roots, new Set(shares.map(({ id }) => id)), NOW, names, {
-    edited: null,
-    said: null,
+    share: {},
   });
   return { looks, lines: lines.filter(({ kind }) => kind !== "detail").map(({ text }) => text) };
 }

@@ -179,13 +179,13 @@ it("shows an end in the time zone of the reader, in the title and in the label",
     return { ...resolvedOptions.call(this), timeZone: "Asia/Tokyo" };
   });
   const until = Date.parse("2026-12-25T22:59:00Z");
-  const headline = `Kim can use Blog, ${endText(until)}.`;
+  const headline = `Kim gets use on Blog, ${endText(until)}.`;
   const decision = { headline, lines: [line.change(headline)], undo: "history" as const, access: { until } };
   const { container } = render(
     <RequestPrompt request={{ ...request, decision }} onRespond={async () => {}} onClose={() => {}} />,
   );
   expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
-    "Kim can use Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo).",
+    "Kim gets use on Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo).",
   );
   expect(container.textContent).not.toContain("22:59 (UTC)");
   vi.restoreAllMocks();
@@ -1275,7 +1275,7 @@ it("rests both the other look and the buttons after it, and starts the reading a
 
 it("shows what is final or open of an account request, and the sentence of the Worker", async () => {
   const decision = {
-    headline: "Family can use Journal, with no end.",
+    headline: "Family gets use on Journal, without an end.",
     lines: [line.open("Anyone on the internet receives this access."), line.final("The old key stops.")],
     undo: "history",
     access: "forever",

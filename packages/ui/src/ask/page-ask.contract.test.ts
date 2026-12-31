@@ -146,7 +146,9 @@ it("says what the edit of a Wire gives, also when the approval does not end with
   putWire(sql, { ...wire, id: "own", targetId: "team", who: "agent", level: "use", asks: null });
   const { id: wireId, ...grant } = { ...wire, id: "kept", targetId: "team", who: "everyone", level: "use" };
   show(await ask("wire.set", { ...grant, wireId, asks: null }));
-  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Everyone can use Team, with no end.");
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+    "Anyone on the internet gets use on the Room Team and all in it, without an end.",
+  );
   expect(open()).toContain("Anyone on the internet gains use on the Room Team and all in it.");
   expect(pill("Access forever") && pill("Can be undone")).toBe(true);
 });

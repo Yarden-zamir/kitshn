@@ -71,7 +71,7 @@ const SAID: Readonly<Record<string, string>> = {
   "share-gone": "No wire",
   "last-owner": "Nobody would keep full control of this kitshn.",
   "last-plain-owner": "Nobody would keep full control while combined approvals are off.",
-  "already-shared": "This share already exists.",
+  "already-shared": "This share already exists. Edit that one to change when it ends.",
   "not-a-person": "Only a person can verify, and bot is not one person.",
   "nobody-can-approve": "Not enough different people can approve. This share needs jo and solo.",
   "member-gone": "Somebody in this share is no longer in this kitshn.",
@@ -313,6 +313,84 @@ for (const [way, { review, why, reads }] of Object.entries(WAYS)) {
         addMemberEdge(f.sql, "solo", "jo");
         await refuses(f, by, give, reason);
       });
+    scenario(
+      "whoever shares only with a yes asks for a longer end, because they cannot edit the share",
+      async (f) => {
+        const hour = 3_600_000;
+        const soon = {
+          targetKind: "card",
+          targetId: "app",
+          who: "kim",
+          level: "use",
+          endsAt: Date.now() + hour,
+        };
+        f.shareAll([
+          { id: "kims", targetId: "garden", who: "kim", requirements: [approval("owner")] },
+          { ...soon, id: ID, requirements: [] },
+        ]);
+        const longer = { who: "kim", level: "use", endsAt: Date.now() + 24 * hour, requirements: [] };
+        expect(await give(f, "kim", longer)).toMatchObject({ said: "asked" });
+        // Jo may share here alone, so the other end belongs to the share that is there.
+        await refuses(f, "jo", longer, "already-shared");
+        expect(await give(f, "jo", { ...longer, id: ID })).toEqual({ said: "made" });
+      },
+    );
+    scenario("somebody who does not see all shares gives it to a group that they see", async (f) => {
+      putMember(f.sql, person("hidden"));
+      for (const id of ["family", "secret"]) {
+        putMember(f.sql, { kind: "set", id, body: { name: id } });
+        addMemberEdge(f.sql, id, "hidden");
+      }
+      f.shareAll([{ id: "familys", targetId: "garden", who: "family", requirements: [] }]);
+      const requirements = [approval("family")];
+      expect(await give(f, "jo", { who: "family", requirements })).toEqual({ said: "made" });
+      expect(made(f, "family")).toBe(1);
+      await refuses(f, "jo", { who: "secret" }, "recipient-not-visible");
+      await refuses(f, "jo", { who: "jo", requirements: [approval("secret")] }, "approver-not-visible");
+      if (!reads) return;
+      // Nobody else in the group is named, and the reader hears that there are people whom they do not see.
+      const { viewer, revision } = await f.identity<Record<string, string>>("jo", "sharing/snapshot", {});
+      const wires = [filled({ who: "family", level: "use", requirements: [] })];
+      const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires };
+      const { effects } = await f.identity<{ effects: string[] }>("jo", "sharing/review", proposal);
+      expect(effects.join(" ")).toContain("You do not see who is in family. All of them get it.");
+      expect(effects.join(" ")).not.toContain("hidden");
+    });
+    scenario("a group that they see by its name alone counts by its name alone", async (f) => {
+      const groups = { kims: ["kim"], both: ["kim", "hidden"], bots: ["bot"], none: [] };
+      putMember(f.sql, person("hidden"));
+      for (const [id, inside] of Object.entries(groups)) {
+        putMember(f.sql, { kind: "set", id, body: { name: id } });
+        for (const each of inside) addMemberEdge(f.sql, id, each);
+      }
+      f.shareAll(
+        [...Object.keys(groups), "kim"].map((who) => ({
+          id: `sees-${who}`,
+          targetId: "garden",
+          who,
+          level: "view",
+          requirements: [],
+        })),
+      );
+      const told = async (group: string) => {
+        const said: unknown[] = [];
+        for (const what of [
+          { who: "jo", requirements: [approval(group), approval("kim")] },
+          { who: group, requirements: [approval("kim")] },
+          {
+            who: group,
+            requirements: [{ kind: "verification", methods: ["trusted-device"], maxAgeMs: null }],
+          },
+        ] as const) {
+          const review = await WAYS[way]!.review(f, "jo", { ...what, targetId: "app" });
+          const { said: answer, why } = await review.send();
+          said.push([answer, why?.replaceAll(group, "it")]);
+        }
+        return said;
+      };
+      const first = await told("kims");
+      for (const group of ["both", "bots", "none"]) expect(await told(group), group).toEqual(first);
+    });
     scenario("a guest approves nothing, and neither does whoever only signed in", async (f) => {
       putMember(f.sql, person("eli", { body: { name: "eli", guest: true } }));
       f.shareAll([{ id: "elis", targetId: "garden", who: "eli", requirements: [] }]);
@@ -666,7 +744,8 @@ describe("a share with conditions of its own, by a call", () => {
     for (const who of ["jo", "owner"]) {
       const { decision, rows } = (await f.view(who, askId!))!;
       expect(rows.filter(({ kind }) => kind === "approval")).toHaveLength(2);
-      expect(decision!.headline).toMatch(/^kim can use app, .*approval from jo/);
+      expect(decision!.headline).toBe("kim gets use on app, without an end.");
+      expect(decision!.lines[1]!.text).toMatch(/^kim needs a yes of jo.* and a passkey .* for it\.$/);
       const says = decision!.lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
       expect(says).toContain(
         "Not everybody who approves this now approves what this share allows later. It is easier than the one that asks you.",

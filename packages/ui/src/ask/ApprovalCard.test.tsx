@@ -19,7 +19,7 @@ const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice =>
 const approveButton = () => screen.getByRole("button", { name: /^Approve/ });
 
 it("shows public exposure and the proposed grant for a named caller", () => {
-  const effect = "Crew can use Journal, with no end.";
+  const effect = "Crew gets use on Journal, without an end.";
   const open = "This Wire includes Everyone.";
   const decision = {
     headline: effect,
@@ -318,7 +318,7 @@ describe("ApprovalCard", () => {
         oneUse: true,
         command: "Give Family use on riffle, until (none) (Wire wire-1)",
         decision: {
-          headline: "Family can use riffle, with no end.",
+          headline: "Family gets use on riffle, without an end.",
           lines: [],
           undo: "history",
           access: "forever",

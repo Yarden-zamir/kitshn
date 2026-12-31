@@ -12,6 +12,7 @@ import {
   atLeast,
   cardTarget,
   compileAccess,
+  covers,
   effectiveAudience,
   higherLevel,
   isFullGrant,
@@ -710,8 +711,8 @@ export type ActiveSiteAnswer =
   | ActiveSiteVisit;
 
 /**
- * The highest full level (no op list, no Ask) that the leaf, or `everyone`, holds on the card. A passkey Wire counts
- * only for a passkey login. `lockdown` drops the grants of `everyone`, as it drops every Bypass.
+ * The highest level that the leaf, or `everyone`, holds on the card without an Ask. A passkey Wire counts only for a
+ * passkey login. `lockdown` drops the grants of `everyone`, as it drops every Bypass.
  */
 export function siteLevel(
   graph: Graph,
@@ -720,10 +721,13 @@ export function siteLevel(
   passkey: boolean,
   lockdown: boolean,
   now: number,
+  /** A Wire with an op list counts only where it names this op. */
+  op: string | null = null,
 ): Level | null {
   let best: Level | null = null;
-  for (const grant of effectiveAudience(graph, cardTarget(cardId), now).grants) {
-    if (!isFullGrant(grant) || (grant.needsPasskey && !passkey)) continue;
+  const target = cardTarget(cardId);
+  for (const grant of effectiveAudience(graph, target, now).grants) {
+    if (grant.asks !== null || !covers(grant, { ...target, level: grant.level, op }, passkey)) continue;
     const everyone = grant.leafId === EVERYONE_MEMBER_ID;
     if (everyone ? lockdown : grant.leafId !== leafId) continue;
     best = best === null ? grant.level : higherLevel(best, grant.level);

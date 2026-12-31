@@ -158,7 +158,7 @@ scenario("each approver reads by name who gets the access", async (f) => {
       const { askId } = await f.as(APP, op, input);
       for (const by of ["owner", "jo"]) {
         const seen = JSON.stringify((await f.view(by, askId!))!.effects);
-        expect(seen).toContain(`${name} can view app`);
+        expect(seen).toContain(`${name} gets view on app`);
         expect(seen).not.toContain("secret.example");
       }
     }

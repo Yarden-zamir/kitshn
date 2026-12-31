@@ -5,7 +5,6 @@ import {
   addressesOf,
   asTarget,
   canonicalJson,
-  cardTarget,
   configHostnames,
   addressConfigs,
   ENROLL_REQUIREMENT,
@@ -24,7 +23,6 @@ import {
   showValue,
   signedInGrantProblem,
   signedInWireProblem,
-  SIGNED_IN_LINE,
   targetKey,
   workloadIngress,
   addressNoteText,
@@ -32,7 +30,6 @@ import {
   type Ask as AskVerdict,
   type Run,
   type Refuse,
-  type AskLine,
   previewOf,
   type CardId,
   type Graph,
@@ -50,7 +47,7 @@ import {
   askedMember,
   type CallRequest,
 } from "@kitshn/core";
-import { canText } from "./asks.ts";
+import { recipientLines, type Names, shareLines } from "../sharing/share-text.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
 import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
@@ -75,17 +72,6 @@ export const normalShare = (share: OpInput<"wire.share">, machine: (cardId: Card
 
 /** Whether everybody who reads a text sees this target. */
 export type Sees = (target: Target) => boolean;
-
-/** What access for a machine means, for whoever approves it. null: this Member is no machine. */
-export function machineLine(graph: Graph, id: MemberId, sees: Sees): AskLine | null {
-  const member = graph.members.get(id);
-  const card =
-    member?.kind === "leaf" && member.verifier === "place" ? graph.cards.get(member.externalId) : undefined;
-  if (card === undefined) return null;
-  // The Member keeps the name from joining. People know the one of the card, if they see it.
-  const name = sees(cardTarget(card.id)) ? showValue(cardTitle(card)) : "this machine";
-  return line.change(`Whoever can run commands on ${name} gets this access too.`);
-}
 
 /** What each person of the share gets. The approver must hold it, as for a requested Wire. */
 export const shareGrant = (share: Share): PlainGrant => ({
@@ -189,11 +175,21 @@ export const STARTS_WITH_CALL =
  * What the approver reads. The addresses stand whole, and the warnings come from the full map. `applies`: the approval
  * makes the Wires itself.
  */
-export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: boolean) {
+export function shareEffects(
+  graph: Graph,
+  share: Share,
+  sees: Sees,
+  applies: boolean,
+  names: Names,
+  ageMs: number,
+) {
   const views = recipientViews(graph, share);
   const labels = views.map((view) => showValue(view.address ?? view.name));
-  const headline = `${labels.join(", ")} ${canText(graph, shareGrant(share))}.`;
-  const lines: AskLine[] = [line.change(headline)];
+  const people = { text: labels.join(", "), many: labels.length > 1 };
+  // Each of them has lines of their own below.
+  const wire = { ...shareGrant(share), id: "new", who: "new" } as Wire;
+  const lines = shareLines(undefined, wire, { graph, names, ageMs, sees, people });
+  const headline = lines[0]!.text;
   for (const [index, view] of views.entries()) {
     const label = labels[index]!;
     if (view.state === "unknown")
@@ -214,17 +210,14 @@ export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: bo
       lines.push(line.change(`Check the address: ${addressNoteText(view.address!, note)}`));
     const id = holderOf(graph, share.who[index]!);
     if (id === null) continue;
-    if (id === KERNEL_SETS.signedIn.id) {
-      lines.push(SIGNED_IN_LINE);
-      continue;
-    }
-    const leaves = leavesOf(graph, id);
-    if (leaves.has(EVERYONE_MEMBER_ID) && receivesWire(shareGrant(share), "everyone"))
-      lines.push(line.open(`${label} includes Everyone. Anyone on the internet receives this access.`));
-    if (graph.members.get(id)?.kind !== "leaf")
-      lines.push(line.change(`${label} has ${leaves.size} members now. Later members get this access too.`));
-    const machine = machineLine(graph, id, sees);
-    if (machine !== null) lines.push(machine);
+    const group = graph.members.get(id)?.kind !== "leaf" && id !== KERNEL_SETS.signedIn.id;
+    if (group)
+      lines.push(
+        line.change(
+          `${label} has ${leavesOf(graph, id).size} members now. Later members get this access too.`,
+        ),
+      );
+    lines.push(...recipientLines(graph, id, { sees, opens: !receivesWire(wire, "everyone") }));
   }
   if (!applies) lines.push(line.change(STARTS_WITH_CALL));
   return { headline, lines, gained: share.who.map(() => ({ endsAt: share.endsAt })) };

@@ -371,7 +371,7 @@ describe("who reads an email address (state/addresses)", () => {
     const bot = { verifier: "token", externalId: "bot" };
     const { askId } = await op(object, bot, "wire.share", share("menu", [{ memberId }], { level: "use" }));
     const page = JSON.stringify(await viewAsk(object, bob, askId));
-    expect(page).toContain("dana can use menu.txt");
+    expect(page).toContain("dana gets use on menu.txt");
     expect(page).not.toContain("dana@example.com");
     // The text is for Bob, and he can still answer it: what it is bound to did not change.
     expect(await approve(object, bob, askId)).toMatchObject({ ok: true });
@@ -919,7 +919,7 @@ describe("sharing with a machine", () => {
     expect((await checks(object, agent, "box-1")).data).toMatchObject({ decision: "approval" });
     const asked = await op(object, agent, "wire.share", input);
     const text = JSON.stringify(await viewAsk(object, ana, asked.askId));
-    expect(text).toContain("Cellar can use ");
+    expect(text).toContain("Cellar get use on ");
     for (const name of ["Attic", "Cellar"])
       expect(text).toContain(`Whoever can run commands on ${name} gets this access too.`);
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });

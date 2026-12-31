@@ -180,7 +180,7 @@ test("blocks unauthorized, disabled, tampered, paused and outdated edits", async
   putCard(sql, card("app", { name: "Updated" }));
   expect(api.same(review)).toBe(false);
 });
-test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, edit, base, wire }) => {
+test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, state, edit, base, wire }) => {
   const refused = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
   const before = identitySnapshot(sql).wires;
   await refused({ id: "owner", delete: true }).toMatchObject(because("last-owner"));
@@ -188,6 +188,11 @@ test("refuses lockout, duplicate grants and legacy fields", async ({ api, sql, e
   const review = await api.review(edit());
   api.save(review);
   await refused({ ...wire, id: crypto.randomUUID() }).toMatchObject(because("already-shared"));
+  // Another end belongs to the share that is there. Another level makes another share.
+  const endsAt = state.now + 3_600_000;
+  await refused({ ...wire, id: crypto.randomUUID(), endsAt }).toMatchObject(because("already-shared"));
+  await api.review({ ...base(), wires: [{ ...wire, endsAt }] });
+  await api.review({ ...base(), wires: [{ ...wire, id: crypto.randomUUID(), level: "view" }] });
   const remove = await api.review({ ...base(), wires: [{ id: wire.id, delete: true }] });
   api.save(remove);
   expect(identitySnapshot(sql).wires).toEqual(before);
@@ -312,12 +317,20 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
   // Somebody who trusts a key has to see the key.
   expect(effects).toContainEqual(expect.stringContaining(showValue(canonicalJson(pin.publicKey))));
 });
-test("each refused review says why", async ({ api, sql, state, base, wire, edit }) => {
+test("a review is about now, whatever map its page has", async ({ api, sql, edit }) => {
+  const change = edit();
+  const before = await api.review(change);
+  putMember(sql, { kind: "leaf", id: "dan", verifier: "person", externalId: "dan@example.org", body: {} });
+  expect(identitySnapshot(sql).revision).not.toBe(change.revision);
+  const after = await api.review(change);
+  expect([after.reviewKey, after.effects]).toEqual([before.reviewKey, before.effects]);
+  expect(api.same(before)).toBe(true);
+});
+test("each refused review says why", async ({ api, sql, state, base, wire }) => {
   const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
   const approval = (memberId: string) => ({ kind: "approval", memberId, self: true });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot", body: {} });
   putMember(sql, { kind: "leaf", id: "app-login", verifier: "oauth", externalId: "app-login", body: {} });
-  await expect(api.review({ ...edit(), revision: "old" })).rejects.toMatchObject(because("changed"));
   await at({ id: crypto.randomUUID(), delete: true }).toMatchObject(because("share-gone"));
   await at({ ...wire, endsAt: state.now - 1 }).toMatchObject(because("end-passed"));
   await at({ ...wire, who: "nobody" }).toMatchObject(because("member-gone"));

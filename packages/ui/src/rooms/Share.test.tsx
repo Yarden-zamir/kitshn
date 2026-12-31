@@ -743,7 +743,6 @@ it.each(["invite", "edit", "remove"] as const)(
         sharing: expect.objectContaining({
           reviewedWire: {
             viewerId: "alice",
-            expectedWire: kind === "invite" ? null : direct,
             review: { proposal: vi.mocked(identity.review).mock.calls[0]![0], reviewKey: "exact" },
           },
         }),
@@ -995,7 +994,9 @@ it("reviews installation-wide changes, blocks stale consent and hides settings w
     expect.objectContaining({ trust: { defaultAgeMs: 32400000, providers: [] } }),
   );
   view.rerender(<IdentitySettings identity={{ ...identity, revision: "next" }} onCommitted={onCommitted} />);
-  expect(screen.queryByText("Confirm changes")).toBeNull();
+  // Something else on the map changed, and the review stays.
+  await vi.waitFor(() => expect(identity.review).toHaveBeenCalledTimes(2));
+  expect(screen.getByText("Confirm changes")).toBeTruthy();
   view.rerender(
     <IdentitySettings identity={{ ...identity, changesTrust: false }} onCommitted={onCommitted} />,
   );
@@ -1190,6 +1191,21 @@ it("lets a gated owner review a default without editing hidden providers", async
   await click("Review settings");
   expect(identity.review).toHaveBeenCalledWith(
     expect.objectContaining({ trust: { defaultAgeMs: 3600000, providers: [] } }),
+  );
+});
+it("reviews a share with a group for somebody who does not see all shares", async () => {
+  const { read, open, click } = fixture();
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => ({ ...(await normal(query)), partial: true }));
+  const identity = { ...identityFixture(), manageTrust: false, partial: true };
+  open(graph, identity);
+  await click("Share");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "team" } });
+  await click("team", "Who");
+  await click("Review access");
+  await screen.findByText("Confirm changes");
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ wires: [expect.objectContaining({ who: "team" })] }),
   );
 });
 it("lets a gated owner address a known person without a directory", async () => {
@@ -1609,14 +1625,9 @@ describe("while the list of shares and the map of the page do not fit", () => {
   }
 
   it.each([
-    ["only says that it checks, for the next map", new OtherMap(), "status", "Checking sharing…"],
-    [
-      "only says that it checks, after a read that failed",
-      new Error("offline"),
-      "status",
-      "Checking sharing…",
-    ],
-  ])("%s, and keeps what stands in the panel", async (_, error, role, text) => {
+    ["for the next map", new OtherMap()],
+    ["after a read that failed", new Error("offline")],
+  ])("keeps the panel as it is while it checks %s", async (_, error) => {
     const { click, runCall, goesWrong, newMap } = sharing((matrix) => matrix());
     await click("Share");
     await typeAddress("dana@example.com{Enter}");
@@ -1626,12 +1637,10 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const waits = await screen.findByText("Open approval");
     const shown = () => getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display !== "none";
     await goesWrong(error);
-    expect(screen.getByText(text).getAttribute("role")).toBe(role);
+    expect(screen.queryByText("Checking sharing…")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    // Nobody presses anything in it meanwhile.
-    expect([waits.isConnected, shown()]).toEqual([true, false]);
+    expect([waits.isConnected, shown()]).toEqual([true, true]);
     await newMap();
-    expect(screen.queryByText(text)).toBeNull();
     expect(screen.getByText("Open approval")).toBe(waits);
     expect(shown()).toBe(true);
   });
@@ -1659,9 +1668,8 @@ describe("while the list of shares and the map of the page do not fit", () => {
       expect(nextMap).not.toHaveBeenCalled();
       await wait(soon);
       expect(nextMap).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole("status").textContent).toBe("Checking sharing…");
+      expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
       await newMap();
-      expect(screen.queryByText("Checking sharing…")).toBeNull();
       await wait(later + last);
       expect(nextMap).toHaveBeenCalledTimes(1);
     }));
@@ -1718,9 +1726,10 @@ describe("while the list of shares and the map of the page do not fit", () => {
       read.mockRejectedValueOnce(new Error("for the console only"));
       await newMap();
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByRole("status").textContent).toBe("Checking sharing…");
-      await wait(soon);
       expect(screen.getByRole("button", { name: /^bob ends/ })).toBeTruthy();
+      const before = read.mock.calls.length;
+      await wait(soon);
+      expect(read.mock.calls.length).toBe(before + 1);
       // The check works each time, and the list never does.
       read.mockRejectedValue(new Error("for the console only"));
       await newMap();

@@ -1,6 +1,8 @@
 // Activated installations review every edit against the same revision, including
 // ordinary invitations and removals. Only legacy maps send direct Wire operations.
 import {
+  canonicalJson,
+  describedConditions,
   mayAskThemselves,
   LEVELS,
   isAddress,
@@ -37,13 +39,8 @@ import { Address } from "../primitives/Address.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { IllustratedHeader } from "../primitives/IllustratedHeader.tsx";
 import { Requirements, AT_PAGE_SAYS } from "./Requirements.tsx";
-import {
-  matchesSource,
-  requirementError,
-  type IdentityEdit,
-  type IdentitySharing,
-} from "../ask/identity-sharing.ts";
-import { nameOf, titleOf, lifetime } from "./sharing.ts";
+import { requirementError, type IdentityEdit, type IdentitySharing } from "../ask/identity-sharing.ts";
+import { conditions, nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
 import { MenuPopover } from "../primitives/Menu.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -63,6 +60,7 @@ import { UploadStarts } from "./UploadStarts.tsx";
 const COMPLETE = /@.+\.[^.]{2,}$/;
 const MINUTE = 60_000;
 /** The levels that every form of a Wire offers. */
+const LEVEL_NAME = { view: "View", use: "Use", control: "Control" } as const;
 export const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
 
 export const EXPIRY_PRESETS = [
@@ -445,6 +443,8 @@ export interface WireEditorProps {
   readonly target: Target;
   /** null: a new Wire. */
   readonly wire: Wire | null;
+  /** That Wire as it is now. Somebody can change it while this is open. null: it is gone. */
+  readonly current?: Wire | null;
   /** The level of a new Wire: the tier whose `+` opened the editor. */
   readonly level: Level;
   readonly now: number;
@@ -491,8 +491,7 @@ export function WireEditor(props: WireEditorProps) {
 
   const { identity } = props;
   const source = wire ? identity?.wires.get(wire.id) : undefined;
-  const [revision] = useState(identity?.revision);
-  const [writes] = useState(identity?.extendedWrites);
+  const [began] = useState(source);
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
@@ -513,11 +512,13 @@ export function WireEditor(props: WireEditorProps) {
   };
   const draft = [selected, personId, guest, level, expiry, deadline, ops, asks, needsPasskey, rows];
   useDraftHold(draft, props.sent ? draft : undefined);
-  const stale =
-    props.stale ||
-    writes !== identity?.extendedWrites ||
-    revision !== identity?.revision ||
-    (!!identity && !!wire && !matchesSource(wire, source));
+  /** What somebody chose here stays, whatever becomes of the Wire meanwhile. */
+  const gone = !!wire && props.current === null;
+  const current = props.current ?? wire;
+  const changed =
+    !gone &&
+    (canonicalJson(current) !== canonicalJson(wire) ||
+      canonicalJson(source ?? null) !== canonicalJson(began ?? null));
   const extended = identity?.extendedWrites && !!props.onReviewIdentity;
   const error = identity && extended ? requirementError(rows, identity) : null;
   // Incomplete rows have an error of their own.
@@ -532,7 +533,7 @@ export function WireEditor(props: WireEditorProps) {
           identity.trust.defaultAgeMs,
         )
       : null;
-  const unsafe = stale || (!!identity && !extended);
+  const unsafe = props.stale === true || (!!identity && !extended);
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
     .filter(
@@ -576,7 +577,7 @@ export function WireEditor(props: WireEditorProps) {
       setCheckedAt(at);
       return;
     }
-    const endsAt = end ?? endsAtOf(expiry, wire?.endsAt ?? null, at);
+    const endsAt = end ?? endsAtOf(expiry, current?.endsAt ?? null, at);
     if (guest !== null) {
       const timeZone = localTimeZone();
       props.onShare?.({
@@ -598,7 +599,7 @@ export function WireEditor(props: WireEditorProps) {
           wires: [
             {
               ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
-              id: wire?.id ?? (crypto.randomUUID() as WireId),
+              id: gone || !wire ? (crypto.randomUUID() as WireId) : wire.id,
               who,
               level,
               ops: ops.length ? ops : null,
@@ -641,7 +642,7 @@ export function WireEditor(props: WireEditorProps) {
 
   const dismiss = (
     <>
-      {wire && !unsafe && props.canRemove !== false && (
+      {wire && !gone && !unsafe && props.canRemove !== false && (
         <Button
           size="sm"
           variant="danger"
@@ -667,7 +668,7 @@ export function WireEditor(props: WireEditorProps) {
       <div className="wire-editor">
         {props.currentAccess}
         <p role="alert">
-          {stale
+          {props.stale
             ? "Access changed. Reopen this Wire."
             : "Sharing is read-only for this account or installation."}
         </p>
@@ -689,7 +690,7 @@ export function WireEditor(props: WireEditorProps) {
   const expiryOptions = [
     ...(wire ? [{ value: "keep" as const, label: "Keep" }] : []),
     ...EXPIRY_OPTIONS,
-    ...(props.review && wire?.endsAt != null ? EXTEND.map(({ label }) => ({ value: label, label })) : []),
+    ...(props.review && current?.endsAt != null ? EXTEND.map(({ label }) => ({ value: label, label })) : []),
     ...(props.review ? [{ value: "custom" as const, label: "Until…" }] : []),
   ];
 
@@ -722,6 +723,17 @@ export function WireEditor(props: WireEditorProps) {
           <bdi>{titleOf(graph, target)}</bdi>
         </IllustratedHeader>
       )}
+      {gone ? (
+        <p role="status">
+          Somebody took this share away meanwhile. What you chose is still here, and makes a new share.
+        </p>
+      ) : changed && current ? (
+        <p role="status">
+          Somebody changed this share meanwhile. Now it is {LEVEL_NAME[current.level]} ·{" "}
+          {conditions(graph, { ...current, ...(source && describedConditions(source)) })}. What you chose is
+          still here.
+        </p>
+      ) : null}
       {wire === null ? (
         <>
           <span className="label">Who</span>
@@ -826,7 +838,7 @@ export function WireEditor(props: WireEditorProps) {
                 label: (
                   <>
                     <Icon name={value === "view" ? "eye" : value === "use" ? "bolt" : "sliders"} />{" "}
-                    {{ view: "View", use: "Use", control: "Control" }[value]}
+                    {LEVEL_NAME[value]}
                   </>
                 ),
               }))
@@ -861,7 +873,7 @@ export function WireEditor(props: WireEditorProps) {
               <Icon name="clock" /> Expiry{" "}
               <span>
                 {expiry === "keep"
-                  ? lifetime(wire?.endsAt ?? null)
+                  ? lifetime(current?.endsAt ?? null)
                   : expiryOptions.find((o) => o.value === expiry)?.label}{" "}
                 <Icon name="down" />
               </span>
@@ -889,7 +901,7 @@ export function WireEditor(props: WireEditorProps) {
               <Button
                 key={label}
                 size="sm"
-                onClick={() => setEnd(Math.max(Date.now(), wire.endsAt ?? now) + ms)}
+                onClick={() => setEnd(Math.max(Date.now(), current?.endsAt ?? now) + ms)}
               >
                 {label}
               </Button>

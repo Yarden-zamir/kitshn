@@ -218,7 +218,10 @@ import {
   portRequires,
   startRequires,
   lookOps,
+  higherLevel,
   lookLevel,
+  lookNeed,
+  showsByLevel,
   isLook,
   isTerminal,
   lookMs,
@@ -1375,10 +1378,22 @@ function onlyApproved(
     combined.readers(caller.memberId, [need]) !== null
   );
 }
-/** The highest level above `view` at which this caller sees the data of a Site only with an approval. */
-const dataLevel = (graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) =>
+/**
+ * The highest level above `view` at which this caller sees the data of a Site only with an approval. `name`: what they
+ * read. Where its answer is the same at each level, any other read of the same look can have one.
+ */
+const dataLevel = (
+  graph: Graph,
+  caller: Caller,
+  card: Card,
+  name: LookOp,
+  now: number,
+  combined: DeployRequests,
+) =>
   (["control", "use"] as const).find((level) =>
-    onlyApproved(graph, caller, { ...cardTarget(card.id), level, op: null }, now, combined),
+    (showsByLevel(name) ? [name] : lookOps(card, true).filter(showsByLevel)).some((op) =>
+      onlyApproved(graph, caller, lookNeed(card.id, op, level), now, combined),
+    ),
   );
 
 /** What this caller reads only with an approval, and no open look covers. Anything else keeps its own way. */
@@ -1394,7 +1409,7 @@ function lookNeeds(
   const more = data?.level !== undefined && data.level !== "view";
   return lookOps(card, data !== null).filter((op) => {
     if (open.includes(op)) return false;
-    const need = { ...cardTarget(card.id), level: lookLevel(op), op };
+    const need = lookNeed(card.id, op, data?.level);
     if (onlyApproved(graph, caller, need, now, combined)) return true;
     // An ordinary share reads a part of the data, and the look shows the rest.
     const asker = { caller: caller.memberId, passkey: true, requirements: [need] };
@@ -1473,8 +1488,16 @@ async function lookFirst(
   const { jobId } = rawInput as { readonly jobId?: unknown };
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const data = looksIntoData(name);
-  const level = data ? dataLevel(graph, caller, card, now, combined) : undefined;
-  const all = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
+  const level = data ? dataLevel(graph, caller, card, name, now, combined) : undefined;
+  // A look has one level. A read that an approval opens further asks by itself, or it would stay at this one for an hour.
+  const further = (op: LookOp) => {
+    const own = data && showsByLevel(op) ? dataLevel(graph, caller, card, op, now, combined) : undefined;
+    const at = level ?? "view";
+    return own !== undefined && higherLevel(at, own) !== at;
+  };
+  const all = lookNeeds(graph, caller, card, data ? { level } : null, now, combined).filter(
+    (op) => !further(op),
+  );
   if (!all.includes(name)) return null;
   // One person who can approve this read is enough: what would ask somebody else too gets a request of its own.
   const asked = (...ops: readonly LookOp[]) =>
@@ -1482,7 +1505,7 @@ async function lookFirst(
       combined
         .readers(
           caller.memberId,
-          ops.map((op) => ({ ...cardTarget(card.id), level: lookLevel(op), op })),
+          ops.map((op) => lookNeed(card.id, op, level)),
         )
         ?.toSorted() ?? null,
     );
@@ -4412,14 +4435,14 @@ async function runPlugin(
       call = { ...call, requirements };
   }
   // A workflow run asks for each read by itself, so it reads the data at the level of its share as well.
-  if (isLook(name) && looksIntoData(name) && caller.oidcRunId !== undefined) {
+  if (isLook(name) && showsByLevel(name) && caller.oidcRunId !== undefined) {
     const combined = plugins.combined?.();
     await combined?.prepare(name);
     const graph = loadGraph(storage.sql);
     const [need] = call.requirements;
     const card = need && graph.cards.get(need.targetId as CardId);
-    const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
-    if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
+    const level = card && combined ? dataLevel(graph, caller, card, name, now, combined) : undefined;
+    if (need && level) call = { ...call, requirements: [{ ...need, level }] };
   }
   if (op.wants) {
     const reached = async () => {
@@ -4955,8 +4978,10 @@ async function runPrepared(
       ? (gated.id ?? plugins.combined?.()?.look(caller, call.requirements))
       : null;
   const level = reads
-    ? (operationReference(sql, reads)?.review.spec.requirements.find(({ op }) => op === null)?.level ??
-      "view")
+    ? // A request from before 3.2 named the level without an operation.
+      (operationReference(sql, reads)?.review.spec.requirements ?? [])
+        .filter(({ op }) => op === name || op === null)
+        .reduce<Level>((most, need) => higherLevel(most, need.level), "view")
     : null;
   const context: OpContext = {
     authorized,

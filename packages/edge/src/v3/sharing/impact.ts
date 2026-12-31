@@ -1,17 +1,14 @@
 // What a change of shares does to people, in words. It names a place where the share stands, and never each card below it.
 // Whoever keeps the same is in no line.
 import {
-  ageLabel,
   asTarget,
   type AskLine,
-  type AskNames,
   canonicalJson,
   capabilityConfig,
   cardHostnames,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   KERNEL_SETS,
-  KITSHN_ROOM_ID,
   type Grant,
   inheritanceChain,
   type Level,
@@ -19,8 +16,6 @@ import {
   line,
   machinePlace,
   type MemberId,
-  normalizeWireRequirements,
-  type PolicyWire,
   type Target,
   type Wire,
   targetKey,
@@ -28,47 +23,11 @@ import {
   workloadDriver,
 } from "@kitshn/core";
 import { FEW, inOrder, people, places as listed, targetText, told } from "../kernel/crowd.ts";
-import { methods } from "../requests/methods.ts";
 import type { PolicyMap } from "./map.ts";
 import { impactTargets } from "./review-graphs.ts";
+import { type Names, placeText } from "./share-text.ts";
 
 export type ReviewGraphs = Pick<PolicyMap, "display" | "projection">;
-export type Names = Pick<AskNames, "card" | "room" | "member">;
-
-/** Where a share stands, with all that it covers. */
-export const placeText = (names: Pick<AskNames, "card" | "room">, on: Target): string =>
-  on.targetKind === "card"
-    ? names.card(on.targetId).text
-    : on.targetId === KITSHN_ROOM_ID
-      ? "everything in kitshn"
-      : `the Room ${names.room(on.targetId).text} and all in it`;
-
-/** What somebody needs for a share besides the share itself, or null. */
-export function needsText(
-  wire: PolicyWire,
-  defaultAgeMs: number,
-  name: (id: MemberId) => string,
-): string | null {
-  const parts = normalizeWireRequirements(wire).map((row) => {
-    switch (row.kind) {
-      case "approval":
-        return `a yes of ${name(row.memberId)}${row.self ? "" : " (never their own)"}`;
-      case "page":
-        return "a yes on the page of kitshn";
-      case "signed-check":
-        return `a signed check of ${row.predicate}`;
-      case "verification": {
-        const device = row.methods.includes(methods.native);
-        const passkey = row.methods.some((id) => id !== methods.native);
-        const age = row.maxAgeMs ?? defaultAgeMs;
-        const what = [passkey && "a passkey", device && "a trusted device"].filter(Boolean).join(" or ");
-        return `${what} ${age === 0 ? "each time" : `of the last ${ageLabel(age)}`}`;
-      }
-    }
-  });
-  return parts.length === 0 ? null : parts.join(" and ");
-}
-
 /** Everybody whom a way in lets through without a name. */
 type Open = "internet" | "login" | null;
 const fill = (text: string, what: string) => text.replace("$", () => what);
@@ -164,7 +123,7 @@ const SOME = "some operations";
 type Has = Level | typeof SOME | null;
 const RANKS: readonly Has[] = [null, SOME, ...LEVELS];
 const covers = (has: Has, other: Has) => RANKS.indexOf(has) >= RANKS.indexOf(other);
-export const givesOf = ({ level, ops }: Pick<Grant, "level" | "ops">): Level | typeof SOME =>
+const givesOf = ({ level, ops }: Pick<Grant, "level" | "ops">): Level | typeof SOME =>
   ops === null ? level : SOME;
 /** What somebody has to do or wait for each time, and when it ends, of the easiest way to have this. */
 function limitsOf(grants: readonly Grant[], has: Has) {
@@ -254,10 +213,12 @@ const gains = ({ was, is }: Does) => !covers(was, is);
 const NOTHING: Does = { was: null, is: null, stays: false };
 const nothing = ({ was, is, stays }: Does) => was === is && !stays;
 
+type Written = Pick<Wire, "id" | "who" | "level" | "ops">;
+
 /**
  * What changes for people, in words. `bound`: exactly who gets in where by which share, which the words leave out.
- * `edited`: the share that somebody writes now, so what it cannot open is news also where that was so before. `said`: what
- * the line about the share itself says already. `unsaid`: no line names the shares, so each gain says its limits, and so
+ * `share`: the one that somebody writes now, so what it cannot open is news also where that was so before, and the line
+ * about it says what the one whom it names gets or loses (`shareLines`). `unsaid`: no line names the shares, so each gain says its limits, and so
  * does whoever keeps a level under other ones. Single operations have lines of their own there. `skip`: other words name
  * this grant already. `loses`: somebody has less by it, whatever a line says. `addresses`: a line can depend on them.
  */
@@ -269,17 +230,17 @@ export function impactOf(
   now: number,
   names: Names,
   {
-    edited,
-    said,
+    share,
     unsaid = false,
     skip = () => false,
   }: {
     readonly unsaid?: boolean;
     readonly skip?: (grant: Grant) => boolean;
-    readonly edited: string | null;
-    readonly said: { readonly who: MemberId; readonly was: Has; readonly is: Has } | null;
+    readonly share: { readonly old?: Written | undefined; readonly next?: Written | undefined };
   },
 ) {
+  const edited = share.next?.id;
+  const only = share.old && share.next ? undefined : (share.next ?? share.old);
   const lines: AskLine[] = [];
   const bound: string[] = [];
   const name = (id: MemberId) => names.member(id).text;
@@ -525,8 +486,8 @@ export function impactOf(
       continue;
     }
     const place = where(group.on);
-    if (said !== null && group.does.was === said.was && group.does.is === said.is && group.ids.size === 1)
-      group.ids.delete(said.who);
+    if (only && group.ids.size === 1 && (share.next ? group.does.is : group.does.was) === givesOf(only))
+      if ((share.next ? group.does.was : group.does.is) === null) group.ids.delete(only.who);
     if (group.ids.delete(EVERYONE_MEMBER_ID))
       lines.push(
         (gains(group.does) ? line.open : line.change)(

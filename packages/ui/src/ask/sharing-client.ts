@@ -132,20 +132,19 @@ export class SharingClient {
   access(read: ReadAccess, map: RoomsSnapshot, snapshot: Snapshot): ReadAccess {
     return async (input) => {
       const result = await read(input);
-      // As right after a share of this person: the list has it before the map and the shares of this page do.
+      const fits =
+        (result.kind !== "card" && result.kind !== "room") ||
+        [...result.wires, ...result.inheritedWires].every((w) => {
+          const source = snapshot.wires.get(w.id as WireId);
+          // The map does not know what only a passkey showed.
+          return matchesSource(w as Wire, source) || (source === undefined && result.people !== undefined);
+        });
+      if (result.caller === map.viewer && fits) return result;
+      // As right after a share of this person: the list has it before the map and the shares of this page do. A change of
+      // anything else also gives the map another number, and says nothing about these shares.
       if (result.caller === map.viewer && result.revision !== snapshot.revision)
         throw new OtherMap("The list is about another map");
-      if (
-        result.caller !== map.viewer ||
-        ((result.kind === "card" || result.kind === "room") &&
-          ![...result.wires, ...result.inheritedWires].every((w) => {
-            const source = snapshot.wires.get(w.id as WireId);
-            // The map does not know what only a passkey showed.
-            return matchesSource(w as Wire, source) || (source === undefined && result.people !== undefined);
-          }))
-      )
-        throw new AccessAnswer("Access changed. Reopen sharing.");
-      return result;
+      throw new AccessAnswer("Access changed. Reopen sharing.");
     };
   }
 
@@ -158,7 +157,6 @@ export class SharingClient {
         snapshot.extendedWrites &&
           p.viewer === snapshot.viewer &&
           p.viewer === this.client.account.member &&
-          p.revision === snapshot.revision &&
           (!("trust" in p) || snapshot.changesTrust),
       );
     return {

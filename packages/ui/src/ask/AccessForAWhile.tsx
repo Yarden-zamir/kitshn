@@ -17,7 +17,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import type { IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { Decision } from "./Decision.tsx";
-import { reasonFor, Refusal } from "./identity.ts";
+import { reasonFor } from "./identity.ts";
 import { namesOf, readOf } from "./RequestPrompt.tsx";
 import { plain } from "./RequestText.tsx";
 
@@ -111,7 +111,7 @@ export function useAccessForAWhile(
   if (!state || !request || state.about !== about || state.source !== source)
     return { note: null, page: null };
   const { offer, page } = state;
-  /** Each change of the map makes an offer too old, so the page starts from a new one. */
+  /** The request or the share of the caller can be another one by now, so the page starts from a new offer. */
   async function open(before: NonNullable<typeof state>) {
     const opening = { ...before, page: "opening" } as const;
     setState(opening);
@@ -189,33 +189,15 @@ function Give(props: {
     };
     return { ...(await share.review(proposal as unknown as Proposal)), endsAt };
   }
-  /** A newer offer, if kitshn refused this one only because the map changed. Such a refusal changed nothing. */
-  async function newer(refused: unknown, offer: Made) {
-    const fresh =
-      refused instanceof Refusal && refused.reason === "changed" ? await offerOf(source, request.id) : null;
-    if (!fresh || fresh.revision === offer.revision) throw refused;
-    return fresh;
-  }
-
   useEffect(() => {
     let gone = false;
     setReview(null);
     setNews([]);
     setNotice("");
     const until = Date.now() + TIMES[time].ms;
-    async function first() {
-      try {
-        return { offer, review: await look(offer, until) };
-      } catch (error) {
-        const fresh = await newer(error, offer);
-        return { offer: fresh, review: await look(fresh, until) };
-      }
-    }
-    first().then(
+    look(offer, until).then(
       (now) => {
-        if (gone) return;
-        setOffer(now.offer);
-        setReview(now.review);
+        if (!gone) setReview(now);
       },
       (error: unknown) => {
         if (!gone)

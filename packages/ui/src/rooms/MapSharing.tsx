@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { canonicalJson, targetKey, type Target } from "@kitshn/core/client";
 import { Identity } from "../ask/identity.ts";
 import { LoginOver } from "../ask/LoginOver.tsx";
@@ -56,8 +56,10 @@ function readBeside(read: ReadAccess, input: Parameters<ReadAccess>[0]) {
 export class ReadsAgain extends Error {}
 
 /**
- * What kitshn says about the shares of this map. It asks for what it misses: the same read again, or the next map if this
- * one does not fit. It says that something failed only once no try is left (`TryAgain`).
+ * What kitshn says about the shares of this map. The map and its shares are shown as one pair, and a new map only brings the
+ * next pair: until that is there, the last one stays, and nothing that somebody does over it ends. It asks for what it
+ * misses: the same read again, or the next map if this one does not fit. It says that something failed only once no try is
+ * left (`TryAgain`).
  */
 export function useSharingSurface(read?: ReadAccess, target?: Target) {
   const runtime = useContext(MapSharing);
@@ -76,45 +78,54 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
         beside: ((input: Parameters<ReadAccess>[0]) => ReturnType<ReadAccess> | null) | null;
         /** Hears of a read of the view that went wrong. */
         missed: (error: unknown) => void;
-        /** A later check went wrong. The view over it stays as it is, out of sight, so nothing in it is lost. */
+        /** No try is left, or a person asked for one. The view over it is out of sight then, so nothing in it is lost. */
         wrong?: "again" | "failed";
       }
     | "failed"
   >();
+  const mapNow = useEffectEvent(() => map);
+  /** Reads the shares of the map of now. */
+  const reads = useRef(() => {});
+  // The login and the place own these reads. A new map ends none of them.
   useEffect(() => {
-    if (!client || !map || !(login instanceof Identity)) return;
+    if (!client || !(login instanceof Identity)) return;
     const controller = new AbortController();
     const { signal } = controller;
     let sequence = 0;
+    /** The newest read that the view shows. */
+    let shown = 0;
     let beside: ReturnType<typeof readBeside> | null = null;
+    let besideMap: RoomsSnapshot["graph"] | null = null;
     const missed = (error: unknown) => {
       if (signal.aborted) return;
       const again = async () => {
         if (!(error instanceof OtherMap)) return load();
-        // The new map starts this effect again.
-        if (!(await runtime.nextMap())) missed(error);
+        // The new map reads again by itself.
+        if (!(await runtime?.nextMap())) missed(error);
       };
-      const wrong = tries.failed(() => void again()) ? "again" : "failed";
+      if (tries.failed(() => void again())) return;
       setLoaded((last) =>
-        last && last !== "failed" && last.client === client
-          ? { ...last, wrong }
-          : wrong === "failed"
-            ? wrong
-            : undefined,
+        last && last !== "failed" && last.client === client ? { ...last, wrong: "failed" } : "failed",
       );
     };
     const load = async () => {
+      const map = mapNow();
+      if (!map) return;
       sequence += 1;
       const token = sequence;
       // Once for each map, however often something asks for the shares again.
-      beside ??= read && target ? readBeside(read, listOf(target)) : null;
+      if (besideMap !== map.graph) beside = read && target ? readBeside(read, listOf(target)) : null;
+      besideMap = map.graph;
+      const list = beside;
       try {
         const snapshot = await client.snapshot(map, signal);
-        if (signal.aborted || sequence !== token) return;
+        // With changes faster than the answers, each answer still counts, unless a newer one was here first.
+        if (signal.aborted || token < shown) return;
+        shown = token;
         // With a list of who has access, all of it worked only once that list is there.
         if (read) tries.stop();
         else tries.worked();
-        setLoaded({ client, map, snapshot, signal, beside, missed });
+        setLoaded({ client, map, snapshot, signal, beside: list, missed });
       } catch (error) {
         if (sequence === token) missed(error);
       }
@@ -122,7 +133,7 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
     const unseen = whenVisible(() => void load());
     const stop = login.subscribe(unseen.run);
     window.addEventListener("focus", load);
-    unseen.run();
+    reads.current = unseen.run;
     return () => {
       controller.abort();
       tries.stop();
@@ -130,6 +141,10 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
       stop();
       window.removeEventListener("focus", load);
     };
+  }, [client, login, attempt, target && targetKey(target)]);
+  useEffect(() => {
+    tries.stop();
+    reads.current();
   }, [client, login, map?.graph, attempt, target && targetKey(target)]);
   const source =
     loaded && loaded !== "failed" && loaded.client === client && loaded.snapshot.viewer === map?.viewer
@@ -189,8 +204,9 @@ export function useSharingSurface(read?: ReadAccess, target?: Target) {
   if (!source || !map || !(login instanceof Identity)) return { message, identity: null };
   return {
     message: failed ? message : null,
-    refreshing:
-      source.wrong !== undefined || failed || source.map.graph !== map.graph || source.signal.aborted,
+    refreshing: source.wrong !== undefined || failed,
+    /** The map that these shares belong to. It can be older than the one of the page. */
+    map: source.map,
     key: JSON.stringify([login.account.installation, map.viewer]),
     identity: source.client.editor(source.snapshot, source.signal),
     access,

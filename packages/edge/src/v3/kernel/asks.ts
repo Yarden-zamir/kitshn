@@ -30,14 +30,11 @@ import {
   type Undo,
   kernelOps,
   NamedShareSchema,
-  receivesWire,
   type WireRequirement,
-  getLeaf,
   childrenOf,
   effectiveAudience,
   wantWords,
   isActive,
-  endText,
   mayHoldDuty,
   AT_PAGE_NAME,
   normalizeWireRequirements,
@@ -65,7 +62,6 @@ import {
   mayDo,
   MissingError,
   RunOnTargetSchema,
-  SIGNED_IN_LINE,
   signedInLevel,
   canUsePasskey,
   callerLeaves,
@@ -77,6 +73,7 @@ import {
   evaluateAnswer,
   evaluateRule,
   leavesOf,
+  receivesWire,
   allowsOwnRequest,
   mayApprove,
   principalOf,
@@ -115,7 +112,7 @@ import {
   sharesTouched,
   wireImpact,
 } from "./request-impact.ts";
-import type { Names } from "../sharing/impact.ts";
+import { type Names, policyWire, shareLines } from "../sharing/share-text.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
@@ -135,7 +132,6 @@ import { isNewDomain, ofDomain } from "./domain-needs.ts";
 import { type Hides, publicName, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
 import {
   STARTS_WITH_CALL,
-  machineLine,
   recipientViews,
   type RecipientView,
   shareEffects,
@@ -1548,57 +1544,6 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
   ]);
 }
 
-/** What a Wire allows and where: its level, ops, approvals and end. The words are the same for a new and an old one. */
-/** `can view Journal, with passkey` */
-export const canText = (graph: Graph, grant: Permission & Target) =>
-  [
-    `can ${grant.level} ${label(graph, grant)}`,
-    ...(grant.ops === null ? [] : [`only ${grant.ops.join(", ")}`]),
-    ...termsOf(graph, grant),
-  ].join(", ");
-
-export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "Remove") =>
-  `${verb} the Wire of ${showValue(nameOf(graph, wire.who))}: ${canText(graph, wire)}, ${endText(wire.endsAt)}`;
-
-/** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
-export function requestedWireEffects(
-  graph: Graph,
-  wire: Target & Pick<Wire, "who" | "level" | "ops" | "needsPasskey" | "asks" | "endsAt">,
-  sees: Sees,
-  /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
-  requirements?: readonly WireRequirement[],
-  /** The lines that say who gets it (`wireImpact`), so this names nobody of a group. */
-  impact?: readonly AskLine[],
-) {
-  const grant = { ...wire, requirements };
-  const lines: AskLine[] = [];
-  const headline = `${showValue(nameOf(graph, grant.who))} ${canText(graph, grant)}, ${endText(grant.endsAt)}.`;
-  lines.push(line.change(headline));
-  // Where the impact says it, it also says what opens.
-  const opens = impact?.some(({ kind }) => kind === "public") === true;
-  if (!opens && receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
-    lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
-  const recipient = graph.members.get(grant.who);
-  const machine = machineLine(graph, grant.who, sees);
-  if (machine !== null) lines.push(machine);
-  if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
-  else if (impact !== undefined) {
-    if (recipient?.kind === "set")
-      lines.push(line.change(`Later members of ${showValue(nameOf(graph, grant.who))} get this access too.`));
-  } else if (recipient?.kind !== "leaf") {
-    const audience = [...leavesOf(graph, grant.who)].filter((id) =>
-      receivesWire(grant, getLeaf(graph, id).verifier),
-    );
-    const them = people(graph, audience, shownName(graph));
-    lines.push(
-      ...(audience.length === 0
-        ? [line.change("Nobody has it by this share yet. Later members get it.")]
-        : told(`Now that is ${them.text}. Later members get it too.`, [them])),
-    );
-  }
-  return { headline, lines };
-}
-
 /** Whether `grant` gives its leaf more than it held in `before`: another way to the same access is no new access. */
 const widens = (before: Graph, held: readonly Grant[], after: Graph, grant: Grant) =>
   !held.some(
@@ -1629,6 +1574,14 @@ export interface Proposal {
   readonly looked?: Looked | undefined;
 }
 
+/** A share that somebody asks for, as the map would have it. */
+export function plainWire(asked: NonNullable<AskSpec["requestedWire"]>): Wire {
+  const { wireId, requirements: _, ...terms } = { ...asked, ...describedConditions(asked) };
+  return { ...terms, id: wireId ?? "new" } as Wire;
+}
+export const storedWire = (graph: Graph, wire: Wire) =>
+  policyWire(wire, combinedRequirements(graph, wire.id));
+
 /** The changes whose page compares the map before and after them. The others say what they do from their call. */
 export const COMPARES_MAP = operationSet(
   "card.create",
@@ -1649,7 +1602,7 @@ const put = (text: string, who: string, what: string) =>
 const shownName = (graph: Graph) => (id: MemberId) => showValue(nameOf(graph, id));
 
 /** The names in these maps, which are the ones that the readers see. */
-const namesOn = (before: Graph, after: Graph): Names => {
+export const namesOn = (before: Graph, after: Graph): Names => {
   const on = (target: Target) => Said.of([label(isOnMap(before, target) ? before : after, target)], []);
   return {
     card: (id) => on(cardTarget(id as CardId)),
@@ -1853,11 +1806,16 @@ function mapEffects(
   }
   for (const wire of written) {
     const was = before.wires.get(wire.id);
-    if (was) add(previousWireEffect(before, was, "Replace"));
     // A group can get more people later. For one person this stays out only where another line says what they get.
-    if (after.members.get(wire.who)?.kind !== "leaf" || !(says(wire) || ownLine.has(wire.id)))
+    if (was || after.members.get(wire.who)?.kind !== "leaf" || !(says(wire) || ownLine.has(wire.id)))
       lines.push(
-        ...requestedWireEffects(after, wire, sees, combinedRequirements(after, wire.id), impact).lines,
+        ...shareLines(was && storedWire(before, was), storedWire(after, wire), {
+          graph: after,
+          names: namesOn(before, after),
+          ageMs: real.ageMs,
+          sees,
+          impact,
+        }),
       );
     gained.push(wire);
   }
@@ -1938,7 +1896,8 @@ export function proposedEffects(
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
-  if (spec.share) return shareEffects(graph, spec.share, sees, spec.applies === true);
+  if (spec.share)
+    return shareEffects(graph, spec.share, sees, spec.applies === true, namesOn(graph, graph), real.ageMs);
   const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees, saidElsewhere, real);
   const lines: AskLine[] = [...(map?.lines ?? [])];
   let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
@@ -1952,38 +1911,30 @@ export function proposedEffects(
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
   let addresses = false;
   const replaced = spec.wire === undefined ? undefined : graph.wires.get(spec.wire as WireId);
-  if (wireChange) {
-    const described = { ...wireChange, ...describedConditions(wireChange) };
-    const { wireId, requirements: _, ...terms } = described;
-    const next = { ...terms, id: wireId ?? "new" } as Wire;
-    const { lines: impact, addresses: may } = wireImpact(
-      ordinary,
-      real,
-      replaced,
-      { wire: next, requirements: wireChange.requirements },
-      now,
-      namesOn(graph, graph),
+  if (wireChange || replaced) {
+    const names = namesOn(graph, graph);
+    const requirements = wireChange?.requirements;
+    const wire = wireChange && plainWire(wireChange);
+    // Refuses a Member who does not exist, before anybody is asked.
+    if (wire && receivesWire(wire, "everyone")) leavesOf(ordinary, wire.who);
+    const impact = wireImpact(ordinary, real, replaced, wire && { wire, requirements }, now, names);
+    const share = shareLines(
+      replaced && storedWire(graph, replaced),
+      wire && policyWire(wire, requirements),
+      {
+        graph,
+        names,
+        ageMs: real.ageMs,
+        sees,
+        impact: impact.lines,
+      },
     );
-    const wire = requestedWireEffects(graph, described, sees, wireChange.requirements, impact);
-    addresses = may;
-    headline = wire.headline;
-    lines.push(...wire.lines, ...impact);
+    addresses = impact.addresses;
+    headline = share[0]?.text;
+    lines.push(...share, ...impact.lines);
   }
   // An approval makes the access itself. Only what comes again from its caller says that it does not.
   if (spec.requestedWire && !spec.applies) add(STARTS_WITH_CALL);
-  if (spec.wire) {
-    const wire = graph.wires.get(spec.wire);
-    if (wire) {
-      const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
-      if (spec.op === "wire.delete") headline = text;
-      add(text);
-      if (!wireChange) {
-        const impact = wireImpact(ordinary, real, wire, undefined, now, namesOn(graph, graph));
-        addresses = impact.addresses;
-        lines.push(...impact.lines);
-      }
-    }
-  }
   const changes = [...(wireChange ? [wireChange] : []), ...(replaced ? [replaced] : [])];
   // What a new app needs is what its approver holds. The repository gets none of it.
   // A release says in words what it does with that access.
