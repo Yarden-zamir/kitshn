@@ -9,7 +9,6 @@ import {
   base64,
   buildGraph,
   cardTarget,
-  childrenOf,
   type Card,
   type AskId,
   type CardId,
@@ -191,6 +190,7 @@ import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
+import { useAccessLosses } from "./access-loss.ts";
 import { ActivityView, type ActivityScope } from "../views/ActivityView.tsx";
 import { issueMutesFor } from "../views/health.ts";
 import { NOT_ALL_SHOWN } from "../views/advice.ts";
@@ -837,18 +837,7 @@ export function App({
   const sharing = useMapSharing(identity, snapshot, store.refresh, openInbox);
   // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
   // can remove one without changing map access. Discard both cached and pending reads immediately.
-  const viewKey = useMemo(() => {
-    if (!snapshot) return "";
-    const { cards, rooms, members, wires } = snapshot.graph;
-    return JSON.stringify([
-      snapshot.viewer,
-      snapshot.admin,
-      wires.filter((wire) => wire.endsAt === null || wire.endsAt > now),
-      members.map((member) => [member.id, childrenOf(member)]),
-      rooms.map((room) => [room.id, room.parentRoomId]),
-      cards.map((card) => [card.id, card.roomId, card.placeId]),
-    ]);
-  }, [snapshot, now]);
+  const viewKey = useAccessLosses(snapshot, now);
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   const homeTab = useRef<HTMLButtonElement>(null);
