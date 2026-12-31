@@ -10,6 +10,7 @@ import {
   isRecord,
 } from "@kitshn/core";
 import { DRIVERS } from "@kitshn/core/plugin-names";
+import { retiredOp } from "@kitshn/core/retired-ops";
 import { Schema } from "effect";
 import {
   EDGE_EXPOSURES,
@@ -26,32 +27,6 @@ import {
   type WorkloadAdapter,
   type IdentityVerifier,
 } from "./contract.ts";
-
-const PUBLISH = "Update kitshn, then run: kitshn publish <file or folder> --to <card>";
-const WORKER = "Update kitshn on this computer, then deploy again.";
-const ACCOUNTS = "kitshn keeps no accounts any more. Sign in and out on the machine itself.";
-export const PROXIES =
-  "kitshn has no proxies any more. Give the key to the app as a secret, or make an http Action that calls the API.";
-const RETIRED = new Map([
-  ["files.publish", `files.publish is gone. ${PUBLISH}`],
-  ["compose.deploy", `compose.deploy is gone. ${WORKER}`],
-  ["deploy.job_status", "deploy.job_status is gone. Use jobs.get and jobs.output."],
-  ["cf-app.storage", `cf-app.storage is gone. ${WORKER}`],
-  ["cf-app.assets_session", `cf-app.assets_session is gone. ${WORKER}`],
-  ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],
-  [
-    "identity.set",
-    "identity.set is gone. kitshn turns combined approvals on by itself. Health on the map says what it waits for.",
-  ],
-  ...["configure", "login", "logout"].map(
-    (op) => [`accounts.${op}`, `accounts.${op} is gone. ${ACCOUNTS}`] as const,
-  ),
-  ...["configure", "issue_token", "revoke_token", "list_tokens"].map(
-    (op) => [`proxy.${op}`, `proxy.${op} is gone. ${PROXIES}`] as const,
-  ),
-]);
-/** What an older client reads of an op that is gone, or null. */
-export const retiredOp = (name: string) => RETIRED.get(name) ?? null;
 
 /** The same shape as the op names in `@kitshn/core` ops.ts. registry.test.ts checks that the kernel accepts them. */
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
