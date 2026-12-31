@@ -26,6 +26,7 @@ import {
   grantOrigin,
   grantStatus,
   proposedEffects,
+  reviewKey,
   type AskSpec,
 } from "./asks.ts";
 import { devicePlugin } from "./devices.ts";
@@ -302,3 +303,47 @@ it("puts whoever gets the most first, however many groups get less", () => {
   );
   expect(open.at(-1)).toBe("30 people go from control to view on first.");
 });
+
+const journal = (id: string) =>
+  card(id, "work", {
+    capabilities: {
+      workload: { version: 1, config: { driver: "site", file: id }, grantedBy: null },
+      data: {
+        version: 1,
+        config: {
+          collections: { posts: {}, drafts: { rules: { read: "author" } } },
+          queries: {
+            totals: { sql: "SELECT COUNT(*) FROM rows" },
+            staff: { sql: "SELECT id FROM rows", level: "control" },
+          },
+        },
+        grantedBy: null,
+      },
+    },
+  });
+
+it.each(["wire.set", "wire.delete"] as const)(
+  "binds %s approval to nested Cards and the Wire that it replaces, and to nothing else of them (#786)",
+  (op) => {
+    const review = (cards: ReturnType<typeof card>[], extra: Wire[] = []) =>
+      reviewKey(
+        buildGraph(world([owner, ...extra], { cards })),
+        { argsHash: "test", caller: "bob", approver: "alice" },
+        {
+          ...specOf(op),
+          oneUse: true,
+          requestedDuration: "once",
+          wire: "old",
+          requirements: [{ ...onRoom("work"), level: "control", op }],
+        },
+        100,
+      );
+    const old = wire("old", onCard("app"), "bob");
+    expect(review([])).not.toBe(review([card("new", "proj")]));
+    expect(review([], [old])).not.toBe(review([], [{ ...old, level: "control" }]));
+    expect(review([], [old])).not.toBe(review([]));
+    expect(review([card("site", "work")])).toBe(review([journal("site")]));
+    expect(review([])).toBe(review([], [wire("new", onCard("app"), "bob")]));
+    expect(review([])).toBe(review([card("outside", "home")]));
+  },
+);

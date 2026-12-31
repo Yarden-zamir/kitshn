@@ -167,51 +167,6 @@ describe("passive readiness", () => {
     expect(JSON.parse(out.join(""))).toContain("release.activate");
     expect(server.calls).toHaveLength(0);
   });
-  it("checks the requested grant without assuming a level or lifetime", async () => {
-    readiness = true;
-    const grant = ["ready", "wire.set", "menu", "sam"];
-    expect((await cli(...grant)).code).toBe(EXIT.usage);
-    expect((await cli("ready", "exec.run", "box", "--permanent")).code).toBe(EXIT.usage);
-    expect(server.calls).toHaveLength(0);
-    decision = {
-      decision: "ready",
-      action: "review-wire",
-      reason: "direct",
-      message: "Review the change.",
-      unconfirmed: ["access"],
-    };
-    const result = await cli(
-      ...grant,
-      "--level",
-      "use",
-      "--until",
-      "2099-01-01T12:00Z",
-      "--op",
-      "action.search",
-      "--require-passkey",
-      "--approver",
-      "alex",
-    );
-    expect(result.code).toBe(EXIT.ok);
-    expect(result.out.join("\n")).not.toMatch(/kitshn connection|passkey|http/);
-    expect(server.calls[1]?.input).toEqual({
-      _passive: true,
-      call: {
-        op: "wire.set",
-        input: {
-          targetKind: "card",
-          targetId: "menu",
-          who: "sam",
-          level: "use",
-          endsAt: Date.parse("2099-01-01T12:00Z"),
-          ops: ["action.search"],
-          asks: "alex",
-          needsPasskey: true,
-          wireId: null,
-        },
-      },
-    });
-  });
   it("links to the configured Card and scopes route checks to the machine", async () => {
     readiness = true;
     const result = await cli("ready", "exec.run", "studio-2");
@@ -300,18 +255,6 @@ describe("passive readiness", () => {
       "/op/state.readiness",
     ]);
     expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { cardId: "box" } } });
-  });
-  it("still finds a Member by name when kitshn answers for a recipient that nobody sees", async () => {
-    readiness = true;
-    decision = { decision: "approval", reason: "approval", action: "review-access", message: "Ask." };
-    for (const [word, who] of [
-      ["private-member", "member-test"],
-      ["repo:Acme/Shop", "repo:acme/shop"],
-      ["machine:kitchen", { machine: "box" }],
-    ] as const) {
-      await cli("ready", "wire.set", "menu", word, "--level", "use", "--permanent");
-      expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { who } } });
-    }
   });
 });
 

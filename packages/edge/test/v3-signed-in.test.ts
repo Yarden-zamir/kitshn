@@ -226,10 +226,9 @@ describe("a Wire to Anyone who signs in", () => {
     expect(read).toContain("bob");
     expect(read).not.toContain(ANYONE);
 
-    // What `kitshn access grant` reads before it sends the request.
-    const call = { op: "wire.set", input: { ...grant, wireId: null, who: ANYONE } };
-    const review = await op(object, agent, "state.access", { _passive: true, call });
-    expect(review.data).toMatchObject({ kind: "approval", approverId: "ana" });
+    // What `kitshn access grant` sends.
+    const asked = await op(object, agent, "wire.set", { ...grant, wireId: null, who: ANYONE });
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
   });
 
   const deploy = (object: string, level: string, driver: string, room = "Work") =>

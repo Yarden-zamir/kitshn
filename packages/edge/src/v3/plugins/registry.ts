@@ -2,6 +2,7 @@
 // clash fails the Worker at deploy instead of shadowing an op at run time.
 import {
   KERNEL_NAMESPACES,
+  refusalSentence,
   workloadDriver,
   type WorkloadDriver,
   type CardLook,
@@ -122,6 +123,19 @@ export function readinessProblem(input: Schema.Top, raw: unknown): string {
   }
   const found = problems.length === 0 ? "" : ` To fix: ${problems.join("; ")}.`;
   return `Use only the listed readiness fields.${found} ${expected} ${checked} Never send credentials or command contents.`;
+}
+
+/** Until 3.1 these two also checked a share before its call. A command or a page from then needs an update, not a field. */
+export function refuseOlderCheck(name: string, raw: unknown): void {
+  if (!isRecord(raw)) return;
+  const { call } = raw;
+  const older =
+    name === "state.access"
+      ? call !== undefined
+      : name === "state.readiness" &&
+        isRecord(call) &&
+        (call["op"] === "wire.set" || call["op"] === "wire.delete");
+  if (older) throw new PluginError("refused", refusalSentence({ reason: "older-program" }));
 }
 
 /** Looks of cards whose capability the kernel owns. */
@@ -249,6 +263,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       const registered = ops.get(name);
       if (!registered) throw new PluginError("not-found", retiredOp(name) ?? `No op ${name}.`);
       const { op } = registered;
+      refuseOlderCheck(name, rawInput);
       let input: unknown;
       try {
         input = Schema.decodeUnknownSync(

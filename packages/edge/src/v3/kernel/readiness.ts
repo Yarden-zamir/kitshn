@@ -1,8 +1,6 @@
 import { Schema } from "effect";
 import {
   EVERYONE_MEMBER_ID,
-  UNSEEN_APPROVER,
-  UNSEEN_RECIPIENT,
   canUsePasskey,
   canCheckRoute,
   cardTarget,
@@ -17,31 +15,15 @@ import {
 import { CardIdSchema, callOp } from "../plugins/contract.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
-import { OpFailure, askableVerdict, machineMember, pauseModeOf, pickApprover } from "./op.ts";
+import { askableVerdict, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import { shownGraph } from "./shown-members.ts";
-import { previewWire } from "./wire-preview.ts";
 
 const card = { cardId: CardIdSchema };
-const [roomWire, cardWire] = kernelOps["wire.set"].input.members;
-/** A machine by its card, as `wire.share` takes it. */
-const forMachine = { who: Schema.Struct({ machine: CardIdSchema }) };
-const impactId = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128)));
 const supported = [
-  Schema.Struct({
-    op: Schema.Literal("wire.set"),
-    input: Schema.Union([
-      roomWire,
-      cardWire,
-      Schema.Struct({ ...roomWire.fields, ...forMachine }),
-      Schema.Struct({ ...cardWire.fields, ...forMachine }),
-    ]),
-    impactId,
-  }),
-  Schema.Struct({ op: Schema.Literal("wire.delete"), input: kernelOps["wire.delete"].input, impactId }),
   Schema.Struct({ op: Schema.Literal("card.delete"), input: kernelOps["card.delete"].input }),
   Schema.Struct({ op: Schema.Literal("exec.run"), input: Schema.Struct(card) }),
   Schema.Struct({
@@ -90,7 +72,6 @@ const Decision = Schema.Literals([
 ]);
 const Action = Schema.Literals([
   "review-card",
-  "review-wire",
   "review-access",
   "choose-port",
   "choose-revision",
@@ -102,22 +83,14 @@ const Action = Schema.Literals([
   "wait",
   "stop",
 ]);
-const Effect = Schema.Literals(["access", "session", "activation", "routing", "cleanup"]);
+const Effect = Schema.Literals(["session", "activation", "routing", "cleanup"]);
 const reasons = {
   unavailable: ["unavailable", "stop", "The target is unavailable to this Member."],
   unsupported: ["unknown", "stop", "This operation has no passive check."],
   paused: ["refused", "wait", "Changes are paused. Check again after Resume."],
   "missing-access": ["refused", "review-access", "Review this Member’s access to the target."],
-  "above-caller": ["refused", "review-wire", "Reduce the grant or shorten its lifetime."],
-  "no-approver": ["refused", "review-access", "No eligible approver covers this change."],
-  "invalid-wire": ["refused", "review-wire", "Choose an editable Wire and a valid recipient."],
-  "invalid-approver": ["refused", "review-wire", "Choose a person or an agent who can approve requests."],
-  "invalid-expiry": ["needs-input", "review-wire", "Choose a future expiry."],
-  stale: ["refused", "review-wire", "The Wire changed. Review it again."],
-  "owner-lockout": ["refused", "review-wire", "Keep an owner in control."],
   "caller-proof": ["passkey", "review-access", "Use a passkey when you request the action."],
   approval: ["approval", "review-access", "Request approval only when you intend to proceed."],
-  direct: ["ready", "review-wire", "Review the access change before saving."],
   deletable: ["ready", "stop", "Nothing keeps this card from being deleted."],
   "card-stays": ["refused", "review-card", "Something still needs this card."],
   storage: ["owner", "review-storage", "Ask an owner to review Site storage in Settings → Infrastructure."],
@@ -225,39 +198,6 @@ export const readiness = (source: IntrospectSource) =>
 
       if (!supportedCall(call))
         return answer(seesCard(graph, memberId, call.input.cardId, now) ? "unsupported" : "unavailable");
-      if (call.op === "wire.set" || call.op === "wire.delete") {
-        const named = call.op === "wire.set" && typeof call.input.who === "object" ? call.input.who : null;
-        let proposed = call as Parameters<typeof previewWire>[1];
-        if (named !== null && proposed.op === "wire.set")
-          try {
-            const who = machineMember(sql, graph, memberId, named.machine, now);
-            proposed = { ...proposed, input: { ...proposed.input, who } };
-          } catch (error) {
-            if (!(error instanceof OpFailure)) throw error;
-            return answer(error.code === "not-found" ? "unavailable" : "machine");
-          }
-        const view = previewWire(graph, proposed, {
-          memberId,
-          preview,
-          passkey,
-          now,
-          plugin: null,
-          pauseMode: pauseModeOf(sql),
-        });
-        if (call.impactId !== undefined && "impactId" in view && call.impactId !== view.impactId)
-          return answer("stale", ["control"], ["access"]);
-        if (view.kind === "unavailable") return answer("unavailable");
-        if (view.kind === "blocked") return answer(view.reason, ["control"], ["access"]);
-        const result = answer(view.kind, ["control"], ["access"]);
-        const notes = view.effects.filter(
-          (each) => (each === UNSEEN_RECIPIENT && named === null) || each === UNSEEN_APPROVER,
-        );
-        return {
-          ...result,
-          message: [result.message, ...notes].join(" "),
-          ...(view.kind === "approval" && approver(view.approverId)),
-        };
-      }
       const { cardId } = call.input;
       if (!seesCard(graph, memberId, cardId, now)) return answer("unavailable");
       if (pauseModeOf(sql) !== "off") return answer("paused");
