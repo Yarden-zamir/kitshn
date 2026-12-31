@@ -56,6 +56,8 @@ export interface IdentitySharing {
   readonly trust: Trust;
   readonly methods: readonly VerificationMethod[];
   readonly extendedWrites: boolean;
+  /** kitshn is paused, so it only takes shares away. */
+  readonly paused?: boolean;
   /** An owner. */
   readonly manageTrust: boolean;
   /** May change the settings for verification, or ask for it. */

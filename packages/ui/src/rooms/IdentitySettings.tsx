@@ -186,7 +186,7 @@ export function IdentitySettings({
             hardware or how you unlocked it.
           </p>
           <strong>Default for permissions that require verification</strong>
-          {!identity.extendedWrites ? (
+          {!identity.extendedWrites || identity.paused ? (
             <p role="status">{ageLabel(identity.trust.defaultAgeMs) + " · Editing unavailable"}</p>
           ) : stale ? (
             <>

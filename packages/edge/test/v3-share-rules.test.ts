@@ -9,7 +9,7 @@ import {
 } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
-import { addMemberEdge, putMember, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { accessToken } from "./access.ts";
 import { type Fixture, TWO, approval, kimVerifies, plainScenario, scenario } from "./two-approvals.ts";
 
@@ -845,5 +845,36 @@ describe("a change of a share under an approval and a passkey", () => {
       ok: false,
       error: { code: "refused", message: expect.stringContaining(refusal) },
     });
+  });
+});
+
+describe("while kitshn is paused", () => {
+  const review = async (f: Fixture, change: (snapshot: Record<string, string>) => object) => {
+    const read = await f.identity<Record<string, string>>("owner", "sharing/snapshot", {});
+    const { viewer, revision } = read;
+    const proposal = { viewer, revision, requestId: crypto.randomUUID(), ...change(read) };
+    return f.identity<Refusal & { effects?: string[] }>("owner", "sharing/review", proposal);
+  };
+  for (const mode of ["pause", "lockdown"])
+    scenario(`somebody reads a removal and takes the share away, in a ${mode}`, async (f) => {
+      f.shareAll([{ id: ID, who: "kim", targetKind: "card", targetId: "app", requirements: [] }]);
+      putMeta(f.sql, "pause_mode", mode);
+      f.changed();
+      const list = await f.own("owner", "state.access", { _passive: true, cardId: "app" });
+      expect(list).toMatchObject({ data: { canInvite: false, canRemove: true } });
+      const read = await review(f, () => ({ wires: [{ id: ID, delete: true }] }));
+      expect(read.effects![0]).toContain("loses this share");
+      expect(await f.confirm("owner", read)).toMatchObject({ state: "committed" });
+      expect(f.sql.exec("SELECT id FROM wires WHERE id=?", ID).toArray()).toEqual([]);
+    });
+  scenario("nobody gives or changes a share, or the settings for verification", async (f) => {
+    f.shareAll([{ id: ID, who: "kim", targetKind: "card", targetId: "app", requirements: [] }]);
+    f.pause(true);
+    f.changed();
+    const paused = { error: { reason: "paused" } };
+    expect(await review(f, () => ({ wires: [filled({ who: "jo" })] }))).toMatchObject(paused);
+    expect(await review(f, () => ({ wires: [filled({ id: ID, level: "use" })] }))).toMatchObject(paused);
+    const trust = { defaultAgeMs: 60_000, providers: [] };
+    expect(await review(f, () => ({ trust }))).toMatchObject(paused);
   });
 });

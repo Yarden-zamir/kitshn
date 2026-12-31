@@ -4,6 +4,7 @@ import {
   type AskId,
   type ChangeId,
   type OpOutput,
+  type PauseMode,
   type PolicyWire,
   type WireId,
   CHANGED_SINCE_READ,
@@ -49,11 +50,11 @@ const current = {
 };
 const input = world([direct, team]);
 const graph = buildGraph(input);
-function fixture(partial = false, approval = false, viewer = M("alice")) {
+function fixture(partial = false, approval = false, viewer = M("alice"), pauseMode: PauseMode = "off") {
   const snapshot = {
     viewer,
     admin: !partial,
-    pauseMode: "off" as const,
+    pauseMode,
     graph: input,
     layout: EMPTY_LAYOUT,
     recipeNeeds: {},
@@ -942,6 +943,28 @@ it("disables edits for explicit Wires on a reader-only server", async () => {
   expect(screen.queryByText("Review removal")).toBeNull();
   expect(screen.queryByText("Review access")).toBeNull();
 });
+it.each(["pause", "lockdown"] as const)(
+  "takes a share away in a %s, and changes nothing else",
+  async (mode) => {
+    const identity = { ...identityFixture(), paused: true };
+    const { open, click, read, runCall } = fixture(false, false, M("alice"), mode);
+    const normal = read.getMockImplementation()!;
+    read.mockImplementation(async (query) => ({ ...(await normal(query)), canInvite: false }) as never);
+    runCall.mockResolvedValue({ ok: true, data: { changeId: "1" as ChangeId } });
+    open(graph, identity);
+    await click(/^bob ends/);
+    expect(screen.queryByText("Review access")).toBeNull();
+    await click("Review removal");
+    await click("Confirm changes");
+    expect(runCall).toHaveBeenCalledWith(
+      { name: "wire.delete", input: { wireId: direct.id } },
+      expect.objectContaining({ click: true }),
+    );
+    cleanup();
+    render(<IdentitySettings identity={identity} onCommitted={vi.fn()} />);
+    expect(screen.getByText(/Editing unavailable/)).toBeTruthy();
+  },
+);
 it("blocks incapable methods and restores the inherited duration", async () => {
   const identity = identityFixture();
   const { open, click } = fixture();
