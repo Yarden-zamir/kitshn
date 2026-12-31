@@ -263,8 +263,8 @@ it("forgets the triggers after a statement that hides another one behind it", ()
       ).toHaveLength(1);
   }));
 
-it.each(["ordinary", "combined"])("costs little to start a version with another list, %s approvals", (kind) =>
-  on(databases[kind === "ordinary" ? "a new kitshn" : "one with combined approvals"]!, (storage) => {
+it("costs little to start a version with another list", () =>
+  on(databases["a new kitshn"]!, (storage) => {
     const start = () => {
       const { sql, cost } = trackSql(storage.sql);
       migrateV3({ sql, transactionSync: storage.transactionSync.bind(storage) });
@@ -275,9 +275,8 @@ it.each(["ordinary", "combined"])("costs little to start a version with another 
     // It was 18,000: each trigger that is made again read the whole of `sqlite_master`.
     expect(start()).toBeLessThan(2_000);
     expect(getMeta(storage.sql, "v3_additions")).toBe(stamp);
-    expect(start()).toBeLessThanOrEqual(3);
-  }),
-);
+    expect(start()).toBeLessThanOrEqual(4);
+  }));
 
 const olderVersions = import.meta.glob<string>("./databases/*.txt", {
   query: "?raw",

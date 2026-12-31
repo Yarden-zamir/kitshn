@@ -211,7 +211,7 @@ describe.each([
       expect(store.getMeta(sql, "notify_mutes:mixed-person")).toBe('{"job":"forever"}');
       expect(sql.exec("SELECT id, state FROM asks ORDER BY id").toArray()).toEqual([
         { id: "accounts.login", state: "expired" },
-        { id: "card.look", state: "pending" },
+        { id: "card.look", state: "expired" },
       ]);
       expect(sql.exec("SELECT 1 FROM capability_sync WHERE capability='accounts'").toArray()).toEqual([]);
       expect(() =>

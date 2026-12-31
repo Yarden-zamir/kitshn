@@ -418,9 +418,6 @@ it.each(["null", "{", "", "7"])("a stored map that holds %j is built again", (br
 );
 
 const all = [...GRAPH_TABLES].toSorted();
-const ordinaryTables = GRAPH_TABLES.filter(
-  (table) => table !== "wire_requirements" && table !== "trust_settings",
-);
 const triggerNames = (sql: SqlStorage) =>
   sql
     .exec<{ name: string }>(
