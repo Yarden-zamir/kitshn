@@ -1877,7 +1877,8 @@ async function run(
   const sql = storage.sql;
   const made = madeBefore(loadGraph(sql), caller, call, hash, plugins);
   if (made) {
-    plugins.command?.confirm(made);
+    // A page sends the call of its request again, so the receipt names that request.
+    plugins.command?.confirm(made, plugins.command.askId);
     return { result: { ok: true, data: made }, events: [] } satisfies OpOutcome;
   }
   if ((call.op === "wire.share" || call.op === "wire.set") && !caller.siteButton && !caller.plugin) {

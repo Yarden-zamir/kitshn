@@ -87,6 +87,42 @@ const LOST =
 /** Whose changes still waited as the page stopped following their requests. */
 let lostOf: string | undefined;
 
+/** A place that shows how a change goes on, instead of the notice of the map. It only listens: the change waits without it. */
+export interface Listener {
+  readonly waits: (text: string) => void;
+  readonly ended: () => void;
+  /** The page does not hear of the request any more, so its person has to press again. */
+  readonly lost: () => void;
+}
+const listeners = new Map<string, Listener>();
+/** What this page heard of each request last, for a place that comes later. null: it is over. */
+const heard = new Map<string, string | null>();
+/** false: no place shows it, so the notice of the map does. */
+function tellPlace(id: string, text: string | null): boolean {
+  heard.set(id, text);
+  const place = listeners.get(id);
+  if (!place) return false;
+  if (text === null) place.ended();
+  else place.waits(text);
+  return true;
+}
+/** Nothing that this page heard of it counts any more. */
+function loseTouch(id: string) {
+  heard.delete(id);
+  listeners.get(id)?.lost();
+}
+export function listenTo(id: string, listener: Listener): () => void {
+  listeners.set(id, listener);
+  const text = heard.get(id);
+  if (text === null) listener.ended();
+  else if (text !== undefined) listener.waits(text);
+  return () => {
+    if (listeners.get(id) === listener) listeners.delete(id);
+  };
+}
+/** Its person took it back here, so nobody has to hear how it ended. */
+export const waitsNoMore = (id: string) => void waiting.end(id);
+
 /** Follows a request until somebody answers it. The function that it gives back ends that. */
 type Watch = (id: string, operation: Pending) => () => void;
 let watch: Watch | undefined;
@@ -196,6 +232,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         }
         if (exact && view.state === "pending") {
           const text = waitingText(view, operation);
+          if (tellPlace(id, readerText(view))) continue;
           // Once in one place: a notice would stay after Stop waiting.
           if (show(id, operation, text)) continue;
           if (!told.has(id)) finish(text);
@@ -204,6 +241,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         }
         if (!exact || view.state !== "ready") {
           mine.end(id);
+          if (tellPlace(id, null)) continue;
           inDialog(operation, (dialog) => dialog.close());
           finish(endOf(view));
           continue;
@@ -220,8 +258,10 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
           retry().then(
             (result) => {
               const { dialog } = operation;
+              if (result.ok && tellPlace(id, null)) return;
               if (result.ok && dialog?.went && dialogs.includes(dialog)) dialog.went();
-              else if (watch === register)
+              else if (watch === register) {
+                if (!result.ok) loseTouch(id);
                 finish(
                   result.ok
                     ? "Change applied."
@@ -229,8 +269,10 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
                       ? result.error.message
                       : "The change wasn’t confirmed. Check the map before trying again.",
                 );
+              }
             },
             () => {
+              loseTouch(id);
               if (watch === register) finish("No reply. Check the map before trying again.");
             },
           ),
@@ -243,6 +285,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
       if (watch === register) watch = undefined;
       for (const [id, operation] of left) {
         operation.reader?.lost();
+        loseTouch(id);
         inDialog(operation, (dialog) => dialog.show({ id, text: LOST, stop: null }));
       }
       if (left.some(([, { reader }]) => !reader)) lostOf = member;

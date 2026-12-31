@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Identity } from "../ask/identity.ts";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -25,6 +25,17 @@ export function useMapSharing(
     [login],
   );
   const receipts = useSyncExternalStore(client?.subscribe ?? noop, client?.list ?? none);
+  // Its person confirmed the change already, and kitshn takes it only if it still does exactly what they read. So it goes
+  // on by itself once nothing is missing, one time. If that fails, the Inbox still has its button.
+  const sent = useRef(new Set<string>());
+  useEffect(() => {
+    if (!client || !map) return;
+    for (const { id, state } of receipts)
+      if (state === "ready" && !sent.current.has(id)) {
+        sent.current.add(id);
+        void client.retry(id, map);
+      }
+  }, [client, map, receipts]);
   // A verification may also be listed in the authenticated request inbox.
   const count = receipts.filter(
     (item) =>
