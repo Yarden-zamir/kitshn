@@ -128,7 +128,6 @@ import {
   type Caller,
   type Gated,
   PAUSED_ASK_MESSAGE,
-  PROVERS_SAY,
   pageOf,
   peopleOf,
   pickApprover,
@@ -796,10 +795,14 @@ export function gateSeveral(
   let people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
   const weak =
     !!people.readers?.length && call.approvers?.enough(people.readers, call.requirements) === false;
-  if (weak && call.approvers) {
+  const { approvers } = call;
+  if (weak && approvers) {
     // Whoever of a group says yes has to hold it, so only those who do are asked.
-    call = { ...call, gaining: [...(call.gaining ?? []), ...call.approvers.tooLittle] };
+    call = { ...call, gaining: [...(call.gaining ?? []), ...approvers.tooLittle] };
     people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
+    // Only the caller is left, whose passkey does not give it. An owner decides, before they verify for nothing.
+    if (people.readers?.length && !approvers.enough(people.readers, call.requirements))
+      throw new MoreThanHeld(approvers.gifts);
   }
   let { readers } = people;
   let instead: Instead | undefined = deploys?.instead;
@@ -918,7 +921,6 @@ export function gateSeveral(
         readsOf(sql, graph, { op, readers, caller: caller.memberId }, s.now()),
       ),
       ...recipeLine(op, asks),
-      ...(provers.length > 0 ? [PROVERS_SAY] : []),
     ],
     ...(call.share ? { subjects: peopleOf(call.share) } : {}),
     ...(call.wireChange

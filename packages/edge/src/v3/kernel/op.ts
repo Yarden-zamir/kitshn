@@ -2627,7 +2627,8 @@ async function run(
       const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
-        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql), spec.titles);
+        const said = { ...asked, provers: spec.provers as readonly MemberId[] | undefined };
+        const page = describeAsk(sql, graph, caller, said, readers, hash, now, loadGraph(sql), spec.titles);
         // This throws inside the transaction, so nothing of it stays.
         if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
@@ -3892,7 +3893,7 @@ function standingAsk(
 }
 
 /** Why somebody needs a passkey for a yes, on the page before it. */
-export const PROVERS_SAY = line.detail(
+const PROVERS_SAY = line.detail(
   "Whoever has this access only with a passkey confirms the approval with one.",
 );
 /**
@@ -4061,7 +4062,7 @@ function askOne(
         personPasskey: needsPerson,
         personAsks,
         ...(call.byOwner ? { owner: true as const, oneUse: true } : {}),
-        ...(provers.length > 0 ? { provers, lines: [...(call.lines ?? []), PROVERS_SAY] } : {}),
+        ...(provers.length > 0 ? { provers } : {}),
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
         ...(sources === undefined ? {} : { sources }),
@@ -5510,6 +5511,7 @@ export function describeAsk(
         )
       : []),
     ...(ask.lines ?? []),
+    ...(ask.provers?.length ? [PROVERS_SAY] : []),
     ...reviewedFor(ask.review, reads),
     // An ordinary Ask shows its text, as before.
     ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
