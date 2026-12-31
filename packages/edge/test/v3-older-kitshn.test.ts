@@ -38,7 +38,7 @@ const apps: Record<string, { id?: string; claim?: object; key?: string; driver: 
   // From a computer, since 3.0.
   desk: { claim: { repo: "acme/desk" }, driver: "cf-worker", host: "desk.example.com" },
   "desk late": { claim: { repo: "acme/desk" }, key: "late", driver: "cf-worker", host: "late.example.com" },
-  "folder notes": {
+  notes: {
     claim: { folder: "0123456789abcdef".repeat(4), name: "notes" },
     driver: "cf-worker",
     host: "notes.example.com",
@@ -102,7 +102,7 @@ describe.each(Object.entries(databases))("after an update of %s", (_, text) => {
         expect(await op(pr, "deploy.preview_ensure", preview), name).toMatchObject({ ok: true });
       }
     }
-    expect(apart).toBe(text.includes("folder notes") ? 6 : 3);
+    expect(apart).toBe("notes" in before ? 6 : 3);
   });
 
   it("gives an app that comes again after a deletion another card", async () => {
