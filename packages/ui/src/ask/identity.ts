@@ -1,7 +1,7 @@
 import { isRecord, refusalIn } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { mapRequestsWait } from "../lib/map-requests.ts";
-import { checkPlan, identityLogin } from "../lib/op.ts";
+import { checkPlan, identityLogin, isRedirectResponse } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
 
 import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
@@ -152,6 +152,13 @@ export class NotSent extends Error {
     super("Nothing was sent. Press again to answer.", { cause });
   }
 }
+/** Cloudflare asks for a login before it lets the call through, so kitshn never got it. */
+class LoginNeeded extends NotSent {}
+/** Whether only a new passkey login helps, and the call with the old one recorded nothing. */
+export const needsPasskey = (error: unknown) =>
+  error instanceof LoginNeeded ||
+  (error instanceof Refusal &&
+    (error.reason === "passkey-too-old" || error.reason === "passkey-from-before"));
 /** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
 export function reasonFor(error: unknown, unknown: string) {
   // The native side of Kitshn Desktop throws its text for a person as it is.
@@ -159,7 +166,7 @@ export function reasonFor(error: unknown, unknown: string) {
   return text === "" ? unknown : text;
 }
 
-// Mutations never go through a redirect or automatic retry, even after Access renewal.
+// Mutations never go through a redirect. A caller sends one again only after `needsPasskey`.
 async function post(path: string, body: unknown, signal: AbortSignal) {
   signal.throwIfAborted();
   signal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
@@ -170,14 +177,15 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     mode: "same-origin",
     credentials: "same-origin",
     cache: "no-store",
-    redirect: "error",
+    redirect: "manual",
     signal,
   });
+  if (isRedirectResponse(result)) throw new LoginNeeded();
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"), result.ok);
   if ([401, 403, 409].includes(result.status)) {
     const refused = refusedIn(await result.json().catch(() => null));
-    if (result.status !== 409) throw new SignedOut(refused?.message ?? "");
+    if (result.status !== 409) throw new SignedOut(refused?.message ?? "", refused?.reason);
     if (refused) throw refused;
   }
   check(result.ok && !result.redirected);
@@ -226,6 +234,8 @@ const needs = (value: unknown): readonly Need[] =>
 
 export class Identity {
   readonly account: Person;
+  /** When this page last saw a passkey login of Cloudflare, which counts for ten minutes. */
+  passkeyAt = 0;
   private expires: number;
   private readonly lifetime = new AbortController();
   private listeners = new Set<() => void>();
