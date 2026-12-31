@@ -7,7 +7,7 @@ export const loginOverText = (state: IdentityState["state"]) =>
   state === "other-account"
     ? "This browser has another account now. Sign in again."
     : state === "signed-out"
-      ? "Signed out of requests."
+      ? "Signed out of kitshn."
       : "Your login ended. Sign in again.";
 
 export const LoginOver = ({

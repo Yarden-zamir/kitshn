@@ -930,6 +930,21 @@ describe("after this sign-in at Cloudflare was signed out here", () => {
     expect(op.identityLogin).not.toHaveBeenCalled();
   });
 
+  it("learns nothing about this sign-in from an answer to the passkey", async () => {
+    const accepted = { accepted: true };
+    routes({
+      "/api/identity/logout": () => ended(200, accepted),
+      "/op/passkey/identity/logout": () => accepted,
+    });
+    const client = new Identity(person, Date.now() + 60_000, vi.fn());
+    const { signal } = new AbortController();
+    await client.send("logout", {}, signal);
+    expect(signInOver()).toBe("leave");
+    await client.send("logout", {}, signal, true);
+    expect(signInOver()).toBe("leave");
+    client.close();
+  });
+
   it("waits with it for unfinished work", async () => {
     const assign = page();
     routes({ "/api/identity/refresh": no, "/api/identity/capabilities": no });

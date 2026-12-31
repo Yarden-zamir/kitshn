@@ -500,7 +500,7 @@ function Connected({
               )}
               {notice && <span role="status">{notice}</span>}
               <Button disabled={adding || !!prompt} onClick={() => void signOut()}>
-                Sign out of requests
+                Sign out of kitshn
               </Button>
             </div>
           </div>
