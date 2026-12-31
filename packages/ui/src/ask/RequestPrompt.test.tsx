@@ -379,7 +379,7 @@ it("shows the command of a request about one command once", () => {
   expect(once.container.querySelector(".ask-row-command")).toBeNull();
   once.unmount();
   // A service runs one command, and this row another one.
-  const service = show({ op: "service.apply", command: { ...command, argv: ["./serve"] } });
+  const service = show({ op: "exec.run", command: { ...command, argv: ["./serve"] } });
   expect(service.container.querySelector(".ask-row-command")!.textContent).toContain("make it");
 });
 it("never folds what can hurt, also when it names a row", () => {
@@ -426,7 +426,7 @@ it("names the program of a script and its size in the title, and shows all of it
   expect(block("How the script starts")).toContain("/usr/bin/env python3 deploy.py staging");
 });
 
-it("says of a service what it can reach, before its command and the red boxes", () => {
+it("says of a command that goes on what it can reach, before its command and the red boxes", () => {
   const show = (op: string) => {
     const { container, unmount } = render(
       <RequestPrompt
@@ -456,9 +456,8 @@ it("says of a service what it can reach, before its command and the red boxes", 
     unmount();
     return text;
   };
-  const text = show("service.publish");
+  const text = show("actions.configure");
   const order = [
-    "Start a new version of Status page",
     "It runs directly on Studio.",
     "What it does stays done.",
     "Kim set TOKEN. You do not see its value",
@@ -467,7 +466,6 @@ it("says of a service what it can reach, before its command and the red boxes", 
   ].map((part) => text.indexOf(part));
   expect(order).not.toContain(-1);
   expect(order).toEqual(order.toSorted((a, b) => a - b));
-  expect(show("service.apply")).toContain("Start Status page with this command");
 });
 
 it("says before the touch what else a verification opens, and for which login", () => {
@@ -674,11 +672,6 @@ it("says what each answer does below the warnings, until somebody approved it on
   const once = newApp({ answered: true, without: "shares" });
   expect(boxes({ ...once, decision })).toEqual([["More than it seems", undefined]]);
   expect(titleOf({ ...made, decision })).toBe("New app from acme/shop");
-  const again = { ...decision, headline: "Let shop run on studio again" };
-  expect(titleOf({ ...made, op: "service.publish", decision: again })).toBe("Let shop run on studio again");
-  expect(titleOf({ ...made, op: "service.publish", decision: { ...again, access: "none" } })).toMatch(
-    /^Start a new version of /,
-  );
 });
 it("says how long the yes to a preview lasts", () => {
   const view = { ...newApp({}, "none"), op: "deploy.preview_ensure" };
@@ -1329,7 +1322,7 @@ it("says what can differ at each run before what cannot be undone, and when it r
   expect(order).toEqual(order.toSorted((a, b) => a - b));
 });
 
-it.each(["deploy.start", "service.apply", "release.deploy", "cf-app.deploy"])(
+it.each(["deploy.start", "release.deploy", "cf-app.deploy"])(
   "says what %s runs by itself before how its runs can differ, and what the approval counts for",
   (op) => {
     const { container } = render(
@@ -1383,7 +1376,7 @@ it("the name of a variable cannot hide a part of itself", () => {
     <RequestPrompt
       request={{
         ...request,
-        op: "service.apply",
+        op: "exec.run",
         names: { caller: "Kim", target: "Status page" },
         command: { argv: ["./x"], service: true, facts: [], variables: [name], input: "none" },
         decision: { headline: null, lines: [line.decides("x")], undo: { lost: "y" }, access: "none" },

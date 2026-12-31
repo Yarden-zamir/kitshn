@@ -23,7 +23,6 @@ export const HIDDEN_PLACE = "Runs on a machine that you do not see";
 export function placementWarning(card: Card, records: PlacementRecords) {
   const record = records && Object.hasOwn(records, card.id) ? records[card.id] : undefined;
   if (record?.missing) return NOT_HERE;
-  if (record?.unconfirmed) return "Service activation unconfirmed";
   if (!record?.deployed) return null;
   if (record.hidden) return HIDDEN_PLACE;
   if (!record.lastDeploy) return "Deployment place unknown";

@@ -21,27 +21,26 @@ const deploy = (f: Fixture, driver: string, room: string) =>
   f.op("owner", "deploy.ensure_card", { ...WORK, driver, suggest: { room } });
 
 describe("the ID of a new app card", () => {
-  for (const before of ["compose", "service"])
-    scenario(`is not the one of a deleted card (${before}, then compose in another Room)`, async (f) => {
-      setUp(f);
-      const one = await deploy(f, before, "garden");
-      expect(one).toMatchObject({ ok: true, data: { created: true, placeId: "box" } });
-      const { cardId } = one.data;
-      // While the card is there, the same call finds it.
-      expect(await deploy(f, before, "garden")).toMatchObject({ data: { created: false, cardId } });
-      const gone = await f.op("owner", "card.delete", { cardId });
-      const two = await deploy(f, "compose", "private");
-      expect(two).toMatchObject({ ok: true, data: { created: true, roomId: "private" } });
-      expect(two.data.cardId).not.toBe(cardId);
-      // Undo brings the old card back beside it, with its own ID and so its own data.
-      expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({
-        ok: true,
-      });
-      expect([getCard(f.sql, cardId)?.roomId, getCard(f.sql, two.data.cardId)?.roomId]).toEqual([
-        "garden",
-        "private",
-      ]);
+  scenario("is not the one of a deleted card, also in another Room", async (f) => {
+    setUp(f);
+    const one = await deploy(f, "compose", "garden");
+    expect(one).toMatchObject({ ok: true, data: { created: true, placeId: "box" } });
+    const { cardId } = one.data;
+    // While the card is there, the same call finds it.
+    expect(await deploy(f, "compose", "garden")).toMatchObject({ data: { created: false, cardId } });
+    const gone = await f.op("owner", "card.delete", { cardId });
+    const two = await deploy(f, "compose", "private");
+    expect(two).toMatchObject({ ok: true, data: { created: true, roomId: "private" } });
+    expect(two.data.cardId).not.toBe(cardId);
+    // Undo brings the old card back beside it, with its own ID and so its own data.
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({
+      ok: true,
     });
+    expect([getCard(f.sql, cardId)?.roomId, getCard(f.sql, two.data.cardId)?.roomId]).toEqual([
+      "garden",
+      "private",
+    ]);
+  });
 
   scenario("stays the same for a preview, and other cards change nothing", async (f) => {
     setUp(f);

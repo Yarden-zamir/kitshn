@@ -244,8 +244,6 @@ describe("what each operation leaves behind", () => {
     ["member.set", {}, "graph"],
     ["card.create", {}, "graph"],
     ["actions.webhook_token", {}, "forever"],
-    ["routes.configure", { routes: [{}] }, "forever"],
-    ["routes.configure", { routes: [] }, "none"],
     ["wire.set", { endsAt: null }, "forever"],
     ["wire.set", { endsAt: 200 }, { until: 200 }],
     ["wire.delete", {}, "none"],

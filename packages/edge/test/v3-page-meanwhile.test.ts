@@ -1,10 +1,9 @@
-// A dropped page and the opt-in to the local network, where something else changes while their request is open.
+// A dropped page, where something else changes while its request is open.
 import { dropManifest, type SiteDrop } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { getCard, patchCapabilityConfig, putCard, putMember, totalChanges } from "../src/v3/db/store.ts";
-import { card } from "../src/v3/db/testkit.ts";
+import { putMember, totalChanges } from "../src/v3/db/store.ts";
 import { manifestOf } from "./site.ts";
-import { type Fixture, FILES, HOUR, TWO, approval, machineOf, scenario } from "./two-approvals.ts";
+import { type Fixture, FILES, HOUR, TWO, scenario } from "./two-approvals.ts";
 
 const drop = async (
   more: {
@@ -174,85 +173,4 @@ describe("a dropped page", () => {
       expect(writes.slice(3)).toEqual([0, 0, 0]);
     },
   );
-});
-
-describe("only the local network", () => {
-  const optIn = (f: Fixture, who = "bot") =>
-    f.op(who, "deploy.ensure_card", {
-      cardId: "app",
-      key: "app",
-      driver: "compose",
-      hostnames: ["app.example.com"],
-      ingress: "lan",
-    });
-  const ingress = (f: Fixture) => getCard(f.sql, "app")!.capabilities.workload!.config["ingress"];
-  scenario("the title says what happens", async (f) => {
-    machineOf(f);
-    setUp(f);
-    const { askId } = await optIn(f);
-    const { decision, op, text } = (await f.view("owner", askId!))!;
-    // The page shows a text of up to 110 characters as its title (`sentenceOf`).
-    expect([op, decision!.headline, text]).toEqual([
-      "deploy.ensure_card",
-      null,
-      expect.stringMatching(/^Serve app only on the network of box$/),
-    ]);
-  });
-  scenario("only on the machine of the page, and once for two calls", async (f) => {
-    machineOf(f);
-    putCard(
-      f.sql,
-      card("den", {
-        roomId: "garden",
-        capabilities: {
-          place: {
-            machine: { clientId: "den.access", key: { kind: "public", publicKey: "d", fingerprint: "d" } },
-          },
-        } as never,
-      }),
-    );
-    setUp(f);
-    await f.everybody((await optIn(f)).askId);
-    const app = getCard(f.sql, "app")!;
-    putCard(f.sql, { ...app, placeId: "den" as never });
-    f.changed();
-    const moved = await optIn(f);
-    expect([moved.ok, ingress(f)]).toEqual([false, undefined]);
-    putCard(f.sql, app);
-    f.changed();
-    await f.everybody((await optIn(f)).askId).catch(() => {});
-    await Promise.all([optIn(f), optIn(f)]);
-    expect(ingress(f)).toBe("lan");
-    expect(f.requests().filter((closed) => closed === "consumed").length).toBe(1);
-  });
-  scenario("the port that opens after the approval asks again, and off is the old way", async (f) => {
-    machineOf(f);
-    f.share([approval("owner")]);
-    f.changed();
-    f.flags.enabled = false;
-    const { askId, identityRequest } = await optIn(f);
-    expect([askId !== undefined, identityRequest]).toEqual([true, undefined]);
-    for (const duration of ["once"]) {
-      const yes = { askId, answer: "approve", duration, targetScope: "card", opScope: "op" };
-      expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
-    }
-    patchCapabilityConfig(
-      f.sql,
-      "app" as never,
-      "workload",
-      (config: object) => ({ ...config, lanPort: 8080 }) as never,
-    );
-    const other = await optIn(f);
-    expect([other.ok, ingress(f)]).toEqual([false, undefined]);
-    const yes = {
-      askId: other.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    };
-    expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
-    expect(await optIn(f)).toMatchObject({ ok: true });
-    expect([ingress(f), f.requests()]).toEqual(["lan", []]);
-  });
 });

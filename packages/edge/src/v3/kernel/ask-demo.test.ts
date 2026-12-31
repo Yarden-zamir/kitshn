@@ -112,13 +112,6 @@ const CALLS: Readonly<Record<string, object>> = {
       },
     },
   },
-  "ask-service": {
-    command: ["node", "server.js", "--public", "--port", "8080"],
-    hostnames: ["status.example.com"],
-    port: 8080,
-    key: "k".repeat(43),
-    restart: "always",
-  },
   "ask-link-repo": {
     repo: "example/shop",
     previewTrust: "same-repo",
@@ -150,7 +143,7 @@ const CALLS: Readonly<Record<string, object>> = {
     ),
   },
   "ask-long-command": {
-    command: [
+    argv: [
       "bash",
       "-c",
       [

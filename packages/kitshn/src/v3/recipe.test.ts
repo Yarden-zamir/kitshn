@@ -5,7 +5,6 @@ import {
   cardOf,
   composeFileIssue,
   expiresInMs,
-  ingressOf,
   memoryBytes,
   normalizePreviewLimits,
   pluginKindOf,
@@ -27,12 +26,12 @@ it("validates routable sibling references while allowing partial stored recipe d
     },
     needs: { apps: ["api"] },
   };
-  const service = { card: "api", service: { command: ["node", "server.js"] } };
+  const app = { card: "api", "cf-app": { main: "w.ts", compatibilityDate: "2026-01-01" } };
   expect(storedPluginKind("board", board)).toBe("release");
-  expect(validateRecipe({ board, api: service })).toContainEqual(
+  expect(validateRecipe({ board, api: app })).toContainEqual(
     expect.objectContaining({ path: "board.site.active.hooks.sum.target" }),
   );
-  const api = { ...service, service: { ...service.service, hostname: "calculator.example.com" } };
+  const api = { ...app, "cf-app": { ...app["cf-app"], hostname: "calculator.example.com" } };
   expect(validateRecipe({ board, api })).toEqual([]);
   expect(validateRecipe({ board: { site: board.site }, api })).toContainEqual(
     expect.objectContaining({ path: "board.site.active.hooks.sum.target" }),
@@ -107,62 +106,6 @@ describe("validateRecipe", () => {
       "app.compose.hostname",
     ]);
     expect(issuesOf(withApp({ plugin: { config: {} } }))).toEqual(["app.plugin.kind"]);
-  });
-
-  it("accepts only scoped LAN route declarations for machine apps", () => {
-    const route = {
-      kind: "http",
-      hostname: "*.example.test",
-      protocols: ["http", "https"],
-      pathPrefix: "/reports",
-      stripPrefix: true,
-    };
-    const gateway = { gatewayId: "front", routes: [route], serveOffline: true };
-    const site = { output: "dist", runsOn: "office" };
-    expect(validateRecipe({ pages: { site, gateway } })).toEqual([]);
-    expect(validateRecipe({ pages: { site, gateway: { ...gateway, routes: [] } } })).toEqual([]);
-    for (const bad of [
-      { site: { output: "dist" }, gateway },
-      { site, gateway, previews: { hostname: "site-pr-{pr}.example.test" } },
-      { file: { path: "file.html" }, gateway },
-      { site, gateway: { ...gateway, cardId: "other" } },
-      ...[
-        { ...route, target: { host: "localhost", port: 80 } },
-        { ...route, pathPrefix: "/../admin" },
-        { ...route, protocols: [] },
-        { kind: "tcp", port: 0 },
-      ].map((item) => ({ site, gateway: { ...gateway, routes: [item] } })),
-    ])
-      expect(validateRecipe({ pages: bad })).not.toEqual([]);
-  });
-
-  it("accepts LAN ingress only where a machine serves the card", () => {
-    const lan = { ingress: "lan" } as const;
-    expect(
-      validateRecipe({
-        web: { compose: { file: "compose.yaml", hostname: "tools.corp.internal", ...lan } },
-        docs: { site: { output: "dist", runsOn: "office", ...lan } },
-        pages: { site: { output: "dist", ...lan }, card: "pages" },
-        sync: { service: { command: ["sync"], ...lan } },
-      }),
-    ).toEqual([]);
-    expect(ingressOf({ service: { command: ["sync"] } })).toBeNull();
-    expect(ingressOf({ service: { command: ["sync"], ...lan } })).toBe("lan");
-    // A stored recipe from before ingress names only its gateway, which still means LAN.
-    expect(ingressOf({ service: { command: ["sync"] }, gateway: { gatewayId: "front", routes: [] } })).toBe(
-      "lan",
-    );
-    for (const [app, path] of [
-      [{ site: { output: "dist", ...lan } }, "app.site.runsOn"],
-      [{ "cf-app": { main: "w.ts", compatibilityDate: "2026-01-01", ...lan } }, "app.cf-app.ingress"],
-      [{ ports: { hostname: "game.example.com", port: 1, protocol: "tcp", ...lan } }, "app.ports.ingress"],
-      [{ service: { command: ["sync"], ingress: "tunnel" } }, "app.service.ingress"],
-      [
-        { compose: { file: "compose.yaml", hostname: "web.example.com", ...lan }, previews: {} },
-        "app.previews",
-      ],
-    ] as const)
-      expect(issuesOf({ app })).toEqual([path]);
   });
 
   it("accepts large recipes and dependencies across folders", () => {
@@ -323,9 +266,8 @@ describe("validateRecipe", () => {
       "app.backup",
     ]);
     expect(issuesOf(withApp({ ...valid.docs, backup: { paths: ["x"] } }))).toEqual(["app.backup"]);
-    const service = { command: ["bun", "x.ts"] };
-    expect(validateRecipe(withApp({ service, backup: { paths: ["x"] } }))).toEqual([
-      { path: "app.backup", message: "A service app has no backup. Compose apps and ports have one." },
+    expect(validateRecipe(withApp({ ...valid.docs, backup: { paths: ["x"] } }))).toEqual([
+      { path: "app.backup", message: "A site app has no backup. Compose apps and ports have one." },
     ]);
   });
 
@@ -658,10 +600,10 @@ describe("Compose deploy strategies (#384)", () => {
 
 describe("the subscriptions of a recipe (section 1.6)", () => {
   const box = (subscriptions: Record<string, unknown>) => ({
-    box: { service: { command: ["sleep", "1d"] }, subscriptions },
+    box: { site: { output: "x" }, subscriptions },
   });
   const command = { on: "place.login", where: {}, runOn: "mac-1", handler: { kind: "command", run: "true" } };
-  const op = { on: "service.crashed", where: {}, handler: { kind: "op", op: "notify.send", input: {} } };
+  const op = { on: "job.ended", where: {}, handler: { kind: "op", op: "notify.send", input: {} } };
 
   it("takes the three handler forms", () => {
     expect(
@@ -735,7 +677,7 @@ describe("the subscriptions of a recipe (section 1.6)", () => {
     expect(
       validateRecipe({
         ...box({ login: command }),
-        web: { service: { command: ["x"] }, subscriptions: { login: command } },
+        web: { site: { output: "x" }, subscriptions: { login: command } },
       }),
     ).toEqual([
       {

@@ -152,7 +152,6 @@ describe("OpRegistry", () => {
       ["room.rename", { roomId: "r1", name: "" }],
       ["ask.answer", { askId: "a1", answer: "approve" }],
       ["ask.answer", { ...samples["ask.answer"], choice: "has space" }],
-      ["place.set_ingress", { placeId: "m1", ingress: "wan" }],
     ];
     for (const [name, input] of bad)
       expect(() => decodeOpInput(name, input), JSON.stringify(input)).toThrow();

@@ -475,7 +475,7 @@ scenario("asks its person before it shares, and the approval makes the share wit
   expect(asked).toMatchObject({
     ok: false,
     askId: expect.any(String),
-    askUrl: `${origin}/ask/${asked.askId}`,
+    askUrl: `${origin}/ask/${asked.askId}?request=1`,
   });
   const page = await (await f.as("dana", "/api/asks/" + asked.askId)).json<any>();
   expect(page).toMatchObject({

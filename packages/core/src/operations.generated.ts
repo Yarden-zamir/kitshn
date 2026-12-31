@@ -201,7 +201,6 @@ export type AdapterOperations = {
             | "place.wake"
             | "place.boot"
             | "job.ended"
-            | "service.crashed"
             | "github.pushed"
             | "github.pr_synced"
             | "github.tagged"
@@ -441,7 +440,7 @@ export type AdapterOperations = {
   readonly "deploy.ensure_card": {
     readonly input: {
       readonly key: string;
-      readonly driver: "compose" | "cf-worker" | "site" | "service";
+      readonly driver: "compose" | "cf-worker" | "site";
       readonly hostnames: globalThis.ReadonlyArray<string>;
       readonly cardId?: string | null;
       readonly claim?: { readonly repo: string } | { readonly folder: string; readonly name: string };
@@ -475,7 +474,6 @@ export type AdapterOperations = {
           | "place.wake"
           | "place.boot"
           | "job.ended"
-          | "service.crashed"
           | "github.pushed"
           | "github.pr_synced"
           | "github.tagged"
@@ -526,7 +524,6 @@ export type AdapterOperations = {
           | "place.wake"
           | "place.boot"
           | "job.ended"
-          | "service.crashed"
           | "github.pushed"
           | "github.pr_synced"
           | "github.tagged"
@@ -572,7 +569,6 @@ export type AdapterOperations = {
             };
       }>;
       readonly buttons?: boolean;
-      readonly commands?: globalThis.ReadonlyArray<string>;
       readonly unlimitedUploads?: boolean;
       readonly visitorLimits?: {
         readonly perMinute: false | number;
@@ -580,14 +576,12 @@ export type AdapterOperations = {
         readonly perVisitorPerDay: false | number;
       };
       readonly releaseDigest?: string;
-      readonly ingress?: "lan";
       readonly existingPlace?: string;
       readonly view?: { readonly [x: string]: Schema.Json };
     };
     readonly output: {
       readonly cardId: string;
       readonly created: boolean;
-      readonly ingress?: "lan";
       readonly placeId: string | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;
@@ -732,7 +726,6 @@ export type AdapterOperations = {
             | "place.wake"
             | "place.boot"
             | "job.ended"
-            | "service.crashed"
             | "github.pushed"
             | "github.pr_synced"
             | "github.tagged"
@@ -2046,7 +2039,6 @@ export type AdapterOperations = {
             | "place.wake"
             | "place.boot"
             | "job.ended"
-            | "service.crashed"
             | "github.pushed"
             | "github.pr_synced"
             | "github.tagged"
@@ -2231,112 +2223,6 @@ export type AdapterOperations = {
       readonly preview: boolean;
     };
     readonly output: {};
-  };
-  readonly "service.apply": {
-    readonly input: {
-      readonly cardId: string;
-      readonly command: globalThis.ReadonlyArray<string>;
-      readonly restart?: "always" | "on-failure" | "never";
-      readonly port?: number;
-      readonly hostnames?: globalThis.ReadonlyArray<string>;
-      readonly recipeKey?: string;
-      readonly environment?: string;
-      readonly cwd?: string;
-      readonly env?: { readonly [x: string]: string };
-      readonly secretKeys?: globalThis.ReadonlyArray<string>;
-    };
-    readonly output: {
-      readonly status: {
-        readonly state: "running" | "waiting" | "stopped" | "failed" | "needs-env";
-        readonly pid: number | null;
-        readonly restarts: number;
-        readonly restartAt: number | null;
-        readonly lastExit: { readonly code: number | null; readonly at: number } | null;
-      };
-    };
-  };
-  readonly "service.logs": {
-    readonly input: { readonly cardId: string; readonly lines?: number };
-    readonly output: { readonly lines: globalThis.ReadonlyArray<string> };
-  };
-  readonly "service.publish": {
-    readonly input: {
-      readonly cardId: string;
-      readonly command: globalThis.ReadonlyArray<string>;
-      readonly restart?: "always" | "on-failure" | "never";
-      readonly port?: number;
-      readonly hostnames?: globalThis.ReadonlyArray<string>;
-      readonly recipeKey?: string;
-      readonly environment?: string;
-      readonly files?: { readonly count: number; readonly digest: string };
-      readonly envNames?: globalThis.ReadonlyArray<string>;
-      readonly key: string;
-    };
-    readonly output: {
-      readonly notifies?: boolean;
-      readonly kind: "session";
-      readonly jobId: string;
-      readonly placeId: string;
-      readonly pass: string;
-      readonly expiresAt: number;
-      readonly direct: string;
-      readonly relay: string;
-      readonly endsAt?: number;
-      readonly stdin?: boolean;
-      readonly checksInput?: boolean;
-      readonly opening?: boolean;
-      readonly local?: {
-        readonly addresses: globalThis.ReadonlyArray<string>;
-        readonly port: number;
-        readonly name: string;
-        readonly certificate: string;
-      };
-    };
-  };
-  readonly "service.remove": { readonly input: { readonly cardId: string }; readonly output: {} };
-  readonly "service.start": {
-    readonly input: { readonly cardId: string };
-    readonly output: {
-      readonly status: {
-        readonly state: "running" | "waiting" | "stopped" | "failed" | "needs-env";
-        readonly pid: number | null;
-        readonly restarts: number;
-        readonly restartAt: number | null;
-        readonly lastExit: { readonly code: number | null; readonly at: number } | null;
-      };
-    };
-  };
-  readonly "service.status": {
-    readonly input: { readonly cardId: string };
-    readonly output: {
-      readonly status: {
-        readonly state: "running" | "waiting" | "stopped" | "failed" | "needs-env";
-        readonly pid: number | null;
-        readonly restarts: number;
-        readonly restartAt: number | null;
-        readonly lastExit: { readonly code: number | null; readonly at: number } | null;
-      };
-      readonly service: {
-        readonly cardId: string;
-        readonly restart: "always" | "on-failure" | "never";
-        readonly port: number | null;
-        readonly hostnames: globalThis.ReadonlyArray<string>;
-        readonly running: boolean;
-        readonly hasEnv: boolean;
-      } | null;
-    };
-  };
-  readonly "service.stop": {
-    readonly input: { readonly cardId: string };
-    readonly output: {
-      readonly status: {
-        readonly state: "running" | "waiting" | "stopped" | "failed" | "needs-env";
-        readonly pid: number | null;
-        readonly restarts: number;
-        readonly restartAt: number | null;
-        readonly lastExit: { readonly code: number | null; readonly at: number } | null;
-      };
-    };
   };
   readonly "site.approvals": {
     readonly input: { readonly cardId: string };

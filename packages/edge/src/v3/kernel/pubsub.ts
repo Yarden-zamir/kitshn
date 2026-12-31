@@ -3385,7 +3385,7 @@ export class EventEngine {
 
   /**
    * The event types that the daemon of `placeId` should report: the events that a machine publishes (`place.*`,
-   * `service.crashed`, `app.event`) about a card that it runs, which some subscription takes. Any other event costs it no call.
+   * `app.event`) about a card that it runs, which some subscription takes. Any other event costs it no call.
    */
   subscribedEvents(graph: Graph, placeId: CardId): EventType[] {
     const cards = [...graph.cards.values()].filter((card) => machinePlace(card) === placeId);

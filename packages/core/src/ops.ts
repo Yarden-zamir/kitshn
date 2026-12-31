@@ -1,6 +1,5 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
-import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { operationSet } from "./builtin-client.ts";
 import { REQUEST_ID } from "./commands.ts";
@@ -29,7 +28,6 @@ import {
   parts,
   said,
   sizeText,
-  type Said,
   type Shows,
   stopsAt,
   type AskNames,
@@ -55,7 +53,6 @@ import {
   CARD_TAGS,
   EXTERNAL_PREFIX,
   OP_PATTERN,
-  PLACE_INGRESSES,
   BUILD_CACHE_GB,
   LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
@@ -104,27 +101,6 @@ export const SiteDropSchema = Schema.Struct({
     Schema.isMaxLength(SITE_DROP_LIMIT),
   ),
 });
-
-const GatewayRouteInput = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("tcp"), port: Schema.Int }),
-  Schema.Struct({
-    kind: Schema.Literal("http"),
-    hostname: Schema.String,
-    protocols: Schema.Array(Schema.Literals(["http", "https"])),
-    pathPrefix: Schema.optionalKey(Schema.String),
-    stripPrefix: Schema.optionalKey(Schema.Boolean),
-    streaming: Schema.optionalKey(Schema.Boolean),
-  }),
-]).check(
-  Schema.makeFilter((route) => {
-    try {
-      validateGatewayRoute(route);
-      return true;
-    } catch (error) {
-      return error instanceof Error ? error.message : "Invalid gateway route";
-    }
-  }),
-);
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
@@ -340,7 +316,7 @@ const changedAddresses = ({ cardId, capability, config }: SetCapability, names: 
   addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
 function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
-  const { hostname: _, hostnames: _all, lanPort, port, protocol, script, ...rest } = config;
+  const { hostname: _, hostnames: _all, port, protocol, script, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
@@ -349,7 +325,6 @@ function capabilityLines(key: string, config: Settings, gone: readonly string[] 
   return [
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
     ...stopsAt(gone),
-    ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
     ...words(port).map((each) =>
       deciding(
         typeof protocol === "string"
@@ -398,15 +373,6 @@ function keySettingLines(config: Settings): readonly AskLine[] {
     ...(opened > 0 ? [deciding(said`Pull request previews can get ${many(opened)}.`)] : []),
   ];
 }
-/** One gateway route in words. */
-export function routeWords(route: typeof GatewayRouteInput.Type): Said {
-  if (route.kind === "tcp") return said`TCP port ${route.port}`;
-  const base = said`${route.protocols.map((each) => said`${each.toUpperCase()}`)} for ${route.hostname}`;
-  const path = route.pathPrefix === undefined ? base : said`${base} under ${route.pathPrefix}`;
-  const stripped = route.stripPrefix === true ? said`${path} without that path` : path;
-  return route.streaming === true ? said`${stripped} as a stream` : stripped;
-}
-
 const ApprovalGrants = Schema.Struct({
   wireIds: Schema.Array(WireId),
   active: Schema.Array(WireId),
@@ -457,6 +423,8 @@ const AskStatus = Schema.Struct({
         kind: Schema.Literal("wait"),
         /** `takesEffect`: the approval makes the change itself. */
         onApproval: Schema.Literals(["startJob", "takesEffect", "returnToClient"]),
+        /** Only a passkey of the caller is missing, so nobody else can answer. */
+        onlyCaller: Schema.optionalKey(Schema.Literal(true)),
       }),
       /** The approval made the change (`changeId`). The same call again answers what it made and changes nothing. */
       Schema.Struct({ kind: Schema.Literal("done") }),
@@ -628,30 +596,6 @@ export const kernelOps = {
     shows: { cardId: TARGET, toRoomId: leftOut(IN_EFFECTS) },
     after: { undo: "history", access: "graph" },
   }),
-  "routes.configure": defineOp({
-    input: Schema.Struct({
-      cardId: CardId,
-      gatewayId: CardId,
-      routes: Schema.Array(GatewayRouteInput),
-      serveOffline: Schema.optionalKey(Schema.Boolean),
-    }),
-    output: Schema.Struct({ changeId: Schema.NullOr(ChangeId) }),
-    description:
-      "Replace one LAN workload's routes on a joined LAN gateway. Send an empty list to remove them. Changes require full control of both cards. Workload controllers can confirm unchanged routes without a new approval. Only public workloads can be served.",
-    ask: {
-      text: "replace all routes for {cardId} on gateway {gatewayId} with {routes}. Anyone can connect while the app is public.[ If disconnected, keep serving until public access expires, possibly indefinitely. Revocation must wait for reconnection.{serveOffline}]",
-    },
-    shows: {
-      cardId: TARGET,
-      gatewayId: decides("Gateway", (id: string, _input, names) => names.card(id)),
-      routes: decides(
-        "Routes",
-        (routes: readonly (typeof GatewayRouteInput.Type)[]) => said`${routes.map(routeWords)}`,
-      ),
-      serveOffline: decides.when("The gateway goes on while it is offline."),
-    },
-    after: ({ routes }) => (routes.length > 0 ? { undo: "call", access: "forever" } : BY_CALL),
-  }),
   "card.set_place": defineOp({
     input: Schema.Struct({ cardId: CardId, placeId: CardId }),
     output: Changed,
@@ -697,7 +641,7 @@ export const kernelOps = {
     input: Schema.Struct({ cardId: CardId }),
     output: Changed,
     description:
-      "Delete a card and its direct Wires. This only changes the map: an app on a machine stays there with its data. To remove the app, call compose.remove, service.remove or site.remove first. A machine that still runs cards cannot be deleted.",
+      "Delete a card and its direct Wires. This only changes the map: an app on a machine stays there with its data. To remove the app, call compose.remove or site.remove first. A machine that still runs cards cannot be deleted.",
     ask: { text: "delete the card {cardId}" },
     shows: { cardId: TARGET },
     after: BY_HISTORY,
@@ -1012,15 +956,6 @@ export const kernelOps = {
     shows: { memberId: leftOut(IN_EFFECTS) },
     after: BY_HISTORY,
   }),
-  "place.set_ingress": defineOp({
-    input: Schema.Struct({ placeId: CardId, ingress: Schema.Literals(PLACE_INGRESSES) }),
-    output: Changed,
-    description:
-      "Set how traffic reaches the cards of a machine: tunnel (Cloudflare DNS, Tunnel and Access) or lan (no Cloudflare object; a card stays on loopback and the mesh until a view Wire of everyone opens its lanPort on the LAN).",
-    ask: { text: "set the ingress of the machine {placeId} to {ingress}" },
-    shows: { placeId: TARGET, ingress: decides("Traffic comes in over") },
-    after: BY_CALL,
-  }),
   "place.set_mesh": defineOp({
     input: Schema.Struct({ placeId: CardId, mesh: Schema.Literals(PLACE_MESH_MODES) }),
     output: Changed,
@@ -1284,10 +1219,7 @@ function checkRecipients(input: unknown) {
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
   if (name === "wire.share") checkRecipients(input);
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
-  return Schema.decodeUnknownSync(schema)(
-    input,
-    name === "routes.configure" ? { onExcessProperty: "error" } : undefined,
-  );
+  return Schema.decodeUnknownSync(schema)(input);
 }
 
 /** What a `member.set` Ask calls the Member, with its article: the words of the Who panel. */
@@ -1330,8 +1262,6 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
     return {
       look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? DATA_WORDS : "look inside",
     };
-  if (name === "routes.configure")
-    return { routes: said`${(input as OpInput<"routes.configure">).routes.map(routeWords)}`.text };
   if (name === "machine.join") {
     const { placeId, cutOff } = input as OpInput<"machine.join">;
     if (placeId === undefined) return { join: "add a new machine" };

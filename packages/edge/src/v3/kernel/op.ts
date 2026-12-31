@@ -6,7 +6,6 @@ import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
-import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
@@ -15,6 +14,7 @@ import {
   lastsAnHour,
   type NextStep,
   noRequest,
+  passOn,
   writtenConditions,
 } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
@@ -58,7 +58,6 @@ import {
   ONLY_GAINERS,
   requestedAt,
 } from "./operation-requests.ts";
-import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import {
   memberGains,
   memberHeadline,
@@ -88,13 +87,7 @@ import {
   removesOwnPreview,
   runOf,
 } from "./preview-access.ts";
-import {
-  SERVICE_STARTS,
-  teardownProblem,
-  moveProblem,
-  checkSiteMoves,
-  type CheckSiteFiles,
-} from "./workload-placement.ts";
+import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
@@ -148,6 +141,8 @@ import {
   addressChange,
   hostnamesElsewhere,
   capabilityConfig,
+  LAN_STAYS_ON_MACHINE,
+  lanCardsOfMachine,
   ownWorkloadIngress,
   workloadIngress,
   canonicalJson,
@@ -418,7 +413,7 @@ import {
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
@@ -447,7 +442,7 @@ import {
   type Says,
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
-import { digest } from "../identity/session.ts";
+import { digest, Refused } from "../identity/session.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
@@ -1121,6 +1116,7 @@ export function toOpError(error: unknown): OpError {
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
+  if (error instanceof Refused) return toOpError(refused(error.refusal));
   if (dailyLimit(error)) throw error;
   console.error("kernel op failed", error);
   return { code: "internal", message: "The op failed inside kitshn." };
@@ -1827,12 +1823,6 @@ async function run(
     );
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
-  if (
-    call.op === "routes.configure" &&
-    (caller.preview || caller.plugin !== null || caller.memberId === EVERYONE_MEMBER_ID)
-  )
-    throw new OpFailure("refused", "Gateway routes need a signed-in caller outside pull request previews.");
-  const route = call.op === "routes.configure" ? routeApproval(storage.sql, call.input) : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
     binding = planOrganization(storage.sql, call.input, now);
@@ -1872,11 +1862,9 @@ async function run(
     askBinding(
       plugins.askKey,
       text,
-      route
-        ? { input: call.input, generations: route.generations }
-        : (reviewed ??
-            // The request ID in the input of a new Room belongs to the command, so another one is the same change.
-            (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding })),
+      reviewed ??
+        // The request ID in the input of a new Room belongs to the command, so another one is the same change.
+        (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding }),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
@@ -1915,8 +1903,6 @@ async function run(
   }
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
   const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
-  if (route && route.revision !== store.getMeta(sql, "graph_revision"))
-    throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
     audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
@@ -2160,25 +2146,6 @@ async function run(
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
-  // Confirm an exact match without requesting gateway control. Never use this narrower
-  // requirement for a write, even after a retry or a change to the graph.
-  if (call.op === "routes.configure") {
-    const workload = [
-      { ...cardTarget(call.input.cardId), level: "control", op: null },
-    ] satisfies Requirement[];
-    if (
-      evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements: workload }, now)
-        .verdict === "run" &&
-      routesMatch(sql, graph, call.input)
-    ) {
-      const scoped = siteButtonRefusal(graph, caller, workload, now);
-      if (scoped !== null) throw scoped;
-      plugins.command?.requireExactAsk(undefined);
-      const data = { changeId: null };
-      plugins.command?.confirm(data);
-      return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
-    }
-  }
   if (share && !caller.preview && !plugins.command?.asked) {
     const wires = sharedAlready(graph, share);
     const verdict = askableVerdict(
@@ -2273,16 +2240,6 @@ async function run(
     beforeAsk: () => checkMetadata(sql, call),
     ...(spots.length > 0 ? { spots } : {}),
     named,
-    ...(call.op === "routes.configure" && route
-      ? {
-          onAsk: route.remember,
-          oneTimeReview: () => {
-            const lines = routeReview(sql, graph, call.input);
-            if (typeof lines === "string") throw invalid(lines);
-            return lines;
-          },
-        }
-      : {}),
     ...(restart
       ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
       : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
@@ -2456,9 +2413,7 @@ async function run(
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
-    // Gateway consent is audited with an empty patch. Routes live outside the graph,
-    // so publish unknown impact to push the new bindings.
-    const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+    const changeId = "changeId" in data ? data.changeId : null;
     // An ordinary approval has an ID too, and keeps nothing.
     if (request && !used && isShareCall(call.op)) plugins.combined!()!.keepMade(request, data);
     const events: Broadcast[] =
@@ -2472,11 +2427,7 @@ async function run(
     return { result: { ok: true, data }, events };
   };
   // A page that brings its files has a gate of its own.
-  const asks =
-    call.op === "machine.join" ||
-    call.op === "routes.configure" ||
-    !!pageShare?.requirements ||
-    (isLocalCall(call) && !draft);
+  const asks = call.op === "machine.join" || !!pageShare?.requirements || (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   let left: Graph | null = null;
   const attempt =
@@ -3037,8 +2988,8 @@ export const withPage = (
     try {
       const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
       if (asked || !give(call.requirements)) return asked;
-      // The operation knows what its caller may not see. A service leaves the right that is missing to the line below.
-      if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
+      // The operation knows what its caller may not see.
+      call.beforeAsk?.(true);
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
       throw new OpFailure(
@@ -4131,7 +4082,6 @@ async function runPlugin(
     // Before anybody is asked for a part of it, such as its computer.
     checkCaller(loadGraph(storage.sql), caller, { requirements }, now);
   }
-  await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
   const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
@@ -4891,7 +4841,7 @@ async function withJob(
     caller: caller.memberId,
     state: "running",
     progress: context,
-    summary: call.name === "service.apply" || call.name === "service.remove" ? call.name : null,
+    summary: null,
     createdAt: now,
   };
   const save = (next: store.Job) => {
@@ -4915,11 +4865,6 @@ async function withJob(
       const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id, removedRelease);
       if (problem) throw new PluginError("refused", problem);
       output = null;
-    }
-    // A removal succeeds only when it clears the recorded service, never as a no-op on another machine.
-    if (call.name === "service.remove" && cardId !== null) {
-      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id);
-      if (problem) throw new PluginError("refused", problem);
     }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
@@ -5079,7 +5024,6 @@ function firstWithoutDomain(
       : op === "card.set_capability" && input["config"];
   // Where an outside address works, it is not what is missing.
   const outsideWorks =
-    (op === "deploy.ensure_card" && input["ingress"] === "lan") ||
     (card !== undefined && workloadIngress(graph, card) === "lan") ||
     (isRecord(workload) && workload["driver"] !== "site");
   return namedHosts(input).find((host) => {
@@ -7149,7 +7093,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
-      return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
+      return step(`Waiting for approval. ${passOn("askUrl", null)} Then read this Ask again.`, {
         kind: "wait",
         onApproval: spec.run ? "startJob" : spec.applies ? "takesEffect" : "returnToClient",
       });
@@ -7616,6 +7560,27 @@ function screenStays(sql: SqlStorage, writer: Writer): void {
 }
 
 /**
+ * A card that was only on the local network before 3.0 stays without an address wherever it moves, because the move does
+ * not say that it would open it. Its machine holds the mark (`lanCardsOfMachine`), so the next one gets it.
+ */
+function lanStays(sql: SqlStorage, writer: Writer): void {
+  for (const entry of writer.patch) {
+    if (entry.table !== "cards" || entry.before === null) continue;
+    const from = entry.before.placeId;
+    const to = store.getCard(sql, entry.id)?.placeId;
+    if (from === null || to === undefined || to === from) continue;
+    const id = entry.id as CardId;
+    if (!lanCardsOfMachine(store.getCard(sql, from) ?? undefined).includes(id)) continue;
+    const place =
+      to === null || to === PLACE_EDGE_ID ? undefined : store.getCard(sql, to)?.capabilities.place;
+    if (place === undefined) throw invalid(LAN_STAYS_ON_MACHINE);
+    // No part of the change, because an Undo does not take it back: the machine from before still has it.
+    const lanCards = [...new Set([...lanCardsOfMachine({ capabilities: { place } }), id])];
+    store.patchCapabilityConfig(sql, to!, "place", (config) => ({ ...config, lanCards }));
+  }
+}
+
+/**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
  */
@@ -7635,6 +7600,7 @@ export function commit(
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
   screenStays(sql, writer);
+  lanStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
@@ -8065,26 +8031,6 @@ function execute(
       const warning = missedIn(sql, graph, { ...getCard(graph, cardId), roomId: toRoomId });
       return { changeId, ...(warning && { warning }) };
     }
-    case "routes.configure": {
-      const placeId = routeSource(graph, call.input);
-      if (!placeId)
-        throw invalid(
-          "Choose a non-preview LAN workload on a joined machine and a gateway on a joined LAN machine.",
-        );
-      writeRoutes(sql, call.input, placeId);
-      if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
-      return {
-        changeId: commit(
-          sql,
-          writer,
-          caller,
-          `routes.configure ${call.input.cardId} ${call.input.gatewayId}`,
-          now,
-          null,
-          "Configure gateway routes again to change them.",
-        ),
-      };
-    }
     case "card.set_place": {
       const { cardId, placeId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
@@ -8118,10 +8064,7 @@ function execute(
         capabilities["workload"]["hostAccess"].length > 0
       )
         throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
-      if (capabilities["workload"]?.["ingress"] !== undefined)
-        throw invalid(
-          "card.create sets no ingress: opt in to LAN ingress through deploy.ensure_card instead.",
-        );
+      if (capabilities["workload"]?.["ingress"] !== undefined) throw invalid("card.create sets no ingress.");
       for (const [key, config] of Object.entries(capabilities)) keepsDeployer(key, null, config);
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
@@ -8188,11 +8131,11 @@ function execute(
             "refused",
             "hostAccess changes only through deploy with full machine control (K-818).",
           );
-        // A LAN opt-in binds its own consent, and leaving LAN would open the workload through Cloudflare.
+        // Leaving the local network would open the workload through Cloudflare.
         if ((card?.capabilities.workload?.config["ingress"] ?? null) !== (config["ingress"] ?? null))
           throw new OpFailure(
             "refused",
-            "Workload ingress changes only through deploy.ensure_card with ingress lan. A LAN workload stays LAN.",
+            "No call changes the ingress of a card. One from before 3.0 that is only on the local network stays off the internet.",
           );
       }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
@@ -8215,25 +8158,12 @@ function execute(
       if (capability === "workload" && card && ownWorkloadIngress(card) === "lan")
         throw new OpFailure(
           "refused",
-          "Removing this workload would discard LAN protection. Delete the Card to retire it.",
+          "This app was only on the local network, and without its workload the card would forget that. Delete the card instead.",
         );
       if (capability === "workload" && hasPendingRetirement(sql, cardId))
         throw invalid("Finish Site cleanup before removing the workload.");
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
-    }
-    case "place.set_ingress": {
-      const { placeId, ingress } = call.input;
-      if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: its ingress stays tunnel.");
-      const card = found(store.getCard(sql, placeId), "card", placeId);
-      const place = card.capabilities.place;
-      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
-      writer.capability(placeId, "place", {
-        config: { ...place.config, ingress },
-        grantedBy: place.grantedBy,
-      });
-      return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
     case "place.set_mesh":
     case "place.set_local_network":

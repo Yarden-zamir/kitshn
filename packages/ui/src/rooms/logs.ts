@@ -272,29 +272,9 @@ export function cardLogs(
 ): StreamSource | null {
   const logs = resourceLogs(card);
   if (logs === null) return null;
-  if (logs.transport === "session") return composeLogs(logs.ops, card.id, transport, opts);
-  if (logs.transport === "tail") return workerLogs(logs.ops, card.id, transport, Date.now, opts);
-  return ({ onLine, onEnd }) => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void transport
-      .call(logs.ops[0], { cardId: card.id }, { ...opts, signal })
-      .then((result) => {
-        if (signal.aborted) return;
-        if (!result.ok) return onEnd(refusalEnd(result, "Logs", APP_NOT_FOUND));
-        const lines = isRecord(result.data) ? result.data.lines : null;
-        if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string"))
-          return onEnd({ kind: "failed", text: "The service sent invalid log lines." });
-        for (const text of lines) onLine({ at: null, channel: "stdout", text });
-        onEnd({ kind: "done", text: "Recent service logs." });
-      })
-      .catch((error) => {
-        if (!signal.aborted) onEnd({ kind: "failed", text: message(error) });
-      });
-    return () => {
-      controller.abort();
-    };
-  };
+  return logs.transport === "session"
+    ? composeLogs(logs.ops, card.id, transport, opts)
+    : workerLogs(logs.ops, card.id, transport, Date.now, opts);
 }
 
 /** The plugin ops that start the logs of a card, all at `use`; the order follows the transport. */

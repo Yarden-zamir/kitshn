@@ -145,7 +145,6 @@ const ASKS = [
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
   "ask-actions",
-  "ask-service",
   "ask-link-repo",
   "ask-all-keys",
   "ask-open-door",

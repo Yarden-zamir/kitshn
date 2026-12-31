@@ -58,7 +58,7 @@ import {
 } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { audiencesFor, isFor } from "../requests/history-index.ts";
-import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
+import { recordDeployment } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
 import {
@@ -262,7 +262,6 @@ import {
 } from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
-  beginBringing,
   endOldStarts,
   endStart,
   landingOf,
@@ -361,14 +360,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { broughtEvents, landEvents, type BroughtEvent } from "./brought-events.ts";
-import {
-  approveBrought,
-  deployPlugin,
-  endedActions,
-  liveOf,
-  writeActions,
-  type DeployPluginConfig,
-} from "./deploy.ts";
+import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -449,7 +441,6 @@ import {
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
-  ofService,
   actionKindOf,
   BACKUP_SCHEDULE,
   hasScheduleRow,
@@ -924,6 +915,15 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
 const unsized = (request: Request) => request.body === null || request.headers.get("content-length") === null;
 const UNSIZED = "An upload needs a body with a Content-Length.";
 
+/** A call that ended without an answer. A refusal says why, and nobody knows how far anything else came. */
+function failedCall(cause: unknown): OpOutcome {
+  const error = toOpError(cause);
+  const message =
+    error.code === "internal"
+      ? "kitshn failed at this call and does not know how far it came. Check the map before you send it again."
+      : error.message;
+  return { result: { ok: false, error: { ...error, message } }, events: [] };
+}
 /** No cache keeps an answer: one can hold a secret or the recovery key. */
 const answer = (outcome: OpOutcome) =>
   Response.json(outcome.result, {
@@ -931,6 +931,7 @@ const answer = (outcome: OpOutcome) =>
     headers: { "cache-control": "no-store" },
   });
 
+const noSuchCall = () => error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.");
 /**
  * The answer of an op that a visitor with no login called on `/public/op` as `everyone`. A refusal names no Room,
  * Wire or Member, so a probe learns nothing about the map, and says where a signed-in caller goes instead.
@@ -941,7 +942,7 @@ const anonymousAnswer = (outcome: OpOutcome) =>
   (outcome.result.error.code === "refused" ||
     outcome.result.error.code === "passkey" ||
     outcome.result.error.code === "not-found")
-    ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
+    ? noSuchCall()
     : answer(outcome);
 
 /** The answer of `actionWebhook`: a started Job, or why none started. */
@@ -1197,7 +1198,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           actor.member !== caller.memberId ||
           (parentId !== undefined && (isSharing(name) || IN_ITS_STATE.has(name)))
         )
-          throw new Error("Invalid identity dispatch");
+          throw refused({ reason: "malformed" });
 
         if (name === READ_MAP || name === "state.access") {
           // Before the map is read, because it can wait for the login settings.
@@ -1209,7 +1210,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             !isJsonObject(input) ||
             (name === READ_MAP && Object.keys(input).some((k) => k !== "_passive" || input[k] !== true))
           )
-            throw new Error("Invalid map read");
+            throw refused({ reason: "malformed" });
           const data =
             name === READ_MAP
               ? readStateSummary(
@@ -1450,7 +1451,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             keepCopy = this.copies.beforeUpdate();
           });
           (keepCopy as (() => void) | null)?.();
-          recoverServiceCalls(sql, Date.now());
           const returned = this.returns.started();
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
@@ -2332,7 +2332,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (job.cardId === null) return;
     const { sql } = this.ctx.storage;
     try {
-      const brings = job.summary === COMPOSE_BUNDLE_OP || job.summary === SERVICE_PUBLISH_OP;
+      const brings = job.summary === COMPOSE_BUNDLE_OP;
       const start = job.state === "succeeded" && brings ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
       const { says } = landingOf(start);
@@ -3227,7 +3227,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     hostnames: readonly string[],
     claimant?: HostClaimant,
     siteRelease = false,
-    lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
@@ -3239,7 +3238,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
-    const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
+    // One that goes to the edge gets a Cloudflare address, wherever it is now.
+    const external = edge !== true && existing !== undefined && workloadIngress(graph, existing) === "lan";
     const page =
       edge ??
       (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
@@ -4205,8 +4205,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge, adds) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge, adds),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge, adds) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer, edge, adds),
       domains: this.infrastructure,
       unknownDomain: (host) => this.unknownDomain(host),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
@@ -4238,8 +4238,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const release = (this.release = releasePlugin({
       ...deployConfig,
       landEvents: (...landed) => void this.landEvents(...landed),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -4440,30 +4440,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
                 reservedTargets: () => this.reservedTargets(),
-                brings: {
-                  begin: (start, actions, events) => {
-                    const { sql } = this.ctx.storage;
-                    const card = store.getCard(sql, start.card_id)!;
-                    const before = actionsOf(card);
-                    approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
-                    const ended = endedActions(sql, before);
-                    const landing = {
-                      actions: actions && JSON.stringify(actions),
-                      before,
-                      ended,
-                      events,
-                      ...(ofService(loadGraph(sql), card, start.caller, Date.now())
-                        ? { ofApp: true as const }
-                        : {}),
-                    };
-                    beginBringing(sql, start, landing, Date.now());
-                  },
-                  events: (caller, events) => this.brought(caller, events),
-                  land: (job) => void this.landStart(endStart(this.ctx.storage.sql, job)),
-                  end: (job) => void endStart(this.ctx.storage.sql, job),
-                },
                 validateHostnames: (cardId, hostnames, viewer) =>
-                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, viewer),
               },
               (events) => this.publish(events),
               () =>
@@ -6681,46 +6659,54 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ask: AskHint,
         body: ReadableStream<Uint8Array> | null,
         requestId: string | undefined,
-      ) => {
-        const actor = await operationSession(request, runtime, member);
-        const pauses = {
-          caller: member as MemberId,
-          passkey: false,
-          requirements: [onTopRoom("pause.set")],
-        };
-        // A command that waits for its approval asks again and again, and only looks.
-        if (name === "ask.read") runtime.sessions.lookAhead();
-        // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        else if (name !== "pause.set") await prepareCall(runtime.sessions, name);
-        // A verification counts only next to login settings that kitshn read within the last minute.
-        else if (
-          hasProof(runtime.sessions, actor.id) &&
-          evaluateRule(loadGraph(sql), pauses, Date.now()).verdict !== "run"
-        )
-          await inTime(runtime.sessions.preparePlanning());
-        const caller: Caller = {
-          memberId: member as MemberId,
-          login: runtime.sessions.starter(actor.id),
-          ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
-          preview: false,
-          passkey: false,
-          plugin: null,
-          ask,
-          ...callView(request),
-          ...callPage(request, loadGraph(sql), member as MemberId),
-        };
-        const outcome = await dispatch(
-          runtime.sessions,
-          actor,
-          caller,
-          name,
-          given,
-          body,
-          requestId,
-          parentId,
-        );
-        runtime.sessions.current(actor.id);
-        return outcome;
+      ): Promise<OpOutcome> => {
+        try {
+          const actor = await operationSession(request, runtime, member);
+          const pauses = {
+            caller: member as MemberId,
+            passkey: false,
+            requirements: [onTopRoom("pause.set")],
+          };
+          // A command that waits for its approval asks again and again, and only looks.
+          if (name === "ask.read") runtime.sessions.lookAhead();
+          // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
+          else if (name !== "pause.set") await prepareCall(runtime.sessions, name);
+          // A verification counts only next to login settings that kitshn read within the last minute.
+          else if (
+            hasProof(runtime.sessions, actor.id) &&
+            evaluateRule(loadGraph(sql), pauses, Date.now()).verdict !== "run"
+          )
+            await inTime(runtime.sessions.preparePlanning());
+          const caller: Caller = {
+            memberId: member as MemberId,
+            login: runtime.sessions.starter(actor.id),
+            ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
+            preview: false,
+            passkey: false,
+            plugin: null,
+            ask,
+            ...callView(request),
+            ...callPage(request, loadGraph(sql), member as MemberId),
+          };
+          const outcome = await dispatch(
+            runtime.sessions,
+            actor,
+            caller,
+            name,
+            given,
+            body,
+            requestId,
+            parentId,
+          );
+          try {
+            runtime.sessions.current(actor.id);
+          } catch {
+            throw refused({ reason: "signed-out-meanwhile" });
+          }
+          return outcome;
+        } catch (cause) {
+          return failedCall(cause);
+        }
       };
       try {
         if (mcpBody !== null) {
@@ -6747,9 +6733,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         );
         response.headers.set("cache-control", "no-store");
         return response;
-      } catch (cause) {
-        if (dailyLimit(cause)) throw cause;
-        return error(403, "refused", "Could not confirm this operation.");
       } finally {
         this.announceRequests(runtime);
         await this.scheduleAlarm(null);
@@ -6991,8 +6974,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           response.headers.set("cache-control", "no-store");
           return response;
         } catch (cause) {
-          if (dailyLimit(cause)) throw cause;
-          return error(403, "refused", "Could not confirm this operation.");
+          // The log says why. Somebody without a login hears the same for each failure.
+          const failed = answer(failedCall(cause));
+          return publicOp ? noSuchCall() : failed;
         } finally {
           this.announceRequests(automated);
           await this.scheduleAlarm(null);

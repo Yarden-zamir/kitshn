@@ -2,11 +2,20 @@
 // real curl, and the Worker that it uploads runs in workerd with its Durable Object and its bucket. Access is here only
 // the keys that sign a login, so nothing shows that Cloudflare itself lets somebody through.
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { stampRelease } from "../../scripts/release.ts";
@@ -14,6 +23,21 @@ import { CLOCK_PROGRAMS, HOST, ok } from "./install.fixture.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const PAGE = '<html><script src="/assets/map.js"></script></html>';
+const TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+};
+/** The files of the page of kitshn, from its build. Any other path gets the page itself, as at Cloudflare. */
+function pageFile(folder: string, path: string): Response {
+  const file = join(folder, path);
+  const there = file.startsWith(folder) && extname(file) !== "" && existsSync(file);
+  const name = there ? file : join(folder, "index.html");
+  const type = TYPES[extname(name)] ?? "application/octet-stream";
+  return new Response(readFileSync(name), { headers: { "content-type": type } });
+}
 
 interface Binding {
   readonly type: string;
@@ -86,6 +110,8 @@ export class LocalCloudflare {
     private readonly bundle: string,
     readonly account = "acc",
     private readonly host = HOST,
+    /** The build of `packages/ui`, for a test that opens the page of kitshn itself. */
+    private readonly pages: string | null = null,
   ) {
     this.ownAddress = `POST /accounts/${account}/workers/scripts/kitshn/subdomain`;
   }
@@ -293,9 +319,11 @@ export class LocalCloudflare {
           },
           serviceBindings: {
             ASSETS: (request: Request) =>
-              new URL(request.url).pathname.startsWith("/assets/")
-                ? new Response("file", { headers: { "content-type": "text/javascript" } })
-                : new Response(PAGE, { headers: { "content-type": "text/html" } }),
+              this.pages !== null
+                ? pageFile(this.pages, new URL(request.url).pathname)
+                : new URL(request.url).pathname.startsWith("/assets/")
+                  ? new Response("file", { headers: { "content-type": "text/javascript" } })
+                  : new Response(PAGE, { headers: { "content-type": "text/html" } }),
           },
           outboundService: (request: Request) => this.outside(request),
         },

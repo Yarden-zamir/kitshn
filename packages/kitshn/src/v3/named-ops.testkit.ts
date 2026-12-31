@@ -16,8 +16,6 @@ export const NAMED_OPS: Readonly<
   "compose.rollback": [{}, noOp],
   "compose.logs": [{ tail: 200 }, noOp],
   "compose.logs_live": [{ key: KEY }, noOp],
-  "service.logs": [{ lines: 200 }, noOp],
-  "service.logs_live": [{ key: KEY }, noOp],
   "localhost.share": [{ hostname: "h.example.com", port: 3000 }, noOp],
   "deploy.recipe_read": [{}, () => "No stored recipe."],
   "deploy.redeploy": [{}, noCard],

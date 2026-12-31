@@ -80,7 +80,6 @@ export interface RedeemRequest {
 export interface SessionDeps {
   /** The connection of a Session broke, instead of a close by either end. */
   readonly broke?: () => void;
-  readonly serviceContext?: (cardId: CardId) => { cwd: string; env: Record<string, string> } | null;
   readonly generation?: () => string | null;
   readonly authorized?: (id: JobId | null) => boolean;
   readonly jobs: Jobs;
@@ -112,7 +111,6 @@ export function processOf(
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
   project: (cardId: CardId) => string = projectOf,
-  serviceContext?: SessionDeps["serviceContext"],
 ): JobProcess {
   if (spec.kind === "action")
     for (const name of Object.keys(spec.env)) {
@@ -146,13 +144,10 @@ export function processOf(
       maskValues,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
     };
-  const supervised = spec.kind === "action" && spec.supervised;
-  const service = supervised ? serviceContext?.(spec.cardId) : null;
-  if (supervised && !service) throw new Error("Deploy the service before running its Actions.");
   return {
     argv: [program, ...args],
-    cwd: spec.cwd ?? service?.cwd ?? home,
-    env: service ? { ...all, ...service.env } : all,
+    cwd: spec.cwd ?? home,
+    env: all,
     stdin: spec.stdin,
     maskValues,
     ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
@@ -351,7 +346,7 @@ export class Session {
             return { code: 0, signal: null };
           });
         }
-        const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
+        const process = processOf(spec, deps.home, deps.env, deps.projectOf);
         const input = spec.input ? exactInput(this, spec.input) : null;
         const kind = processSession(
           this,
@@ -1223,13 +1218,13 @@ export async function waitFor(
 export function execPort(
   jobs: Jobs,
   sessions: SessionServer,
-  deps: Pick<SessionDeps, "home" | "env" | "projectOf" | "serviceContext">,
+  deps: Pick<SessionDeps, "home" | "env" | "projectOf">,
 ): ExecPort {
   return {
     async start(jobId, spec, wait) {
       if (spec.kind !== "run" && spec.kind !== "action")
         throw new Error(`job-start runs a process, not a ${spec.kind} Session`);
-      const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
+      const process = processOf(spec, deps.home, deps.env, deps.projectOf);
       if (wait === null) {
         await jobs.start(jobId, process);
         return {};

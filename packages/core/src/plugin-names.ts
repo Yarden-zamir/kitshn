@@ -60,6 +60,9 @@ export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
   ...BUILT_IN_CAPABILITIES,
   KITSHN2_PLUGIN,
   ...GONE,
+  // Went with 3.0 too. A share from before can still name `service.*`, and must give nothing new.
+  "service",
+  "routes",
   // The note of a problem says which words are of a plugin and not of kitshn.
   "kitshn",
 ]);

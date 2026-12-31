@@ -275,7 +275,7 @@ export function demoGraph(now: number): GraphInput {
       room("previews", "Previews", "sites"),
       room("games", "Games"),
       room("machines", "Machines"),
-      // An office network: a machine with LAN ingress, the wiki it serves on the LAN, and a site a machine serves.
+      // An office network: a machine, the wiki it serves, and a site a machine serves.
       room("office", "Office"),
       ...DEMO_ENV_ROOMS,
       // The models of the agents on attic, inside Office so the map keeps its layout.
@@ -303,10 +303,8 @@ export function demoGraph(now: number): GraphInput {
           },
         },
       }),
-      // A machine on a private network: no Cloudflare object, and its cards stay on loopback and the mesh until a
-      // Wire of everyone opens their LAN port.
       card("attic", "office", {
-        capabilities: { place: { kind: "machine", status: "online", ingress: "lan" } },
+        capabilities: { place: { kind: "machine", status: "online" } },
       }),
       // The built-in place of the Cloudflare edge, which the Worker seeds in Private: always online, with no daemon.
       card(PLACE_EDGE_ID, PRIVATE_ROOM_ID, {
@@ -368,10 +366,9 @@ export function demoGraph(now: number): GraphInput {
         placeId: "pi",
         capabilities: { workload: { driver: "compose", status: "stopped" } },
       }),
-      // A wiki on the LAN machine that everyone views: the daemon opens its lanPort on the LAN (LAN · Everyone).
       card("wiki", "office", {
         placeId: "attic",
-        capabilities: { workload: { driver: "compose", status: "online", lanPort: 8080 } },
+        capabilities: { workload: { driver: "compose", status: "online" } },
       }),
       card("trek-site", "sites", {
         placeId: PLACE_EDGE_ID,
@@ -535,7 +532,6 @@ export function demoGraph(now: number): GraphInput {
       wire("w-home-pi", "room:home-lab", "pi-agent", "use"),
       // A public site: anyone, signed in or not, views it.
       wire("w-trek-everyone", "card:trek-site", EVERYONE_MEMBER_ID, "view"),
-      // The wiki on the LAN machine: everyone views it, so its daemon opens port 8080 on the LAN.
       wire("w-wiki-everyone", "card:wiki", EVERYONE_MEMBER_ID, "view"),
       // The top Room: the ops bot runs every op on every card and opens no site.
       wire("w-top-bot", `room:${KITSHN_ROOM_ID}`, "ops-bot", "control", { ops: ["*"] }),
@@ -594,10 +590,6 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
     async cardStays() {
       await wait();
       return null;
-    },
-    async removeService() {
-      await wait();
-      return { ok: true, data: {} };
     },
     async removeSite() {
       await wait();

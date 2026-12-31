@@ -852,12 +852,12 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
 });
 
 const FUNCTIONS = `import { spawnSync, execFileSync } from "node:child_process";
-import { defineApp, notHere, retry, service, subscribe } from "kitshn";
+import { cardActions, defineApp, notHere, retry, subscribe } from "kitshn";
 import { word } from "./lib.ts";
 const on = "github.tagged";
 const runOn = "mac";
-export default defineApp(({ repo }) => service({
-  command: ["x"],
+export default defineApp(({ repo }) => cardActions({
+  actions: {},
   subscriptions: {
     build: subscribe({ on, runOn, files: ["*.zip"], run: async (event, ctx) => {
       console.log(word, repo.slug, event.data.tag, process.env.KITSHN_TAG, process.env.KITSHN_SHA, Object.keys(ctx).join(), process.env.SETUP);

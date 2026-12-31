@@ -43,9 +43,6 @@ const SHIPS_APP: ReadonlySet<string> = new Set<BuiltinName | "compose.deploy">([
   "cf-app.deploy",
   "cf-app.assets_upload",
   "cf-app.teardown",
-  "service.apply",
-  "service.publish",
-  "service.remove",
   "site.remove",
   "site.rollback",
   "github.rerun_on_allow",
@@ -64,7 +61,6 @@ const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) &&
  */
 const CHANGES = {
   "card.move": "map",
-  "routes.configure": "map",
   "card.set_place": "map",
   "card.create": "map",
   "card.delete": "map",
@@ -92,7 +88,6 @@ const CHANGES = {
   "oauth.connect": "access",
   "oauth.disconnect": "access",
   "oauth.set": "access",
-  "place.set_ingress": "map",
   "place.set_mesh": "map",
   "place.set_local_network": "map",
   "place.set_build_cache": "map",

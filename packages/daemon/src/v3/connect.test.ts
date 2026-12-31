@@ -1067,7 +1067,7 @@ it("reports application only once the whole lease lands, and ignores a stale one
     close: () => {},
     log: () => {},
     sync: async () => {
-      if (failed) throw new Error("LAN port busy");
+      if (failed) throw new Error("port busy");
       await wait.promise;
     },
   });

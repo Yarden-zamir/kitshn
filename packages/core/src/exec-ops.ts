@@ -268,32 +268,21 @@ const ACTION_ASK = {
   text: "run the Action {action} ({argv})[ with {params}][ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
 } satisfies AskTemplate;
 
-/** Where a command runs, as the machine picks it. `supervised`: the app is a service, which has a folder of its own. */
+/** Where a command runs, as the machine picks it. */
 export interface RunsAt {
   readonly service: string | null;
-  readonly supervised: boolean;
   readonly cwd: string | null;
 }
-export function runsIn({ service, supervised, cwd }: RunsAt): Said {
+export function runsIn({ service, cwd }: RunsAt): Said {
   const folder =
-    cwd !== null
-      ? said`the folder ${cwd}`
-      : service !== null
-        ? said`its own folder`
-        : supervised
-          ? said`the folder of the app`
-          : said`the home folder`;
+    cwd !== null ? said`the folder ${cwd}` : service !== null ? said`its own folder` : said`the home folder`;
   return service === null
     ? said`on the machine itself, in ${folder}`
     : said`in the service ${service}, in ${folder}`;
 }
 /** Also when the text names the folder: a call that names none has one too. */
 const runsLine = (at?: RunsAt) =>
-  always(
-    decides.line(
-      (cwd: string | null) => said`Runs ${runsIn(at ?? { service: null, supervised: false, cwd })}`,
-    ),
-  );
+  always(decides.line((cwd: string | null) => said`Runs ${runsIn(at ?? { service: null, cwd })}`));
 
 const runShows = {
   cwd: runsLine(),

@@ -506,12 +506,8 @@ describe("ApprovalCard", () => {
       expect(note.closest("details")?.open).toBe(true);
       expect(note.textContent).toContain("Deploy machines");
       expect(note.textContent).toContain("Docker and arm64");
-      expect(note.textContent).not.toContain("LAN app");
       expect(screen.queryByRole("radiogroup")).toBeNull();
       expect(approveButton()).toHaveProperty("disabled", true);
-      cleanup();
-      renderCard(makeAsk({ placeRunsOn: "Docker", choices: [], lan: true }));
-      expect(screen.getByText(/No machine matches yet/).textContent).toContain("finished its join");
       cleanup();
       renderCard(makeAsk({ placeRunsOn: "Docker", choices: [], site: true }));
       expect(screen.getByText(/No machine matches yet/).textContent).toContain(

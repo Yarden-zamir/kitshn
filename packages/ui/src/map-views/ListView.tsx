@@ -62,10 +62,7 @@ const HEALTH_WORD: Readonly<Record<ViewHealth, string>> = {
   unknown: "",
 };
 
-const LAN_WORDS = {
-  everyone: "open to everyone in the network of its machine",
-  only: "only in the network of its machine",
-} as const;
+const LAN_WORDS = "only in the network of its machine";
 
 const colorOf = (room: ViewRoom): CSSProperties =>
   room.color === null ? {} : ({ "--rc": `var(${ROOM_COLORS[room.color]})` } as CSSProperties);
@@ -307,7 +304,7 @@ const Row = memo(function Row(props: RowProps) {
     pending?.label,
     card.running?.label,
     card.isPublic ? "public" : "",
-    card.lan === null ? "" : LAN_WORDS[card.lan],
+    card.lan === null ? "" : LAN_WORDS,
   ].filter(Boolean);
   return (
     <li
@@ -350,9 +347,9 @@ const Row = memo(function Row(props: RowProps) {
             <span className={cx("list-line", card.health === "problem" && "loud")}>
               {card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
               {card.isPublic && <Icon name="globe" />}
-              {card.lan !== null && <span className={cx("list-lan", card.lan)}>LAN</span>}
+              {card.lan !== null && <span className="list-lan">LAN</span>}
               <span className="clip" dir="auto">
-                {line === "" ? (card.isPublic ? "Public" : LAN_WORDS[card.lan!]) : line}
+                {line === "" ? (card.isPublic ? "Public" : LAN_WORDS) : line}
               </span>
             </span>
           )}

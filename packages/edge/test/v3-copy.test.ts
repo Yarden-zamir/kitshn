@@ -496,7 +496,7 @@ describe("a stored copy", () => {
       const after = copiedRows(sql) as Record<string, unknown[]>;
       // It says nothing of the tables that kitshn 2 had for itself.
       for (const table of LEFT_TABLES) expect(store.hasTable(sql, table), table).toBe(false);
-      expect(LEFT_TABLES.every((table) => table in before)).toBe(file.includes("kitshn-2"));
+      expect("worker_storage" in before).toBe(file.includes("kitshn-2"));
       for (const [table, rows] of Object.entries(before).filter(([table]) => !LEFT_TABLES.includes(table)))
         expect(after[table]!.length, table).toBeGreaterThanOrEqual(
           rows.filter((row) => !goes(table, row)).length,

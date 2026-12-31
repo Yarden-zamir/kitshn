@@ -68,7 +68,7 @@ scenario("a grant, an edit and a revoke go through with the value that their rev
     const [, confirm] = /--confirm (\S+)/.exec(review.said)!;
     const done = await run(args, { ...flags, confirm: confirm! });
     expect(done.code, done.said).toBe(0);
-    expect(done.said).toContain("Verified the Wire.");
+    expect(done.said).toContain(args.startsWith("revoke") ? "The share is gone." : "Verified the Wire.");
     // Used up: the map is another one now.
     expect((await run(args, { ...flags, confirm: confirm! })).code).toBe(1);
   };

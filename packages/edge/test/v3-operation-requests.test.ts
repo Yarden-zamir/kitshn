@@ -48,13 +48,7 @@ import {
   type SessionGrant,
 } from "@kitshn/core";
 import { card } from "../src/v3/db/testkit.ts";
-import {
-  activeServiceAction,
-  UnconfirmedJobRequest,
-  type ExecRuntime,
-  endJob,
-  startedJob,
-} from "../src/v3/kernel/exec.ts";
+import { UnconfirmedJobRequest, type ExecRuntime, endJob, startedJob } from "../src/v3/kernel/exec.ts";
 import { gatePasses, redeemPass, revokedJobs, prunePasses } from "../src/v3/kernel/passes.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { commandPage } from "../src/v3/kernel/command-page.ts";
@@ -635,7 +629,6 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   "card.set_place": { cardId: "app", placeId: "attic" },
   "card.set_capability": { cardId: "apple", capability: "values_meta", config: {} },
   "card.remove_capability": { cardId: "app", capability: "workload" },
-  "place.set_ingress": { placeId: "box", ingress: "lan" },
   "place.set_mesh": { placeId: "box", mesh: "loopback" },
   "place.set_local_network": { placeId: "box", localNetwork: "off" },
   "place.set_build_cache": { placeId: "box", buildCache: 20 },
@@ -2166,46 +2159,6 @@ test("a request-backed gate schedules loss of an approver's timed Wire", async (
     p.compileOffline((graph) => gatePasses(graph, gate, at, holds)),
   );
   expect(policy).toMatchObject({ current: true, transitions: [{ at: expiry, value: false }] });
-});
-
-test("a lost end after a wait timeout cannot leave a running service Action forever", async (f) => {
-  const { exec, approve } = machine(f);
-  const runtime = {
-    ...exec,
-    startJob: async (_place: unknown, job: JobId) => {
-      startedJob(f.sql, job);
-      throw Error("the command ran longer than 5000 ms, so it was stopped");
-    },
-  };
-  store.putCard(
-    f.sql,
-    card("shop", {
-      roomId: "garden",
-      placeId: "studio",
-      capabilities: {
-        workload: { driver: "service" },
-        actions: { check: { title: "Check", level: "control", run: ["sleep", "10"] } },
-      },
-    }),
-  );
-  const send = () =>
-    f.run("sam", { exec: runtime }, {}, "action.run", {
-      cardId: "shop",
-      action: "check",
-      wait: true,
-      timeoutMs: 5000,
-    });
-  const id = pending(await send());
-  approve(id, "owner", "rita");
-  await send();
-  expect(requestCommand(f.sql, id).ran).toBe("runs");
-  const future = now + 120 * 86_400_000;
-  store.pruneHistory(f.sql, future);
-  const job = f.sql.exec<{ state: string }>("SELECT state FROM jobs").toArray()[0];
-  expect.soft(job?.state).not.toBe("running");
-  expect(activeServiceAction(f.sql, loadGraph(f.sql).cards.get("shop" as CardId)!, "check", future)).toBe(
-    false,
-  );
 });
 
 test("a stop frees a Job whose end nobody reported, and no other one", async (f) => {

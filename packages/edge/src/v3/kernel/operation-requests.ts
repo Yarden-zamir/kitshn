@@ -35,6 +35,7 @@ import {
   type Target,
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
+  passOn,
 } from "@kitshn/core";
 import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
@@ -94,7 +95,6 @@ import { timeChangeOf } from "../plugins/site-time.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
 import { findCardByRepoKey, resolveRunOn } from "./placement.ts";
-import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks, endOf } from "./looks.ts";
 import { noteNo, noteShares } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
@@ -154,9 +154,6 @@ export interface OperationRequest extends OperationHooks {
 
 const MAKES_APP = "deploy.ensure_card";
 const MAKES_BUILDS = "subscriptions.replace";
-/** It gives one app its right on a machine again (`connected-again.ts`), and starts no version of it. */
-const ofApp = ({ requirements }: { readonly requirements: readonly Requirement[] }) =>
-  requirements.some(({ op }) => op?.startsWith("app.run."));
 type Wanted = {
   readonly needs: readonly Requirement[];
   readonly who: MemberId | null;
@@ -197,7 +194,7 @@ export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
 
 /**
  * Whether the people whom the shares ask can say yes to all of a new app. Several of them can lend an address or a machine
- * that no share covers, never the Room or what a service starts. It looks only at the fewest people who can say yes to the
+ * that no share covers, never the Room. It looks only at the fewest people who can say yes to the
  * rest: if one person can, a second share that asks them with somebody who could lend does not count.
  */
 export function giveTogether(
@@ -441,7 +438,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
+      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS)) {
         // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
         const open = spec.requirements.filter((need) => !runs(graph, caller, false, need, s.now()));
         if (open.length === 0 || open.some((need) => scope.readers(caller, [need], s.now()) !== null))
@@ -498,11 +495,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
-        ...(app
-          ? { replaces: deployOperations }
-          : SERVICE_STARTS.includes(op) && !ofApp(spec)
-            ? { replaces: SERVICE_STARTS }
-            : {}),
+        ...(app ? { replaces: deployOperations } : {}),
         completion: "retry",
         ...(projection.window ? { alone: true } : {}),
         ...(time || spec.provers ? { approversProve: PROVES } : {}),
@@ -867,8 +860,7 @@ export function gateSeveral(
   call.beforeAsk?.(true);
   // A command starts by itself. For anything else, the run that asked goes on after the approval.
   const asks = call.run ? undefined : repoRunOf(graph, caller);
-  const deployed =
-    app?.cardId ?? (SERVICE_STARTS.includes(op) && !ofApp(call) ? call.requirements[0]!.targetId : undefined);
+  const deployed = app?.cardId;
   /** The requests from before combined approvals that a deploy takes the place of. */
   const older = (hash: string) =>
     isDeploy(op)
@@ -1258,8 +1250,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     // People approved the hour on the computer of then.
     if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
       return false;
-    // Its Actions go on, whatever became of the service that they came with.
-    if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
     if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
@@ -1456,8 +1446,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     parts(id: string, at: number) {
       const used = operationReference(sessions.sql, id);
       const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
-      // A stop before the service is live ends all that its deploy brings.
-      if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
       return hooks.enabled() && used
         ? readOnce(sessions.sql, () => requests().parts(id, partsIn(used, all), at))
         : null;
@@ -1871,8 +1859,8 @@ export async function requestStatus(
                     : view.state === "pending" && waitsForCaller(sessions.sql, id)
                       ? [
                           STATUS.pending[0],
-                          `Waiting for the passkey of ${callerName}. Only they can open askUrl and confirm it there. Then read this request again.`,
-                          STATUS.pending[2],
+                          `Waiting for a passkey. ${passOn("askUrl", callerName)} Then read this request again.`,
+                          { kind: "wait", onApproval: "returnToClient", onlyCaller: true },
                         ]
                       : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
@@ -1954,7 +1942,7 @@ const STATUS: Record<
 > = {
   pending: [
     "pending",
-    "Waiting for approval. Share askUrl with the approvers, then read this request again.",
+    `Waiting for approval. ${passOn("askUrl", null)} Then read this request again.`,
     { kind: "wait", onApproval: "returnToClient" },
   ],
   ready: [

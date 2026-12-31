@@ -16,8 +16,6 @@ it("has a contract that says what it does on the machine for each op with a comm
     return marked.length > 0 || "onHost" in op ? [[name, marked, "onHost" in op]] : [];
   });
   expect(found).toEqual([
-    ["service.publish", ["command", "port"], true],
-    ["service.apply", ["command", "port"], true],
     ["localhost.share", ["port"], true],
     ["ports.set", ["command", "port"], true],
   ]);

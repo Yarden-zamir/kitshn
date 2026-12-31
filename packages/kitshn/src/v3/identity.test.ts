@@ -1178,10 +1178,10 @@ it("jobs logs --follow limits its first read too, without an approval", async ()
   expect(code, f.err.join(" ")).toBe(0);
   expect(bounded).toEqual([true, true]);
 });
-it("logs of a service that may not read the recipe go by the kind that its Card shows", async () => {
+it("logs of an app whose recipe may not be read go by the kind that its Card shows", async () => {
   const refused = () =>
     Response.json({ ok: false, error: { code: "not-found", message: "No stored recipe." } }, { status: 404 });
-  const app = { id: "app", name: "App", look: "service", roomId: "garden" };
+  const app = { id: "app", name: "App", look: "compose", roomId: "garden" };
   const state = () => Response.json({ ok: true, data: { cards: [app], rooms: [], places: [] } });
   const f = fixture(refused, state, state, () => Response.json({ ok: true, data: { lines: ["ready"] } }));
   await runCli(["logs", "app"], { ...f.io, env: agent, cwd: "/no-recipe-here" });
@@ -1189,7 +1189,7 @@ it("logs of a service that may not read the recipe go by the kind that its Card 
     "/op/deploy.recipe_read",
     "/op/state.read",
     "/op/state.read",
-    "/op/service.logs",
+    "/op/compose.logs",
   ]);
 });
 it("an agent goes on with its approvals, and never asks everybody again by itself", async () => {

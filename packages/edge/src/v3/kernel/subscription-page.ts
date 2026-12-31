@@ -36,7 +36,7 @@ import {
   runNeed,
   type Subscription,
 } from "./pubsub.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { storeDiffers } from "./action-needs.ts";
 import {
   about,
@@ -104,7 +104,6 @@ const WORDS: Readonly<
   "place.wake": ["each time the machine wakes", (of) => `${of} wakes from sleep`],
   "place.boot": ["each start of the machine", (of) => `${of} starts up`],
   "job.ended": ["each Job that ends", (of) => `a Job of ${of} ends`],
-  "service.crashed": ["each crash of the service", (of) => `the process of ${of} ends on its own`],
   "github.pushed": [
     "each push",
     (of, { branch }) => `somebody pushes to ${oneOf("branch", branch)} of ${of}`,

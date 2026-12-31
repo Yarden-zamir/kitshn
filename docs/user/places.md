@@ -1,4 +1,4 @@
-# Where a card runs: place-edge, machines and the LAN
+# Where a card runs: place-edge and machines
 
 Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a [machine that joined kitshn](machines.md).
 
@@ -6,7 +6,7 @@ Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, bu
 | --- | --- | --- |
 | `site` | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon; an Active Site keeps its data in `site.db` beside them |
 | `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
-| `compose`, `service`, `local-port`, `port` | No | Yes |
+| `compose`, `local-port`, `port` | No | Yes |
 
 A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. Before deploying a Site, choose `place-edge` or a machine in its panel ([the card panel](cards.md#places-on-the-map)).
 
@@ -68,7 +68,7 @@ While the machine cannot reach kitshn:
 
 A queued call that kitshn has already goes out without the machine, and so does a cron.
 
-A site that is only on the local network (`ingress: "lan"`) can use hooks and crons, and their content then goes through Cloudflare. Its visitors have no login, so op buttons do not work there, and notifications need a public address.
+A site that is [only on the local network](#a-card-that-only-its-local-network-reaches) can use hooks and crons, and their content then goes through Cloudflare. Its visitors have no login, so op buttons do not work there, and notifications need a public address.
 
 Known limits:
 
@@ -178,25 +178,13 @@ kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config
 
 This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. With `--wait-for-approval`, the deploy waits for it and goes on by itself.
 
-## A single LAN workload on a shared machine
+## A card that only its local network reaches
 
-Set [LAN ingress in the recipe](deploy-app.md#serve-an-app-only-on-the-lan) to keep a workload off the Cloudflare Tunnel while other apps on its machine continue using it. The map shows **LAN** and the Card panel shows **Ingress · LAN only**. This setting alone grants nobody access. A LAN port open to everyone has a separate **LAN · Everyone** label.
-
-The first per-app LAN setting on an installation prevents rollback to Workers that do not understand it. Keep a compatible Worker build available for recovery. An existing app needs control of both its Card and its machine to switch to LAN. Omitting the setting on a later deploy keeps it on the LAN. To publish through Cloudflare again, deploy a separate Card and verify its access before retiring the original.
-
-## A machine on the LAN only: `ingress: "lan"`
-
-By default a machine serves its cards through a Cloudflare Tunnel, behind Access (`ingress: "tunnel"`). On a corporate network or a private VM, turn Cloudflare off for every card of the machine:
-
-```sh
-kitshn op place.set_ingress '{"placeId":"<machine>","ingress":"lan"}'
-```
-
-On the map, the ingress control of the machine card does the same. With `lan`, kitshn makes no DNS record, Tunnel route or Access application for any card of that machine. A card stays on its loopback port or socket. You reach it:
+Before 3.0, a recipe could keep an app away from Cloudflare (`ingress: "lan"`), and so could a machine for all of its cards. Nothing sets this any more. An app that had it keeps it, also each one that was on such a machine, so an update never puts it on the internet. The machine itself is an ordinary one after the update, and a new app there gets an address like anywhere else. The map shows **LAN** on such a card, and its panel says that it has no address. It has no DNS record, Tunnel route or Access application, and the port that kitshn opened for it on the local network is closed. You reach it:
 
 - on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)),
 - from another machine, with `kitshn forward` or a Session.
 
-To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. On the machine, check `daemon.lanDoors` in `kitshn status --json` for each LAN port and any error.
+To give such an app an address, deploy it to a new card, on the same machine or another one. Check who can open it, and then retire the old card. Another deploy of the old card, or a move to another machine, changes nothing about this, so a push to its repository never puts it on the internet. The panel of the card says so.
 
-The session host of the machine keeps its Tunnel, so Sessions, `kitshn run` and `kitshn ssh` keep working.
+For an app that people on the local network open by the address of the machine, publish a port in its Compose file, such as `"0.0.0.0:8080:8080"`, and name it in the recipe with `hostAccess: ["ports"]`. A person who controls the machine approves that. kitshn does not check who opens such a port.

@@ -66,7 +66,6 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
     diagnostics: vi.fn(read),
     remove: vi.fn<AppOpsSource["remove"]>(async () => ({ ok: true, data: null })),
     cardStays: vi.fn<AppOpsSource["cardStays"]>(async () => null),
-    removeService: vi.fn<AppOpsSource["removeService"]>(async () => ({ ok: true, data: {} })),
     removeSite: vi.fn<AppOpsSource["removeSite"]>(async () => ({ ok: true, data: {} })),
     teardown: vi.fn<AppOpsSource["teardown"]>(async () => ({ ok: true, data: {} })),
     restart: vi.fn<AppOpsSource["restart"]>(async () => ({ ok: true, data: { restarted: true } })),
@@ -520,24 +519,15 @@ describe("CardOps", () => {
     expect((await screen.findByText(/Removed the app/)).textContent).not.toMatch(/data stay/);
   });
 
-  it("removes a service from its card, and a Site only with the tick for its data", async () => {
+  it("removes a Site only with the tick for its data", async () => {
     const at = (id: string, driver: string) => ({
       ...card(id, { workload: { driver } }),
       placeId: "studio" as CardId,
     });
     const source = fakeSource();
-    const first = renderOps({ card: at("bot", "service"), source });
-    await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
-    let confirm = within(await screen.findByRole("dialog", { name: "Remove bot?" }));
-    expect(confirm.queryByRole("checkbox")).toBeNull();
-    await userEvent.click(confirm.getByRole("button", { name: "Remove app" }));
-    expect(source.removeService).toHaveBeenCalledWith("bot");
-    expect(await screen.findByText(/Its data and its logs stay on the machine/)).toBeTruthy();
-    first.unmount();
-
     renderOps({ card: at("pages", "site"), source });
     await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
-    confirm = within(await screen.findByRole("dialog", { name: "Remove pages?" }));
+    const confirm = within(await screen.findByRole("dialog", { name: "Remove pages?" }));
     expect(confirm.getByRole<HTMLButtonElement>("button", { name: "Remove app" }).disabled).toBe(true);
     await userEvent.click(confirm.getByRole("checkbox"));
     await userEvent.click(confirm.getByRole("button", { name: "Remove app and data" }));
@@ -1064,18 +1054,7 @@ describe("card.delete of an app card", () => {
     expect(onDelete).toHaveBeenCalledWith("data");
   });
 
-  it("removes a service and says that its data stays", async () => {
-    const source = fakeSource();
-    render(<AppDeleteDialog {...ofApp("service", source)} />);
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Its data and its logs stay in that folder even then.",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Remove app and delete card" }));
-    expect(source.removeService).toHaveBeenCalledWith("app");
-  });
-
-  it.each(["compose", "service", "site"])(
+  it.each(["compose", "site"])(
     "offers only the deletion of the card to somebody who may not remove the %s app",
     (driver) => {
       render(<AppDeleteDialog {...ofApp(driver, fakeSource())} mayRemove={false} />);

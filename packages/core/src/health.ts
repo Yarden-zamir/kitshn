@@ -55,6 +55,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "machine_unguarded",
   "machine_disk",
   "machine_marker",
+  "machine_no_docker",
   "app_health",
   "app_drift",
   "app_missing",

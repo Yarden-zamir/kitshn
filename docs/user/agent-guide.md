@@ -65,7 +65,7 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 
 ## Use a secret
 
-Put a key for one app on the Card of that app, and name the key in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. No place is narrower, although everybody with `control` on the Card can read it. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
+Put a key for one app on the Card of that app, and name the key in the recipe. The next `kitshn deploy` gives it to the app. No place is narrower, although everybody with `control` on the Card can read it. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
 
 ```sh
 # shop is the ID of the Card.

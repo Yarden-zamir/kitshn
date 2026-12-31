@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { freePort } from "../../../kitshn/src/try.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
-import { LanDoors } from "./lan-doors.ts";
 import { ReachTable } from "./link.ts";
 import { serveMesh } from "./mesh.ts";
 import { bindProxy, stopProxy } from "./plugins/compose-release.ts";
@@ -49,13 +48,6 @@ interface Way {
   readonly forbid?: () => unknown;
 }
 const WAYS: Record<string, (service: Service) => Promise<Way>> = {
-  async "a LAN door"(service) {
-    const port = await freePort();
-    const doors = new LanDoors({ host: HOST, log: () => {}, localService: () => service });
-    onTestFinished(() => doors.stop());
-    await doors.sync(new Map([[cardId, port]]));
-    return { port, host: "app", forbid: () => doors.sync(new Map()) };
-  },
   async "a Compose port"(service) {
     const [data, port] = [tempFolder(), await freePort()];
     onTestFinished(() => stopProxy(data, cardId));
@@ -118,7 +110,7 @@ async function visit(way: Way, kind: Kind, rate: number, talks = false) {
 
 const CASES = Object.keys(WAYS).flatMap((way) =>
   (["TCP", "HTTP", "WebSocket"] as const)
-    .filter((kind) => (kind === "TCP") === (way === "a LAN door" || way === "a Compose port"))
+    .filter((kind) => (kind === "TCP") === (way === "a Compose port"))
     .flatMap((kind) => (kind === "HTTP" ? [false] : [false, true]).map((talks) => ({ way, kind, talks }))),
 );
 

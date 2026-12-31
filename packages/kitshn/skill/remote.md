@@ -30,9 +30,9 @@ The script goes to a Linux or macOS machine as it is, so you quote nothing. Its 
 
 ### What a command finds
 
-On Linux and macOS a command, an Action on the machine itself, a service and an event find the programs of your login shell. Its folders come after those of the system, so a program that the system has too stays the one of the system, such as the old `bash` of macOS. `kitshn` is always the program of the daemon.
+On Linux and macOS a command, an Action on the machine itself and an event find the programs of your login shell. Its folders come after those of the system, so a program that the system has too stays the one of the system, such as the old `bash` of macOS. `kitshn` is always the program of the daemon.
 
-- **You installed something.** A command finds its folder after `kitshn service restart` on the machine, or at once with the full path of the program. Without that, kitshn asks your shell again once a day. A running service gets it at its next start.
+- **You installed something.** A command finds its folder after `kitshn service restart` on the machine, or at once with the full path of the program. Without that, kitshn asks your shell again once a day.
 - **A folder is missing.** Only you and root may be able to write to it. kitshn leaves out a folder that others can write to.
 - **Slow shell files.** After 10 seconds kitshn stops and keeps the last folders. Leave out slow parts while `KITSHN_READS_PATH` is set, for example `[ -n "$KITSHN_READS_PATH" ] || start-slow-things`.
 - **Another `kitshn` in your terminal.** `kitshn status` names an old copy that your terminal finds first, and how to remove it.

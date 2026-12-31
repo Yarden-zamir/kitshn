@@ -201,10 +201,9 @@ describe("check against the server's zones and Rooms", () => {
     expect(result[1]).toContain("pr.previews.hostname: pr-{pr}.noamzamir.com");
   });
 
-  it("allows LAN hostnames anywhere and only warns for an existing card, which may already be LAN", () => {
+  it("only warns for an existing card, which can be one that only its local network reaches", () => {
     const result = contextPreflight(
       apps({
-        lan: { compose: { file: "c.yml", hostname: "tools.corp.internal", ingress: "lan" } },
         named: { card: "docs", site: { output: "dist", hostname: "docs.corp.internal" } },
         stored: { site: { output: "dist", hostname: "stored.corp.internal" } },
       }),

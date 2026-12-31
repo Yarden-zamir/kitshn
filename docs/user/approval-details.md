@@ -51,12 +51,10 @@ A deploy can finish within a day without asking again. A newer deploy of the sam
 
 **A new app** asks once. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. If the share asks one person or one group, one yes must cover everything: kitshn asks those of them who can give all of it, or else one owner, and whoever asks reads only "an owner". A Room that does not exist is not made. There are two ways to say yes:
 
-- **Approve** gives whoever deploys control of this one app, for good. They deploy new versions, run commands in it, read its keys, share it and remove it without asking, also where several people approved. The page names it if the code also runs on a machine: each new version of a service, and the builds of the repository. It then runs as the user of kitshn there, and the builds get all keys of the cards that the page names. The buttons of a service run there too, also those that later versions bring. Who may press them does not change, and each press looks again whether the deployer still has the app on that computer. Everyone who can push to a [branch or tag that deploys](deploy-app.md#choose-which-branches-and-tags-deploy) can do all of this, and the page names them. Its builds can start from any branch, so everyone who can push to the repository can change what they run. None of this covers another app, another machine, another computer that takes over that machine, or any other command there. The page also says which files the builds put into a GitHub release, and which workflow runs when no machine can.
+- **Approve** gives whoever deploys control of this one app, for good. They deploy new versions, run commands in it, read its keys, share it and remove it without asking, also where several people approved. The page names the machines where the builds of the repository run. They run as the user of kitshn there, and get all keys of the cards that the page names. Everyone who can push to a [branch or tag that deploys](deploy-app.md#choose-which-branches-and-tags-deploy) can do all of this, and the page names them. Its builds can start from any branch, so everyone who can push to the repository can change what they run. None of this covers another app, another machine, another computer that takes over that machine, or any other command there. The page also says which files the builds put into a GitHub release, and which workflow runs when no machine can.
 - **Approve once** makes the app and lets one deploy of it go live, within a day. No share comes from it, also none that the recipe suggests, and no buttons. That stays so if the deployer gets more access before the app is there, or makes the app again later, until people approve shares for it. A share that somebody makes by hand stays. The next deploy asks again, and builds do not start by themselves.
 
-If several people approve, one **Approve once** is enough to make it once. **Approve** shows only if each of them could share the app like this. To take it back, open the app, choose **Who has access** and remove the deployer. That also ends the right of a service and of builds on their machines, and the keys of the builds. What runs already goes on until somebody stops it.
-
-If somebody connects the machine of a service again, kitshn cannot know whether it is the same computer. The next deploy then asks on a page of its own. **Approve** gives this one app its right on that machine again, and **Approve once** covers one deploy. Whoever deploys the app still sees that machine until then: its name, whether it is online, its client ID and its public key.
+If several people approve, one **Approve once** is enough to make it once. **Approve** shows only if each of them could share the app like this. To take it back, open the app, choose **Who has access** and remove the deployer. That also ends the right of its builds on their machines, and their keys. What runs already goes on until somebody stops it.
 
 If kitshn knows the needs of the builds only later, for example from an older command line, it asks for them on a page of their own. If the repository gets another name on GitHub, its next deploy asks again, because kitshn knows who deploys by the name and the number together. If it gets another owner, or its owner gets another name, its builds stop too. To let them go on, share the app with the repository under its new name and deploy from there. That deploy asks for the builds again. Then remove the old name under **Who has access**.
 
@@ -71,21 +69,17 @@ If kitshn knows the needs of the builds only later, for example from an older co
 
 **A page from `kitshn publish`.** If somebody else can open the page before it starts, the same command asks again.
 
-**A service** runs directly on its machine and not in a container, so the deploy also needs the right to run commands there. With files from the recipe (`source: true`), the machine takes exactly the approved ones. Without files, it runs what is on the machine at each start, and each start by a deploy needs approvals of its own. A deploy, a stop or a removal by somebody else in between ends the request.
-
-**Only on the local network.** If an app that exists switches to `ingress: "lan"`, that asks once by itself, before the deploy. An approver of the app who also controls its machine is enough for both. Nobody can undo it.
-
 **The recipe.** The approvals of a workflow run cover the recipe that it stores, and the Actions, functions and commands in it. The app gets them when it is live, so a deploy that fails changes none.
 
 ## The functions and commands of a recipe
 
-`kitshn deploy` and `kitshn apply` ask once for all that is new or changed. The rest keeps its approvals, and a removal asks nobody.
+`kitshn deploy` asks once for all that is new or changed. The rest keeps its approvals, and a removal asks nobody.
 
 - **Another commit asks again,** because a function belongs to the commit of its deploy. Until everybody said yes, the functions of the last deploy go on.
 - **A newer deploy ends the older request** if both change the same function or command. If the newer one changes nothing, or only drops a function that never ran, the older request stays open. Deny it then.
 - **Only what rests on a share ends with it.** The others of the same request go on. A function also ends with the share of its app, because it reads that code.
 - **What somebody ended stays ended,** also with the next commit. To start it again, delete it and deploy once more.
-- **If the approvers of a deploy cannot give what a function needs,** the app goes live without it, and `kitshn deploy` says what is missing. `kitshn apply` asks nobody in that case.
+- **If the approvers of a deploy cannot give what a function needs,** the app goes live without it, and `kitshn deploy` says what is missing.
 - **A function that needs you to verify,** for example with a passkey, is asked for after the deploy of a Site, except if the deploy needs that too. Then one request asks for both.
 - **If you hold a machine alone,** it runs there, and nobody is asked for the others of its group.
 

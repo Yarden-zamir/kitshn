@@ -20,7 +20,6 @@ import {
 import { createHash } from "node:crypto";
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
-import { joinedMachine } from "./gateway-routes.ts";
 import { cardTitle, repoNumberOf } from "./graph.ts";
 
 /** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
@@ -168,21 +167,19 @@ export const siteProblem = ({ name, os }: Pick<PlaceCandidate, "name" | "os">) =
     : null;
 
 /**
- * The machines that can run a new app. A LAN app needs one that finished its join, and a Site no Windows machine. The deploy, its request, the page
+ * The machines that can run a new app. A Site needs no Windows machine. The deploy, its request, the page
  * and the answer all ask here, so nobody can pick a machine that the deploy then refuses.
  */
 export const fittingPlaces = (
   graph: Graph,
-  { runsOn, lan, site }: { readonly runsOn?: RunOnTarget; readonly lan?: boolean; readonly site?: boolean },
+  { runsOn, site }: { readonly runsOn?: RunOnTarget; readonly site?: boolean },
   statusOf: (placeId: CardId) => PlaceRuntimeInfo,
 ): PlaceCandidate[] =>
-  matchingPlaces(graph, runsOn, statusOf).filter(
-    (place) => (!lan || joinedMachine(graph, place.id)) && (!site || siteProblem(place) === null),
-  );
+  matchingPlaces(graph, runsOn, statusOf).filter((place) => !site || siteProblem(place) === null);
 
 /** What to do when no machine fits. */
-export const addMachineText = ({ lan, site }: { readonly lan?: boolean; readonly site?: boolean } = {}) =>
-  `Add one to those sets first.${lan ? " A LAN app needs a machine that finished its join." : ""}${site ? " A Site needs a Mac or Linux machine." : ""}`;
+export const addMachineText = ({ site }: { readonly site?: boolean } = {}) =>
+  `Add one to those sets first.${site ? " A Site needs a Mac or Linux machine." : ""}`;
 
 // ── Deterministic app card IDs (matches all existing migrated v2 app cards) ──
 

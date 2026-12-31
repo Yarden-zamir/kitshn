@@ -3,11 +3,12 @@
 A push, a tag or a pull request can start a command on your machine, with the code of exactly that commit. The result shows on the commit in GitHub. Read [React to events](events.md) first for the parts that every subscription has.
 
 ```ts
-import { defineApp, service, subscribe } from "kitshn";
+import { cardActions, defineApp, subscribe } from "kitshn";
 
 export default defineApp(
-  service({
-    command: ["bun", "server.ts"],
+  cardActions({
+    card: "my-repo",
+    actions: {},
     subscriptions: {
       build: subscribe({
         on: "github.tagged",
@@ -20,6 +21,7 @@ export default defineApp(
 );
 ```
 
+- **The app:** `card` names the card of the repository, and `actions: {}` says that it has no buttons. If the recipe deploys an app already, such as `compose()` or `site()`, put `subscriptions` into that one instead.
 - **The code:** the command runs in a new checkout of the commit, which kitshn deletes afterwards. `$KITSHN_SHA` is the commit. `$KITSHN_BRANCH`, `$KITSHN_TAG` or `$KITSHN_PR` says what the event was about, and the others are empty. Submodules and Git LFS files are not there, and the command gets no token for GitHub.
 - **Older files:** `git log`, `git describe` and tags work. For an older version of a file, as in `git diff v1`, Git asks GitHub at that moment. For a private repo that works only if the machine itself has a login.
 - **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. `*` stands for any text in `branch`, `tag`, `baseRef` and `headRef`, such as `release/*`. A subscription to pull requests takes no `secrets`.
@@ -37,11 +39,12 @@ export default defineApp(
 
 ```ts
 import { execFileSync } from "node:child_process";
-import { defineApp, notHere, service, subscribe } from "kitshn";
+import { cardActions, defineApp, notHere, subscribe } from "kitshn";
 
 export default defineApp(
-  service({
-    command: ["bun", "server.ts"],
+  cardActions({
+    card: "my-repo",
+    actions: {},
     subscriptions: {
       mac_app: subscribe({
         on: "github.tagged",

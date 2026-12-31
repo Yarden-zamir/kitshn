@@ -44,10 +44,10 @@ type Time = keyof typeof TIMES;
 /** What a share covers besides this one request, when that is whatever the caller sends next. null: its words say all. */
 function anyOf({ op, command }: RequestView): (typeof ANY_OF)[string] | null {
   if (Object.hasOwn(ANY_OF, op)) return ANY_OF[op]!;
-  // A service comes with a command of its own, so it is more than its files.
+
   if (command && !op.startsWith("action."))
     return command.query ? { what: "query", can: "run any query on" } : ANY_OF["exec.run"]!;
-  // Not by the name of the plugin: `service.stop` and `cf-app.logs` publish nothing.
+  // Not by the name of the plugin: `cf-app.logs` publishes nothing.
   return wantWords(op, { kind: "card" }) === wantWords("release.deploy", { kind: "card" })
     ? { what: "files", can: "publish any files to" }
     : null;

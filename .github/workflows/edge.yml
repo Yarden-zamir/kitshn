@@ -99,6 +99,14 @@ jobs:
           no-cache: true
       - &install
         run: pnpm install --frozen-lockfile
+      # Docker Hub counts what all the runners behind one address pull. This mirror has the same images, and Docker still
+      # asks Docker Hub for one that it does not have.
+      - if: matrix.of != 'installer'
+        run: |
+          { cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } |
+            jq '."registry-mirrors" = ["https://mirror.gcr.io"]' > "$RUNNER_TEMP/docker.json"
+          sudo install -m 644 "$RUNNER_TEMP/docker.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
       # app that `compose-docker.test.ts` deploys to the Docker of the runner.
       - if: matrix.of == 'daemon'
@@ -126,6 +134,9 @@ jobs:
       # As in checks.yml, for the page of a Site.
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
+      # The pages of kitshn, for the changes that somebody makes on them.
+      - if: matrix.of == 'whole-way'
+        run: pnpm --filter @kitshn/ui run build
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:

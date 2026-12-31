@@ -641,10 +641,10 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
   });
 });
 
-describe("planDesired on a lan place (Place.ingress)", () => {
-  const onMac = (ingress: "tunnel" | "lan") =>
+describe("planDesired on a machine that was only on its local network", () => {
+  const onMac = (lanCards: string[] = []) =>
     world([], {
-      ingress,
+      lanCards,
       cards: [
         {
           id: "app",
@@ -663,17 +663,17 @@ describe("planDesired on a lan place (Place.ingress)", () => {
     ["tun-1", { placed: new Map([["app.example.com", "app" as CardId]]), applied: [] }],
   ]);
 
-  it("makes no DNS record, Tunnel route or Access app for a card on a lan place, even with an everyone Wire", () => {
-    const tunnel = plan(onMac("tunnel"), [appExposure]);
+  it("makes no DNS record, Tunnel route or Access app for a card from then, even with an everyone Wire", () => {
+    const tunnel = plan(onMac(), [appExposure]);
     expect(tunnel.objects.map((object) => object.kind)).toEqual(
       expect.arrayContaining(["dns", "tunnel_ingress", "access_app"]),
     );
-    // `placedTunnels` (cloudflare.ts) names no tunnel of a lan place, so nothing there holds or keeps a route.
-    const lan = plan(onMac("lan"), [appExposure]);
+    // `placedTunnels` (cloudflare.ts) names no tunnel of a lan card, so nothing there holds or keeps a route.
+    const lan = plan(onMac(["app"]), [appExposure]);
     expect(lan.objects).toEqual([]);
     expect(lan.keptHostnames).toEqual([]);
     // A lan card that a tunnel of the place still names keeps no Access app and no DNS record either.
-    const placed = plan(onMac("lan"), [], T0, "off", { tunnels: placedApp });
+    const placed = plan(onMac(["app"]), [], T0, "off", { tunnels: placedApp });
     expect(ofKind(placed.objects, "access_app")).toEqual([]);
     expect(ofKind(placed.objects, "dns")).toEqual([]);
   });
@@ -684,7 +684,7 @@ describe("planDesired on a lan place (Place.ingress)", () => {
       cardId: "mac" as CardId,
       hostname: "kitshn-s-mac.example.com",
     };
-    const lan = plan(onMac("lan"), [session], T0, "off", {
+    const lan = plan(onMac(["app", "mac"]), [session], T0, "off", {
       sessions: { hostnames: ["kitshn-s-mac.example.com"], people: ["alice@example.com"], tokenIds: [] },
     });
     expect(ofKind(lan.objects, "dns").map((record) => record.key)).toEqual(["kitshn-s-mac.example.com"]);

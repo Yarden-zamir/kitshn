@@ -11,9 +11,7 @@ import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
-import { joinedMachine } from "./gateway-routes.ts";
 import {
-  targetKey,
   asRow,
   RecipeEventsSchema,
   type RecipeEvents,
@@ -52,7 +50,6 @@ import {
   redeployCommand,
   isPlaceCard,
   machinePlace,
-  ownWorkloadIngress,
   workloadIngress,
   workloadDriver,
   capabilityConfig,
@@ -111,14 +108,7 @@ import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
-import {
-  askableVerdict,
-  commit,
-  pickApprover,
-  askedBefore,
-  spendApproval,
-  recordApprovalGrants,
-} from "./op.ts";
+import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGrants } from "./op.ts";
 import {
   checkRecipeSize,
   recipeByCard,
@@ -208,7 +198,6 @@ import {
   checkActions,
   definerHolds,
   laterNeeds,
-  ofItsApp,
   stampActions,
   standingActions,
   stoppedActions,
@@ -278,8 +267,6 @@ function titleOf(repo: string | null, key: string): string {
 }
 
 export const DEPLOY_PLUGIN = "deploy";
-const LAN_STAYS =
-  "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.";
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
@@ -404,7 +391,7 @@ export const endedActions = (sql: SqlStorage, actions: Actions): string[] =>
 export function writeActions(
   sql: SqlStorage,
   start: StartRow,
-  { actions, before, ended, ofApp }: Landing,
+  { actions, before, ended }: Landing,
   now: number,
 ): boolean {
   const card = store.getCard(sql, start.card_id);
@@ -418,14 +405,7 @@ export function writeActions(
   const graph = loadGraph(sql);
   const kept = definerHolds(graph, card, now);
   const wanted = JSON.parse(actions) as Actions;
-  const stamped = stampActions(
-    wanted,
-    start.caller,
-    current,
-    kept,
-    severalOf(sql, start.approval),
-    ofItsApp(graph, card, now, ofApp ? start.caller : undefined),
-  );
+  const stamped = stampActions(wanted, start.caller, current, kept, severalOf(sql, start.approval));
   const config = Object.fromEntries([
     ...Object.entries(stamped).filter(([name]) => same(name)),
     ...Object.entries(current).filter(([name]) => !same(name)),
@@ -481,8 +461,6 @@ export interface DeployPluginConfig {
     cardId: CardId,
     hostnames: readonly string[],
     claimant?: HostClaimant,
-    /** The card will be `lan` (`workloadIngress`): its hostnames may lie outside the zones. Missing: as the card is. */
-    lan?: boolean,
     /** Who reads the refusal, which names the card that holds a hostname only to them. Missing: the claimant. */
     viewer?: MemberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
@@ -612,7 +590,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       previewOf: cardId,
     };
     const edge = workloadDriver(parent) === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
-    config.validateHostnames?.(previewCardId(cardId, pr), [hostname], claimant, undefined, memberId, edge);
+    config.validateHostnames?.(previewCardId(cardId, pr), [hostname], claimant, memberId, edge);
   }
   function checkPrMatch(pr: number, caller: { readonly preview: boolean; readonly oidcPr?: number | null }) {
     if (!caller.preview) return;
@@ -762,7 +740,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
   function ready(input: StartInput, memberId: MemberId, asks: boolean) {
     // No approval gives an address that the card may not hold, so such a call never asks.
-    config.validateHostnames?.(input.cardId, input.hostnames, undefined, undefined, memberId);
+    config.validateHostnames?.(input.cardId, input.hostnames, undefined, memberId);
     const placeId = store.getCard(sql, input.cardId)?.placeId;
     if (asks && placeId != null && placeId !== PLACE_EDGE_ID)
       bridge?.requireFiles(placeId as CardId, input.bundle);
@@ -795,7 +773,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const app = previewOf(card) as CardId | null;
     const { memberId, passkey = false } = caller;
     const claimant = app ? { memberId, passkey, op: START_OP, now, previewOf: app } : undefined;
-    config.validateHostnames?.(input.cardId, input.hostnames, claimant, undefined, memberId);
+    config.validateHostnames?.(input.cardId, input.hostnames, claimant, memberId);
     if (caller.preview) keepsItsAddress(card, input.hostnames);
     const hostProblem = hostAccessProblem(card, input.hostAccess);
     if (hostProblem !== null) throw new PluginError("refused", hostProblem);
@@ -1022,160 +1000,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     return { ...stored, current, previous: stored.previous === null ? null : trim(stored.previous) };
   };
 
-  /**
-   * An existing app opts in to LAN ingress: Cloudflare stops serving it, and its machine may open its `lanPort` and
-   * gateway routes. One approval binds the card, its machine and the change. The write rechecks both in one transaction
-   * and records an entry in History whose Undo is refused (`lanUndoProblem`).
-   */
-  async function optInLan(
-    caller: PluginCaller,
-    cardId: CardId,
-    releaseDigest: string | undefined,
-    repoRun: ReturnType<typeof repoRunOf>,
-    several: DeployRequests | null | undefined,
-    now: number,
-  ) {
-    const graph = loadGraph(sql);
-    const card = graph.cards.get(cardId);
-    if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
-    const placeId = machinePlace(card);
-    if (placeId === null || workloadDriver(card) === null || workloadDriver(card) === "cf-worker")
-      throw new PluginError(
-        "invalid",
-        `${cardId} runs on the edge. A LAN workload runs only on a machine: deploy a separate card with runsOn.`,
-      );
-    if (!joinedMachine(graph, placeId))
-      throw new PluginError(
-        "refused",
-        `A LAN workload needs a joined machine, and ${placeId} has not finished joining.`,
-      );
-    if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
-    const needs = [control(cardTarget(cardId)), control(cardTarget(placeId))];
-    const staysOnLan = workloadIngress(graph, card) === "lan";
-    const lanPort = card.capabilities.workload?.config["lanPort"];
-    const after = lost(LAN_STAYS);
-    const everyone = lanPort
-      ? [
-          line.open(
-            "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
-          ),
-        ]
-      : [];
-    const write = async (claim: (at: number, current: Graph) => void) => {
-      const writeTime = Date.now();
-      const changeId = storage.transactionSync(() => {
-        if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
-        const current = loadGraph(sql);
-        const fresh = current.cards.get(cardId);
-        const workload = fresh?.capabilities.workload;
-        if (fresh === undefined || workload === undefined || machinePlace(fresh) !== placeId)
-          throw new PluginError("invalid", `${cardId} changed meanwhile. Run the deploy again.`);
-        if (!joinedMachine(current, placeId))
-          throw new PluginError(
-            "refused",
-            `A LAN workload needs a joined machine, and ${placeId} has not finished joining.`,
-          );
-        if (ownWorkloadIngress(fresh) === "lan") return null;
-        claim(writeTime, current);
-        const writer = new Writer(sql);
-        writer.capability(cardId, "workload", {
-          config: { ...workload.config, ingress: "lan" },
-          grantedBy: workload.grantedBy,
-        });
-        return commit(
-          sql,
-          writer,
-          caller.memberId,
-          `${ENSURE_OP} ${cardId}: ingress lan`,
-          writeTime,
-          null,
-          after.undo.lost,
-        );
-      });
-      if (changeId !== null) {
-        publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-        await config.scheduleReconcile();
-      }
-      return { cardId, created: false, placeId, roomId: null, skipped: [], ingress: "lan" as const };
-    };
-    const asks =
-      needs.some((need) => runs(graph, caller, need, now).verdict !== "run") &&
-      !askedBefore(sql, caller.memberId, ENSURE_OP, cardId);
-    const people = (of: readonly Requirement[]) =>
-      several
-        ?.readers(caller.memberId, of, caller.session)
-        ?.filter((id) => !caller.session || id !== caller.memberId) ?? null;
-    const alone = (who: readonly MemberId[] | null) => new Set(who).size === 1;
-    /** What an approver of the other part can give, so nobody of another share is asked. */
-    const lent = alone(people(needs))
-      ? undefined
-      : needs.findLast((need, at) => {
-          const who = people([needs[1 - at]!]);
-          return (
-            who !== null &&
-            runs(graph, { memberId: caller.memberId }, need, now).verdict !== "run" &&
-            (alone(who) || people([need]) === null) &&
-            lends(lender(graph, caller.memberId, who), graph, need, now)
-          );
-        });
-    const requirements = needs.filter((need) => need !== lent);
-    if (asks && several && people(requirements)?.length) {
-      const hash = await askBinding(await config.askKey(), ENSURE_OP, {
-        cardId,
-        ingress: "lan",
-        placeId,
-        ...(releaseDigest ? { releaseDigest } : {}),
-      });
-      const gated = several.gate(caller, {
-        op: ENSURE_OP,
-        hash,
-        requirements,
-        ...(lent && { lent: [lent] }),
-        restartsRun: true,
-        after,
-        text: (names) => said`Serve ${names.card(cardId)} only on the network of ${names.card(placeId)}`.text,
-        inputs: (names) => [
-          line.decides(
-            staysOnLan
-              ? said`It stays on the network of ${names.card(placeId)}, also if this machine uses the tunnel again.`
-                  .text
-              : "Cloudflare stops serving it. Its DNS records, its sign-in and its tunnel routes go.",
-          ),
-          ...everyone,
-        ],
-      });
-      if (!gated) throw new PluginError("refused", refusalSentence({ reason: "interrupted" }));
-      if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
-      return await write((at) => gated.use(at));
-    }
-    const text =
-      `${ENSURE_OP} ${cardId}: opt in to LAN ingress on machine ${placeId}; ` +
-      (staysOnLan
-        ? "keep this app on the LAN if the machine switches to tunnel ingress"
-        : "remove Cloudflare DNS, Access and tunnel routes for this app") +
-      (lanPort
-        ? ". An Everyone Wire can open the LAN port on every machine address, including public addresses."
-        : "");
-    const gated = await gateDeployEnsure(storage, gateCaller(caller), {
-      askKey: await config.askKey(),
-      op: ENSURE_OP,
-      text,
-      bind: { ingress: "lan", placeId, ...(releaseDigest ? { releaseDigest } : {}) },
-      requirements: needs,
-      after,
-      ...(everyone.length > 0 ? { lines: everyone } : {}),
-      ...(repoRun === undefined ? {} : { repoRun }),
-      deferUse: true,
-      ...(caller.noAsk ? { noAsk: true } : {}),
-      now,
-    });
-    return await write((at, current) => {
-      if (gated.approvalId) spendApproval(sql, gated.approvalId, at);
-      else if (needs.some((need) => runs(current, caller, need, at).verdict !== "run"))
-        throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
-    });
-  }
-
   return {
     kind: DEPLOY_PLUGIN,
     ops: {
@@ -1189,7 +1013,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
            * edge or, with `runsOn`, on a machine.
            */
-          driver: Schema.Literals(["compose", "cf-worker", "site", "service"]),
+          driver: Schema.Literals(["compose", "cf-worker", "site"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           /** What a computer says the app is, in place of a `cardId`. A workflow run needs none (`deploys/claim`). */
@@ -1215,10 +1039,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
           /** Its recipe has Actions. Only the page of a first deploy reads it, because "once" gives none. */
           buttons: Schema.optionalKey(Schema.Boolean),
-          /** The titles of those that run a command on the machine of a new service. */
-          commands: Schema.optionalKey(
-            Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(20)),
-          ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           /** The new Site is an Active Site: how much its visitors can write. Only that page reads it too. */
@@ -1230,12 +1050,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }),
           ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
-          /**
-           * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
-           * tunnel ingress, and its hostnames may lie outside the zones. A new card is `lan` from its creation. An
-           * existing app opts in with an approval for its card and machine. Missing never removes it.
-           */
-          ingress: Schema.optionalKey(Schema.Literals(["lan"])),
           /** An explicit recipe Card must still exist at the placement the client reviewed. */
           existingPlace: Schema.optionalKey(CardIdSchema),
           /** The view of kitshn that the app brings (`access/card-view`). A new card gets it, with the shares that it needs. */
@@ -1244,7 +1058,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: Schema.Struct({
           cardId: CardIdSchema,
           created: Schema.Boolean,
-          ingress: Schema.optionalKey(Schema.Literals(["lan"])),
           placeId: Schema.NullOr(CardIdSchema),
           /** The Room of a new card; null for a card that existed. */
           roomId: Schema.NullOr(Schema.String),
@@ -1287,7 +1100,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
           const criteria = {
             ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
-            ...(input.ingress === "lan" ? { lan: true } : {}),
             ...(input.driver === "site" ? { site: true } : {}),
           };
           /** The machines that a new card of this recipe can go to, also those that are offline. */
@@ -1344,15 +1156,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const covered = decision.verdict !== "refuse" || !!several?.readers(caller.memberId, [need]);
             if (!covered || (caller.preview && decision.verdict !== "run"))
               throw new PluginError("refused", "A move needs control of the original card.");
-            if (input.ingress === "lan" && ownWorkloadIngress(existing) !== "lan")
-              throw new PluginError(
-                "refused",
-                "A move keeps the ingress of the card. Move it first, then deploy again with ingress lan.",
-              );
             return {
               cardId,
               created: false,
-              ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
               placeId: existing.placeId as CardId | null,
               roomId: null,
               skipped: [],
@@ -1368,11 +1174,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           if (existing !== undefined) {
             const need = control(cardTarget(cardId));
-            if (input.ingress === "lan" && ownWorkloadIngress(existing) !== "lan") {
-              if (caller.preview)
-                throw new PluginError("refused", "A pull request run cannot change the ingress of the app.");
-              return await optInLan(caller, cardId, input.releaseDigest, repoRun, several, now);
-            }
             if (caller.preview) {
               if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
@@ -1386,8 +1187,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // With a passkey alone it goes on, so whoever calls verifies here.
               (refused(need)
                 ? !several?.readers(caller.memberId, [need])
-                : runs(graph, caller, need, now).verdict === "refuse" ||
-                  (input.driver === "service" && !several))
+                : runs(graph, caller, need, now).verdict === "refuse")
             ) {
               severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {
@@ -1416,7 +1216,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             return {
               cardId,
               created: false,
-              ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
               placeId: (existing.placeId as CardId | null) ?? null,
               roomId: null,
               skipped: [],
@@ -1436,12 +1235,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           refusePaused();
           requireFreeId(cardId);
-          const lan = input.ingress === "lan";
-          if (lan && onEdge)
-            throw new PluginError(
-              "invalid",
-              "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
-            );
           const edge = onEdge && input.driver === "site";
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
@@ -1461,14 +1254,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             zones: newDomains,
             problem: noDomain,
             without,
-          } = (!lan && (await config.domains?.missing(input.hostnames, caller, mayAsk))) || {
+          } = (await config.domains?.missing(input.hostnames, caller, mayAsk)) || {
             zones: [],
             problem: null,
             without: [],
           };
           // The address of a domain that kitshn cannot add yet stands on the page, and the run says why.
           const adds = [...newDomains.map(({ name }) => name), ...without];
-          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
+          config.validateHostnames?.(cardId, input.hostnames, undefined, caller.memberId, edge, adds);
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
           const hostAccess = input.driver === "compose" ? (input.hostAccess ?? []) : [];
           const deploy: NonNullable<AskSpec["deploy"]> = {
@@ -1489,13 +1282,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             "cf-worker": "cf-app.deploy",
             site: "release.deploy",
             compose: "deploy.start",
-            service: "service.publish",
           }[input.driver];
           const what = {
             "cf-worker": "Worker app",
             site: "site",
             compose: "Compose app",
-            service: "supervised service",
           }[input.driver];
           const where = onEdge
             ? ""
@@ -1504,10 +1295,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
               : `; suggests${suggestion.missingRoom === null ? "" : ` the new Room "${suggestion.missingRoom}"`}${suggestion.wires.length === 0 ? "" : ` ${suggestion.wires.length} Wire(s)`}`;
-          const containmentText = [
-            hostAccess.length > 0 ? `hostAccess: ${hostAccess.join(", ")}` : null,
-            lan ? "ingress: lan (no Cloudflare DNS, Access or tunnel route)" : null,
-          ]
+          const containmentText = [hostAccess.length > 0 ? `hostAccess: ${hostAccess.join(", ")}` : null]
             .filter((part): part is string => part !== null)
             .join("; ");
           const text =
@@ -1568,7 +1356,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             room: input.suggest?.room ?? null,
             wires: input.suggest?.wires ?? [],
             hostAccess,
-            lan,
             place: input.existingPlace ?? null,
             unlimitedUploads: input.unlimitedUploads === true,
             visitorLimits: input.visitorLimits ?? null,
@@ -1700,15 +1487,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               pickApprover(alone.pending) !== null
             );
           };
-          /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
-          const runsThere = (id: CardId): readonly Requirement[] =>
-            input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
           const lacks = (missing: readonly Requirement[]) => {
-            // A service needs its machine twice, and one line says it.
-            const once = missing.filter(
-              (need, at) => missing.findIndex((each) => targetKey(each) === targetKey(need)) === at,
-            );
-            const parts = once.map((requirement) => ({ requirement, conferredBy: [] }));
+            const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
             const rule = {
               verdict: "refuse",
               reason: "missing",
@@ -1744,29 +1524,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const places = (
               onEdge ? [PLACE_EDGE_ID] : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id)
             ).filter((id) => !given || id === (given.placeId ?? PLACE_EDGE_ID));
-            const usable = places.filter((id) =>
-              runsThere(id).every((need) => verdict(need) !== "refuse" || names([need]).length > 0),
-            );
-            if (!given && places.length > 0 && usable.length === 0) throw lacks(runsThere(places[0]!));
-            const options = usable.flatMap((placeId) => {
+            const options = places.flatMap((placeId) => {
               const own = [roomNeed, ...zoneNeeds];
               const app = [...own, ...(onEdge ? [] : [placeNeed(placeId)])];
-              const there = runsThere(placeId);
               const asks = app.filter((need) => verdict(need) === "ask");
               const first = asks.filter((need) => own.includes(need));
               const from = first.length > 0 ? first : asks;
-              const theirs = there.filter((need) => verdict(need) === "ask");
               // One person whom the shares ask for everything comes before one who would lend a part.
-              const whole = names([...asks, ...theirs]);
+              const whole = names(asks);
               const all = whole.length === 1 ? whole : names(from);
               // Together the needs can be more than their approver holds.
               const [one = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
-              if (!given) together ||= giveTogether(names, graph, caller.memberId, [...app, ...there], now);
-              // Only several people can say yes to what the service starts, so nobody alone takes their place.
-              if (from.length === 0 || there.some((need) => verdict(need) === "refuse")) return [];
+              if (!given) together ||= giveTogether(names, graph, caller.memberId, app, now);
+              if (from.length === 0) return [];
               let who = others.length > 0 ? null : one;
-              // What their shares say comes first. The rest is as if a share said so.
+              /** What their shares say. The rest is as if a share said so. */
+              const theirs: Requirement[] = [];
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
               // Those whom the shares ask cannot give all that the shares ask them for: then only an owner can.
@@ -1775,11 +1549,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 who === null ? verdict(need) === "refuse" : verdict(need) !== "run" && !theirs.includes(need),
               );
               // Whoever gives a card away holds all of it, also where the repository has a share of it already.
-              return [{ placeId, needs: [...app, ...there, ...also], who, gaps: [...gaps, ...also] }];
+              return [{ placeId, needs: [...app, ...also], who, gaps: [...gaps, ...also] }];
             });
-            // Nobody can give it, so the refusal names the machine where the caller may start nothing alone.
-            const stuck = places.find((id) => runsThere(id).some((need) => verdict(need) === "refuse"));
-            if (!given && options.length === 0 && !together && stuck) throw lacks(runsThere(stuck));
             return requests.asksOne(caller.memberId, options, !together, session);
           };
           /**
@@ -1804,15 +1575,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const known = knownRepo(graph, app.run);
             const place = onEdge ? undefined : clientOf(graph, placeId);
             const addresses = configHostnames(capabilityConfig(card, "workload"));
-            // The recipe can want the network of the machine alone. Whoever says yes controls the card and that machine, as
-            // for `optInLan`, so one yes covers the change too.
-            const network = {
-              onLan: workloadIngress(graph, card) === "lan",
-              joins: lan && ownWorkloadIngress(card) !== "lan",
-              port: capabilityConfig(card, "workload")?.["lanPort"] !== undefined,
-            };
+            const onLan = workloadIngress(graph, card) === "lan";
             const bound = {
-              network,
+              onLan,
               card: card.id,
               controllers,
               openers,
@@ -1835,8 +1600,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 instead: one.instead,
                 gives: card.id,
               },
-              ...(input.driver === "service" && place ? { computer: place } : {}),
-              after: { undo: network.joins ? { lost: LAN_STAYS } : "call", access: "forever" },
+              after: { undo: "call", access: "forever" },
               headline: (names) => said`Give ${names.card(card.id)} to ${names.member(caller.memberId)}`.text,
               // The repository reads this too, and may not see the card.
               text: (names) =>
@@ -1851,11 +1615,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     addresses,
                     controllers,
                     openers,
-                    network,
+                    onLan,
                     deployer: names.member(caller.memberId),
                     repo: caller.deploysFrom ?? DEFAULT_DEPLOY_REFS,
-                    service: input.driver === "service",
-                    commands: input.commands ?? [],
                   },
                   names,
                 ),
@@ -1873,7 +1635,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   ...workload.config,
                   repoId: app.run.repoId,
                   appKey: input.key,
-                  ...(network.joins ? { ingress: "lan" } : {}),
                 },
                 grantedBy: workload.grantedBy,
               });
@@ -1882,26 +1643,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ? onceWire(card.id, caller.memberId, at)
                 : controlWire(card.id, caller.memberId);
               writer.wire(wire.id, wire);
-              if (input.driver === "service")
-                for (const each of appWires(
-                  graph,
-                  caller.memberId,
-                  card.id,
-                  { machines: [placeId], keys: [] },
-                  wire.endsAt,
-                ))
-                  writer.wire(each.id, each);
               endRequests(sql, app.key, undefined, at);
               const by = { memberId: caller.memberId, gives: ENSURE_OP };
               const summary: ChangeSummary = `${ENSURE_OP} ${card.id}: goes to its repository`;
-              commit(sql, writer, by, summary, at, null, network.joins ? LAN_STAYS : null);
+              commit(sql, writer, by, summary, at, null);
             });
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             await config.scheduleReconcile();
             return {
               cardId: card.id,
               created: false,
-              ...(lan ? { ingress: "lan" as const } : {}),
               placeId: card.placeId as CardId | null,
               roomId: null,
               skipped: [],
@@ -1936,7 +1687,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   roomNeed,
                   ...zoneNeeds,
                   ...(onEdge ? [] : [placeNeed(placeId)]),
-                  ...runsThere(placeId),
                   ...(given ? [wholeCard(given.id)] : []),
                 ],
                 who: null,
@@ -2012,7 +1762,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (!onEdge && !placesFor(current).some((place) => place.id === placeId))
               throw new PluginError(
                 "refused",
-                `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn${lan ? ", or left its join" : ""}.`,
+                `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn.`,
               );
             if (
               room !== null &&
@@ -2027,7 +1777,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const chosen = placeId === null ? undefined : current.cards.get(placeId);
             if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
               throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge, adds);
+            config.validateHostnames?.(cardId, hostnames, undefined, caller.memberId, edge, adds);
             // Nothing of the approval is used up, so the same call goes on once the domain is there.
             if (noDomain) throw noDomain.why;
             for (const domain of newDomains) config.domains!.attach(domain);
@@ -2044,7 +1794,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(script === null ? {} : { script }),
               ...(input.driver === "compose" ? { project: cardId } : {}),
               ...(input.driver === "compose" && hostAccess.length > 0 ? { hostAccess } : {}),
-              ...(lan ? { ingress: "lan" } : {}),
             };
             if (caller.oidcRepoId)
               endRequests(sql, appOf(caller.oidcRepoId, input.key), approvalId, writeTime);
@@ -2067,18 +1816,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               },
             });
             if (input.driver === "site") reserveSite(sql, cardId);
-            /** The code of a service runs on its machine, and that of a build on its own, so the app needs that there too. */
+            /** The code of a build runs on its own machine, so the app needs that there too. */
             const starts = (endsAt: number | null, more?: typeof builds) => {
-              const machines = [
-                ...(input.driver === "service" && placeId !== null ? [placeId] : []),
-                ...(more?.machines ?? []),
-              ];
               const keys = more?.keys ?? [];
               for (const wire of appWires(
                 current,
                 caller.memberId,
                 cardId,
-                { machines: [...new Set(machines)], keys },
+                { machines: more?.machines ?? [], keys },
                 endsAt,
               ))
                 writer.wire(wire.id, wire);
@@ -2117,7 +1862,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               placeId,
               roomId: finalRoomId,
               skipped,
-              ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
             };
           };
           if (combined) {
@@ -2140,11 +1884,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               let placeId: CardId = PLACE_EDGE_ID;
               if (!onEdge) {
                 const allowed = candidates.filter(
-                  ({ id }) =>
-                    runsThere(id).every(covered) &&
-                    (covered(placeNeed(id)) ||
-                      // Whoever says yes to what the service starts can lend its machine too (`giveTogether`).
-                      lends(mayGive([...needs, ...runsThere(id)]), graph, placeNeed(id), now)),
+                  ({ id }) => covered(placeNeed(id)) || lends(mayGive(needs), graph, placeNeed(id), now),
                 );
                 // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
                 const asked = combined.askedPlace(caller.memberId, cardId);
@@ -2158,12 +1898,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 placeId = place.id;
                 needs.push(placeNeed(placeId));
               }
-              const may = mayGive([...needs, ...runsThere(placeId)]);
+              const may = mayGive(needs);
               // Nobody lends the Room, as with one approver: whoever may not ask for it there asks nobody.
               const lent = needs.filter(
                 (need) => need !== roomNeed && !covered(need) && lends(may, graph, need, now),
               );
-              const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
+              const requirements = needs.filter((need) => !lent.includes(need));
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
               if (missing.length > 0) {
@@ -2204,15 +1944,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               one?.leaves ?? combined.readers(caller.memberId, requirements, caller.session) ?? [];
             /**
              * It keeps control only where each of those who can say yes could give it. They verify for their yes. Whoever
-             * controls the Room already has it, but not the right that a service needs on its machine.
+             * controls the Room already has it.
              */
-            const keeps =
-              controlsRoom && input.driver !== "service"
-                ? "already"
-                : controlsRoom ||
-                  givers
-                    .flatMap((id) => [...leavesOf(graph, id)])
-                    .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
+            const keeps = controlsRoom
+              ? "already"
+              : controlsRoom ||
+                givers
+                  .flatMap((id) => [...leavesOf(graph, id)])
+                  .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
             const gives = (need: Requirement) =>
               givers.every((id) =>
                 [...leavesOf(graph, id)].every(
@@ -2249,7 +1988,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               builds,
               computers: [placeId, ...(builds?.machines ?? [])].map((id) => clientOf(graph, id) ?? null),
             });
-            const computer = input.driver === "service" ? clientOf(graph, placeId) : undefined;
             // The needs, the machine and the Wires come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
             const gated = combined.gate(caller, {
@@ -2266,7 +2004,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 passing: known?.text,
                 shares,
               },
-              ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),
@@ -2313,14 +2050,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                           leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
                       })),
                     skipped,
-                    lan,
                     keeps,
                     deployer: names.member(caller.memberId),
                     repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
                     several: one === null,
-                    service: input.driver === "service",
                     buttons: input.buttons === true,
-                    commands: input.commands ?? [],
                     builds,
                   },
                   names,
@@ -2330,7 +2064,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
                   ? [SIGNED_IN_LINE]
                   : []),
-                ...(input.driver === "site" && !onEdge && !lan ? [line.decides(MACHINE_VISITORS)] : []),
+                ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
                 ...uploadsSaid(made.wires)(names),
               ],
             });
@@ -2402,7 +2136,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...domainLines,
                 ...claimSaid,
                 ...viewSays(callerSees),
-                ...(input.driver === "site" && !lan ? [line.decides(MACHINE_VISITORS)] : []),
+                ...(input.driver === "site" ? [line.decides(MACHINE_VISITORS)] : []),
               ],
               ...(adds.length > 0 ? { once: true } : {}),
               ...(repoRun === undefined ? {} : { repoRun }),

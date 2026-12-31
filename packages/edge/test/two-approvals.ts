@@ -239,7 +239,7 @@ export async function fixture(
         noteTail: (caller, tail) => noteOutside(sql, caller, { tail }, Date.now() + TAIL_MS, Date.now()),
         cards: sqlCards(sql),
         validateHostnames: (cardId, hostnames, claimant, viewer) =>
-          this.validateDeployHostnames(cardId, hostnames, claimant, false, undefined, viewer),
+          this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer),
         zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
         brought: (caller, events) => this.brought(caller, events),

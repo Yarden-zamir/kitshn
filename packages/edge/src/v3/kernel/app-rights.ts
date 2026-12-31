@@ -4,8 +4,6 @@
 // whoever takes the app away from them, on its own card, takes all of it back.
 import {
   cardTarget,
-  workloadDriver,
-  type Card,
   type CardId,
   type Graph,
   type MemberId,
@@ -54,56 +52,6 @@ const has = (graph: Graph, who: MemberId, right: Right, on: CardId, app: CardId,
     [need(graph, right, on, app), { ...cardTarget(app), level: "control", op: "app.deploy" }],
     now,
   );
-
-/**
- * The right that this app had on this machine for good, before somebody connected the machine again. Only this lets its
- * deployer ask for it: nobody else may ask an owner for a machine. null: it has it, or never had it.
- */
-export function lostComputer(graph: Graph, who: MemberId, place: CardId, app: CardId, now: number) {
-  const wire = graph.wires.get(wireId(RUN, place, app) as never);
-  const right = need(graph, RUN, place, app);
-  const control = { ...cardTarget(app), level: "control", op: "app.deploy" } as const;
-  const any = { ...cardTarget(place), level: "control", op: "exec.run" } as const;
-  return wire?.who === who &&
-    wire.endsAt === null &&
-    wire.ops?.length === 1 &&
-    // Somebody can have made another share of it since.
-    (isAppRun(wire.ops[0]!, app) || wire.ops[0] === BEFORE + app) &&
-    wire.ops[0] !== right.op &&
-    runs(graph, who, [control], now) &&
-    !runs(graph, who, [any], now) &&
-    !has(graph, who, RUN, place, app, now)
-    ? right
-    : null;
-}
-
-/** What the start of a service needs on its machine: the right of this one app, or to run any command there. */
-export function startNeed(graph: Graph, who: MemberId, place: CardId, app: CardId, now: number): Requirement {
-  const any: Requirement = { ...cardTarget(place), level: "control", op: "exec.run" };
-  return !runs(graph, who, [any], now) && has(graph, who, RUN, place, app, now)
-    ? need(graph, RUN, place, app)
-    : any;
-}
-
-/**
- * What a button that runs a command on the machine of its card needs of whoever set it up: to run any command there, or
- * the right of its own service. The code of that service can do there all that such a command can.
- */
-export const buttonNeed = (
-  graph: Graph,
-  who: MemberId,
-  place: CardId,
-  app: Pick<Card, "id">,
-  now: number,
-) => {
-  const card = graph.cards.get(app.id);
-  return card && workloadDriver(card) === "service"
-    ? startNeed(graph, who, place, card.id, now)
-    : ({ ...cardTarget(place), level: "control", op: "exec.run" } as const);
-};
-/** Whether such a button rests on the right of its service. Where whoever sets it up has no such right, it never does. */
-export const isOfApp = (graph: Graph, who: MemberId, place: CardId, app: Pick<Card, "id">, now: number) =>
-  buttonNeed(graph, who, place, app, now).op !== "exec.run";
 
 /** The app that a build belongs to: a command or a function of a repository, which an event of its own app starts. */
 export function appOfBuild(

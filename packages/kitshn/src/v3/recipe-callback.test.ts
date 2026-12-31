@@ -12,9 +12,9 @@ import {
   type RecipeRuntime,
 } from "./recipe-callback.ts";
 
-const RECIPE = `import { defineApp, service, snooze, subscribe } from "kitshn";
-export default defineApp(service({
-  command: ["sleep", "1d"],
+const RECIPE = `import { cardActions, defineApp, snooze, subscribe } from "kitshn";
+export default defineApp(cardActions({
+  actions: {},
   subscriptions: {
     build: subscribe({
       on: "github.pushed",
@@ -99,7 +99,7 @@ describe("RECIPE_CHILD", () => {
           join(dir, "kitshn.recipe.ts"),
           `import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { defineApp, service, subscribe } from "kitshn";
+import { cardActions, defineApp, subscribe } from "kitshn";
 const run = async () => {
   const program = spawn("sleep", ["60"], { stdio: "ignore" });
   // A function that catches everything, and a timer that keeps it alive.
@@ -108,7 +108,7 @@ const run = async () => {
   writeFileSync("pids", process.pid + " " + program.pid + " ");
   await new Promise(() => {});
 };
-export default defineApp(service({ command: ["sleep", "1d"], subscriptions: { long: subscribe({ on: "github.pushed", runOn: "mac-1", run }) } }));
+export default defineApp(cardActions({ actions: {}, subscriptions: { long: subscribe({ on: "github.pushed", runOn: "mac-1", run }) } }));
 `,
         );
         const [command, ...args] = recipeChildArgv({ kind, path: kind });

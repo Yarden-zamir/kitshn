@@ -23,7 +23,7 @@ import {
 import { retiredOp } from "../plugins/registry.ts";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
-import { INTENT_ARG, INTENT_MAX_CHARS, RAW_BODY_META } from "@kitshn/core";
+import { INTENT_ARG, INTENT_MAX_CHARS, passOn, RAW_BODY_META } from "@kitshn/core";
 import type { AnyOpResult, OpOutcome } from "./op.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -247,9 +247,8 @@ function toolResult(result: AnyOpResult, run: McpRun): object {
   if (!result.ok && "askId" in result) {
     const url = run.askUrl(result.askId) + ("identityRequest" in result ? "?request=1" : "");
     const message =
-      ("onlyCaller" in result
-        ? `Waiting for a passkey. Only the person of this login can open ${url} and confirm it there, so give it to them.`
-        : `Waiting for approval. Share ${url} with an approver.`) +
+      `Waiting for ${"onlyCaller" in result ? "a passkey" : "approval"}. ` +
+      passOn(url, "onlyCaller" in result ? "the person of this login" : null) +
       ` When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
       (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "");
     structured = { ...result, state: "pending", askUrl: url, message };

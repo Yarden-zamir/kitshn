@@ -99,13 +99,6 @@ export const BUILT_IN_EVENTS = {
     description: "A Job of the card ended: succeeded, failed, canceled or lost.",
     publishedBy: "kernel",
   }),
-  "service.crashed": defineEvent({
-    payload: Schema.Struct({ exitCode: Schema.NullOr(Schema.Int), restarts: Count }),
-    level: "view",
-    version: 1,
-    description: "The process of a service card ended on its own.",
-    publishedBy: "place",
-  }),
   "github.pushed": defineEvent({
     payload: Schema.Struct({
       repo: Repo,
