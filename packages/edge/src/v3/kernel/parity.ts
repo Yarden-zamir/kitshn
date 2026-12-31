@@ -142,16 +142,18 @@ export async function parityRoute(request: Request, path: string, context: Parit
 
   if (path === "/api/changes" && method === "GET")
     return ownerOnly("change.read", () => changes(request, context));
-  if (path.startsWith(CHANGE_PREFIX) && method === "GET")
-    return ownerOnly("change.read", () => {
-      const id = safeDecode(path.slice(CHANGE_PREFIX.length));
-      return id === null ? error(400, "invalid", "Invalid change id.") : changeDetail(context, id);
-    });
+  const includeChanges = holdsTopRoom(context.graph, context.viewer, "change.read", context.now);
+  if (path.startsWith(CHANGE_PREFIX) && method === "GET") {
+    const id = safeDecode(path.slice(CHANGE_PREFIX.length));
+    return id === null
+      ? error(400, "invalid", "Invalid change id.")
+      : changeDetail({ ...context, includeChanges }, id);
+  }
   if (path === "/api/history" && method === "GET")
     return history(request, {
       ...context,
       requests: context.requests?.() ?? null,
-      includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
+      includeChanges,
       shown: shownGraph(context.graph, context.viewer, context.now),
       reader: jobReader(context.graph, context.viewer, context.now),
     });

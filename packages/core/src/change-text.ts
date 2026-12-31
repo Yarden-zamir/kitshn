@@ -156,8 +156,11 @@ const PAUSES: Readonly<Record<string, string>> = {
 export function changeSegments(summary: string, graph: Graph, times: Times): Segment[] {
   const parts = summary.split(" ");
   const op = parts[0] ?? "";
-  const cardPart = (id: string): Segment => resolveKey("card", id, graph) ?? id;
-  const roomPart = (id: string): Segment => resolveKey("room", id, graph) ?? id;
+  // An older text can hold a name here, which stays.
+  const part = (kind: "card" | "room", id: string): Segment =>
+    resolveKey(kind, id, graph) ?? (/^[\da-f]{8}-[\da-f-]{27}$/.test(id) ? unseen(`${kind}:${id}`) : id);
+  const cardPart = (id: string) => part("card", id);
+  const roomPart = (id: string) => part("room", id);
   const memberPart = (id: string): Segment => resolveKey("member", id, graph) ?? id;
 
   if (!isChange(op)) return parseEntityText(summary, graph);

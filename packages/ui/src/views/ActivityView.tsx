@@ -149,20 +149,18 @@ export function ActivityView(props: ActivityViewProps) {
     <>
       <Segmented
         label="Show"
-        options={ACTIVITY_LANES.filter((each) => page?.includeChanges !== false || each !== "map").map(
-          (each) => ({
-            value: each,
-            label:
-              each === "recovery" && counts !== null && counts.failed > 0 ? (
-                <>
-                  {LANE_LABEL[each]}{" "}
-                  <span className="view-count">{counts.failed + (counts.moreFailed ? "+" : "")}</span>
-                </>
-              ) : (
-                LANE_LABEL[each]
-              ),
-          }),
-        )}
+        options={ACTIVITY_LANES.map((each) => ({
+          value: each,
+          label:
+            each === "recovery" && counts !== null && counts.failed > 0 ? (
+              <>
+                {LANE_LABEL[each]}{" "}
+                <span className="view-count">{counts.failed + (counts.moreFailed ? "+" : "")}</span>
+              </>
+            ) : (
+              LANE_LABEL[each]
+            ),
+        }))}
         value={lane}
         onChange={(next) => {
           setLane(next);
@@ -202,9 +200,11 @@ export function ActivityView(props: ActivityViewProps) {
       />
       <MenuButton
         label="Filter by state"
-        items={(["all", "running", "failed", "undoable"] as const)
-          .filter((each) => page?.includeChanges !== false || each !== "undoable")
-          .map((each) => ({ id: each, label: STATUS_LABEL[each], onSelect: () => setStatus(each) }))}
+        items={(["all", "running", "failed", "undoable"] as const).map((each) => ({
+          id: each,
+          label: STATUS_LABEL[each],
+          onSelect: () => setStatus(each),
+        }))}
       >
         {STATUS_LABEL[status]}
       </MenuButton>
