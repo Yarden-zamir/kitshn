@@ -6,6 +6,7 @@ import { keptAsRequest } from "./source.ts";
 import { TRY_AGAIN_MS, useIdentity } from "./use-identity.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
+import { REQUEST_DENIED } from "../lib/waiting.ts";
 import { Identity } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { reloadView, resetReload } from "../lib/reload.ts";
@@ -125,6 +126,33 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   await act(async () => result.current?.reconnect());
   await waitFor(() => expect(result.current?.state).toBe("offline"));
   expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
+});
+
+it.each([
+  ["somebody said no to a change", { state: "denied" }, REQUEST_DENIED],
+  [
+    "a change went through that kitshn carried out itself",
+    { state: "consumed" },
+    "Everybody approved, and it went ahead.",
+  ],
+])("says that %s, which kitshn tells only whoever asks for that request", async (_, end, text) => {
+  // Only an open request comes by itself. One that is over comes when the page names it.
+  let answered = { ...request, id: "mine", caller: "sam", state: "pending" };
+  const calls = vi.fn(async (path: string, init: RequestInit) => {
+    if (path === "/api/identity/refresh") return Response.json(login);
+    const { opened = [] } = JSON.parse(init.body as string) as { opened?: string[] };
+    const shown = answered.state === "pending" || opened.includes("mine");
+    return Response.json({ ...inbox, requests: shown ? [answered] : [] });
+  });
+  vi.stubGlobal("fetch", calls);
+  const said: string[] = [];
+  renderHook(() => useIdentity(true, "sam", false, (text) => said.push(text)));
+  await waitFor(() => expect(mapRequestWatcher()).toBeDefined());
+  act(() => void mapRequestWatcher()!("mine", { retry: vi.fn() }));
+  await waitFor(() => expect(said).toEqual([expect.stringContaining("Waiting for Maintainer")]));
+  answered = { ...answered, ...end };
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+  await waitFor(() => expect(said.at(-1)).toBe(text));
 });
 
 it("tries the login of a tab again after it failed, and then follows its requests", async () => {

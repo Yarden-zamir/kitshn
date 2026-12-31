@@ -39,7 +39,7 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { refusalNotice } from "../lib/plugin-op.ts";
 import { kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
@@ -428,7 +428,7 @@ function MatrixBody({
     }
     setAlert(null);
     const result = await runCall(call);
-    setAlert(resultNotice(result));
+    setAlert(refusalNotice(result));
     return result.ok;
   };
   /** Hoist to Room: the calls run as one batch (or in order when `runBatch` is omitted) and stop at the first refusal. */
@@ -447,7 +447,7 @@ function MatrixBody({
       setAlert(null);
       const results = await runBatch(calls);
       const last = results.at(-1);
-      setAlert(last === undefined ? null : resultNotice(last));
+      setAlert(last === undefined ? null : refusalNotice(last));
       return;
     }
     for (const call of calls) if (!(await send(call, true))) return;

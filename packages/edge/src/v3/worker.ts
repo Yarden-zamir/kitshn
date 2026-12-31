@@ -39,7 +39,7 @@ import type { UsageAnalyticsConfig } from "./kernel/usage.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
 import { CardIdSchema, PluginError } from "./plugins/contract.ts";
-import { PROXIES } from "./plugins/registry.ts";
+import { PROXIES } from "@kitshn/core/retired-ops";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";

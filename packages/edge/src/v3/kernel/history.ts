@@ -898,24 +898,32 @@ function requestItems(
   filter: Filter,
   need: number,
   cursor: Cursor | null,
-) {
-  if (!context.requests) return [];
+): Found {
+  if (!context.requests) return { items: [], stopped: null };
   if (scope.looked.all && cursor === null)
-    return [...scope.looked.items.values()]
-      .filter((item) => item !== null)
-      .filter((item) => inCategory(item, filter.category) && hasStatus(item, filter.status));
+    return {
+      items: [...scope.looked.items.values()]
+        .filter((item) => item !== null)
+        .filter((item) => inCategory(item, filter.category) && hasStatus(item, filter.status)),
+      stopped: null,
+    };
   const which = filter.status === "running" ? "open" : filter.status === "failed" ? "failed" : "all";
   // Its page and `ask.read` count the time from the end as well.
   const bound = boundFor("ask", cursor);
   const [where, args] = boundSql("expires_at", "id", bound && { ...bound, at: bound.at + ASK_TTL_MS });
   const out: HistoryItem[] = [];
-  for (const { id } of requestsFor(context.sql, scope.audiences(), which, [where, args])) {
+  let looks = 0;
+  let last: Cursor | null = null;
+  for (const { id, expires } of requestsFor(context.sql, scope.audiences(), which, [where, args])) {
+    // One more follows, so the page ends at the one before.
+    if (looks++ >= scope.looks) return { items: out, stopped: last };
+    last = { at: expires - ASK_TTL_MS, rank: RANK.ask, id };
     const item = scope.request(id, true);
     if (item !== null && inCategory(item, filter.category) && hasStatus(item, filter.status)) out.push(item);
-    if (out.length >= need) return out;
+    if (out.length >= need) return { items: out, stopped: null };
   }
   if (which === "all" && cursor === null) scope.looked.all = true;
-  return out;
+  return { items: out, stopped: null };
 }
 
 // ── GET /api/history ────────────────────────────────────────────────────────
@@ -1019,15 +1027,14 @@ export function history(request: Request, source: HistoryContext): Response {
       ...(changes ? [changeItems(context, scope, filter, need, cursor)] : []),
       ...(jobsOrAsks && category !== "access" ? [jobItems(context, scope, filter, need, cursor)] : []),
       ...(jobsOrAsks ? [askItems(context, scope, filter, need, cursor)] : []),
+      ...(jobsOrAsks ? [requestItems(context, scope, filter, need, cursor)] : []),
     ];
     // Nobody looked at the rows of a source that stopped, so nothing older than its stop can stand on this page.
     const [stop = null] = found
       .flatMap(({ stopped }) => (stopped === null ? [] : [stopped]))
       .sort(comparePlaces);
-    const merged = [
-      ...found.flatMap(({ items }) => items),
-      ...(jobsOrAsks ? requestItems(context, scope, filter, need, cursor) : []),
-    ]
+    const merged = found
+      .flatMap(({ items }) => items)
       .filter((item) => stop === null || comparePlaces(placeOf(item), stop) <= 0)
       .sort(compare);
     const items = merged.slice(0, limit);
@@ -1037,16 +1044,15 @@ export function history(request: Request, source: HistoryContext): Response {
     const count = (status: "running" | "failed"): Counted => {
       const filter = { category: "all", status } as const;
       const enough = COUNTED + 1;
-      const both = [
+      const each = [
         jobItems(context, scope, filter, enough, null),
         askItems(context, scope, filter, enough, null),
+        requestItems(context, scope, filter, enough, null),
       ];
-      const all =
-        both.reduce((sum, { items }) => sum + items.length, 0) +
-        requestItems(context, scope, filter, enough, null).length;
+      const all = each.reduce((sum, { items }) => sum + items.length, 0);
       return {
         count: Math.min(all, COUNTED),
-        more: all > COUNTED || both.some(({ stopped }) => stopped !== null),
+        more: all > COUNTED || each.some(({ stopped }) => stopped !== null),
       };
     };
     const countBoth = () => {

@@ -217,7 +217,7 @@ export function useGuestShare(props: {
         {passkey && <p>Your passkey is required.</p>}
         {askId && !lost && (
           <p role="status">
-            The access starts with the approval. Then choose Finish sharing for the text to send.
+            The access starts by itself with the approval. Finish sharing then shows the text to send.
           </p>
         )}
         {error && (

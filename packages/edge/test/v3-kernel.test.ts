@@ -98,7 +98,8 @@ import { lanCardsOf } from "../src/v3/reconcile/plan.ts";
 import { observeSiteRoutes, pendingSiteRoutes, routeEvidence } from "../src/v3/kernel/release-store.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
-import { createRegistry, retiredOp } from "../src/v3/plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
+import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames, daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
@@ -2615,6 +2616,11 @@ describe("/mcp", () => {
       expect(retired.error?.message).toBe(retiredOp(name));
       expect(retired.error?.message).toContain("kitshn publish");
     }
+    for (const name of ["service.remove", "routes.configure", "infrastructure", "clipboard.set"])
+      expect((await op(object, "agent", name, {})).body.error).toEqual({
+        code: "not-found",
+        message: retiredOp(name),
+      });
   });
 
   it("describes each tool and marks reads from the op definition", async () => {
