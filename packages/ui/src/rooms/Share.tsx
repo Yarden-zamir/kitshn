@@ -46,6 +46,7 @@ import {
   type ReadAccess,
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
+import { OtherMap } from "../ask/sharing-client.ts";
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
@@ -381,7 +382,7 @@ export function useSharing(props: Props) {
     };
     void load().catch((e: unknown) => {
       // The map moved on during the read, and a new read follows by itself.
-      if (e instanceof Error && e.name === "AbortError") return;
+      if (e instanceof OtherMap || (e instanceof Error && e.name === "AbortError")) return;
       if (active) setError(e instanceof Error ? e.message : "Could not check access.");
     });
     return () => {

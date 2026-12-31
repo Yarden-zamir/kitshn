@@ -1388,6 +1388,7 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const view = render(page(snapshot));
     return {
       ...rest,
+      read,
       check,
       /** Something changed, and the check that follows goes wrong like this. */
       goesWrong: async (error: Error) => {
@@ -1423,6 +1424,19 @@ describe("while the list of shares and the map of the page do not fit", () => {
     expect(screen.queryByText(text)).toBeNull();
     expect(screen.getByText("Open approval")).toBe(waits);
     expect(shown()).toBe(true);
+  });
+
+  it("reads who has access again with the next map, without a word about it", async () => {
+    const { read, newMap } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    const reads = read.mock.calls.length;
+    read.mockRejectedValueOnce(new OtherMap("for the console only"));
+    await newMap();
+    expect(read.mock.calls.length).toBe(reads + 1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await newMap();
+    expect(read.mock.calls.length).toBe(reads + 2);
+    expect(screen.getByRole("button", { name: /^bob ends/ })).toBeTruthy();
   });
 
   it("says so after a while, when no map comes that fits", async () => {
