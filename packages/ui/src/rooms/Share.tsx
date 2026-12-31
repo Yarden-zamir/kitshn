@@ -431,12 +431,16 @@ export function useSharing(props: Props) {
       });
     },
   );
-  const forget = useEffectEvent(() => {
+  /** Nothing that only the passkey showed stays, however it ended: by its time, a Pause, or the share behind it. */
+  const passkeyEnds = useEffectEvent(() => {
     changes.interrupt("Your passkey does not count any more. Press Show all shares here and choose again.");
     setProved(false);
-    setLookup(null);
     // Another line can name somebody whom only the passkey showed. That of a request stays, and goes on with it.
     setSaid((last) => (last.asked !== undefined || last.ofRequest ? last : { status: "" }));
+  });
+  const forget = useEffectEvent(() => {
+    passkeyEnds();
+    setLookup(null);
     setVersion((v) => v + 1);
   });
   // The passkey stops counting also while nothing on the map changes, and then this panel would read nothing by itself.
@@ -472,7 +476,7 @@ export function useSharing(props: Props) {
         )
           throw Error("Access unavailable. Reload the map.");
         // The proof or the share is gone, so nothing comes back later without another press.
-        if (proved && !result.people) setProved(false);
+        if (proved && !result.people) passkeyEnds();
         setLookup(result);
       }
     };

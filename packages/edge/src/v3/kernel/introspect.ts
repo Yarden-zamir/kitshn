@@ -29,6 +29,7 @@ import {
   type Graph,
   type Member,
   type MemberId,
+  type WireRequirement,
   type Room,
   type Target,
   type Wire,
@@ -661,6 +662,19 @@ const AccessResult = Schema.Union([
   }),
 ]);
 
+/** Each Member who approves by this share, as an answer lists it. */
+const askedBy = (listed: {
+  readonly asks: string | null;
+  readonly requirements?:
+    | readonly (
+        | { readonly kind: "approval"; readonly memberId: string }
+        | { readonly kind: Exclude<WireRequirement["kind"], "approval"> }
+      )[]
+    | undefined;
+}): string[] => [
+  ...(listed.asks === null ? [] : [listed.asks]),
+  ...(listed.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])),
+];
 export function policyAccess(
   sql: SqlStorage,
   caller: OpContext["caller"],
@@ -690,15 +704,9 @@ export function policyAccess(
   if (map === before) return read;
   const known = new Set(before.visible.members.map(({ id }) => id));
   const named = new Set<string>([
-    ...[...read.wires, ...read.inheritedWires].flatMap((wire) => [
-      wire.who,
-      ...(wire.asks === null ? [] : [wire.asks]),
-      ...("requirements" in wire && wire.requirements
-        ? wire.requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))
-        : []),
-    ]),
+    ...[...read.wires, ...read.inheritedWires].flatMap((wire) => [wire.who, ...askedBy(wire)]),
     ...[read, ...(read.kind === "room" ? read.descendants : [])].flatMap(({ grants }) =>
-      grants.flatMap(({ leafId, who }) => [leafId, who]),
+      grants.flatMap((grant) => [grant.leafId, grant.who, ...askedBy(grant)]),
     ),
   ]);
   const people = map.visible.members.filter(({ id }) => named.has(id) && !known.has(id));

@@ -210,6 +210,29 @@ describe("all shares here", () => {
     // Plain control names its first approver too, and nobody else of them.
     expect(people.map(({ id }: { id: string }) => id).toSorted()).toEqual(["kim", "mia"]);
   });
+  scenario("of a Room name also the approver of a share of a card in it", async (f) => {
+    withNia(f);
+    for (const id of ["zoe", "ida"])
+      putMember(f.sql, {
+        kind: "leaf",
+        id,
+        verifier: "person",
+        externalId: `${id}@example.com`,
+        body: { name: id },
+      } as never);
+    const both = { level: "view", requirements: [approval("zoe"), approval("ida")] };
+    f.shareAll([{ id: "nias", targetKind: "card", targetId: "site", who: "nia", ...both } as never]);
+    f.changed();
+    const jo = await login(f);
+    await jo.prove(GARDEN);
+    const { people, descendants } = await jo.look(GARDEN);
+    // As with plain control, a second approver whom they do not see is only counted.
+    expect(JSON.stringify(descendants)).not.toContain("zoe");
+    expect(people.map(({ id }: { id: string }) => id).toSorted()).toEqual(["ida", "mia", "nia"]);
+    // The passkey for another card shows none of them.
+    await jo.prove(APP);
+    expect(JSON.stringify(await jo.look(APP))).not.toMatch(/nia|zoe|ida"/i);
+  });
   scenario("say for how long the passkey counts", async (f) => {
     start(f, [passkey()]);
     const jo = await login(f);

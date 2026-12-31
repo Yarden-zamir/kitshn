@@ -1863,10 +1863,10 @@ describe("when the passkey stops counting in the middle of a change", () => {
       effects: ["Mia loses this share."],
     }));
     const timers = vi.spyOn(globalThis, "setTimeout");
-    page.open(graph, identity);
+    const { rerender } = page.open(graph, identity);
     await page.click("Show all shares here");
     await page.click(/^Mia ends/);
-    return { ...page, identity, timers };
+    return { ...page, identity, timers, rerender, pause: () => void (proof = false) };
   }
   const nobody = () => expect(document.body.textContent).not.toContain("Mia");
 
@@ -1936,6 +1936,25 @@ describe("when the passkey stops counting in the middle of a change", () => {
     await act(async () => requests.update([{ ...ended, expiresAt: Date.now() + 60_000 } as never]));
     expect(screen.getByText(REQUEST_DENIED)).toBeTruthy();
     requests.close();
+  });
+
+  it("ends an open review and names nobody also when a Pause ends the passkey early", async () => {
+    const { click, runCall, matrix, pause, rerender, identity } = await removal();
+    runCall.mockResolvedValueOnce({ ok: true, data: { changeId: "1" } } as never);
+    await click("CTRL");
+    await click("Review access");
+    await click("Confirm changes");
+    await screen.findByText("Done. Mia has access.");
+    await click(/^Mia ends/);
+    await click("Review removal");
+    await screen.findByText("Mia loses this share.");
+    pause();
+    rerender(matrix(graph, identity, { ...input, cards: [...input.cards] }));
+    await screen.findByText(GONE);
+    nobody();
+    await click("Back");
+    await screen.findByRole("button", { name: "Show all shares here" });
+    nobody();
   });
 
   it("opens a share with several approvers that only the passkey showed", async () => {
