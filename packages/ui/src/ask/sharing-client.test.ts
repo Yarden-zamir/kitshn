@@ -6,8 +6,9 @@ import * as op from "../lib/op.ts";
 import { trustCall } from "./identity-sharing.ts";
 import { Identity } from "./identity.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
-import { sendReviewed, SharingClient } from "./sharing-client.ts";
-import { listOf, MapSharing, useSharingSurface } from "../rooms/MapSharing.tsx";
+import { OtherMap, sendReviewed, SharingClient } from "./sharing-client.ts";
+import { TRY_AGAIN_MS } from "../lib/try-again.ts";
+import { listOf, MapSharing, ReadsAgain, useSharingSurface } from "../rooms/MapSharing.tsx";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import type { ReadAccess } from "../rooms/sharing.ts";
 
@@ -91,8 +92,9 @@ it("rejects a list of another map or person, and never edits with a disabled rea
       snapshot,
     )({ _passive: true, cardId: "doc" });
   expect(await list({})).toEqual(answer);
-  for (const other of [{ revision: "r2" }, { revision: undefined }, { caller: "bob" }])
-    await expect(list(other)).rejects.toThrow(/Access changed/);
+  await expect(list({ caller: "bob" })).rejects.toThrow(/Access changed/);
+  for (const other of [{ revision: "r2" }, { revision: undefined }])
+    await expect(list(other)).rejects.toBeInstanceOf(OtherMap);
   for (const patch of [
     { extendedWrites: false },
     { manageTrust: false },
@@ -175,6 +177,7 @@ function panel() {
     ...patch,
   });
   return {
+    runtime,
     identity,
     send,
     read,
@@ -204,17 +207,32 @@ it.each(["the list", "the shares"])("reads both at once, when %s come first", as
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-it.each([
-  ["a share changes after the list", {}, { revision: "r0" }],
-  ["a share changes before the list", {}, { revision: "r2" }],
-  ["somebody else signs in before the list", {}, { caller: "bob" }],
-])("never shows a list beside other shares: %s", async (_, first, second) => {
+it("never shows a list of somebody else who signed in before it", async () => {
   const { list, shares, asks } = panel();
-  await shares(first);
-  const answer = asks();
-  const refused = expect(answer).rejects.toThrow("Access changed. Reopen sharing.");
-  await list(second);
+  await shares();
+  const refused = expect(asks()).rejects.toThrow("Access changed. Reopen sharing.");
+  await list({ caller: "bob" });
   await refused;
+});
+
+it.each([
+  ["after the list", { revision: "r0" }],
+  ["before the list", { revision: "r2" }],
+])("waits for the next map when a share changes %s, and asks nobody to press anything", async (_, other) => {
+  const { list, shares, asks, result, runtime } = panel();
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await shares();
+    const refused = expect(asks()).rejects.toBeInstanceOf(ReadsAgain);
+    await list(other);
+    await refused;
+    // The panel stays as it is, out of sight, and the page asks for the map if none comes by itself.
+    expect([result.current!.refreshing, result.current!.message]).toEqual([true, null]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(TRY_AGAIN_MS[0] * 1.2)));
+    expect(runtime.nextMap).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reads the list again when it is about an older map than the shares", async () => {
