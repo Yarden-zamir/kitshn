@@ -316,11 +316,15 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
           seen.observe(document.body, { childList: true, subtree: true });
         });
       });
+      // As on a slow phone, where the panel comes long after the view asked for it. Only Chromium can do that.
+      const slow = name === "chromium" ? await page.context().newCDPSession(page) : null;
+      await slow?.send("Emulation.setCPUThrottlingRate", { rate: 20 });
       assert.equal(await push(), "done");
       const panel = page.locator(".overlay");
       const close = panel.getByRole("button", { name: "Close" }).first();
       // oxlint-disable-next-line typescript/no-explicit-any
       await page.evaluate(() => (window as any).pressed);
+      await slow?.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       await page.waitForTimeout(100);
       assert.equal(await panel.count(), 1, `${name}: the press that came too soon did nothing`);
       await page.waitForTimeout(700);

@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
 import type { ViewSays } from "../lib/state.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -186,9 +187,16 @@ function Page({
     }, ANSWER_MS);
   };
   const request = useEffectEvent<LineEnds["ask"]>(async (asked) => {
-    const answer = await ask(atWindow(asked, wrapper.current!.getBoundingClientRect()));
-    // What opened can lie where the next press lands, and only the page knows when that comes.
-    if (answer === "done" && viewNames(asked).includes("screen.open")) restPresses(bar.current);
+    const placed = atWindow(asked, wrapper.current!.getBoundingClientRect());
+    if (!viewNames(asked).includes("screen.open")) return ask(placed);
+    // What opens can lie where the next press lands, and only the page knows when that comes. So it is drawn before the
+    // time starts: on a slow device the time was over before anybody saw the panel.
+    const answering = flushSync(() => ask(placed));
+    const end = restPresses(bar.current);
+    const answer = await answering;
+    end();
+    // A menu or a list answers when somebody chose there, and what they chose can open the next thing.
+    if (answer === "done") restPresses(bar.current);
     return answer;
   });
   const send = useEffectEvent(() => {
@@ -331,11 +339,12 @@ const PRESSES = ["pointerdown", "mousedown", "click", "keydown"] as const;
  * Lets no press reach a panel or dialog that a page opened a moment ago: the page chose the moment and often the place, and
  * what somebody does there is their own act. What they choose in a menu counts for the view, so that needs no rest.
  */
-export function restPresses(bar: Element | null): void {
+function restPresses(bar: Element | null): () => void {
   const until = performance.now() + REST_MS;
   const stop = (event: Event) => {
     const { target } = event;
-    if (performance.now() >= until) return end();
+    // When somebody pressed, not when a busy page hears of it.
+    if (event.timeStamp >= until) return end();
     if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
     if (!(target instanceof Element) || bar?.contains(target) || target.closest("[role='menu']")) return;
     event.preventDefault();
@@ -346,4 +355,5 @@ export function restPresses(bar: Element | null): void {
   };
   for (const kind of PRESSES) window.addEventListener(kind, stop, true);
   setTimeout(end, REST_MS);
+  return end;
 }
