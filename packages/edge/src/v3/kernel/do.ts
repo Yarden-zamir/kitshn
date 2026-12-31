@@ -247,7 +247,8 @@ import {
   type PreviewTrustMode,
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
-import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
+import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
 import {
@@ -6476,8 +6477,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || joinToken);
-    const bytes =
-      postOp && (retiredOp(opName) !== null || this.registry().ops.get(opName)?.op.body === "bytes");
+    const retired = opCall ? retiredOp(opName) : null;
+    const bytes = postOp && (retired !== null || this.registry().ops.get(opName)?.op.body === "bytes");
     const input = !postOp
       ? Option.none()
       : bytes
@@ -6624,6 +6625,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
     const forwardedCaller = admission.caller;
+    // Before any way of a caller looks at the input: the body of an old upload is no JSON, and nobody reads it.
+    if (postOp && retired !== null) return error(404, "not-found", retired);
     if (identityDispatch) {
       const runtime = this.identityRuntime();
       const member = store.leafIdOf(sql, "person", forwardedCaller.externalId);
@@ -6934,9 +6937,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path.startsWith("/op/") && !placesTiles) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
-      // The body of a retired upload is no JSON, and nobody reads it.
-      const retired = retiredOp(opName);
-      if (retired !== null) return error(404, "not-found", retired);
       if (bytes) {
         if (Option.isNone(input))
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);

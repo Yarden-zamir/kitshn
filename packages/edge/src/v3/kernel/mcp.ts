@@ -19,7 +19,7 @@ import {
   execOpNames,
   isRecord,
 } from "@kitshn/core";
-import { retiredOp } from "../plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
 import { INTENT_ARG, INTENT_MAX_CHARS, passOn, RAW_BODY_META } from "@kitshn/core";
