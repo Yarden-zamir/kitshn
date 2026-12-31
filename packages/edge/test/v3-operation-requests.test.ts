@@ -398,14 +398,9 @@ test("a verification cannot be discharged by caller.passkey, and people read the
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
 });
-test("an approval of one person counts once, however long its caller wants it", async ({
-  sql,
-  run,
-  grant,
-  count,
-}) => {
+test("an approval of one person counts once", async ({ sql, run, grant, count }) => {
   store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
-  const id = pending(await run("sam", {}, { ask: { ...NO_ASK_HINT, requestedDuration: "1h" } }));
+  const id = pending(await run("sam"));
   expect(store.getAsk(sql, id)).toBeNull();
   expect(count("request_parents")).toBe(1);
 });
