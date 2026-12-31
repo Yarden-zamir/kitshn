@@ -21,7 +21,10 @@ const nav = () => screen.getByRole("navigation", { name: "Views" });
 const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
-  it("keeps the full counts in the accessible names when the badges reach 99+", () => {
+  it.each([
+    [false, "Inbox, 100 waiting", "99+"],
+    [true, "Inbox, sign in again", "!"],
+  ])("keeps the full counts in the names, and gives none without a login: %s", (unknown, inbox, badge) => {
     const map = { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } };
     render(
       <ViewNav
@@ -42,12 +45,16 @@ describe("view nav", () => {
         current="map"
         onSelect={vi.fn()}
         inbox={100}
+        unknown={unknown}
         health={1200}
         disabled={false}
       />,
     );
-    for (const name of ["Inbox, 100 waiting", "Health, 1200 need attention"])
-      expect(within(within(nav()).getByRole("button", { name })).getByText("99+")).toBeTruthy();
+    for (const [name, text] of [
+      [inbox, badge],
+      ["Health, 1200 need attention", "99+"],
+    ] as const)
+      expect(within(within(nav()).getByRole("button", { name })).getByText(text)).toBeTruthy();
   });
   it("selects only visible exact card IDs without opening an inspector or calling an operation", async () => {
     window.history.replaceState(null, "", "/#card/riffle");

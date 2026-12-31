@@ -65,9 +65,15 @@ plainScenario("a request says first what gets easier", async (f) => {
   kimAsksTwo(f);
   const ask = async (input: object) => says(f, (await set(f, "kim", input)).askId!);
   const longer = await ask({ defaultAgeMs: 48 * HOUR });
-  expect(longer).toContainEqual(["decides", expect.stringMatching(/counts for 48 hours, and until now for/)]);
+  expect(longer).toContainEqual([
+    "decides",
+    expect.stringMatching(/^A passkey counts for 48 hours instead of /),
+  ]);
   const shorter = await ask({ defaultAgeMs: 60_000 });
-  expect(shorter).toContainEqual(["change", expect.stringMatching(/counts for 1 minute, and until now for/)]);
+  expect(shorter).toContainEqual([
+    "change",
+    expect.stringMatching(/^A passkey counts for 1 minute instead of /),
+  ]);
   expect(shorter.some(([kind]) => kind === "decides")).toBe(false);
 });
 scenario("an open request goes on, unless a verification counts for it", async (f) => {
@@ -273,7 +279,7 @@ it("names each change that lets more count by the settings themselves, and the l
     for (const [name, after] of Object.entries(cases)) {
       expect(easesTrust(before, after), name).toBe(expected);
       expect(
-        trustLines(before, after).some(({ kind }) => kind === "decides"),
+        trustLines(before, after, []).some(({ kind }) => kind === "decides"),
         name,
       ).toBe(expected);
     }
@@ -298,7 +304,7 @@ plainScenario("a request says that a time is too short for a passkey login", asy
   kimAsksTwo(f);
   expect(await says(f, (await set(f, "kim", SHORTER)).askId!)).toContainEqual([
     "change",
-    expect.stringMatching(/too short for a passkey login/),
+    expect.stringMatching(/^That is too short for a passkey login/),
   ]);
 });
 scenario("more issuers than kitshn can keep are refused in words", async (f) => {

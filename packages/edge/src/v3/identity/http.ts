@@ -433,6 +433,8 @@ export async function identityHttp(
     }
     if (!passkey && path === "capabilities") {
       wellFormed(body.version === 1);
+      /** Somebody pressed "Sign in" for the account that this browser has now. */
+      let replaces = false;
       if (client.handle !== undefined) {
         // A browser cannot discard an expired HttpOnly cookie. Never silently replace a live login.
         wellFormed(!client.native);
@@ -443,11 +445,17 @@ export async function identityHttp(
           if (!(error instanceof Refused)) throw error;
           active = false;
         }
-        allow(!active, { reason: "another-account" });
+        replaces = active && body.replace === true;
+        allow(!active || replaces, { reason: "another-account" });
       }
       const name = loginName(request, client.native, body.device);
       const { session, handle } = await s.authenticate(token, undefined, undefined, name);
       wellFormed(handle);
+      // Only now, because the new account has its login. As after a sign-out, kitshn makes no share any more that waited for the login before.
+      if (replaces) {
+        s.leave(client.handle!);
+        changed(NOTHING_ENDED);
+      }
       const info = { person: person(s, session), expiresAt: session.expires };
       return client.native ? json({ ...info, handle }) : setCookie(json(info), handle);
     }

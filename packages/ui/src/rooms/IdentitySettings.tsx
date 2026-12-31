@@ -205,8 +205,8 @@ export function IdentitySettings({
                 }}
               />
               <p>
-                {inherited.length} visible {inherited.length === 1 ? "Wire follows" : "Wires follow"} this
-                default. Overrides stay unchanged. Review any loss of access before saving.
+                {inherited.length === 1 ? "1 share follows" : `${inherited.length} shares follow`} this time.
+                A share with a time of its own stays as it is.
               </p>
               {identity.signedChecks === false && !providers.length ? null : !identity.partial ? (
                 <>

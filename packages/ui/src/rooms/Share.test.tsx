@@ -24,9 +24,10 @@ import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
 import { Identity, Refusal } from "../ask/identity.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
-import { OtherMap } from "../ask/sharing-client.ts";
+import { AccessAnswer, OtherMap } from "../ask/sharing-client.ts";
 import { MapIdentitySettings } from "../panels/SettingsPanel.tsx";
-import { MapSharing, OTHER_MAP_MS } from "./MapSharing.tsx";
+import { MapSharing } from "./MapSharing.tsx";
+import { TRY_AGAIN_MS } from "../lib/try-again.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
@@ -990,6 +991,46 @@ it("offers as approvers only people and their groups, and each of them once", as
   expect(names).not.toContain("everyone");
   expect(new Set(names).size).toBe(names.length);
 });
+it("names everybody behind a number of a review with one press", async () => {
+  const identity = identityFixture();
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: "k",
+    effects: ["12 people lose view on the Room Garden and all in it.", "Nothing else."],
+    details: { 0: "Ada, Ben, Cleo" },
+  }));
+  const { click } = fixture();
+  render(<IdentitySettings identity={{ ...identity, trust: { defaultAgeMs: 600000, providers: [] } }} />);
+  await click("1 hour");
+  await click("Review settings");
+  const line = await screen.findByText("12 people lose view on the Room Garden and all in it.");
+  const details = line.closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("Ada, Ben, Cleo");
+  expect(screen.getByText("Nothing else.").closest("details")).toBeNull();
+});
+it("says that access changed when only the names behind a number did", async () => {
+  const identity = identityFixture();
+  let names = "Ada, Ben, Cleo, Dan";
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: names,
+    effects: ["4 people lose view on the Room Garden and all in it."],
+    details: { 0: names },
+  }));
+  const { open, click, runCall } = fixture();
+  runCall.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: CHANGED_SINCE_READ } });
+  open(graph, identity);
+  await click("Share");
+  await click("bob", "Who");
+  await click("Review access");
+  await screen.findByText(/4 people lose view/);
+  expect(screen.queryByText(/changed access meanwhile/)).toBeNull();
+  names = "Ada, Ben, Cleo, Eve";
+  await click("Confirm changes");
+  await screen.findByText(/changed access meanwhile/);
+  expect(screen.getByText("New").closest("details")!.textContent).toContain("Eve");
+});
 it("reviews only public pin fields and checks independent proof refusal before saving", async () => {
   const identity = identityFixture();
   vi.mocked(identity.review).mockImplementation(async (proposal) => ({
@@ -1509,10 +1550,11 @@ describe("while the list of shares and the map of the page do not fit", () => {
       partial: false,
     }));
     const client = { snapshot: check, access: () => read, editor: (now: object) => now };
+    const nextMap = vi.fn(async () => false);
     const signInAgain = vi.fn();
-    const nothing = { openInbox: vi.fn(), refresh: vi.fn(), signInAgain };
-    const page = (map: typeof snapshot) => (
-      <MapSharing.Provider value={{ client, login, map, ...nothing } as never}>
+    const nothing = { openInbox: vi.fn(), nextMap, signInAgain };
+    const page = (map: typeof snapshot, more: object = {}) => (
+      <MapSharing.Provider value={{ client, login, map, ...nothing, ...more } as never}>
         {content(matrix)}
       </MapSharing.Provider>
     );
@@ -1521,7 +1563,15 @@ describe("while the list of shares and the map of the page do not fit", () => {
       ...rest,
       read,
       check,
+      nextMap,
       signInAgain,
+      over: () => {
+        const signIn = vi.fn();
+        view.rerender(page(snapshot, { client: null, login: "ended", trying: false, signIn }));
+        return signIn;
+      },
+      /** Its sign-in failed. `trying`: the page tries that again by itself. */
+      noLogin: (trying: boolean) => view.rerender(page(snapshot, { client: null, login: "offline", trying })),
       /** Something changed, and the check that follows goes wrong like this. */
       goesWrong: async (error: Error) => {
         check.mockRejectedValueOnce(error);
@@ -1537,7 +1587,12 @@ describe("while the list of shares and the map of the page do not fit", () => {
 
   it.each([
     ["only says that it checks, for the next map", new OtherMap(), "status", "Checking sharing…"],
-    ["says that a check failed", new Error("offline"), "alert", failed],
+    [
+      "only says that it checks, after a read that failed",
+      new Error("offline"),
+      "status",
+      "Checking sharing…",
+    ],
   ])("%s, and keeps what stands in the panel", async (_, error, role, text) => {
     const { click, runCall, goesWrong, newMap } = sharing((matrix) => matrix());
     await click("Share");
@@ -1549,7 +1604,7 @@ describe("while the list of shares and the map of the page do not fit", () => {
     const shown = () => getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display !== "none";
     await goesWrong(error);
     expect(screen.getByText(text).getAttribute("role")).toBe(role);
-    expect(screen.queryAllByRole("alert")).toHaveLength(role === "alert" ? 1 : 0);
+    expect(screen.queryByRole("alert")).toBeNull();
     // Nobody presses anything in it meanwhile.
     expect([waits.isConnected, shown()]).toEqual([true, false]);
     await newMap();
@@ -1558,32 +1613,107 @@ describe("while the list of shares and the map of the page do not fit", () => {
     expect(shown()).toBe(true);
   });
 
-  it("reads who has access again with the next map, without a word about it", async () => {
-    const { read, newMap } = sharing((matrix) => matrix());
-    await screen.findByRole("button", { name: "Share" });
-    const reads = read.mock.calls.length;
-    read.mockRejectedValueOnce(new OtherMap("for the console only"));
-    await newMap();
-    expect(read.mock.calls.length).toBe(reads + 1);
-    expect(screen.queryByRole("alert")).toBeNull();
-    await newMap();
-    expect(read.mock.calls.length).toBe(reads + 2);
-    expect(screen.getByRole("button", { name: /^bob ends/ })).toBeTruthy();
-  });
-
-  it("says so after a while, when no map comes that fits", async () => {
+  /** Runs `work` with a clock that only `wait` moves on, and no spread. */
+  const clocked = async (work: (wait: (ms: number) => Promise<void>) => Promise<void>) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(Math, "random").mockReturnValue(0);
     try {
-      const { goesWrong } = sharing((matrix) => matrix());
-      await screen.findByRole("button", { name: "Share" });
-      await goesWrong(new OtherMap());
-      expect(screen.queryByText(failed)).toBeNull();
-      await act(() => vi.advanceTimersByTimeAsync(OTHER_MAP_MS));
-      expect(screen.getByRole("alert").textContent).toBe(failed);
-      expect(screen.getByRole("button", { name: "Reload access" })).toBeTruthy();
+      await work((ms) => act(async () => void (await vi.advanceTimersByTimeAsync(ms))));
     } finally {
       vi.useRealTimers();
+      vi.restoreAllMocks();
     }
+  };
+  const [soon, later, last] = TRY_AGAIN_MS;
+
+  it("asks for the next map by itself, because no event may ever bring it", () =>
+    clocked(async (wait) => {
+      const { goesWrong, nextMap, newMap } = sharing((matrix) => matrix());
+      await screen.findByRole("button", { name: "Share" });
+      expect(nextMap).not.toHaveBeenCalled();
+      await goesWrong(new OtherMap());
+      // The usual case: the map is on its way already.
+      expect(nextMap).not.toHaveBeenCalled();
+      await wait(soon);
+      expect(nextMap).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("status").textContent).toBe("Checking sharing…");
+      await newMap();
+      expect(screen.queryByText("Checking sharing…")).toBeNull();
+      await wait(later + last);
+      expect(nextMap).toHaveBeenCalledTimes(1);
+    }));
+
+  it.each([
+    ["the map", new OtherMap()],
+    ["the read", new Error("offline")],
+  ])("says that it failed only after the last try of %s, with a button that begins again", (what, error) =>
+    clocked(async (wait) => {
+      const { check, nextMap, goesWrong } = sharing((matrix) => matrix());
+      await screen.findByRole("button", { name: "Share" });
+      check.mockClear();
+      const works = check.getMockImplementation()!;
+      check.mockRejectedValue(error);
+      await goesWrong(error);
+      for (const ms of [soon, later]) await wait(ms);
+      await wait(last - 1_000);
+      expect(screen.queryByRole("alert")).toBeNull();
+      await wait(1_000);
+      expect(screen.getByRole("alert").textContent).toBe(failed);
+      expect((what === "the map" ? nextMap : check).mock.calls.length).toBe(what === "the map" ? 3 : 4);
+      check.mockImplementation(works);
+      fireEvent.click(screen.getByRole("button", { name: "Reload access" }));
+      await wait(0);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+    }),
+  );
+
+  it("says nothing of a sign-in that the page tries again by itself", async () => {
+    const { noLogin } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    noLogin(true);
+    expect(screen.getByRole("status").textContent).toBe("Checking sharing…");
+    expect(screen.queryByRole("alert")).toBeNull();
+    noLogin(false);
+    expect(screen.getByRole("alert").textContent).toBe(failed);
+    expect(screen.getByRole("button", { name: "Reconnect in Inbox" })).toBeTruthy();
+  });
+
+  it("says that the login ended, with the button that signs in, and nothing about a failure", async () => {
+    const { over } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    const signIn = over();
+    expect(screen.getByRole("alert").textContent).toBe("Your login ended. Sign in again.");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("reads who has access again after a read that failed, and stops after the last try", () =>
+    clocked(async (wait) => {
+      const { read, newMap } = sharing((matrix) => matrix());
+      await screen.findByRole("button", { name: "Share" });
+      read.mockRejectedValueOnce(new Error("for the console only"));
+      await newMap();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("status").textContent).toBe("Checking sharing…");
+      await wait(soon);
+      expect(screen.getByRole("button", { name: /^bob ends/ })).toBeTruthy();
+      // The check works each time, and the list never does.
+      read.mockRejectedValue(new Error("for the console only"));
+      await newMap();
+      const reads = read.mock.calls.length;
+      for (const ms of [soon, later, last, last, last]) await wait(ms);
+      expect(read.mock.calls.length).toBe(reads + 3);
+      expect(screen.getByRole("alert").textContent).toBe(failed);
+    }));
+
+  it("says at once that somebody else changed the access meanwhile", async () => {
+    const { read, newMap } = sharing((matrix) => matrix());
+    await screen.findByRole("button", { name: "Share" });
+    read.mockRejectedValueOnce(new AccessAnswer("Access changed. Reopen sharing."));
+    await newMap();
+    expect(screen.getByText("Access changed. Reopen sharing.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check access again" })).toBeTruthy();
   });
 
   it("signs this page in again after it saved the settings, which end every login", async () => {

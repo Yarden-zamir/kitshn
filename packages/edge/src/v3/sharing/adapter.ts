@@ -130,19 +130,33 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
   allow(decision.decision, {
     reason: decision.refused === "missing" ? "needs-control" : decisionReasons[decision.refused!],
   });
-  const effects = [
-    ...(deciders.length > 0
+  const { kinds, effects: said } = operation.spec;
+  const shown = said.filter((_, at) => kinds[at] !== "detail");
+  const lead =
+    deciders.length > 0
       ? [
           `You do not hold all of this yourself, or you hold it only under more conditions. So you propose it, and ${names.format(deciders.map(({ label }) => label))} ${deciders.length > 1 ? "decide" : "decides"}.`,
         ]
-      : []),
-    ...decision.ask.effects,
-    ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label),
-  ];
+      : [];
+  const required = decision.requirements.map((r) => "Required " + r.kind + " · " + r.label);
+  const effects = [...lead, ...shown, ...required];
+  // What stands behind each line: the names that it only counts, or its exact terms.
+  const details: Record<string, string> = {};
+  let last = -1;
+  for (const [at, text] of said.entries()) {
+    if (kinds[at] !== "detail") last += 1;
+    if (kinds[at] !== "detail" || last < 0) continue;
+    // Names stand below their sentence here, so it is not said a second time.
+    const sentence = shown[last]!.replace(/\.$/, "") + ": ";
+    const behind = text.startsWith(sentence) ? text.slice(sentence.length) : text;
+    const line = lead.length + last;
+    details[line] = details[line] === undefined ? behind : details[line] + "\n" + behind;
+  }
   return {
     proposal,
     reviewKey: decision.ask.scopeDigest,
     effects,
+    ...(Object.keys(details).length === 0 ? {} : { details }),
     before: before.snapshot,
     after: after.snapshot,
   };
@@ -194,9 +208,9 @@ export async function sharingRoute(
   allow(proposal.viewer === member, { reason: "another-account" });
   await checkKeys(proposal.trust?.providers);
   authenticate();
-  const { reviewKey, effects } = plan(s, h, proposal, login!.sessionRef);
+  const { reviewKey, effects, details } = plan(s, h, proposal, login!.sessionRef);
   // Only a page or a command line from before 3.1 looks at `revisionProof`. It needs one to get to its clear refusal.
-  return { proposal, reviewKey, effects, revisionProof: "none" };
+  return { proposal, reviewKey, effects, ...(details && { details }), revisionProof: "none" };
 }
 export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const now = s.now();

@@ -36,6 +36,8 @@ const nonempty = (value: unknown): value is string => typeof value === "string" 
 
 /** kitshn answered well, but the page has an older map, or a newer one. The next map settles it. */
 export class OtherMap extends Error {}
+/** kitshn answered, so the same read again brings nothing else. A person reads this and decides. */
+export class AccessAnswer extends Error {}
 
 function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
   const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust, changesTrust } = data;
@@ -141,7 +143,7 @@ export class SharingClient {
             return matchesSource(w as Wire, source) || (source === undefined && result.people !== undefined);
           }))
       )
-        throw Error("Access changed. Reopen sharing.");
+        throw new AccessAnswer("Access changed. Reopen sharing.");
       return result;
     };
   }

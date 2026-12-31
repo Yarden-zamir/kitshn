@@ -807,7 +807,17 @@ export function gateSeveral(
   const change = timeChangeOf(op, call.typed);
   /** A call without a login cannot verify, so it looks first at the shares that need no passkey. */
   const ask: typeof maintenance.readers = (who, needs, at, gains, given, owner) =>
-    maintenance.readers(who, needs, at, gains, given, owner, !hooks.login, change ? PROVES : undefined);
+    maintenance.readers(
+      who,
+      needs,
+      at,
+      gains,
+      given,
+      owner,
+      !hooks.login,
+      change ? PROVES : undefined,
+      call.client?.wires,
+    );
   let people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
   const weak =
     !!people.readers?.length && call.approvers?.enough(people.readers, call.requirements) === false;

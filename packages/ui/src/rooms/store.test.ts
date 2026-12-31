@@ -59,6 +59,23 @@ describe("useRooms", () => {
     vi.restoreAllMocks();
   });
 
+  it("reads the next map for a view that this one does not fit, and only one at a time", async () => {
+    const { source, hook } = await mountDemo();
+    const now = await source.load();
+    const first = held<RoomsSnapshot>();
+    const load = vi.spyOn(source, "load").mockReturnValueOnce(first.promise);
+    let comes: Promise<boolean>[] = [];
+    await act(async () => {
+      comes = [hook.result.current.nextMap(), hook.result.current.nextMap()];
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => first.release({ ...now, connections: {} }));
+    expect(await Promise.all(comes)).toEqual([true, true]);
+    load.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => expect(await hook.result.current.nextMap()).toBe(false));
+    vi.restoreAllMocks();
+  });
+
   it("follows a winning refresh and distinguishes a same-origin Access redirect", async () => {
     const { source, hook } = await mountDemo();
     const first = held<RoomsSnapshot>();

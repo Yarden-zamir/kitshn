@@ -3,7 +3,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import MobileInbox, { WebInbox } from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
-import { TRY_AGAIN_MS, useIdentity } from "./use-identity.ts";
+import { TRY_AGAIN_MS } from "../lib/try-again.ts";
+import { useIdentity } from "./use-identity.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
@@ -121,10 +122,9 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   await waitFor(() => expect(result.current?.count).toBe(0));
   current = { ...inbox, person: { ...person, email: "other@example.org" } };
   await invalidate();
-  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  await waitFor(() => expect(result.current?.state).toBe("other-account"));
+  expect([result.current?.count, result.current?.known]).toEqual([0, false]);
   expect(Socket.last.close).toHaveBeenCalledOnce();
-  await act(async () => result.current?.reconnect());
-  await waitFor(() => expect(result.current?.state).toBe("offline"));
   expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
 });
 
@@ -164,6 +164,7 @@ it("tries the login of a tab again after it failed, and then follows its request
     });
     const { result } = renderHook(() => useIdentity(true, "sam"));
     await waitFor(() => expect(result.current?.state).toBe("offline"));
+    expect(result.current?.trying).toBe(true);
     // It does not hear of an answer, so it promises nothing.
     expect(mapRequestWatcher()).toBeUndefined();
     const asked = { ok: false, askId: "one" as AskId, identityRequest: true } as const;
@@ -195,7 +196,7 @@ it("begins no login by itself once kitshn ended it, and one after the change of 
   await waitFor(() => expect(result.current?.count).toBe(1));
   ended = true;
   await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
-  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  await waitFor(() => expect(result.current?.state).toBe("ended"));
   // Somebody can have ended it on purpose, so a look at the page is no reason for a new one.
   await act(async () => globalThis.dispatchEvent(new Event("focus")));
   expect(begins).not.toHaveBeenCalled();
@@ -302,7 +303,7 @@ it("asks for a reload once an owner turned combined approvals off", async () => 
 it("rejects a different map viewer and duplicate request IDs", async () => {
   const calls = routes({ "/api/identity/inbox": () => ({ ...inbox, requests: [request, request] }) });
   const { result } = renderHook(() => useIdentity(true, "other"));
-  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  await waitFor(() => expect(result.current?.state).toBe("other-account"));
   expect(calls).toHaveBeenCalledOnce();
   render(<MobileInbox opened="one" />);
   await screen.findByText("Could not refresh requests.");
@@ -674,7 +675,7 @@ it("asks for another press when the browser blocks the passkey window, and stops
   );
 });
 
-it("expires an idle review and reconnects only to the pinned account", async () => {
+it("expires an idle review, and a press signs in only to the pinned account", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     let account = person;
@@ -689,17 +690,21 @@ it("expires an idle review and reconnects only to the pinned account", async () 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(result.current?.state).toBe("offline");
+    expect(result.current?.state).toBe("ended");
     expect(Socket.last.close).toHaveBeenCalledOnce();
-    account = { ...person, installation: "elsewhere" };
-    await act(async () => result.current?.reconnect());
-    expect(result.current?.state).toBe("offline");
-    account = person;
-    await act(async () => result.current?.reconnect());
+    // It never signs in by itself.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(200_000)));
+    expect(calls).toHaveBeenCalledTimes(1);
+    await act(async () => result.current?.signIn());
     expect(result.current?.state).toMatchObject({
       account: expect.objectContaining({ installation: "home" }),
     });
-    expect(calls.mock.calls.map(([path]) => path)).toEqual(Array(3).fill("/api/identity/refresh"));
+    expect(calls.mock.calls.map(([path]) => path)).toEqual(Array(2).fill("/api/identity/refresh"));
+    expect(op.identityLogin).not.toHaveBeenCalled();
+    account = { ...person, installation: "elsewhere" };
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+    await act(async () => result.current?.signIn());
+    expect(result.current?.state).toBe("other-account");
   } finally {
     vi.useRealTimers();
   }
@@ -723,6 +728,159 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   expect(jsonBody(replies[0]?.[1].body)).toEqual({
     response: { requestId: "one", rowId: "review", action: "deny", nonce: "private" },
     viewer: "sam",
+  });
+});
+
+describe("once the login of the page is over", () => {
+  const no = (reason: string) =>
+    Response.json({ error: { code: "refused", reason, message: "No.", next: null } }, { status: 403 });
+  /** What a fetch gives for the redirect of Cloudflare to its sign-in. */
+  const toCloudflare = () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }) as Response;
+  const event = () =>
+    act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: '{"type":"changed"}' })));
+
+  it.each([
+    ["kitshn ended it", () => no("signed-out")],
+    ["Cloudflare asks again", toCloudflare],
+  ])("says so with one button that signs in right there: %s", async (_, ends) => {
+    let over = false;
+    const calls = routes({
+      "/api/identity/refresh": () => (over ? ends() : login),
+      "/api/identity/inbox": () => (over ? ends() : inbox),
+      "/api/identity/capabilities": () => {
+        over = false;
+        return login;
+      },
+    });
+    vi.mocked(op.identityLogin).mockImplementation(async () => {
+      over = false;
+    });
+    render(<MobileInbox opened="one" />);
+    await screen.findByRole("button", { name: "Approve" });
+    over = true;
+    await event();
+    expect((await screen.findByRole("alert")).textContent).toBe("Your login ended. Sign in again.");
+    expect(screen.getAllByRole("button").map((each) => each.textContent)).toEqual(["Sign in"]);
+    const before = calls.mock.calls.length;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(calls).toHaveBeenCalledTimes(before);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeTruthy();
+    // The window opens only where Cloudflare has to ask.
+    expect(op.identityLogin).toHaveBeenCalledTimes(ends === toCloudflare ? 1 : 0);
+  });
+
+  it("asks Cloudflare in a window when kitshn refuses the sign-in that the browser still has", async () => {
+    let fresh = false;
+    routes({
+      "/api/identity/refresh": () => (fresh ? login : no("signed-out")),
+      "/api/identity/capabilities": () => no("signed-out"),
+    });
+    vi.mocked(op.identityLogin).mockImplementation(async () => {
+      fresh = true;
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.state).toBe("ended"));
+    expect([result.current?.trying, vi.mocked(op.identityLogin).mock.calls.length]).toEqual([false, 0]);
+    await act(async () => result.current?.signIn());
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    expect(op.identityLogin).toHaveBeenCalledOnce();
+  });
+
+  it("opens the window at once with the next press when the browser blocked the first one", async () => {
+    routes({ "/api/identity/refresh": toCloudflare });
+    vi.mocked(op.identityLogin).mockRejectedValue(new Error("blocked"));
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.state).toBe("ended"));
+    for (const times of [1, 2]) {
+      await act(async () => result.current?.signIn());
+      expect([result.current?.state, vi.mocked(op.identityLogin).mock.calls.length]).toEqual([
+        "ended",
+        times,
+      ]);
+    }
+  });
+
+  it("goes on with the other account of this browser only after a press, on a new page", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", Object.assign(new URL(origin), { reload }));
+    const other = { ...person, member: "robin", email: "robin@example.org" };
+    let now = person;
+    const calls = routes({
+      "/api/identity/refresh": () => (now === person ? login : no("another-account")),
+      "/api/identity/inbox": () => (now === person ? inbox : no("another-account")),
+      "/api/identity/capabilities": () => ({ ...login, person: other }),
+    });
+    render(<MobileInbox opened="one" />);
+    await screen.findByRole("button", { name: "Approve" });
+    now = other;
+    await event();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This browser has another account now. Sign in again.",
+    );
+    const asked = () => calls.mock.calls.filter(([path]) => path === "/api/identity/capabilities");
+    expect([asked(), reload.mock.calls]).toEqual([[], []]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    expect(jsonBody(asked()[0]![1].body)).toEqual({ version: 1, replace: true });
+  });
+});
+
+describe("a browser that other tabs and other people use too", () => {
+  const no = (reason: string) =>
+    Response.json({ error: { code: "refused", reason, message: "No.", next: null } }, { status: 403 });
+  const toCloudflare = () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }) as Response;
+
+  it("goes on when another tab of the same person signed in first", async () => {
+    // Both tabs open after their login ended. The other one was first, so this one finds its login.
+    let signedIn = false;
+    const calls = routes({
+      "/api/identity/refresh": () => (signedIn ? login : no("signed-out")),
+      "/api/identity/capabilities": () => {
+        signedIn = true;
+        return no("another-account");
+      },
+    });
+    const { result } = renderHook(() => useIdentity(true, "sam"));
+    await waitFor(() => expect(result.current?.count).toBe(1));
+    const begins = calls.mock.calls.filter(([path]) => path === "/api/identity/capabilities");
+    expect(begins.map(([, init]) => jsonBody(init.body))).toEqual([{ version: 1 }]);
+  });
+
+  it.each([
+    ["the login at Cloudflare is over", toCloudflare],
+    ["it is from before everybody was signed out", () => no("signed-out")],
+  ])("asks Cloudflare before another account takes over: %s", async (_, refuses) => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", Object.assign(new URL(origin), { reload }));
+    let fresh = false;
+    const calls = routes({
+      "/api/identity/refresh": () => no("another-account"),
+      // Without a press, kitshn leaves the login of the account before alone.
+      "/api/identity/capabilities": () =>
+        (jsonBody(calls.mock.calls.at(-1)![1].body) as { replace?: true }).replace !== true
+          ? no("another-account")
+          : fresh
+            ? login
+            : refuses(),
+    });
+    vi.mocked(op.identityLogin).mockImplementation(async () => {
+      fresh = true;
+    });
+    const { result } = renderHook(() => useIdentity(true, "robin"));
+    const state = async (now: string) => waitFor(() => expect(result.current?.state).toBe(now));
+    const press = () => act(async () => result.current?.signIn());
+    await state("other-account");
+    await press();
+    await state("ended");
+    expect(op.identityLogin).not.toHaveBeenCalled();
+    // The window opens at once with this press. The browser still has the login of the account before.
+    await press();
+    expect(op.identityLogin).toHaveBeenCalledOnce();
+    await state("other-account");
+    expect(reload).not.toHaveBeenCalled();
+    await press();
+    expect(reload).toHaveBeenCalledOnce();
   });
 });
 

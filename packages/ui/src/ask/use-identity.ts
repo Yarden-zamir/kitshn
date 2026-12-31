@@ -2,11 +2,14 @@ import type { RequestView } from "@kitshn/core/client";
 import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
-import { Identity, identityEnabled } from "./identity.ts";
+import { Identity, identityEnabled, needsWindow, noLogin, type NoLogin } from "./identity.ts";
+import { TryAgain } from "../lib/try-again.ts";
 import { whenVisible } from "../lib/visible.ts";
 import { askedBy } from "./RequestPrompt.tsx";
 
-type State = "loading" | "offline" | "signed-out" | "unknown" | Identity;
+type State = "loading" | "signed-out" | "unknown" | NoLogin | Identity;
+/** The login of this page is over, so it knows nothing about requests. No new try helps. Its person has to sign in. */
+export const loginOver = (state: State | undefined) => state === "ended" || state === "other-account";
 // A push opens a route, never an action. Only dismiss Kitshn request notifications after an
 // authenticated full inbox read. Other site and legacy Ask notifications belong to their owners.
 async function dismissResolved(live: Set<string>) {
@@ -24,12 +27,6 @@ async function dismissResolved(live: Set<string>) {
 export type MovingRequest = RequestView & { readonly movesTo?: string };
 const NONE: MovingRequest[] = [];
 
-/**
- * How long a tab waits before it tries its login or its Inbox again. After the last one, somebody has to press Retry, or
- * the next event or look at the tab reads the Inbox.
- */
-export const TRY_AGAIN_MS = [2_000, 10_000, 60_000];
-
 export function useIdentity(
   enabled: boolean,
   viewer?: string,
@@ -42,14 +39,21 @@ export function useIdentity(
   const [state, setState] = useState<State>("loading");
   const pin = useRef<Identity["account"] | undefined>(undefined);
   const [attempt, retry] = useState(0);
-  const failed = useRef(0);
+  const [tries] = useState(() => new TryAgain());
+  const [trying, setTrying] = useState(false);
+  /** Somebody pressed the button, so the window of Cloudflare may open if it has to ask. */
+  const pressed = useRef(false);
+  /** Cloudflare has to ask first, or the browser let its window open only at once with the press. */
+  const asksFirst = useRef(false);
   useEffect(() => {
     if (!active) return;
     const pending = new AbortController();
     let client: Identity | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const again = whenVisible(() => retry((value) => value + 1));
-    const lost = () => setState("offline");
+    const lost = (why: NoLogin, window = false) => {
+      asksFirst.current = window;
+      setState(why);
+      setTrying(false);
+    };
     // StrictMode can dispose the first mount before it needs a login.
     void Promise.resolve()
       .then(async () => {
@@ -57,26 +61,39 @@ export function useIdentity(
         if (pending.signal.aborted) return;
         pin.current = result.account;
         client = result;
-        failed.current = 0;
+        tries.worked();
+        pressed.current = false;
+        setTrying(false);
         result.start();
         setState(result);
       })
-      .catch(() => {
+      .catch(async (error: unknown) => {
         if (pending.signal.aborted) return;
-        lost();
-        const wait = TRY_AGAIN_MS[failed.current++];
-        if (wait !== undefined) timer = setTimeout(again.run, wait);
+        const why = noLogin(error);
+        const press = pressed.current;
+        pressed.current = false;
+        let blocked = false;
+        if (press && why === "ended")
+          try {
+            await identityLogin("session", pending.signal);
+            return retry((value) => value + 1);
+          } catch {
+            blocked = true;
+          }
+        if (pending.signal.aborted) return;
+        lost(why, blocked || needsWindow(error));
+        // A no is an answer, and the same question again brings nothing else.
+        if (why === "offline") setTrying(tries.failed(() => retry((value) => value + 1)));
       });
     return () => {
       pending.abort();
-      clearTimeout(timer);
-      again.cancel();
+      tries.stop();
       client?.close();
     };
   }, [active, viewer, attempt]);
 
   const current =
-    state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "offline" : state;
+    state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "loading" : state;
   const [badge, setBadge] = useState<{
     client: Identity;
     live: MovingRequest[];
@@ -91,11 +108,12 @@ export function useIdentity(
   useEffect(() => {
     if (!(current instanceof Identity) || !viewer) return;
     let version = 0;
-    let misses = 0;
+    const tries = new TryAgain();
     let timer: ReturnType<typeof setTimeout>;
     const clear = () => {
       version++;
       clearTimeout(timer);
+      tries.stop();
       setBadge(null);
     };
     const update = async () => {
@@ -103,7 +121,7 @@ export function useIdentity(
       try {
         const { requests: all, moves } = await current.load(...operations.waits());
         if (token !== version) return;
-        misses = 0;
+        tries.worked();
         operations.update(all);
         const requests = all.map((item): MovingRequest => {
           const movesTo = moves[item.id];
@@ -124,12 +142,7 @@ export function useIdentity(
         if (token !== version) return;
         clear();
         // The event that asked for this read never comes again, and it can be the last answer that a change waits for.
-        const wait = TRY_AGAIN_MS[misses];
-        if (wait === undefined) return;
-        timer = setTimeout(() => {
-          misses += 1;
-          unseen.run();
-        }, wait);
+        tries.failed(() => void update(), mapRequestsWait);
       }
     };
     const unseen = whenVisible(() => void update(), mapRequestsWait);
@@ -147,6 +160,7 @@ export function useIdentity(
     return () => {
       version++;
       clearTimeout(timer);
+      tries.stop();
       unseen.cancel();
       operations.close();
       stop();
@@ -164,6 +178,8 @@ export function useIdentity(
   if (!active) return null;
   return {
     state: current,
+    /** There is no login yet, and the page tries again by itself. */
+    trying,
     /** Those that this person can answer now. */
     requests,
     /** Those that this person made. */
@@ -181,13 +197,24 @@ export function useIdentity(
       setState("loading");
       retry((value) => value + 1);
     },
-    reconnect: async () => {
+    /** Only from a press, because the end of a login is often what somebody wanted. */
+    signIn: async () => {
       setState("loading");
       try {
-        await identityLogin("session");
+        if (state === "other-account") {
+          await Identity.replace(new AbortController().signal);
+          // The map still belongs to the account before.
+          location.reload();
+          return;
+        }
+        pressed.current = !asksFirst.current;
+        if (asksFirst.current) await identityLogin("session");
         retry((value) => value + 1);
-      } catch {
-        setState("offline");
+      } catch (error) {
+        // Cloudflare has to ask first, also for another account. The next press opens its window at once.
+        const asks = noLogin(error) === "ended";
+        if (asks) asksFirst.current = true;
+        setState(asks ? "ended" : state);
       }
     },
     signOut: async () => {

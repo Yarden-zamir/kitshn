@@ -4,7 +4,8 @@ import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client"
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
-import type { IdentityState } from "../ask/use-identity.ts";
+import { loginOver, type IdentityState } from "../ask/use-identity.ts";
+import { loginOverText } from "../ask/LoginOver.tsx";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
 import { askedBy, titleOf, waitsFor } from "../ask/RequestPrompt.tsx";
 import { RequestText } from "../ask/RequestText.tsx";
@@ -90,6 +91,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
   };
   const demo = useDemoRequests(identity ? undefined : source.requests);
   const { requests, asked } = identity ?? demo;
+  const over = loginOver(identity?.state);
   const waiting = asks.filter((ask) => ask.state.status === "pending");
   // An answered one stays where it is, with its result, and a new one comes last. Nothing moves under a finger.
   const kept = useShown(waiting, asks);
@@ -120,12 +122,13 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
                 />
               ))}
               {identity ? (
-                standing.length > 0 && <WebInbox connection={identity} standing={standing} />
+                standing.length > 0 && !over && <WebInbox connection={identity} standing={standing} />
               ) : (
                 <DemoRequests source={source.requests} standing={standing} />
               )}
             </Listed>
-            {kept.length + standing.length === 0 && (
+            {/* Without an answer of kitshn, this page does not know what waits. */}
+            {kept.length + standing.length === 0 && (identity?.known ?? true) && (
               <p className="muted ask-note">Nothing waits for your answer.</p>
             )}
             {asked.length > 0 && (
@@ -249,6 +252,22 @@ export function RequestArrived({ identity }: { readonly identity: IdentityState 
           </Listed>
         </section>
       </div>
+    </ToastRegion>
+  );
+}
+
+/** The map stands as before, so it says that no request comes to this page any more. */
+export function LoginOverToast({ identity }: { readonly identity: IdentityState }) {
+  const [closed, close] = useState(false);
+  if (closed) return null;
+  return (
+    <ToastRegion>
+      <Toast
+        action={{ label: "Sign in", onClick: () => void identity.signIn() }}
+        onDismiss={() => close(true)}
+      >
+        {loginOverText(identity.state)}
+      </Toast>
     </ToastRegion>
   );
 }
