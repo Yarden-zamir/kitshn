@@ -1356,16 +1356,18 @@ describe("canvas lenses", () => {
     expect(check).toHaveBeenCalledTimes(calls);
   });
 
-  it("marks the one card that the History shows on the map, until its panel closes", async () => {
+  it("marks the card whose name somebody presses in Activity", async () => {
     renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^minecraft/));
     await userEvent.click(screen.getByRole("menuitem", { name: "View history" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Show on map" }));
-    expect(mapTile(/^secrets/).classList.contains("dim")).toBe(true);
-    expect(mapTile(/^minecraft/).classList.contains("dim")).toBe(false);
-    await userEvent.keyboard("{Escape}");
-    expect(tile(/^secrets/).classList.contains("dim")).toBe(false);
+    const [name] = await screen.findAllByRole("button", { name: /^minecraft/ });
+    const marked = () =>
+      document.querySelector('.tile[data-card="minecraft"]')?.classList.contains("selected");
+    expect(marked()).not.toBe(true);
+    await userEvent.click(name!);
+    await waitFor(() => expect(marked()).toBe(true));
+    expect(document.querySelectorAll(".tile.selected")).toHaveLength(1);
   });
 
   it("counts the pill's rooms from the Member's reach while a search takes over the highlight", async () => {

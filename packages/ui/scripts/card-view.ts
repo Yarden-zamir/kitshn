@@ -300,12 +300,28 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       // The share says that it may open things, so it can do that alone. A press right then reaches nothing of kitshn.
       // oxlint-disable-next-line typescript/no-explicit-any
       const push = () => frame.evaluate(() => (window as any).push());
+      // The page itself presses Close as soon as the panel is there: on a busy computer a press from here comes too late.
+      await page.evaluate(() => {
+        // oxlint-disable-next-line typescript/no-explicit-any
+        (window as any).pressed = new Promise<void>((done) => {
+          const seen = new MutationObserver(() => {
+            const close = [...document.querySelectorAll<HTMLElement>(".overlay button")].find(
+              (each) => (each.getAttribute("aria-label") ?? each.textContent) === "Close",
+            );
+            if (!close) return;
+            seen.disconnect();
+            close.click();
+            done();
+          });
+          seen.observe(document.body, { childList: true, subtree: true });
+        });
+      });
       assert.equal(await push(), "done");
       const panel = page.locator(".overlay");
-      await panel.waitFor();
       const close = panel.getByRole("button", { name: "Close" }).first();
-      await push();
-      await close.dispatchEvent("click");
+      // oxlint-disable-next-line typescript/no-explicit-any
+      await page.evaluate(() => (window as any).pressed);
+      await page.waitForTimeout(100);
       assert.equal(await panel.count(), 1, `${name}: the press that came too soon did nothing`);
       await page.waitForTimeout(700);
       await enter(page, close);

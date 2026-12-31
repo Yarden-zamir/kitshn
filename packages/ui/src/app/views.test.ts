@@ -9,6 +9,8 @@ describe("view routes", () => {
     expect(routeOfHash("#health")).toEqual({ view: "health", cardId: null });
     expect(routeOfHash("#activity/a%20b")).toEqual({ view: "activity", cardId: "a b" });
     // Health and the Inbox take no card; an unknown name is the map.
+    expect(routeOfHash("#activity/room/a%20b")).toEqual({ view: "activity", cardId: null, roomId: "a b" });
+    expect(hashOfRoute(routeOfHash("#activity/room/a%20b"))).toBe("#activity/room/a%20b");
     expect(routeOfHash("#health/riffle")).toEqual({ view: "health", cardId: null });
     expect(routeOfHash("#nope")).toEqual(MAP_ROUTE);
     const run = "0b0e7c1a-6f0e-4b8e-9d5e-0f4a3b2c1d00";

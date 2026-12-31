@@ -168,7 +168,6 @@ import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
 import { CardStats } from "../viewers/CardStats.tsx";
 import { appKindOf } from "../rooms/app-ops.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
-import { HistoryPanel, type HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
 import { PlaceDetail } from "../panels/MachineDetail.tsx";
 import { JoinDialog, mayConnectAgain } from "../panels/JoinDialog.tsx";
@@ -192,7 +191,7 @@ import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
-import { ActivityView } from "../views/ActivityView.tsx";
+import { ActivityView, type ActivityScope } from "../views/ActivityView.tsx";
 import { issueMutesFor } from "../views/health.ts";
 import { NOT_ALL_SHOWN } from "../views/advice.ts";
 import { HealthView } from "../views/HealthView.tsx";
@@ -279,13 +278,6 @@ const PANELS = {
     icon: "people",
     owner: false,
     keywords: "members people groups sets devices tokens repos machines everyone access",
-  },
-  history: {
-    section: "Workspace",
-    label: "History",
-    icon: "clock",
-    owner: false,
-    keywords: "changes undo jobs runs asks approvals audit",
   },
   library: { section: "Workspace", label: "Library", icon: "file", owner: false, keywords: "files sites" },
   backups: {
@@ -386,7 +378,6 @@ const reloadWindow = () => window.location.reload();
 /** What was open over the map when the viewer left (lib/place.ts). */
 interface PanelPlace {
   readonly panel: PanelName | null;
-  readonly history: HistoryFilterInit | null;
   readonly card: CardId | null;
   readonly cards: readonly CardId[];
 }
@@ -398,7 +389,6 @@ function readPanelPlace(): PanelPlace {
   const place = (view === "map" && cardId === null ? readPlace(PANEL_PLACE) : {}) as Partial<PanelPlace>;
   return {
     panel: PANEL_NAMES.find((name) => name === place.panel) ?? null,
-    history: place.history ?? null,
     card: place.card ?? null,
     cards: Array.isArray(place.cards) ? place.cards : [],
   };
@@ -477,9 +467,7 @@ export function App({
   const [panel, setPanel] = useState<PanelName | null>(left.panel);
   /** The section of Settings that a button led to. */
   const [settingsAt, setSettingsAt] = useState<"copies" | null>(null);
-  /** Where a deep link opened the History (a card, Room or Member); null from the Panels menu. */
-  const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(left.history);
-  /** Counts the live events that may add History entries, so an open History can refresh. */
+  /** Counts the live events that may add entries, so an open Activity can refresh. */
   const [liveTick, setLiveTick] = useState(0);
   const [systemTick, setSystemTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
@@ -487,8 +475,6 @@ export function App({
   /** What an owner sees after kitshn came back from a copy. null: nobody opened or closed it yet. */
   const [returnOpen, setReturnOpen] = useState<boolean | null>(null);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
-  /** The card that a panel points at on the map. */
-  const [spotlight, setSpotlight] = useState<CardId | null>(null);
   const panelButton = useRef<HTMLButtonElement>(null);
   /** The topbar slot where the map renders its lens menu. */
   const [lensHost, setLensHost] = useState<HTMLSpanElement | null>(null);
@@ -514,8 +500,8 @@ export function App({
     if (!inboxOpen) setOpened(null);
   }, [inboxOpen]);
   useEffect(
-    () => writePlace(PANEL_PLACE, { panel, history: historyInit, card: openCard, cards: [...picked] }),
-    [panel, historyInit, openCard, picked],
+    () => writePlace(PANEL_PLACE, { panel, card: openCard, cards: [...picked] }),
+    [panel, openCard, picked],
   );
   /** Closes what lies over the map before a view or a linked card opens. */
   const clearFor = useCallback((next: ViewRoute) => {
@@ -525,7 +511,6 @@ export function App({
     // The form of an open card can hold a draft.
     setOpenCard((open) => (next.add && open === next.cardId ? open : null));
     setSelection(NO_CARDS);
-    setSpotlight(null);
   }, []);
   useEffect(() => {
     const onHash = () => {
@@ -751,22 +736,18 @@ export function App({
     toMap();
     setOpenCard(null);
     setSelection(NO_CARDS);
-    setHistoryInit(null);
     setSettingsAt(null);
     if (name === "who") setWhoInit((before) => ({ memberId: page.who, nonce: before.nonce + 1 }));
     setPanel(name);
   };
-  /** Opens the History on one card, Room or Member. */
+  /** Opens Activity on one card or Room, or on everything. */
   const openHistory = useCallback(
-    (init: HistoryFilterInit) => {
-      toMap();
-      setOpenCard(null);
-      setSelection(NO_CARDS);
-      setSpotlight(null);
-      setHistoryInit(init);
-      setPanel("history");
+    (scope: ActivityScope) => {
+      const next: ViewRoute = { view: "activity", cardId: null, ...scope };
+      clearFor(next);
+      go(next);
     },
-    [toMap],
+    [clearFor, go],
   );
   const openCopies = () => {
     openPanel("settings");
@@ -774,14 +755,12 @@ export function App({
   };
   const closePanel = useCallback(() => {
     setPanel(null);
-    setSpotlight(null);
   }, []);
   /** Selects one card and opens its panel. */
   const openCardPanel = useCallback(
     (cardId: CardId) => {
       toMap();
       setPanel(null);
-      setSpotlight(null);
       setSelection(new Set([cardId]));
       setOpenCard(cardId);
     },
@@ -799,7 +778,6 @@ export function App({
       if (next.size >= 2 || (route.view === "map" && route.cardId !== null)) toMap();
       if (next.size < 2) return;
       setPanel(null);
-      setSpotlight(null);
     },
     [toMap, route],
   );
@@ -809,7 +787,6 @@ export function App({
       toMap();
       setOpenCard(null);
       setSelection(NO_CARDS);
-      setSpotlight(null);
       setWhoInit((before) => ({ memberId, nonce: before.nonce + 1 }));
       setPanel("who");
     },
@@ -1427,7 +1404,7 @@ export function App({
       group: "View",
       label: `Go to ${VIEWS[view].label}`,
       icon: <Icon name={VIEWS[view].icon} />,
-      keywords: VIEWS[view].question,
+      keywords: `${VIEWS[view].question} ${VIEWS[view].keywords ?? ""}`,
       run: () => selectView(view),
     })),
     ...screens
@@ -1559,7 +1536,7 @@ export function App({
             openCard: openCardPanel,
             openMember: inspectMember,
             openRequest: findRequest,
-            openHistory: (init) => openHistory(init ?? {}),
+            openHistory,
             select: (ids) => {
               toMap();
               selectCards(ids);
@@ -1861,7 +1838,6 @@ export function App({
                 graph={ready}
                 snapshot={snapshot}
                 search={deferredSearch}
-                spotlight={spotlight}
                 now={now}
                 store={store}
                 actions={store.actions}
@@ -1919,7 +1895,8 @@ export function App({
                 admin={snapshot.admin}
                 gateOptions={gateOptionsOf(snapshot)}
                 cardId={route.cardId}
-                onCard={(cardId) => go({ view: "activity", cardId })}
+                roomId={route.roomId}
+                onScope={openHistory}
                 liveTick={liveTick}
                 undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
                 cardHealth={snapshot.cardHealth}
@@ -1950,31 +1927,6 @@ export function App({
                 onEditMember={setMemberEdit}
                 onOpenInbox={openInbox}
                 onJumpRoom={(roomId) => focusRoom(roomId)}
-                nav={entityNav}
-                onClose={closePanel}
-              />
-            )}
-            {panel === "history" && (
-              <HistoryPanel
-                // A new deep link starts the panel fresh with its filter.
-                key={viewKey + JSON.stringify(historyInit)}
-                source={source.panels}
-                jobs={source.jobs}
-                graph={ready}
-                viewer={snapshot.viewer}
-                now={now}
-                gateOptions={gateOptionsOf(snapshot)}
-                liveTick={liveTick}
-                activities={activities}
-                initialFilter={historyInit ?? undefined}
-                admin={snapshot.admin}
-                onOpenCard={(cardId) => entityNav.onOpenCard?.(cardId)}
-                undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
-                onShowCard={(cardId) => {
-                  const target = ready.cards.get(cardId);
-                  if (target) focusRoom(target.roomId);
-                  setSpotlight(cardId);
-                }}
                 nav={entityNav}
                 onClose={closePanel}
               />
@@ -2719,7 +2671,7 @@ interface CardPanelProps {
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
   readonly nav?: EntityNav;
-  /** Opens the History on this card. */
+  /** Opens Activity on this card. */
   readonly onHistory: () => void;
   readonly onConnectAgain: (() => void) | undefined;
   /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
