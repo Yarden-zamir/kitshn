@@ -507,10 +507,12 @@ export class Writer {
 
   /**
    * `access/guest`: removes each guest that lost its last Wire. Every recorded change ends with this (`commit`), so a
-   * share that ends in any of them takes its guest along, and Undo brings both back.
+   * share that ends in any of them takes its guest along, and Undo brings both back. The connection of an app goes in the
+   * same way, and only the app can make it again.
    */
-  dropGuestsWithoutShare() {
-    for (const id of store.guestsWithoutShare(this.#sql, this.#losers)) this.member(id, null);
+  dropWithoutShare() {
+    for (const find of [store.guestsWithoutShare, store.connectionsWithoutShare])
+      for (const id of find(this.#sql, this.#losers)) this.member(id, null);
   }
 
   /** Writes the `before` state of a patch row back. After the last row comes `placeBack`. */

@@ -108,6 +108,8 @@ export type Projection = {
   recipe?: RecipePart;
   /** Why the request ended, in words, where its state does not say it (same-computer.ts). */
   why?: string;
+  /** Why it ended before everybody answered (`DeployRequests.end`), where kitshn can say more than that something changed. */
+  endedFor?: string;
   /** How all of them ended. */
   standsUntil?: StandingEnd;
   /** Who took the request back before it ran. */

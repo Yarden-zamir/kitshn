@@ -574,6 +574,23 @@ describe("WhoPanel", () => {
     expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();
   });
 
+  it("says before the press that nobody takes back the end of a connection through a machine", async () => {
+    const demo = demoGraph(NOW);
+    const id = M("connection");
+    const externalId = "studio/t3:client/fixture";
+    const { inspector } = setup(
+      { initialMemberId: id },
+      {
+        ...demo,
+        members: [...demo.members, { kind: "leaf", id, name: "Orbit", verifier: "place", externalId }],
+      },
+    );
+    await userEvent.click(within(inspector).getByRole("button", { name: "Delete member…" }));
+    const { textContent } = within(inspector).getByRole("region", { name: "Danger zone" });
+    expect(textContent).toContain("Undo does not bring it back: connect it again from the app.");
+    expect(textContent).not.toContain("Undo brings back");
+  });
+
   it("deletes a person through member.delete after its preview", async () => {
     const { inspector, open, store } = setup();
     await open("sam");

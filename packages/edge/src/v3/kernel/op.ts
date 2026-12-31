@@ -105,7 +105,13 @@ import {
   reservedAddress,
 } from "./page.ts";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
-import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
+import {
+  clientOperation,
+  approveClient,
+  closeClientAsk,
+  RECONNECT,
+  retireChangedGrants,
+} from "./client-grants.ts";
 import { appsOf, endRequestsOf } from "../oauth/connections.ts";
 import { checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -7746,7 +7752,7 @@ export function commit(
 ): ChangeId {
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
-  writer.dropGuestsWithoutShare();
+  writer.dropWithoutShare();
   screenStays(sql, writer);
   lanStays(sql, writer);
   const graph = wholeGraph(sql);
@@ -7764,7 +7770,7 @@ export function commit(
   const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);
   if (oauth === "ended") undoBlocked ??= "The app is disconnected. Connect it again from the app.";
-  if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
+  if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= RECONNECT;
   return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked);
 }
 
@@ -7785,7 +7791,7 @@ function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId,
   }
 }
 
-function recordChange(
+export function recordChange(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,

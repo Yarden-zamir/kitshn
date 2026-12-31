@@ -237,6 +237,14 @@ export type LeafMember = {
   /** A person whom sharing created (guest.ts): in no set and no identity, and gone with its last Wire. */
   readonly guest?: true;
 };
+/**
+ * In the `externalId` of the Member that one connection of an app through a machine makes: `<place>/<plugin>:client/<id>`.
+ * The attested subject of a plugin holds no slash, so nobody signs in as such a Member.
+ */
+export const CONNECTION_MARK = ":client/";
+/** Whether this Member is the connection of an app through a machine (`client.grant`). */
+export const isMachineConnection = (member: Member | undefined): member is LeafMember =>
+  member?.kind === "leaf" && member.verifier === "place" && member.externalId.includes(CONNECTION_MARK);
 /** Whether this Member is a view of kitshn (`access/view`). */
 export const isView = (member: Member | undefined): member is LeafMember =>
   member?.kind === "leaf" && member.verifier === "view";
