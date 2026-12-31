@@ -9,7 +9,6 @@ import {
   LEVELS,
   asTarget,
   buildGraph,
-  cardTarget,
   checkK105,
   childrenOf,
   grantsOn,
@@ -35,7 +34,7 @@ import type { AskView } from "../ask/model.ts";
 import { applyCall, localRefusal } from "./apply.ts";
 import { cardFace } from "./face.ts";
 import { wireTargetDiff, type TierDiff } from "./impact.ts";
-import { audienceLeaves, cardsInside, memberRoomCounts } from "./model.ts";
+import { cardsInside, memberRoomCounts } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
 /**
@@ -122,29 +121,8 @@ export interface MemberSummary {
   readonly pendingAsks: number;
   /** The muted second line. */
   readonly sub: string;
-  /** Extra words that the search matches: child names of a set and the names of reached Rooms. */
-  readonly words: string;
-}
-
-/** The names of the Rooms and Folders that a Member's leaves reach, as `memberReach` reads them. */
-function reachedRoomNames(graph: Graph, member: Member, now: number): string[] {
-  const leaves = audienceLeaves(graph, member.id);
-  const names = new Set<string>();
-  const top = (room: Room | undefined) =>
-    room === undefined ? undefined : room.parentRoomId === null ? room : graph.rooms.get(room.parentRoomId);
-  const reaches = (target: Target) => grantsOn(graph, target, now).some((grant) => leaves.has(grant.leafId));
-  // A Folder counts by its own name and by the name of its Room.
-  const add = (room: Room | undefined) => {
-    if (room === undefined) return;
-    names.add(room.name);
-    const parent = top(room);
-    if (parent) names.add(parent.name);
-  };
-  for (const room of graph.rooms.values())
-    if (room.id !== KITSHN_ROOM_ID && reaches(roomTarget(room.id))) add(room);
-  for (const card of graph.cards.values())
-    if (reaches(cardTarget(card.id))) add(graph.rooms.get(card.roomId));
-  return [...names];
+  /** The names of what it holds. The row shows only the first ones. */
+  readonly childNames: readonly string[];
 }
 
 function subOf(graph: Graph, member: Member): string {
@@ -179,7 +157,6 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
     .map((member) => {
       const leaves = leavesOf(graph, member.id);
       const global = topGrants.some((grant) => leaves.has(grant.leafId));
-      const childNames = childrenOf(member).map((id) => graph.members.get(id)?.name ?? id);
       return {
         member,
         kind: whoKindOf(member),
@@ -188,39 +165,55 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
         passkey: passkeyWires.some((wire) => wireReaches(graph, wire.who, member.id)),
         pendingAsks: pendingAsksOf(member, asks).length,
         sub: subOf(graph, member),
-        words: [...childNames, ...reachedRoomNames(graph, member, now)].join(" "),
+        childNames: childrenOf(member).map((id) => graph.members.get(id)?.name ?? id),
       };
     });
 }
 
-/** The rows that a search and a kind filter keep. The search matches name, identity, kind, child and Room names. */
-export function filterMembers(
-  summaries: readonly MemberSummary[],
-  query: string,
-  filter: WhoFilter,
-): MemberSummary[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return summaries.filter((summary) => {
-    if (filter !== "all" && summary.kind !== filter) return false;
-    const { member } = summary;
-    const text = [
-      member.name,
-      member.id,
-      member.kind === "leaf"
-        ? member.externalId
-        : member.kind === "identity"
-          ? "account identity"
-          : "group set",
-      member.kind === "leaf" ? member.verifier : "",
-      member.id === EVERYONE_MEMBER_ID ? "public" : "",
-      isGuest(member) ? "guest" : "",
-      summary.words,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return words.every((word) => text.includes(word));
-  });
+/** A row that a search found. */
+export interface FoundMember extends MemberSummary {
+  /** The Member that this one holds and that the search meant. null: the row itself shows the words. */
+  readonly holds: string | null;
 }
+
+/**
+ * The rows that a search keeps, the best match first: the name, then the rest of what the row shows, then a Member that it
+ * holds. One of them has to hold every word, so nobody is found for a reason that the row does not show.
+ */
+export function filterMembers(summaries: readonly MemberSummary[], query: string): FoundMember[] {
+  const whole = query.trim().toLowerCase().replace(/\s+/g, " ");
+  const words = whole.split(" ");
+  const has = (text: string) => words.every((word) => text.toLowerCase().includes(word));
+  const rankOf = (row: MemberSummary): number | null => {
+    const { member } = row;
+    const name = member.name.toLowerCase();
+    if (name === whole) return 0;
+    if (name.startsWith(whole)) return 1;
+    if (has(name)) return 2;
+    // Somebody can paste an ID.
+    if (has(shownWords(row)) || idsOf(member).includes(whole)) return 3;
+    return row.childNames.some(has) ? 4 : null;
+  };
+  return summaries
+    .flatMap((row) => {
+      const rank = rankOf(row);
+      return rank === null ? [] : [{ row, rank }];
+    })
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ row, rank }) => ({ ...row, holds: rank === 4 ? row.childNames.find(has)! : null }));
+}
+
+const idsOf = (member: Member) =>
+  [member.id, member.kind === "leaf" ? member.externalId : ""].map((id) => id.toLowerCase());
+
+/** What a row shows of a Member, with the words of its kind. */
+const shownWords = ({ member, kind, sub }: MemberSummary) =>
+  [
+    member.name,
+    sub,
+    ...WHO_KINDS.filter((each) => each.kind === kind).flatMap(({ label, section }) => [label, section]),
+    isGuest(member) ? "guest" : "",
+  ].join(" ");
 
 /** One active Wire that gives a Member access, as the Inspector shows it. */
 export interface ReachWire {

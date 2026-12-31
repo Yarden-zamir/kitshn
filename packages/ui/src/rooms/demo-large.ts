@@ -6,6 +6,8 @@ import {
   PLACE_EDGE_ID,
   type GraphInput,
   type JsonObject,
+  type Member,
+  type MemberId,
   type Room,
   type RoomId,
   type Wire,
@@ -264,7 +266,7 @@ export function largeDemoGraph(now: number): GraphInput {
   return {
     rooms,
     cards,
-    members: base.members,
+    members: [...base.members, ...manyMembers()],
     wires: [
       ...base.wires.filter(({ who }) => isView(base.members.find(({ id }) => id === who))),
       wire("large-owner", "room", KITSHN_ROOM_ID),
@@ -280,6 +282,31 @@ export function largeDemoGraph(now: number): GraphInput {
       wire("large-assistant", "card", "home-assistant", "family"),
     ],
   };
+}
+
+/** As many Members as a real kitshn has: each repository, token and connection is one, and a group can hold many. */
+function manyMembers(): Member[] {
+  const leaves = (count: number, verifier: "place" | "repo" | "token", name: (n: number) => string) =>
+    Array.from({ length: count }, (_, n) => ({
+      id: `large-${verifier}-${n}` as MemberId,
+      kind: "leaf" as const,
+      verifier,
+      externalId: verifier === "repo" ? `example/${name(n)}` : `large-${verifier}-${n}`,
+      name: name(n),
+    }));
+  const connections = leaves(140, "place", (n) => `${["Assistant", "Editor", "Notebook"][n % 3]} · app-${n}`);
+  const sets = Array.from({ length: 25 }, (_, n) => ({
+    id: `large-set-${n}` as MemberId,
+    kind: "set" as const,
+    name: `Group ${n + 1}`,
+    memberIds: connections.slice(n * 5, n * 5 + 5).map(({ id }) => id),
+  }));
+  return [
+    ...connections,
+    ...leaves(28, "repo", (n) => `project-${n}`),
+    ...leaves(10, "token", (n) => `token-${n}`),
+    ...sets,
+  ];
 }
 
 /** A few larger tiles, as a person sizes them, and no Room that anybody placed. */
