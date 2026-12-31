@@ -12,11 +12,15 @@ import {
   type MemberId,
   type Level,
   type AskId,
+  buildGraph,
+  type Member,
+  type PolicyWire,
+  type WireId,
   cardTarget,
   normalizeWireRequirements,
   roomTarget,
 } from "@kitshn/core/client";
-import { useEffect, useState, useLayoutEffect, useRef } from "react";
+import { useEffect, useMemo, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -47,6 +51,7 @@ import {
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
+import { reasonFor } from "../ask/identity.ts";
 import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
@@ -240,11 +245,48 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
   );
 }
 
+/** The map of this page with the people that only a passkey showed. The map itself never gets them. */
+const withPeople = (graph: Graph, people: NonNullable<Lookup["people"]>): Graph =>
+  buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    wires: [...graph.wires.values()],
+    members: [
+      ...graph.members.values(),
+      ...people.flatMap(({ id, kind, name, verifier, externalId }) =>
+        graph.members.has(id)
+          ? []
+          : [
+              (kind === "leaf"
+                ? { id, kind, name, verifier, externalId: externalId ?? "" }
+                : { id, kind, name, [kind === "set" ? "memberIds" : "leafIds"]: [] }) as Member,
+            ],
+      ),
+    ],
+  });
+const withShares = (identity: IdentitySharing, lookup: Lookup): IdentitySharing => ({
+  ...identity,
+  wires: new Map([
+    ...[...lookup.wires, ...lookup.inheritedWires].map((wire): [WireId, PolicyWire] => {
+      const { defaultAgeMs: _, ...source } = wire as typeof wire & { readonly defaultAgeMs?: number };
+      return [wire.id as WireId, source as unknown as PolicyWire];
+    }),
+    ...identity.wires,
+  ]),
+});
+
 /** Keep the draft mounted while the Worker reviews it. */
 export function useSharing(props: Props) {
-  const { graph, snapshot, target, read, runCall, now, onClose, onNewMember } = props;
+  const { snapshot, target, read, runCall, now, onClose, onNewMember } = props;
   const key = "kitshn.share." + JSON.stringify([snapshot.viewer, targetKey(target)]);
   const [lookup, setLookup] = useState<Lookup | null>(null);
+  /** This panel shows what a passkey opened. Closing it or a reload forgets that, and so does a read that opens nothing. */
+  const [proved, setProved] = useState(false);
+  const people = lookup?.people;
+  const graph = useMemo(
+    () => (people?.length ? withPeople(props.graph, people) : props.graph),
+    [props.graph, people],
+  );
   const [requests, setRequests] = useState(() => savedShares(key));
   const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
@@ -286,7 +328,7 @@ export function useSharing(props: Props) {
       refresh();
     },
   });
-  const identity = props.identity;
+  const identity = props.identity && lookup?.people ? withShares(props.identity, lookup) : props.identity;
   const changes = useIdentityReview(
     identity,
     (proposal, asked) => {
@@ -365,6 +407,7 @@ export function useSharing(props: Props) {
       } else {
         const result = await read({
           _passive: true,
+          ...(proved && { proved }),
           ...(target.targetKind === "room" ? { roomId: target.targetId } : { cardId: target.targetId }),
         });
         if (!active) return;
@@ -376,6 +419,8 @@ export function useSharing(props: Props) {
           )
         )
           throw Error("Access unavailable. Reload the map.");
+        // The proof or the share is gone, so nothing comes back later without another press.
+        if (proved && !result.people) setProved(false);
         setLookup(result);
       }
     };
@@ -393,6 +438,7 @@ export function useSharing(props: Props) {
     target.targetKind,
     target.targetId,
     version,
+    proved,
     intent,
     error,
     review,
@@ -593,6 +639,20 @@ export function useSharing(props: Props) {
         canonicalJson({ ...w, wireId: proposal.wireId }) === canonicalJson(proposal),
     );
   const restrictedSet = proposal && review?.partial && graph.members.get(proposal.who)?.kind !== "leaf";
+  const showAll = async () => {
+    setBusy(true);
+    setStatus("");
+    try {
+      await identity!.showAll!(target);
+      setProved(true);
+      setVersion((v) => v + 1);
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === "AbortError"))
+        setStatus(reasonFor(cause, "The passkey was not confirmed. Press again."));
+    } finally {
+      setBusy(false);
+    }
+  };
   const canInvite = lookup?.canInvite && !installation && !privateRoom && snapshot.pauseMode === "off";
   const enrollment =
     lookup?.canEnroll && onNewMember
@@ -665,7 +725,18 @@ export function useSharing(props: Props) {
   const controls = read && (
     <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
       {!changes.active && (review?.partial ?? lookup?.partial) && (
-        <p className="share-warning">You do not see everybody who has access here.</p>
+        <div className="share-warning share-line">
+          <span>
+            {lookup?.directWiresComplete
+              ? "These are all shares here. Whoever has a share of more of kitshn, such as an owner, can have access too."
+              : "You do not see everybody who has access here."}
+          </span>
+          {lookup?.passkeyShows && identity?.showAll && (
+            <Button size="sm" disabled={busy} onClick={() => void showAll()}>
+              Show all shares here
+            </Button>
+          )}
+        </div>
       )}
       {status && (
         <p role="status" className="share-note">
@@ -896,6 +967,9 @@ export function useSharing(props: Props) {
   );
   return {
     lookup,
+    /** With the people and the shares that only a passkey showed. */
+    graph,
+    identity,
     canInvite,
     busy: busy || changes.busy || guests.busy,
     active,

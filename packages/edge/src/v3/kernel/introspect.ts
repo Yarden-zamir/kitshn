@@ -27,6 +27,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type Member,
   type MemberId,
   type Room,
   type Target,
@@ -518,9 +519,26 @@ const WireRecord = Schema.Union([
   Schema.Struct({ ...Struct.omit(cardWire.fields, ["wireId"]), ...stored }),
 ]);
 const RoomIdSchema = kernelOps["room.delete"].input.fields.roomId;
+/** Somebody whom the map does not show. `externalId`: null when this reader may not see the address. */
+const PersonView = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["leaf", "identity", "set"]),
+  name: Schema.String,
+  verifier: Schema.NullOr(Schema.String),
+  externalId: Schema.NullOr(Schema.String),
+});
+const personView = (member: Member) => ({
+  id: member.id,
+  kind: member.kind,
+  name: member.name,
+  verifier: member.kind === "leaf" ? member.verifier : null,
+  externalId: member.kind === "leaf" && member.externalId !== "" ? member.externalId : null,
+});
+/** Also what a passkey of this login opened here (`sharing/proved.ts`). Without it the answer is that of the map. */
+const proved = { proved: Schema.optionalKey(Schema.Literal(true)) };
 const AccessInput = Schema.Union([
-  Schema.Struct({ _passive: Schema.Literal(true), roomId: RoomIdSchema }),
-  Schema.Struct({ _passive: Schema.Literal(true), cardId: CardIdSchema }),
+  Schema.Struct({ _passive: Schema.Literal(true), roomId: RoomIdSchema, ...proved }),
+  Schema.Struct({ _passive: Schema.Literal(true), cardId: CardIdSchema, ...proved }),
   Schema.Struct({
     _passive: Schema.Literal(true),
     call: Schema.Union([
@@ -601,6 +619,10 @@ const lookup = {
   canInvite: Schema.Boolean,
   canRemove: Schema.Boolean,
   canEnroll: Schema.Boolean,
+  /** A passkey of this person shows more shares here. */
+  passkeyShows: Schema.optionalKey(Schema.Literal(true)),
+  /** The people of these shares whom the map does not show. */
+  people: Schema.optionalKey(Schema.Array(PersonView)),
 };
 const AccessResult = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("card"), ...lookup, cardId: CardIdSchema }),
@@ -641,7 +663,7 @@ export function policyAccess(
   caller: OpContext["caller"],
   now: number,
   input: unknown,
-  map: PolicyMap,
+  { map, waits, before }: { readonly map: PolicyMap; readonly waits: boolean; readonly before: PolicyMap },
 ) {
   let decoded;
   try {
@@ -649,7 +671,23 @@ export function policyAccess(
   } catch (error) {
     throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
   }
-  return readAccess(sql, { caller, now, body: null }, decoded, map);
+  const read = readAccess(sql, { caller, now, body: null }, decoded, map);
+  if (read.kind !== "card" && read.kind !== "room") return read;
+  if (waits) return { ...read, passkeyShows: true as const };
+  if (map === before) return read;
+  const known = new Set(before.visible.members.map(({ id }) => id));
+  const named = new Set<string>([
+    ...[...read.wires, ...read.inheritedWires].flatMap((wire) => [
+      wire.who,
+      ...(wire.asks === null ? [] : [wire.asks]),
+      ...("requirements" in wire && wire.requirements
+        ? wire.requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))
+        : []),
+    ]),
+    ...read.grants.map(({ leafId }) => leafId),
+  ]);
+  const people = map.visible.members.filter(({ id }) => named.has(id) && !known.has(id));
+  return { ...read, people: people.map(personView) };
 }
 
 function readAccess(

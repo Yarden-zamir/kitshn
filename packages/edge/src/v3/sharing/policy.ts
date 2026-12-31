@@ -52,7 +52,8 @@ import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
-import { impactTargets, policyInput, policyMap, reviewGraphs, type PolicyMap } from "./map.ts";
+import { impactTargets, policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
+import { mapFor } from "./proved.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
@@ -347,6 +348,7 @@ export function prepare(
   p: Proposal,
   now: number,
   reviewOwner: string,
+  session: string,
 ) {
   const {
     snapshot,
@@ -354,10 +356,12 @@ export function prepare(
   } = before;
   allow(p.revision === snapshot.revision, { reason: "changed" });
   const owner = viewer(before, p.viewer, now);
-  const map = policyMap(snapshot, p.viewer, now, input);
   const change = p.wires?.[0];
   const old = input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;
+  // Whom their passkey showed them here, they can share with here.
+  const about = wire ?? old;
+  const { map } = mapFor(s, session, p.viewer, about ? asTarget(about) : null, snapshot, now, input);
   const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
   const affected = new Set<string>();

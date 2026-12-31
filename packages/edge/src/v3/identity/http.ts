@@ -28,6 +28,7 @@ import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
+import { proveShares, provedTarget, waitsForPasskey } from "../sharing/proved.ts";
 import {
   decodeResponse,
   decodeViews,
@@ -471,9 +472,10 @@ export async function identityHttp(
     allow(client.handle, { reason: "signed-out" });
     wellFormed(!passkey || !client.native);
     let actor: Session;
+    let access: Awaited<ReturnType<Sessions["passkey"]>> | undefined;
     if (passkey) {
       actor = byHandle(s, client.handle);
-      await s.passkey(token, actor.id);
+      access = await s.passkey(token, actor.id);
     } else {
       actor = (
         await s.authenticate(token, client.handle, () => {
@@ -511,6 +513,17 @@ export async function identityHttp(
       if (path === "sharing/commit") changed();
       const { refusal, ...rest } = result;
       return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
+    }
+    // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.
+    if (access && path === "shares") {
+      const target = provedTarget(body);
+      wellFormed(target && Object.keys(body).length === 1);
+      const { trust } = identitySnapshot(s.sql);
+      const map = policyMap(identitySnapshot(s.sql), actor.member as MemberId, s.now());
+      const shares = waitsForPasskey(map, actor.member as MemberId, target, s.now(), trust.defaultAgeMs);
+      allow(shares.length > 0, { reason: "needs-control" });
+      proveShares(s, actor.id, access, target);
+      return json(accepted);
     }
     if (!passkey && path === "inbox") return inbox(ctx, runtime, actor, body);
     if (!passkey && path === "revoking") return json(signOutQuestion(runtime, actor, body));

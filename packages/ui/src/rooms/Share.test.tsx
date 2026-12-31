@@ -12,7 +12,7 @@ import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
-import { Identity } from "../ask/identity.ts";
+import { Identity, Refusal } from "../ask/identity.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { OtherMap } from "../ask/sharing-client.ts";
 import { MapIdentitySettings } from "../panels/SettingsPanel.tsx";
@@ -103,13 +103,13 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
       : { ...base, kind: "card", cardId: query.cardId, wires: [direct], inheritedWires: [team] };
   });
   const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
-  const matrix = (localGraph = graph, identity?: IdentitySharing) => (
+  const matrix = (localGraph = graph, identity?: IdentitySharing, map = input) => (
     <AccessMatrix
       identity={identity}
       dropTier={null}
       highlight={null}
       graph={localGraph}
-      snapshot={snapshot}
+      snapshot={{ ...snapshot, graph: map }}
       target={target}
       store={{ access: read, run: vi.fn(), runBatch: vi.fn(), trackAction: vi.fn(), setNotice: vi.fn() }}
       runCall={runCall}
@@ -1652,4 +1652,53 @@ it("invites a guest with combined approvals on, but not with requirements in the
   await click(/^(Share|Request approval)$/);
   expect(runCall.mock.calls[0]?.[0].name).toBe("wire.share");
   expect(identity.review).not.toHaveBeenCalled();
+});
+
+it("shows all shares of this one card after a passkey, and forgets them once the proof is gone", async () => {
+  const { open, click, matrix, read } = fixture(true);
+  const normal = read.getMockImplementation()!;
+  let proof = false;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    if (result.kind !== "card") return result;
+    if (!proof || !("proved" in query)) return { ...result, passkeyShows: true };
+    const mia = { id: "mia", kind: "leaf", name: "Mia", verifier: "person", externalId: null } as const;
+    const wires = [direct, wire("mias", target, "mia", { endsAt: now + 3600000 })];
+    return { ...result, directWiresComplete: true, wires, people: [mia] };
+  });
+  const showAll = vi.fn(async () => void (proof = true));
+  const identity = { ...identityFixture(), showAll };
+  const { rerender } = open(graph, identity);
+  await screen.findByText("You do not see everybody who has access here.");
+  expect(screen.queryByText("Mia")).toBeNull();
+  await click("Show all shares here");
+  expect(showAll).toHaveBeenCalledWith(target);
+  await screen.findByText(/^These are all shares here\./);
+  expect((await screen.findAllByRole("button", { name: /Mia/ })).length).toBe(1);
+  expect(screen.queryByRole("button", { name: "Show all shares here" })).toBeNull();
+  // A Pause takes the proof away, and the next map makes the panel read again.
+  proof = false;
+  rerender(matrix(graph, identity, { ...input, cards: [...input.cards] }));
+  await screen.findByText("You do not see everybody who has access here.");
+  expect(screen.queryByText("Mia")).toBeNull();
+  await vi.waitFor(() => expect(read.mock.lastCall![0]).not.toHaveProperty("proved"));
+});
+
+it("offers no button where a passkey shows nothing more, and says why the passkey did not count", async () => {
+  const none = fixture(true);
+  const { unmount } = none.open(graph, { ...identityFixture(), showAll: vi.fn() });
+  await screen.findByText("You do not see everybody who has access here.");
+  expect(screen.queryByRole("button", { name: "Show all shares here" })).toBeNull();
+  unmount();
+  const { open, click, read } = fixture(true);
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    return result.kind === "card" ? { ...result, passkeyShows: true } : result;
+  });
+  const showAll = vi.fn().mockRejectedValue(new Refusal("Your passkey login is too old."));
+  open(graph, { ...identityFixture(), showAll });
+  await click("Show all shares here");
+  await screen.findByText("Your passkey login is too old.");
+  await screen.findByRole("button", { name: "Show all shares here" });
 });

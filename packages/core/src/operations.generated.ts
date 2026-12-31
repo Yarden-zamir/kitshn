@@ -2719,8 +2719,8 @@ export type AdapterOperations = {
   };
   readonly "state.access": {
     readonly input:
-      | { readonly _passive: true; readonly roomId: string }
-      | { readonly _passive: true; readonly cardId: string }
+      | { readonly _passive: true; readonly roomId: string; readonly proved?: true }
+      | { readonly _passive: true; readonly cardId: string; readonly proved?: true }
       | {
           readonly _passive: true;
           readonly call:
@@ -2960,6 +2960,14 @@ export type AdapterOperations = {
           readonly canInvite: boolean;
           readonly canRemove: boolean;
           readonly canEnroll: boolean;
+          readonly passkeyShows?: true;
+          readonly people?: globalThis.ReadonlyArray<{
+            readonly id: string;
+            readonly kind: "leaf" | "identity" | "set";
+            readonly name: string;
+            readonly verifier: string | null;
+            readonly externalId: string | null;
+          }>;
           readonly cardId: string;
         }
       | {
@@ -3142,6 +3150,14 @@ export type AdapterOperations = {
           readonly canInvite: boolean;
           readonly canRemove: boolean;
           readonly canEnroll: boolean;
+          readonly passkeyShows?: true;
+          readonly people?: globalThis.ReadonlyArray<{
+            readonly id: string;
+            readonly kind: "leaf" | "identity" | "set";
+            readonly name: string;
+            readonly verifier: string | null;
+            readonly externalId: string | null;
+          }>;
           readonly roomId: string;
           readonly descendants: globalThis.ReadonlyArray<{
             readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };

@@ -1,0 +1,143 @@
+// "Show all shares here" (`access/shares-after-a-passkey`): whoever controls a Room or card through a share that waits for
+// their passkey reads who has access there after it, and never more than the same share without a passkey shows.
+import type { MemberId, WireRequirement } from "@kitshn/core";
+import { describe, expect } from "vitest";
+import { putMember } from "../src/v3/db/store.ts";
+import { accessToken } from "./access.ts";
+import { approval, type Fixture, scenario } from "./two-approvals.ts";
+
+const passkey = (maxAgeMs: number | null = null) =>
+  ({ kind: "verification", methods: ["access-passkey", "trusted-device"], maxAgeMs }) as WireRequirement;
+const GARDEN = { roomId: "garden" };
+const APP = { cardId: "app" };
+type Target = typeof GARDEN | typeof APP;
+
+/** jo has the Garden on these conditions, and mia, whom jo's map does not show, may look at it. */
+function start(f: Fixture, requirements: readonly WireRequirement[], more: object = {}) {
+  const mia = { kind: "leaf", id: "mia", verifier: "person", externalId: "mia@example.com" } as const;
+  putMember(f.sql, { ...mia, body: { name: "Mia" } } as never);
+  f.unshare();
+  f.shareAll([{ id: "jo", targetId: "garden", who: "jo", level: "control", requirements, ...more } as never]);
+  f.grant("garden", "mia", { level: "view" });
+  f.changed();
+}
+/** One login of a browser. */
+async function login(f: Fixture, who = "jo") {
+  const browser = await f.browser(who);
+  const post = async (path: string, body: object, headers: Record<string, string> = {}) =>
+    (await browser(path, { method: "POST", body: JSON.stringify(body), headers })).json<any>();
+  const look = async (target: Target, proved = true) =>
+    (
+      await post(
+        "/op/state.access",
+        { _passive: true, ...target, ...(proved ? { proved } : {}) },
+        { "Kitshn-Identity": "1", "content-type": "application/json" },
+      )
+    ).data;
+  const prove = async (target: Target) =>
+    post("/op/passkey/identity/shares", target, {
+      "content-type": "application/json",
+      "cf-access-jwt-assertion": await accessToken("step", { email: `${who}@example.com` }),
+    });
+  const share = (path: string, body: object) =>
+    post("/api/identity/sharing/" + path, body, { "content-type": "application/json" });
+  return { look, prove, share, post };
+}
+const who = (read: { wires: { who: string }[]; inheritedWires: { who: string }[] }) =>
+  [...read.wires, ...read.inheritedWires].map((wire) => wire.who).toSorted();
+
+describe("all shares here", () => {
+  scenario("are what the same share without a passkey shows, with the names", async (f) => {
+    start(f, []);
+    const plain = await login(f);
+    const same = { garden: await plain.look(GARDEN), app: await plain.look(APP) };
+    expect(who(same.garden)).toEqual(["jo", "mia"]);
+    expect(same.garden.passkeyShows).toBeUndefined();
+    f.shareAll([
+      { id: "jo", targetId: "garden", who: "jo", level: "control", requirements: [passkey()] } as never,
+    ]);
+    f.changed();
+    const jo = await login(f);
+    expect(await jo.look(GARDEN)).toMatchObject({ passkeyShows: true, wires: [{ who: "jo" }] });
+    expect(await jo.prove(GARDEN)).toEqual({ accepted: true });
+    const after = await jo.look(GARDEN);
+    expect(who(after)).toEqual(who(same.garden));
+    expect(after.grants.map((grant: { leafId: string }) => grant.leafId).toSorted()).toEqual(
+      same.garden.grants.map((grant: { leafId: string }) => grant.leafId).toSorted(),
+    );
+    expect(after.people).toEqual([
+      { id: "mia", kind: "leaf", name: "Mia", verifier: "person", externalId: null },
+    ]);
+    expect(after.passkeyShows).toBeUndefined();
+    // Only there, only for a look that asks for it, and only for this login.
+    expect(who(await jo.look(APP))).toEqual(["jo"]);
+    expect(await jo.look(GARDEN, false)).toMatchObject({ passkeyShows: true, wires: [{ who: "jo" }] });
+    expect(who(await (await login(f)).look(GARDEN))).toEqual(["jo"]);
+    expect(await jo.prove(APP)).toEqual({ accepted: true });
+    expect(who(await jo.look(APP))).toEqual(who(same.app));
+  });
+
+  scenario("go with the proof, the share and a Pause", async (f) => {
+    start(f, [passkey()]);
+    const jo = await login(f);
+    const shown = async () => who(await jo.look(GARDEN)).includes("mia");
+    await jo.prove(GARDEN);
+    expect(await shown()).toBe(true);
+    f.advance(600_001);
+    expect(await shown()).toBe(false);
+    await jo.prove(GARDEN);
+    expect(await shown()).toBe(true);
+    expect(await f.op("owner", "pause.set", { paused: true })).toMatchObject({ ok: true });
+    expect(await shown()).toBe(false);
+    expect(await f.op("owner", "pause.set", { paused: false })).toMatchObject({ ok: true });
+    await jo.prove(GARDEN);
+    expect(await shown()).toBe(true);
+    f.shareAll([{ id: "jo", targetId: "garden", who: "jo", level: "view", requirements: [] } as never]);
+    f.changed();
+    expect(await jo.look(GARDEN)).not.toHaveProperty("passkeyShows");
+    expect(await shown()).toBe(false);
+  });
+
+  const NONE: Record<string, readonly [readonly WireRequirement[], object]> = {
+    "no control": [[passkey()], { level: "view" }],
+    "one right alone": [[passkey()], { ops: ["wire.set"] }],
+    "a passkey and somebody who approves": [[passkey(), approval("owner")], {}],
+    "a time that no login of the passkey app keeps": [[passkey(60_000)], {}],
+  };
+  for (const [name, [requirements, more]] of Object.entries(NONE))
+    scenario(`do not show with ${name}, and no button offers them`, async (f) => {
+      start(f, requirements, more);
+      const jo = await login(f);
+      expect(await jo.look(GARDEN)).not.toHaveProperty("passkeyShows");
+      expect(await jo.prove(GARDEN)).toMatchObject({ error: { code: "refused" } });
+      expect(who(await jo.look(GARDEN))).not.toContain("mia");
+    });
+
+  scenario("name people whom a share here takes, and nowhere else", async (f) => {
+    start(f, [passkey()]);
+    const jo = await login(f);
+    const wire = (targetId: string, targetKind: string) => ({
+      id: crypto.randomUUID(),
+      targetKind,
+      targetId,
+      who: "mia" as MemberId,
+      level: "use",
+      ops: null,
+      endsAt: null,
+      requirements: [],
+    });
+    const review = async (each: object) =>
+      jo.share("review", {
+        viewer: "jo",
+        requestId: crypto.randomUUID(),
+        revision: (await jo.share("snapshot", {})).revision,
+        wires: [each],
+      });
+    expect(await review(wire("garden", "room"))).toMatchObject({ error: { code: "refused" } });
+    await jo.prove(GARDEN);
+    const seen = await review(wire("garden", "room"));
+    expect(JSON.stringify(seen)).toContain("Mia");
+    expect(seen.error).toBeUndefined();
+    expect(await review(wire("app", "card"))).toMatchObject({ error: { code: "refused" } });
+  });
+});

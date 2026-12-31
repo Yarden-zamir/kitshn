@@ -208,6 +208,9 @@ export async function passkeyLogin(signal: AbortSignal) {
   check(ready.ok && !ready.redirected);
 }
 
+/** A passkey login of Cloudflare counts for ten minutes, and the call needs a moment to get there. */
+export const COUNTS_MS = 9 * 60_000;
+
 type Queue = Awaited<ReturnType<Identity["inbox"]>>;
 /** The next read waits this long for the one before it. A phone that wakes up can hold a read that never ends. */
 const READ_WAIT_MS = 3_000;
@@ -406,6 +409,21 @@ export class Identity {
         data.expires > Date.now(),
     );
     return { nonce: data.nonce, expires: data.expires };
+  }
+  /** Sends `body` with a passkey login. Call it from a press, so that the browser lets its window open. */
+  async proves(route: string, body: unknown, signal: AbortSignal) {
+    const earlier = Date.now() - this.passkeyAt < COUNTS_MS;
+    if (!earlier) await passkeyLogin(signal);
+    try {
+      await this.send(route, body, signal, true);
+    } catch (error) {
+      this.passkeyAt = 0;
+      if (!earlier || !needsPasskey(error)) throw error;
+      // Nothing was recorded, so it goes out once more, after the window.
+      await passkeyLogin(signal);
+      await this.send(route, body, signal, true);
+    }
+    this.passkeyAt = Date.now();
   }
   async logout(signal: AbortSignal) {
     try {

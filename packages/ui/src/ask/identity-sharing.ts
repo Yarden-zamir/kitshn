@@ -6,6 +6,7 @@ import {
   type WireId,
   type WireRequirement,
   type PolicyWire,
+  type Target,
   type Wire,
   refusalSentence,
   writtenConditions,
@@ -56,6 +57,8 @@ export interface IdentitySharing {
   readonly partial: boolean;
   /** false: this kitshn has no provider that answers a signed check. */
   readonly signedChecks?: boolean;
+  /** Takes a passkey, so that the next read of this Room or card with `proved` shows all shares there. */
+  showAll?(target: Target): Promise<void>;
   review(proposal: Proposal): Promise<IdentityReview>;
   /** Recheck the exact review and proof at consumption. Resolve only after a durable receipt. */
   commit(review: IdentityReview): Promise<"committed" | "stale" | "pending">;

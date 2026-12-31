@@ -92,7 +92,7 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   // Only a stored review can advance the optimistic write revision. Recompute its
   // exact scope below, without using map evidence from a dead login.
   const edit = ticket.frozen ? { ...p, revision: before.snapshot.revision } : p;
-  const { operation, after } = prepare(s, h, before, edit, now, subject);
+  const { operation, after } = prepare(s, h, before, edit, now, subject, session);
   // K-1714. The global revision is a separate storage precondition.
   const { revision: _, ...input } = p;
   const { op, text } = operation.spec;

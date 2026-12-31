@@ -66,13 +66,23 @@ export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs
 // Passive reads carry no action proof. Conditional Wires describe reach but cannot
 // confer whole-map access, control of a target, key visibility or route diagnostics. The one exception is the Wire of
 // `opensReads`, as without combined approvals (`access/reads-without-proof`): each call still asks for its passkey.
-export function policyMap(snapshot: Snapshot, member: MemberId, now: number, input = policyInput(snapshot)) {
+/** `proved`: the shares that this login proved itself for, for a look at the one Room or card that they are about. */
+export function policyMap(
+  snapshot: Snapshot,
+  member: MemberId,
+  now: number,
+  input = policyInput(snapshot),
+  proved: ReadonlySet<Wire["id"]> = new Set(),
+) {
   const { wires: sources, ...entities } = input;
   const { projection, display, wires, details } = reviewGraphs(input, snapshot.trust.defaultAgeMs);
   const opens = new Set(
     sources
       .filter(
-        (wire) => projection.unconditional(wire.id) || opensReads(wire, normalizeWireRequirements(wire)),
+        (wire) =>
+          projection.unconditional(wire.id) ||
+          proved.has(wire.id) ||
+          opensReads(wire, normalizeWireRequirements(wire)),
       )
       .map(({ id }) => id),
   );
