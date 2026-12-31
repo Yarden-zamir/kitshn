@@ -154,7 +154,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     says: [
       '"Shop builds" gets control on everything in kitshn, without an end.',
       "This also covers what somebody puts there later.",
-      'The code of pull requests of "Shop builds" can also read keys of: 20 cards. A card can keep its keys out of previews.',
+      'The code of pull requests of "Shop builds" can also read keys of: "Thing 0", "Thing 2", "Thing 4" and 17 more. A card can keep its keys out of previews.',
     ],
   },
   "everyone gets a card": {
@@ -184,7 +184,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     change: ends("open"),
     says: [
       'Anyone on the internet loses this share: view on the Room "Place 1" and all in it.',
-      "Anyone on the internet can no longer open 7 addresses.",
+      "Anyone on the internet can no longer open app-1.example.com, app-23.example.com, app-43.example.com and 4 more.",
     ],
     before: (f) =>
       putWire(f.sql, { ...owner, id: "open", targetId: roomId(1), who: "everyone", level: "view" } as never),
@@ -215,7 +215,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     change: share({ id: "jo-top", who: "jo", level: "control", requirements: [approval] }),
     says: [
       "From now on jo needs a yes of owner for control on everything in kitshn. Before: a passkey or a trusted device of the last 10 minutes.",
-      "jo cannot open 70 websites with this share: a website cannot wait for approvals. Everything in kitshn works.",
+      "jo cannot open app-1.example.com, app-3.example.com, app-5.example.com and 67 more with this share: a website cannot wait for approvals. Everything in kitshn works.",
       "Owners of this kitshn afterwards: owner.",
     ],
   },
@@ -226,7 +226,7 @@ const ROWS: Readonly<Record<string, Row>> = {
       '"Guest 5" needs a yes of jo and a yes of owner for it.',
       "This also covers what somebody puts there later.",
       "With these requirements, kitshn refuses a few things without asking anyone.",
-      '"Guest 5" cannot open 4 websites with this share: a website cannot wait for approvals. Everything in kitshn works.',
+      '"Guest 5" cannot open app-3.example.com, app-45.example.com, app-87.example.com and 1 more with this share: a website cannot wait for approvals. Everything in kitshn works.',
     ],
     people: (n) => n === 5,
   },
@@ -245,7 +245,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     says: [
       '"Everybody here" loses this share: control on everything in kitshn.',
       "200 people lose control on everything in kitshn.",
-      "200 people still have access through other shares, on 58 places.",
+      '200 people still have access through other shares, on "Thing 0", "Thing 1", "Thing 2" and 55 more.',
       "Owners of this kitshn afterwards: jo, owner.",
     ],
     people: all,
@@ -290,6 +290,140 @@ describe("on a map with 226 Members and 140 cards", () => {
       for (const [at, text] of Object.entries(details)) {
         const counted = /^(\d+) people/.exec(effects[Number(at)]!)?.[1];
         if (counted) expect(new Set(text.match(/Guest \d+/g)).size).toBe(Number(counted));
+      }
+    });
+});
+
+/** A request of somebody whose changes wait for the owner. */
+interface Asked {
+  /** `undo`: what the owner did before, which the request takes back. */
+  readonly call: readonly [op: string, input: object];
+  readonly undo?: true;
+  readonly says: readonly string[];
+  readonly people?: (n: number) => boolean;
+}
+const plain = { wireId: null, ops: null, endsAt: null, asks: null, needsPasskey: false };
+const group = { memberId: "all", kind: "set", name: "Everybody here" };
+const REQUESTS: Readonly<Record<string, Asked>> = {
+  "a share of a Room for a group": {
+    call: ["wire.set", { ...plain, targetKind: "room", targetId: roomId(3), who: "all", level: "use" }],
+    says: [
+      '"Everybody here" can use "Place 3", with no end.',
+      'Later members of "Everybody here" get this access too.',
+      '200 people gain use on the Room "Place 3" and all in it.',
+      "Nobody approves what this share allows later. It is easier than the one that asks you.",
+    ],
+    people: all,
+  },
+  "a card goes where many can see it": {
+    call: ["card.move", { cardId: cardId(3), toRoomId: roomId(0) }],
+    says: ['Move "Thing 3" → "Place 0"', '199 people gain view on "Thing 3".'],
+    // One of them has the card already.
+    people: (n) => all(n) && n !== 3,
+  },
+  "a card goes where they cannot see it": {
+    call: ["card.move", { cardId: cardId(0), toRoomId: roomId(3) }],
+    says: ['Move "Thing 0" → "Place 3"', '199 people lose view on "Thing 0".'],
+    people: (n) => all(n) && n !== 0,
+  },
+  "a card with one person goes away": {
+    call: ["card.delete", { cardId: cardId(0) }],
+    says: ['Delete "Thing 0" and its direct Wires.', '"Guest 0" loses control on "Thing 0".'],
+    people: (n) => n === 0,
+  },
+  "a Room goes into another one": {
+    call: ["room.move", { roomId: roomId(2), toParentRoomId: roomId(0) }],
+    says: [
+      'Move "Place 2" → "Place 0"',
+      '170 people gain view on the Room "Place 2" and all in it.',
+      '30 people go from use to view on the Room "Place 2" and all in it.',
+      '"Guest 2" still has control on "Thing 2".',
+      '"Guest 23" still has control on "Thing 23".',
+      'Also affects "Thing 2", "Thing 23", "Thing 44" and 4 more',
+    ],
+    people: all,
+  },
+  "a Folder becomes a Room of its own": {
+    call: ["room.turn_into_room", { roomId: roomId(2) }],
+    says: [
+      'Move "Place 2" → top level',
+      '30 people lose use on the Room "Place 2" and all in it.',
+      '"Guest 2" still has control on "Thing 2".',
+      '"Guest 23" still has control on "Thing 23".',
+      'Also affects "Thing 2", "Thing 23", "Thing 44" and 4 more',
+    ],
+    people: (n) => n < 30,
+  },
+  "a new card in a Room that many see": {
+    call: ["card.create", { name: "Made", roomId: roomId(0), placeId: null, capabilities: {} }],
+    says: [
+      "owner gains control on Made.",
+      "jo gains control on Made, with a passkey.",
+      "sam gains control on Made, after a yes.",
+      "200 people gain view on Made.",
+    ],
+    people: all,
+  },
+  "two people join": {
+    call: ["member.set", { ...group, add: [personId(210), personId(211)] }],
+    says: ['"Guest 210", "Guest 211" get: "Place 0" (view)'],
+    people: (n) => n === 210 || n === 211,
+  },
+  "forty people leave": {
+    call: ["member.set", { ...group, remove: Array.from({ length: 40 }, (_, i) => personId(i + 100)) }],
+    says: ['40 people lose: "Place 0" (view)'],
+    people: (n) => n >= 100 && n < 140,
+  },
+  "a group ends": {
+    call: ["member.delete", { memberId: "all" }],
+    says: ['200 people lose: "Place 0" (view)'],
+    people: all,
+  },
+  "a share comes back": {
+    call: ["wire.delete", { wireId: "all-0" }],
+    undo: true,
+    says: [
+      '200 people gain view on the Room "Place 0" and all in it.',
+      '"Everybody here" can view "Place 0", with no end.',
+      'Later members of "Everybody here" get this access too.',
+    ],
+    people: all,
+  },
+  "a group comes back": {
+    call: ["member.delete", { memberId: "friends" }],
+    undo: true,
+    says: [
+      '30 people gain use on the Room "Place 1" and all in it.',
+      'Friends can use "Place 1", with no end.',
+      "Later members of Friends get this access too.",
+      "Bring back Friends",
+      "Add to Friends: 30 people",
+    ],
+    people: (n) => n < 30,
+  },
+};
+const AT = /^owner made this change: /;
+describe("the page of a request on that map", () => {
+  for (const [name, { call, undo, says, people = () => false }] of Object.entries(REQUESTS))
+    scenario(name, async (f) => {
+      await map(f);
+      putWire(f.sql, { ...owner, id: "sam-top", who: "sam", asks: "owner" } as never);
+      const sam = await f.login("sam");
+      const did = undo && (await (await f.admin.op(...call)).json<{ data: { changeId: string } }>()).data;
+      const asks = did ? (["change.undo", { changeId: did.changeId }] as const) : call;
+      const { askId } = await (await sam.op(...asks, undefined, "r")).json<{ askId: string }>();
+      const view = (await f.admin.inbox(askId)).find(({ id }) => id === askId)!;
+      const lines = view.decision!.lines.filter(({ text }) => !AT.test(text));
+      expect(lines.filter(({ kind }) => kind !== "detail").map(({ text }) => text)).toEqual(says);
+      const text = lines.map((each) => each.text).join("\n");
+      for (const [, n] of text.matchAll(/Guest (\d+)/g)) expect(people(Number(n)), `Guest ${n}`).toBe(true);
+      // Each number of people has as many names in the details.
+      const named = lines.flatMap((each) =>
+        each.kind === "detail" ? [new Set(each.text.match(/Guest \d+/g)).size] : [],
+      );
+      for (const line of says) {
+        const counted = /(\d+) people/.exec(line)?.[1];
+        if (counted) expect(named).toContain(Number(counted));
       }
     });
 });

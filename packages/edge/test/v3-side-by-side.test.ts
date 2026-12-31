@@ -395,11 +395,13 @@ describe("what ends a request", () => {
   });
 
   const ITSELF = ["name", "room", "machine", "computer"] as const;
+  const ADDRESS = ["release", "imported"] as const;
   it.each<[string, object, readonly Name[]]>([
     ["secrets.read", { cardId: "web", key: "KEY" }, ITSELF],
     // A change of a share says who has access besides, and `replaced` is a share of the app too.
-    ["wire.set", share(null, "crew"), [...ITSELF, "group", "share", "replaced"]],
-    ["wire.set", share("old", "bob", "ana"), [...ITSELF, "share", "replaced"]],
+    // Both give bob a website, or say why they do not, as soon as the app has another address.
+    ["wire.set", share(null, "crew"), [...ITSELF, "group", "share", "replaced", ...ADDRESS]],
+    ["wire.set", share("old", "bob", "ana"), [...ITSELF, "share", "replaced", ...ADDRESS]],
     ["wire.delete", { wireId: "old" }, [...ITSELF, "share", "replaced"]],
     ["card.set_tags", { cardId: "web", tags: ["archived"] }, [...ITSELF, "tags"]],
     ["card.set_data", { cardId: "web", notes: "mine" }, [...ITSELF, "notes"]],

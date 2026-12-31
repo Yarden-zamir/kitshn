@@ -1,6 +1,6 @@
 // Who or what a sentence is about, before somebody presses: a few by name, more as a number. The names behind a number
 // come as a line for Details, right after it.
-import { type AskLine, type Graph, line, type MemberId } from "@kitshn/core";
+import { type AskLine, type AskNames, type Graph, line, type MemberId } from "@kitshn/core";
 
 /** So many stand by name. */
 export const FEW = 3;
@@ -22,10 +22,13 @@ export function crowd(names: Iterable<string>, count: (n: number) => string): Cr
     ? { text: count(all.length), many: true, names: all }
     : { text: and(all), many: all.length !== 1, names: [] };
 }
-export const things =
-  (one: string, many = one + "s") =>
-  (n: number) =>
-    `${n} ${n === 1 ? one : many}`;
+/** Places are what somebody decides about, so the first ones always stand by name. */
+export function places(names: Iterable<string>): Crowd {
+  const all = inOrder(names);
+  return all.length > FEW
+    ? { text: `${all.slice(0, FEW).join(", ")} and ${all.length - FEW} more`, many: true, names: all }
+    : { text: and(all), many: all.length !== 1, names: [] };
+}
 
 /** A program signs in with a token, or as somebody whom a machine names. */
 const kindOf = (graph: Graph, id: MemberId) => {
@@ -63,4 +66,10 @@ export function told(
     as(text),
     ...(names.length === 0 ? [] : [line.detail(`${text.replace(/\.$/, "")}: ${names.join(" · ")}`)]),
   ];
+}
+
+/** What a `targetKey` names, in a few words. Anything else stays as it is. */
+export function targetText(names: Pick<AskNames, "card" | "room">, key: string): string {
+  if (key.startsWith("card:")) return names.card(key.slice(5)).text;
+  return key.startsWith("room:") ? "Room " + names.room(key.slice(5)).text : key;
 }

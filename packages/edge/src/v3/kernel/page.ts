@@ -27,6 +27,7 @@ import {
 import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
 import { approvalEnds, decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
+import { people, told } from "./crowd.ts";
 import { graphForProof, nameOf } from "./graph.ts";
 import { approverStillMay, askableVerdict } from "./op.ts";
 import { some } from "../plugins/entry-shows.ts";
@@ -59,17 +60,10 @@ function membersOf(graph: Graph, leaves: Iterable<MemberId>): MemberId[] {
   return [...new Set([...leaves].map((leaf) => owner.get(leaf) ?? leaf))];
 }
 
-const listed = (items: readonly string[], limit: number) =>
-  items.length > limit
-    ? items.slice(0, limit).join(", ") + ` and ${items.length - limit} more`
-    : items.join(", ");
-const namesOf = (graph: Graph, leaves: Iterable<MemberId>) =>
-  listed(
-    membersOf(graph, leaves)
-      .map((id) => showValue(nameOf(graph, id)))
-      .sort(),
-    20,
-  );
+function openedBy(graph: Graph, leaves: Iterable<MemberId>, says: (who: string) => string) {
+  const them = people(graph, membersOf(graph, leaves), (id) => showValue(nameOf(graph, id)));
+  return told(says(them.text), [them]);
+}
 
 /** How many can open a page, for the publisher. */
 export function audienceOf(graph: Graph, target: Target, now: number) {
@@ -153,16 +147,14 @@ export function pageAsk(
       line.change(
         page.addresses.length ? `Address: ${page.addresses.join(", ")}` : "The page has no address.",
       ),
-      [...viewers.values()].includes(EVERYONE_MEMBER_ID)
-        ? line.open("Anyone on the internet can open it.")
-        : line.change(
-            viewers.size
-              ? `Who can open it: ${namesOf(shown, viewers.values())}.`
-              : "Nobody can open it yet.",
-          ),
-      ...(added.length
-        ? [line.change(`New since the live version was approved: ${namesOf(shown, added)}.`)]
-        : []),
+      ...([...viewers.values()].includes(EVERYONE_MEMBER_ID)
+        ? [line.open("Anyone on the internet can open it.")]
+        : viewers.size === 0
+          ? [line.change("Nobody can open it yet.")]
+          : openedBy(shown, viewers.values(), (who) => `Who can open it: ${who}.`)),
+      ...(added.length === 0
+        ? []
+        : openedBy(shown, added, (who) => `New since the live version was approved: ${who}.`)),
     ],
     // New files give nobody access. A new page opens to everybody who can open its Room.
     gained: page.cardId ? [] : effectiveAudience(graph, target, now).grants.filter(isFullGrant),

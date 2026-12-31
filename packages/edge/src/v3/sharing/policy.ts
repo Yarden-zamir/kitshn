@@ -39,7 +39,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire, type TrustSettings } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
-import { askNames, targetText } from "../kernel/ask-names.ts";
+import { askNames } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
 import { answerable, type Approval } from "../kernel/changes.ts";
 import { previewKeyLines } from "../plugins/stores.ts";
@@ -47,11 +47,12 @@ import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { connectionEnds, connectsApp } from "../kernel/client-grants.ts";
-import { methods } from "../requests/evidence.ts";
+import { methods } from "../requests/methods.ts";
 import type { Source } from "../requests/planning.ts";
-import { crowd, things, told } from "../kernel/crowd.ts";
+import { places as listed, targetText, told } from "../kernel/crowd.ts";
 import { givesOf, impactOf, needsText, placeText } from "./impact.ts";
-import { policyInput, reviewGraphs, type PolicyMap } from "./map.ts";
+import { policyInput, type PolicyMap } from "./map.ts";
+import { reviewGraphs } from "./review-graphs.ts";
 import { mapFor } from "./proved.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
 import { sameTrust, trustAfter, trustLines, whatEnds } from "./trust.ts";
@@ -485,7 +486,7 @@ export function prepare(
         [keys, "builds get no more keys of"],
       ] as const) {
         if (places.length === 0) continue;
-        const what = crowd(new Set(places), things("place"));
+        const what = listed(places);
         lines.push(...told(`${whose} ${does} ${what.text}.`, [what]));
       }
       if (runs.length > 0) say("What runs already goes on until somebody stops it.");
