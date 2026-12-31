@@ -32,6 +32,7 @@ import {
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
+import { changesOver } from "./identity-move.ts";
 import { identitySwitchState, switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
@@ -5641,9 +5642,8 @@ export function createAsk(
   const noOne = asksNoOne(storage.sql, graph, caller, ask, now);
   if (noOne) throw noOne;
   // Nothing asks in the way from before any more.
-  const state = identitySwitchState(storage.sql);
-  if (state !== "on" && !olderKitshn.asks)
-    throw refused({ reason: "not-changed-over", starting: state === "starting" });
+  if (identitySwitchState(storage.sql) !== "on" && !olderKitshn.asks)
+    throw refused({ reason: "not-changed-over", starting: changesOver(storage.sql, now) });
   const op = ask.op;
   const argsHash = ask.hash;
   const openRequest = () =>

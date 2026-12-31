@@ -24,6 +24,7 @@ import {
   refusalSentence,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
+import { changesOver } from "./identity-move.ts";
 import { identitySwitchState } from "./identity-switch.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
@@ -675,12 +676,11 @@ function decide(
       gated.use(now);
       return connect(storage, graph, c, caller, mode.op, now, result);
     }
-    const state = identitySwitchState(sql);
     throw refused(
       refusalSentence(
-        state === "on"
+        identitySwitchState(sql) === "on"
           ? { reason: "approvals-missing" }
-          : { reason: "not-changed-over", starting: state === "starting" },
+          : { reason: "not-changed-over", starting: changesOver(sql, now) },
       ),
     );
   }

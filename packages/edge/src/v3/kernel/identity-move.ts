@@ -88,14 +88,16 @@ export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: no
 
 /** A copy that came back waits for an owner who presses Resume. */
 const moves = (sql: SqlStorage) => identitySwitchState(sql) === "off" && awaitsResume(sql) === null;
+/** Long ago. The alarm takes 0 for a mark of other work, which waits a minute (`alarmBegan`). */
+const AT_ONCE = 1;
 /**
  * When the next step is due. null: there is none, also during a Pause. This version never waits longer than an hour, so a
  * later time is from an earlier one, which waited a day.
  */
 export function moveDue(sql: SqlStorage): number | null {
   if (!moves(sql) || pauseModeOf(sql) !== "off") return null;
-  const due = read(sql)?.due ?? 0;
-  return due > Date.now() + HOUR ? 0 : due;
+  const due = read(sql)?.due ?? AT_ONCE;
+  return due > Date.now() + HOUR ? AT_ONCE : due;
 }
 
 const RUN = "Run the kitshn installer again";
@@ -128,6 +130,9 @@ export function moveWaits(sql: SqlStorage, now: number): InstallationRead["appro
   // A Pause says enough about itself. What was missing is there now, and the next attempt finds it.
   return move?.missing || pauseModeOf(sql) !== "off" ? null : stuck(move, now);
 }
+/** Whether kitshn gets there by itself in a moment, so a call that needs an approval only has to come again. */
+export const changesOver = (sql: SqlStorage, now: number): boolean =>
+  identitySwitchState(sql) === "starting" || (moveDue(sql) !== null && moveWaits(sql, now) === null);
 /** Whatever else holds it up, also what nobody thought of. */
 const stuck = (move: Partial<Move> | null, now: number): InstallationRead["approvalsWait"] =>
   move?.from === undefined || now - move.from < HOUR
