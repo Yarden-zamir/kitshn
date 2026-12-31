@@ -2522,13 +2522,10 @@ describe("a service or a machine whose only share needs several approvals", () =
     f.changed();
     expect((await state(f)).cards).toEqual([]);
   });
-  scenario("sees one approver, as with an ordinary share, and only that there is another", async (f) => {
+  scenario("sees both approvers by name, as each request says them", async (f) => {
     const seen = await state(f);
-    expect(ids(seen.members)).toEqual(["all:signed-in", "bot", "jo"]);
-    expect(seen.rooms[0].wires[0].requirements).toMatchObject([
-      { memberId: "jo" },
-      { memberId: expect.stringMatching(/^:hidden/) },
-    ]);
+    expect(ids(seen.members)).toEqual(["all:signed-in", "bot", "jo", "owner"]);
+    expect(seen.rooms[0].wires[0].requirements).toMatchObject([{ memberId: "jo" }, { memberId: "owner" }]);
   });
 });
 
