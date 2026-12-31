@@ -167,7 +167,8 @@ export type LiveEvent =
 
 export interface ReviewedWire {
   readonly viewerId: MemberId;
-  readonly expectedWire: Wire | null;
+  /** The share as it was. Missing: `review` names it. */
+  readonly expectedWire?: Wire | null | undefined;
   /** The conditions of that share, where `asks` and `needsPasskey` say only a part of them. */
   readonly expectedRequirements?: readonly WireRequirement[] | undefined;
   /** What the person read. The Worker refuses the call when it would say something else now. */

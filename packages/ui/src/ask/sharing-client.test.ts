@@ -101,14 +101,13 @@ it("rejects a list of another map or person, and never edits with a disabled rea
     )({ _passive: true, cardId: "doc" });
   expect(await list({})).toEqual(answer);
   await expect(list({ caller: "bob" })).rejects.toThrow(/Access changed/);
-  for (const other of [{ revision: "r2" }, { revision: undefined }])
-    await expect(list(other)).rejects.toBeInstanceOf(OtherMap);
-  for (const patch of [
-    { extendedWrites: false },
-    { changesTrust: false },
-    { viewer: M("bob") },
-    { revision: "r2" },
-  ]) {
+  // Something else on the map changed. A share that this page does not know is about another map.
+  const listed = { kind: "card", inheritedWires: [] };
+  expect(await list({ ...listed, wires: [original], revision: "r2" })).toMatchObject({ revision: "r2" });
+  const wires = [{ ...original, level: "admin" }];
+  await expect(list({ ...listed, wires, revision: "r2" })).rejects.toBeInstanceOf(OtherMap);
+  await expect(list({ ...listed, wires })).rejects.toThrow("Access changed. Reopen sharing.");
+  for (const patch of [{ extendedWrites: false }, { changesTrust: false }, { viewer: M("bob") }]) {
     const editor = client.editor({ ...snapshot, ...patch }, signal);
     await expect(editor.review(proposal)).rejects.toThrow();
   }
@@ -233,10 +232,11 @@ it.each([
   try {
     await shares();
     const refused = expect(asks()).rejects.toBeInstanceOf(ReadsAgain);
-    await list(other);
+    const wires = [{ ...original, level: "admin" }];
+    await list({ kind: "card", inheritedWires: [], wires, ...other });
     await refused;
-    // The panel stays as it is, out of sight, and the page asks for the map if none comes by itself.
-    expect([result.current!.refreshing, result.current!.message]).toEqual([true, null]);
+    // The panel stays as it is, and the page asks for the map if none comes by itself.
+    expect([result.current!.refreshing, result.current!.message]).toEqual([false, null]);
     await act(async () => void (await vi.advanceTimersByTimeAsync(TRY_AGAIN_MS[0] * 1.2)));
     expect(runtime.nextMap).toHaveBeenCalledOnce();
   } finally {

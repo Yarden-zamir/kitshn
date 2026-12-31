@@ -329,7 +329,6 @@ export function prepare(
     snapshot,
     source: { input },
   } = before;
-  allow(p.revision === snapshot.revision, { reason: "changed" });
   const change = p.wires?.[0];
   const old = input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;

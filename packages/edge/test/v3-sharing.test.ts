@@ -312,12 +312,20 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
   // Somebody who trusts a key has to see the key.
   expect(effects).toContainEqual(expect.stringContaining(showValue(canonicalJson(pin.publicKey))));
 });
-test("each refused review says why", async ({ api, sql, state, base, wire, edit }) => {
+test("a review is about now, whatever map its page has", async ({ api, sql, edit }) => {
+  const change = edit();
+  const before = await api.review(change);
+  putMember(sql, { kind: "leaf", id: "dan", verifier: "person", externalId: "dan@example.org", body: {} });
+  expect(identitySnapshot(sql).revision).not.toBe(change.revision);
+  const after = await api.review(change);
+  expect([after.reviewKey, after.effects]).toEqual([before.reviewKey, before.effects]);
+  expect(api.same(before)).toBe(true);
+});
+test("each refused review says why", async ({ api, sql, state, base, wire }) => {
   const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
   const approval = (memberId: string) => ({ kind: "approval", memberId, self: true });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot", body: {} });
   putMember(sql, { kind: "leaf", id: "app-login", verifier: "oauth", externalId: "app-login", body: {} });
-  await expect(api.review({ ...edit(), revision: "old" })).rejects.toMatchObject(because("changed"));
   await at({ id: crypto.randomUUID(), delete: true }).toMatchObject(because("share-gone"));
   await at({ ...wire, endsAt: state.now - 1 }).toMatchObject(because("end-passed"));
   await at({ ...wire, who: "nobody" }).toMatchObject(because("member-gone"));

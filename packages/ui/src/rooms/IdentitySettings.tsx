@@ -194,6 +194,7 @@ export function IdentitySettings({
                 Somebody changed these settings meanwhile. What you typed is not saved. The default is now:{" "}
                 {ageLabel(identity.trust.defaultAgeMs)}.
               </p>
+              <Button onClick={() => setDraft({ trust, was: identity.trust })}>Go on with mine</Button>
               <Button onClick={() => setDraft(null)}>Start again from theirs</Button>
             </>
           ) : (

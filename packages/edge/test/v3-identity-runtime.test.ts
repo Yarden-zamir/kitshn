@@ -594,7 +594,7 @@ scenario(
 );
 
 scenario(
-  "absent opt-in, unsupported paths, stale revisions and changed membership fail closed",
+  "absent opt-in, unsupported paths and changed membership fail closed",
   async ({ login, admin, room, snapshot, sql }) => {
     const sam = await login("sam");
     expect((await admin.post("/op/room.rename", input)).status).toBe(403);
@@ -611,9 +611,10 @@ scenario(
       requestId: crypto.randomUUID(),
       wires: [{ id: "admin", delete: true }],
     };
+    // The last owner stays. With a second one the same change is possible, also for a page with the map from before.
     expect((await admin.post("sharing/review", proposal)).status).toBe(409);
     putWire(sql, { ...owner, id: "second", who: "jo" });
-    expect((await admin.post("sharing/review", proposal)).status).toBe(409);
+    expect((await admin.post("sharing/review", proposal)).status).toBe(200);
     sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");
     expect((await sam.post("inbox")).status).toBe(403);
     expect((await admin.op("room.rename", input)).status).toBe(403);
