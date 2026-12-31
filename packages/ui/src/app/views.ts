@@ -1,7 +1,7 @@
 // The four views of the Rooms app (docs/v3/pillars.md, "Make ordinary tasks ordinary"): each answers one question
 // about the same cards, Members and jobs. `map` is the home: the Rooms, as the Map or in another view (map-views/); the address keeps the open view (`#activity`), so a
 // link or a reload lands on it.
-import { REQUEST_ID, type AskId, type CardId } from "@kitshn/core/client";
+import { REQUEST_ID, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
 import type { IconName } from "../primitives/Icons.tsx";
 import { STORE_KEY, type MissingKey } from "../viewers/stores.ts";
 
@@ -13,6 +13,8 @@ interface ViewMeta {
   readonly icon: IconName;
   /** The question that the view answers, in the words of its heading. */
   readonly question: string;
+  /** What else finds it in the palette. */
+  readonly keywords?: string;
 }
 
 export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
@@ -22,6 +24,7 @@ export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
     label: "Activity",
     icon: "clock",
     question: "What changed? What can I undo? Which releases are live?",
+    keywords: "history jobs runs requests approvals audit",
   },
   health: {
     label: "Health",
@@ -30,10 +33,11 @@ export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
   },
 };
 
-/** Where a view opens, with an optional card on the map or in Activity. */
+/** Where a view opens, with an optional card on the map, or a card or Room in Activity. */
 export interface ViewRoute {
   readonly view: ViewId;
   readonly cardId: CardId | null;
+  readonly roomId?: RoomId;
   /** The keys that a deploy misses on the card. The address loses them once the card is open (`hashOfRoute`). */
   readonly add?: readonly MissingKey[];
   /** The run of an event, which the check of a commit links to. Its card opens with its log. */
@@ -56,7 +60,7 @@ function missingKeys(query: string): readonly MissingKey[] {
 }
 
 /**
- * The route of an address hash: `#card/riffle`, `#activity/riffle` or `#run/<id>`. The Inbox opens over the map,
+ * The route of an address hash: `#card/riffle`, `#activity/riffle`, `#activity/room/games` or `#run/<id>`. The Inbox opens over the map,
  * so `#inbox` reads as the Inbox with no card. Anything else is the map.
  */
 export function routeOfHash(hash: string): ViewRoute {
@@ -81,13 +85,17 @@ export function routeOfHash(hash: string): ViewRoute {
       ? { view: "map", cardId: rest as CardId, ...(add.length > 0 && { add }) }
       : MAP_ROUTE;
   }
-  return { view: name, cardId: name === "activity" && rest !== "" ? (rest as CardId) : null };
+  if (name !== "activity" || rest === "") return { view: name, cardId: null };
+  return rest.startsWith("room/")
+    ? { view: name, cardId: null, roomId: rest.slice("room/".length) as RoomId }
+    : { view: name, cardId: rest as CardId };
 }
 
 /** Only an explicit card link scopes the map. */
 export function hashOfRoute(route: ViewRoute): string {
   if (route.run !== undefined) return `#run/${route.run}`;
   if (route.view === "map") return route.cardId === null ? "" : `#card/${encodeURIComponent(route.cardId)}`;
+  if (route.roomId !== undefined) return `#${route.view}/room/${encodeURIComponent(route.roomId)}`;
   return route.cardId === null ? `#${route.view}` : `#${route.view}/${encodeURIComponent(route.cardId)}`;
 }
 

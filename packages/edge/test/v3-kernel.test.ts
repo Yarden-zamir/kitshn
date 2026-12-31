@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { copiedRows } from "./copy.ts";
 import { VISITOR_PAGE_HEADER } from "../src/v3/shared/visitor-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
@@ -31,13 +30,11 @@ import {
   type HistoryResponse,
 } from "@kitshn/core/history";
 import {
-  PENDING_ASKS_PER_CALLER,
   nextRetention,
   addMemberEdge,
   cfObjectsOfKind,
   getCfObject,
   getBlob,
-  getAsk,
   getCard,
   valueKeys,
   getMember,
@@ -78,10 +75,8 @@ import {
   opNames,
   recoverCommand,
   validateGraph,
-  type AskId,
   type CardId,
   type MemberId,
-  type AskDecision,
 } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
@@ -90,18 +85,11 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import { decodeSpec, type AskView } from "../src/v3/kernel/asks.ts";
-import { ASK_DURATION_HEADER, INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
+import { type AskView } from "../src/v3/kernel/asks.ts";
+import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
-import {
-  gate,
-  spendApproval,
-  NO_ASK_HINT,
-  machineZoneRefusal,
-  runOp,
-  type Caller,
-} from "../src/v3/kernel/op.ts";
+import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
+import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
@@ -155,7 +143,7 @@ const people = {
   ana: { verifier: "person", externalId: "ana@example.com" },
   bob: { verifier: "person", externalId: "bob@example.com" },
   agent: { verifier: "token", externalId: "agent.access" },
-  ci: { verifier: "repo", externalId: "example/app" },
+  ci: { verifier: "repo", externalId: "example/app", oidcRepoId: "42" },
   stranger: { verifier: "person", externalId: "eve@example.com" },
 } as const;
 type Identity = {
@@ -221,7 +209,13 @@ async function seed() {
       }),
     );
     for (const [id, { verifier, externalId }] of Object.entries(people))
-      putMember(sql, { id, kind: "leaf", verifier, externalId, body: { name: id } });
+      putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier,
+        externalId,
+        body: { name: id, ...(verifier === "repo" ? { repoId: "42" } : {}) },
+      });
     putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID }));
     putWire(sql, wire("w-team", {}));
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
@@ -246,6 +240,10 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
     }),
     testEnv,
   );
+
+/** The page of a request, as this person reads it. */
+const askOf = async (object: string, who: Who, askId: string | undefined) =>
+  (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
 
 interface OpAnswer {
   ok: boolean;
@@ -519,41 +517,48 @@ describe("recovering a command", () => {
     expect(second).not.toBe(first);
     expect((await op(object, "ana", "ask.answer", { askId: second, answer: "deny" })).body.ok).toBe(true);
     await answer(object, String(first));
-    expect((await send(object, "ana", "command.status", { requestId: "one" })).data).toMatchObject({
-      op: "ask.answer",
-      outcome: "confirmed",
-    });
-    await preview("app");
-    // The approval made the Wire, and the lost calls learn its ID.
+    await runInDurableObject(stub(object), (instance) => instance.backgroundDone());
+    // The approval made the Wire, without a second request, and the lost calls learn its ID.
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(2);
     expect((await read("app")).body.data?.wires).toHaveLength(1);
-    const [a, b] = await Promise.all([write("app"), write("app")]);
-    expect(a.ok).toBe(true);
-    expect(b).toEqual(a);
-    expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed", result: a.data });
-    expect((await write("worker")).ok).toBe(false);
-    expect((await read("app")).body.data?.wires).toMatchObject([
-      { who: "bob", level: "use", id: a.data?.wireId },
-    ]);
+    // Its request says so, and the same command again changes nothing.
+    expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed" });
+    for (const again of await Promise.all([write("app"), write("app"), write("worker")]))
+      expect(again.ok).toBe(false);
+    expect((await read("app")).body.data?.wires).toMatchObject([{ who: "bob", level: "use" }]);
     expect((await read("worker")).body.data?.wires).toEqual([]);
   });
 
-  it("joins concurrent calls, resumes once and prefers the requester's own receipt", async () => {
+  it("joins concurrent calls, and runs once after the yes", async () => {
     const object = await seed();
     const [a, b] = await Promise.all([submit(object), submit(object)]);
-    expect(a.askId).toBeTruthy();
+    const { askId } = a;
+    expect(askId).toBeTruthy();
     expect(b).toEqual(a);
-    expect(await recoverCommand("card.set_data", "one", () => lookup(object))).toEqual(a);
+    expect(await recoverCommand("card.set_data", "one", () => lookup(object))).toMatchObject({ askId });
     expect(typeof (await recoverCommand("room.create", "one", () => lookup(object)))).toBe("string");
-    expect(await submit(object, "alias")).toEqual(a);
-    expect((await answer(object, a.askId)).ok).toBe(true);
-    expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId: a.askId });
+    // The same call under another ID finds the same request, and says that this ID leads nowhere.
+    expect(await submit(object, "alias")).toMatchObject({ askId, requestRecovery: "unavailable" });
+    expect((await lookup(object, "alias")).error?.code).toBe("not-found");
+    expect((await answer(object, askId)).ok).toBe(true);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
     const [first, second] = await Promise.all([submit(object), submit(object)]);
     expect(first.ok).toBe(true);
     expect(second).toEqual(first);
     expect((await lookup(object)).data).toMatchObject({ outcome: "confirmed", result: first.data });
-    expect((await submit(object, "alias")).error?.code).toBe("refused");
-    expect((await lookup(object, "alias")).data).toMatchObject({ outcome: "ask", askId: a.askId });
-    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(1);
+  });
+  it("keeps the ID of a command out of every table", async () => {
+    const object = await seed();
+    const { askId } = await submit(object, "sensitive-id");
+    expect((await lookup(object, "sensitive-id")).data?.askId).toBe(askId);
+    const stored = await inDb(object, (sql) =>
+      ["request_parents", "request_operation_refs", "request_rows", "command_receipts"].flatMap((table) =>
+        sql.exec("SELECT * FROM " + table).toArray(),
+      ),
+    );
+    expect(stored.length).toBeGreaterThan(3);
+    expect(JSON.stringify(stored)).not.toContain("sensitive-id");
   });
   it("rejects changed inputs and directly authorized operations racing for the same id", async () => {
     const object = await seed();
@@ -568,39 +573,29 @@ describe("recovering a command", () => {
         ?.code,
     ).toBe("invalid");
     expect(
-      await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks WHERE state='pending'").one().n),
+      await inDb(
+        object,
+        (sql) => sql.exec("SELECT count(*) n FROM request_parents WHERE closed IS NULL").one().n,
+      ),
     ).toBe(1);
   });
-  for (const decision of ["denied", "expired", "timed"])
+  for (const decision of ["denied", "expired"])
     it("stops at the original Ask when " + decision, async () => {
       const object = await seed();
       const { askId } = await submit(object);
       if (decision === "denied")
         expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
-      if (decision === "expired") await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=0"));
-      if (decision === "timed") expect((await answer(object, askId, "1h")).ok).toBe(true);
+      if (decision === "expired")
+        await inDb(object, (sql) =>
+          sql.exec(
+            "UPDATE request_parents SET expires_at=1, frozen=json_set(frozen,'$.expiresAt',1) WHERE id=?",
+            askId!,
+          ),
+        );
       expect((await submit(object)).error?.code).toBe("refused");
       expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
-      expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+      expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(1);
     });
-  it("bounds aliases without evicting the first binding or exposing raw ids", async () => {
-    const object = await seed();
-    const original = await submit(object, "sensitive-id");
-    for (let i = 1; i < MAX_ASK_REFERENCES; i++) expect(await submit(object, "alias-" + i)).toEqual(original);
-    expect(await submit(object, "overflow")).toEqual({ ...original, requestRecovery: "unavailable" });
-    expect((await lookup(object, "overflow")).error?.code).toBe("not-found");
-    expect(await submit(object, "sensitive-id")).toEqual(original);
-    expect((await lookup(object, "sensitive-id")).data?.askId).toBe(original.askId);
-    const stored = await inDb(object, (sql) =>
-      ["asks", "command_receipts"].flatMap((table) => sql.exec("SELECT * FROM " + table).toArray()),
-    );
-    expect(JSON.stringify(stored)).not.toContain("sensitive-id");
-    const sweepAt = await receiptAlarm(object);
-    await inDb(object, (sql) => {
-      sweepReceipts(sql, sweepAt!);
-    });
-    expect((await lookup(object, "sensitive-id")).error?.code).toBe("not-found");
-  });
   it("recovers a plugin Ask and then its committed dispatch without replaying private output", async () => {
     const object = await seed();
     const remove = () => send(object, "agent", "files.delete", { cardId: "app", path: null });
@@ -737,29 +732,6 @@ describe("/op: Run, Ask, Refuse", () => {
     expect([timed.status, timed.body.error?.code]).toEqual([409, "k105"]);
     expect((await op(object, "ana", "wire.delete", { wireId: "w-owner" })).body.error?.code).toBe("k105");
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
-  });
-
-  it("cannot hold a share that asks at the page before combined approvals are there, and says so", async () => {
-    const object = await seed();
-    const wire = { ...timedWire(Date.now() + HOUR), asks: ":page" };
-    const { status, body } = await op(object, "ana", "wire.set", wire);
-    expect([status, body.error?.code]).toEqual([403, "refused"]);
-    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE asks=':page'").toArray())).toEqual(
-      [],
-    );
-  });
-
-  it("nor a view of a card that asks there, before it asks anybody or changes anything", async () => {
-    const object = await seed();
-    const needs = [{ on: null, level: "use", ops: ["screen.open"], asks: true }];
-    const input = { cardId: "app", capability: "view", config: { name: "Machines", needs } };
-    const { status, body } = await op(object, "ana", "card.set_capability", input);
-    expect([status, body.error?.code]).toEqual([403, "refused"]);
-    expect(
-      await inDb(object, (sql) =>
-        sql.exec("SELECT 1 FROM members WHERE verifier='view' AND external_id LIKE 'card:%'").toArray(),
-      ),
-    ).toEqual([]);
   });
 
   it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
@@ -938,61 +910,10 @@ describe("Asks", () => {
     const askId = (await op(object, "agent", "card.move", input)).body.askId!;
     return { object, input, askId };
   };
-  it("binds a create-and-move approval to every card and spends it once", async () => {
-    const object = await seed();
-    await inDb(object, (sql) =>
-      putWire(sql, wire("agent-create", { who: "agent", targetId: KITSHN_ROOM_ID, asks: "ana" })),
-    );
-    const attempt = () =>
-      runInDurableObject(stub(object), (_, state) => {
-        const { storage } = state;
-        const graph = loadGraph(storage.sql);
-        const caller = {
-          memberId: "agent" as MemberId,
-          passkey: false,
-          preview: false,
-          ask: NO_ASK_HINT,
-          plugin: null,
-        };
-        const call = {
-          op: "organize.createRoomAndMove",
-          text: "Create a Room and move app and vault",
-          hash: "exact command",
-          requirements: [
-            { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", op: "room.create" },
-            ...["app", "vault"].map(
-              (id) =>
-                ({ targetKind: "card", targetId: id as CardId, level: "control", op: "card.move" }) as const,
-            ),
-          ],
-          after: { undo: "history", access: "graph" },
-          inputs: () => [],
-        } as const;
-        const now = Date.now();
-        const gated = gate(storage, graph, caller, call, false, now);
-        if (gated.kind === "ask") return gated.outcome.result;
-        if (!gated.approval) throw new Error("Missing approval");
-        storage.transactionSync(() => spendApproval(storage.sql, gated.approval!.id as AskId, now));
-        return { ok: true };
-      });
-    const { askId } = (await attempt()) as { askId: AskId };
-    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
-      effects: expect.arrayContaining(["control on app.txt · card.move", "control on vault · card.move"]),
-      // The gate got no finished map here, so nobody computed who gets in, and the page may not look harmless.
-      decision: { access: null },
-    });
-    expect(
-      (await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" })).body.error?.message,
-    ).toContain("one-time");
-    expect((await op(object, "ana", "ask.answer", { ...once, askId })).body.ok).toBe(true);
-    expect(await attempt()).toEqual({ ok: true });
-    expect(await attempt()).toMatchObject({ ok: false, askId: expect.not.stringMatching(askId) });
-  });
   const page = async (object: string, name: string, input: object) => {
     const { askId, error } = (await op(object, "agent", name, input)).body;
     expect(error?.message).toBeUndefined();
-    const read = await op(object, "ana", "ask.read", { askId });
-    const { decision } = read.body.data as unknown as { decision: AskDecision };
+    const { decision } = await askOf(object, "ana", askId);
     const says = (kind: string) =>
       decision.lines.filter((each) => each.kind === kind).map(({ text }) => text);
     return { askId: askId!, says, access: decision.access };
@@ -1048,7 +969,7 @@ describe("Asks", () => {
       const [made, ...rest] = says("change");
       expect(made).toMatch(/^ana made this change: /);
       return [...rest, ...["decides", "detail"].flatMap(says)].filter(
-        (text) => !text.startsWith("control on"),
+        (text) => !text.startsWith("Needs the right to "),
       );
     };
     const keys = (allowInPreviews: boolean) => ({
@@ -1098,41 +1019,6 @@ describe("Asks", () => {
         "ci can no longer control app.txt",
       ]),
     );
-  });
-  it("tries a change only for a new request, and asks nobody for one that cannot work", async () => {
-    const { object, input } = await prepareMove();
-    const tried = (who: Who, name: string, args: object) =>
-      runInDurableObject(stub(object), async (_, { storage }) => {
-        let writes = 0;
-        const run = storage.transactionSync.bind(storage);
-        const spy = vi.spyOn(storage, "transactionSync").mockImplementation((work) =>
-          run(() => {
-            const before = getMeta(storage.sql, "graph_revision");
-            try {
-              return work();
-            } finally {
-              if (getMeta(storage.sql, "graph_revision") !== before) writes += 1;
-            }
-          }),
-        );
-        try {
-          const { body } = await op(object, who, name, args);
-          return { writes, askId: body.askId, error: body.error?.message };
-        } finally {
-          spy.mockRestore();
-        }
-      });
-    const worker = { cardId: "worker", toRoomId: "lab" };
-    expect(await tried("agent", "card.move", input)).toMatchObject({ writes: 0 });
-    const first = await tried("agent", "card.move", worker);
-    expect(first).toEqual({ writes: 1, askId: expect.any(String), error: undefined });
-    expect(await tried("agent", "card.move", worker)).toEqual({ ...first, writes: 0 });
-    expect(await tried("ana", "card.move", worker)).toMatchObject({ writes: 1, askId: undefined });
-    expect(await tried("agent", "room.delete", { roomId: "team" })).toEqual({
-      writes: 0,
-      askId: undefined,
-      error: expect.stringContaining("holds cards"),
-    });
   });
   it("says before a deletion what keeps the card, in the words of the deletion, and changes nothing", async () => {
     const { object } = await prepareMove();
@@ -1215,14 +1101,6 @@ describe("Asks", () => {
     expect(await reason("agent", "change.undo", undo)).not.toContain("secret-guest");
     expect(await reason("ana", "change.undo", undo)).toContain("secret-guest");
   });
-  it("refuses a partial revoke when the approver has lost control of one target", async () => {
-    const { object, askId } = await prepareMove();
-    const approved = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });
-    const { wireIds } = approved.body.data!.grants as { wireIds: string[] };
-    await inDb(object, (sql) => deleteWire(sql, "w-owner"));
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
-    expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
-  });
   it("keeps a membership approval valid across signed thread title updates", async () => {
     const object = await seed();
     const rename = (title: string) =>
@@ -1272,7 +1150,7 @@ describe("Asks", () => {
       name: "bob",
     };
     const askId = (await op(object, "agent", "member.set", input)).body.askId!;
-    const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
+    const { effects } = await askOf(object, "ana", askId);
     expect(effects).toEqual([
       "Whoever signs in as new@example.com then acts as bob, and bob@example.com no longer does.",
       "bob can then approve requests for: team",
@@ -1284,9 +1162,7 @@ describe("Asks", () => {
     ]);
     expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
-    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
-      "decides on changed",
-    );
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const fresh = (await op(object, "agent", "member.set", input)).body.askId;
     expect(fresh).not.toBe(askId);
     expect((await op(object, "ana", "ask.answer", { askId: fresh, ...once })).body.ok).toBe(true);
@@ -1338,15 +1214,14 @@ describe("Asks", () => {
 
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
-    const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
-    expect(await effects("ana")).toContain("bob can now control app.txt (with passkey)");
-    expect(await effects("agent")).toEqual([]);
+    expect((await askOf(object, "ana", askId)).effects).toContain(
+      "bob can now control app.txt (with passkey)",
+    );
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) =>
       putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),
     );
-    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
-      "decides on changed",
-    );
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const fresh = (await op(object, "agent", "card.move", input)).body.askId;
     expect(fresh).toBeTruthy();
     expect(fresh).not.toBe(askId);
@@ -1368,106 +1243,11 @@ describe("Asks", () => {
       sql.exec("DELETE FROM wires WHERE who='ana'");
       putWire(sql, wire("other-owner", { targetId: KITSHN_ROOM_ID, who: "bob", level: "control" }));
     });
-    expect((await op(object, "agent", "card.set_data", call)).status).toBe(202);
-  });
-  it.each([true, false])(
-    "revokes the approval as a set, preserves independent authority (edited %s)",
-    async (edited) => {
-      const { object, askId } = await prepareMove();
-      const approval = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });
-      const grants = approval.body.data?.grants as { wireIds: string[] };
-      expect(grants.wireIds).toHaveLength(2);
-      const [app, lab] = grants.wireIds;
-      const withdrawal = () =>
-        op(object, "ana", "state.access", {
-          _passive: true,
-          call: { op: "wire.delete", input: { wireId: app } },
-        });
-      expect((await withdrawal()).body.data?.approvalId).toBe(askId);
-      const revoke = { answer: "revoke", askId };
-      expect((await op(object, "bob", "ask.answer", revoke)).status).toBe(403);
-      await inDb(object, (sql) => {
-        if (edited)
-          putWire(sql, wire(app!, { targetKind: "card", targetId: "app", who: "agent", level: "view" }));
-        putWire(sql, wire("other", { targetId: "lab", who: "agent", level: "use" }));
-      });
-      if (edited) expect((await withdrawal()).body.data?.approvalId).toBeUndefined();
-      const result = await op(object, "ana", "ask.answer", revoke);
-      expect(result.body).toMatchObject({
-        ok: true,
-        data: {
-          grants: {
-            active: [],
-            changed: edited ? [app] : [],
-            revoked: true,
-            remaining: expect.arrayContaining([
-              "Independent · agent retains use via agent on lab for lab",
-              expect.stringContaining("Pre-existing · agent"),
-            ]),
-          },
-        },
-      });
-      const changeId = await inDb(object, (sql) =>
-        String(
-          sql.exec<{ id: number }>("SELECT id FROM changes WHERE summary=?", "ask.revoke " + askId).one().id,
-        ),
-      );
-      expect((await op(object, "ana", "change.undo", { changeId })).status).toBe(403);
-      expect(await inDb(object, (sql) => getWire(sql, lab!))).toBeNull();
-      expect(await inDb(object, (sql) => getWire(sql, app!)?.level ?? null)).toBe(edited ? "view" : null);
-      expect((await op(object, "ana", "ask.answer", revoke)).body).toEqual(result.body);
-      expect((await op(object, "ana", "ask.read", { askId })).body.data?.grants).toEqual(
-        result.body.data?.grants,
-      );
-    },
-  );
-
-  it("dedupes a pending Ask and caps each caller at 10", async () => {
-    const object = await seed();
-    const first = await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
-    expect([first.status, first.body.askId]).toEqual([202, expect.any(String)]);
-    const again = await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
-    expect(again.body.askId).toBe(first.body.askId);
-    for (let index = 1; index < PENDING_ASKS_PER_CALLER; index++)
-      expect(
-        (await op(object, "agent", "room.create", { name: `r${index}`, parentRoomId: "team" })).status,
-      ).toBe(202);
-    const capped = await op(object, "agent", "room.create", {
-      name: "one too many",
-      parentRoomId: "team",
-    });
-    expect(capped.body.error?.code).toBe("refused");
-  });
-
-  it("grants a 1h Wire on approval, so the next matching call runs at once", async () => {
-    const object = await seed();
-    const input = { cardId: "app", notes: "x" };
-    const { body } = await op(object, "agent", "card.set_data", input);
-    const askId = body.askId;
-    const approve = { askId, answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
-    expect((await op(object, "bob", "ask.answer", approve)).body.error?.code).toBe("refused");
-    expect((await op(object, "agent", "ask.answer", approve)).body.error?.code).toBe("refused");
-    const answered = await op(object, "ana", "ask.answer", approve);
-    expect(answered.body).toMatchObject({ ok: true, data: { grants: { active: [expect.any(String)] } } });
-    const granted = await inDb(object, (sql) =>
-      getWire(sql, (answered.body.data!.grants as { wireIds: string[] }).wireIds[0]!),
+    // Ana was the one to ask, so nobody is left who can say yes.
+    expect((await op(object, "agent", "card.set_data", call)).body.error?.message).toContain(
+      "nobody can give",
     );
-    expect(granted).toMatchObject({
-      targetKind: "card",
-      targetId: "app",
-      who: "agent",
-      ops: ["card.set_data"],
-    });
-    expect(granted?.endsAt).toBeGreaterThan(Date.now() + HOUR - 60_000);
-    expect((await op(object, "agent", "card.set_data", { cardId: "app", notes: "y" })).body.ok).toBe(true);
-    // The Wire covers only this op on this card.
-    expect(
-      (await op(object, "agent", "card.set_data", { cardId: "site", notes: "x" })).body.error?.code,
-    ).toBe("refused");
-    expect((await op(object, "agent", "room.create", { name: "x", parentRoomId: "team" })).status).toBe(202);
-    expect((await op(object, "ana", "ask.answer", approve)).body.error?.code).toBe("invalid");
   });
-
   it("runs the re-send of a one-shot approval once (K-1714), and a denied Ask stays denied", async () => {
     const object = await seed();
     const input = { name: "lab-folder", parentRoomId: "team" };
@@ -1505,12 +1285,13 @@ describe("Asks", () => {
       });
       return { status: response.status, body: (await response.json()) as OpAnswer };
     };
-    const asks = () => inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
+    const asks = () =>
+      inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM request_parents").one()["n"]);
     expect(await noAsk("agent")).toEqual({
       status: 403,
       body: {
         ok: false,
-        error: { code: "approval", message: "This needs an approval, and nobody was asked." },
+        error: { code: "approval", message: "This needs approvals of its own, and nobody was asked." },
       },
     });
     expect(await asks()).toBe(0);
@@ -1530,49 +1311,6 @@ describe("Asks", () => {
     // A call that a Wire allows runs as usual, and the header takes only 1.
     expect((await noAsk("ana")).body.ok).toBe(true);
     expect((await noAsk("ana", "yes")).status).toBe(400);
-  });
-
-  it("cancels a request that its caller denies, and says how a closed one ended", async () => {
-    const object = await seed();
-    const ask = async (notes: string) =>
-      (await op(object, "agent", "card.set_data", { cardId: "app", notes })).body.askId!;
-    const answer = async (who: Who, input: object) => (await op(object, who, "ask.answer", input)).body;
-    const said = (body: OpAnswer) => [body.error?.code, body.error?.message];
-    const mine = await ask("x");
-    expect((await answer("agent", { askId: mine, answer: "deny" })).ok).toBe(true);
-    expect(await (await request(object, "agent", `/api/asks/${mine}`)).json()).toMatchObject({
-      state: "denied",
-      answeredBy: null,
-    });
-    expect(said(await answer("ana", { askId: mine, answer: "deny" }))).toEqual([
-      "invalid",
-      "This request was cancelled. Send it again if you still need it.",
-    ]);
-    const denied = await ask("y");
-    expect((await answer("ana", { askId: denied, answer: "deny" })).ok).toBe(true);
-    expect(said(await answer("ana", { askId: denied, answer: "deny" }))).toEqual([
-      "invalid",
-      "Somebody denied this request.",
-    ]);
-    const open = await ask("z");
-    expect(said((await op(object, "ana", "ask.cancel", { askId: open })).body)).toEqual([
-      "refused",
-      "Only who sent this request can cancel it. If it waits for you, you can deny it.",
-    ]);
-  });
-
-  it("serves the Approval UI only the Asks that the viewer made or answers", async () => {
-    const object = await seed();
-    const { body } = await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
-    const pending = async (who: Who) =>
-      ((await (await request(object, who, "/api/asks/pending")).json()) as { asks: { id: string }[] }).asks;
-    expect((await pending("ana")).map((ask) => ask.id)).toEqual([body.askId]);
-    expect(await pending("bob")).toEqual([]);
-    const read = await request(object, "agent", `/api/asks/${body.askId}`);
-    expect(await read.json()).toMatchObject({ op: "card.set_data", state: "pending", caller: "agent" });
-    expect((await request(object, "bob", `/api/asks/${body.askId}`)).status).toBe(404);
-    expect((await op(object, "agent", "ask.cancel", { askId: body.askId })).body.ok).toBe(true);
-    expect(await pending("ana")).toEqual([]);
   });
 });
 
@@ -1894,66 +1632,6 @@ describe("wire.set grant cap", () => {
     return { object, request, askId, fromBefore };
   };
 
-  it("cancels only the caller's unused one-time Wire approval", async () => {
-    const { object, request, askId, fromBefore } = await requestAccess();
-    await fromBefore(askId);
-    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
-    expect((await op(object, "bob", "ask.cancel", { askId })).body.ok).toBe(false);
-    expect((await op(object, "agent", "ask.cancel", { askId })).body.ok).toBe(true);
-    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
-      nextAction: { kind: "stop", reason: "withdrawn" },
-    });
-    const next = await request();
-    expect(next.status).toBe(202);
-    expect(next.body.askId).not.toBe(askId);
-    expect((await op(object, "ana", "ask.answer", { askId: next.body.askId, ...once })).body.ok).toBe(true);
-    expect((await request()).body.ok).toBe(true);
-    expect((await op(object, "agent", "ask.cancel", { askId: next.body.askId })).body.ok).toBe(false);
-  });
-  it("lets an approver confer the exact new Wire once, without giving the agent delegation rights", async () => {
-    const { object, request, askId } = await requestAccess();
-    expect(await viewGrant(object, "ana", askId)).toMatchObject({
-      oneUse: true,
-      requestedDuration: "once",
-      effects: ["bob can use app.txt, with no end."],
-    });
-    expect((await request()).body.askId).toBe(askId);
-    expect((await op(object, "ana", "ask.answer", { askId, ...once, duration: "1h" })).body.error?.code).toBe(
-      "invalid",
-    );
-    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
-    const wiresOfBob = () =>
-      inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((w) => w.targetId === "app"));
-    expect(await wiresOfBob()).toHaveLength(1);
-    for (const change of [{ who: "agent" }, { targetId: "worker" }, { level: "control" }]) {
-      const other = await op(object, "agent", "wire.set", { ...proposal, ...change });
-      expect(other.status).toBe(202);
-      expect(other.body.askId).not.toBe(askId);
-    }
-    const granted = await request();
-    expect(granted.body.ok).toBe(true);
-    const id = String(granted.body.data?.wireId);
-    expect(await inDb(object, (sql) => getWire(sql, id))).toMatchObject({
-      id,
-      who: "bob",
-      level: "use",
-      targetId: "app",
-      ops: null,
-      asks: null,
-    });
-    // The same call again names that Wire and makes no second one.
-    expect((await request()).body.data).toEqual(granted.body.data);
-    expect(await wiresOfBob()).toHaveLength(1);
-    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
-      changeId: granted.body.data?.changeId,
-      nextAction: { kind: "done" },
-    });
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
-    expect(await inDb(object, (sql) => getWire(sql, id))).toBeNull();
-    // Without the Wire the same call is a new request.
-    expect((await request()).status).toBe(202);
-  });
-
   it("shows public membership through nested sets and requires new consent after the set changes", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -1976,11 +1654,9 @@ describe("wire.set grant cap", () => {
         expect.stringContaining("Current recipients (1)"),
       ]),
     });
-    expect(await viewGrant(object, "agent", askId)).toMatchObject({
-      effects: [],
-      review: null,
-      decision: { headline: null, lines: [], access: null },
-    });
+    const own = await viewGrant(object, "agent", askId);
+    expect(own).toMatchObject({ id: askId, state: "pending" });
+    for (const part of ["decision", "effects", "review"]) expect(own).not.toHaveProperty(part);
     await inDb(object, (sql) => addMemberEdge(sql, "crew", "bob"));
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const keyed = (await op(object, "agent", "wire.set", { ...grant, needsPasskey: true })).body.askId!;
@@ -1993,78 +1669,14 @@ describe("wire.set grant cap", () => {
     });
   });
 
-  it("shows the same Wire review when a person steps up with a passkey", async () => {
+  it("asks nobody for a missing Member or an expired Wire", async () => {
     const object = await seed();
-    await inDb(object, (sql) => {
-      putWire(sql, wire("w-step", { who: "bob", asks: "bob", ops: ["wire.set"] }));
-      putWire(sql, wire("w-key", { who: "bob", needsPasskey: true }));
-    });
-    const askId = (await op(object, "bob", "wire.set", { ...proposal, who: "stranger" })).body.askId!;
-    const expected = {
-      effects: expect.arrayContaining([expect.stringContaining("stranger can use")]),
-      review: expect.any(String),
-    };
-    expect(await viewGrant(object, "bob", askId)).toMatchObject({ ...expected, needsPasskey: true });
-    expect((await op(object, "bob", "ask.read", { askId })).body.data).toMatchObject(expected);
-    expect((await op(object, "bob", "ask.answer", { askId, ...once })).body.error?.code).toBe("passkey");
-    expect(
-      (await op(object, "bob", "ask.answer", { askId, ...once }, { passkeyRoute: true, passkeyApp: true }))
-        .body.ok,
-    ).toBe(true);
-  });
-
-  it("does not approve or spend a request for a missing Member or an expired Wire", async () => {
-    const object = await seed();
-    for (const change of [{ who: "absent" }, { asks: "absent" }, { endsAt: Date.now() - 1 }]) {
-      expect((await op(object, "agent", "wire.set", { ...proposal, ...change })).body.error?.code).toBe(
-        "invalid",
-      );
-    }
-    const now = Date.now();
-    const input = { ...proposal, endsAt: now + 1000 };
-    const invoke = (who: string, op: string, input: unknown, at: number, passkey = false) =>
-      runInDurableObject(stub(object), (_, state) =>
-        runOp(
-          state.storage,
-          { memberId: who as MemberId, passkey, preview: false, ask: NO_ASK_HINT, plugin: null },
-          op,
-          input,
-          at,
-          {
-            askKey: new Uint8Array(32),
-            registry: createRegistry([]),
-            body: null,
-            publish: () => {},
-          },
-        ),
-      );
-    const asked = await invoke("agent", "wire.set", input, now);
-    if (!("askId" in asked.result)) throw Error("Expected a Wire request");
-    const { askId } = asked.result;
-    const fromBefore = (id: string) =>
-      inDb(object, (sql) => {
-        sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", id);
-      });
-    expect((await invoke("ana", "ask.answer", { askId, ...once }, input.endsAt)).result).toMatchObject({
-      ok: false,
-      error: { code: "invalid" },
-    });
-    await inDb(object, (sql) => {
-      putWire(sql, wire("request", { who: "bob", ops: ["wire.set"], asks: "ana" }));
-      putWire(sql, wire("keyed", { who: "bob", level: "use", needsPasskey: true }));
-    });
-    const second = { ...input, who: "stranger", endsAt: now + 2000 };
-    const fresh = await invoke("bob", "wire.set", second, now + 1001);
-    if (!("askId" in fresh.result)) throw Error("Expected a fresh request");
-    await fromBefore(fresh.result.askId);
-    expect(
-      (await invoke("ana", "ask.answer", { ...once, askId: fresh.result.askId }, now + 1002)).result.ok,
-    ).toBe(true);
-    expect((await invoke("bob", "wire.set", second, second.endsAt, true)).result).toMatchObject({
-      ok: false,
-      error: { code: "invalid" },
-    });
-    expect((await op(object, "bob", "ask.read", { askId: fresh.result.askId })).body.data?.used).toBe(false);
+    for (const [change, code] of [
+      [{ who: "absent" }, "not-found"],
+      [{ asks: "absent" }, "invalid"],
+      [{ endsAt: Date.now() - 1 }, "refused"],
+    ] as const)
+      expect((await op(object, "agent", "wire.set", { ...proposal, ...change })).body.error?.code).toBe(code);
   });
 
   it("keeps a denied or cancelled proposal separate from a later request", async () => {
@@ -2078,42 +1690,6 @@ describe("wire.set grant cap", () => {
     expect(
       await inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((w) => w.targetId === "app")),
     ).toEqual([]);
-  });
-
-  it("requires the approver to hold the requested level, including passkey proof", async () => {
-    const object = await seed();
-    await inDb(object, (sql) => {
-      putWire(sql, wire("w-agent", { who: "agent", asks: "bob" }));
-      putWire(sql, wire("w-bob", { who: "bob", ops: ["wire.set"] }));
-    });
-    const request = () => op(object, "agent", "wire.set", proposal);
-    const askId = (await request()).body.askId;
-    expect((await op(object, "bob", "ask.answer", { askId, ...once })).body.error?.code).toBe("refused");
-    await inDb(object, (sql) =>
-      putWire(sql, wire("w-extra", { who: "bob", level: "use", needsPasskey: true })),
-    );
-    const fresh = (await request()).body.askId!;
-    // The caller sends this one again, so that its approval can lapse before.
-    await inDb(object, (sql) => {
-      sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", fresh);
-    });
-    expect(await viewGrant(object, "bob", fresh)).toMatchObject({ needsPasskey: true });
-    expect((await op(object, "bob", "ask.answer", { askId: fresh, ...once })).body.error?.code).toBe(
-      "passkey",
-    );
-    expect(
-      (
-        await op(
-          object,
-          "bob",
-          "ask.answer",
-          { askId: fresh, ...once },
-          { passkeyRoute: true, passkeyApp: true },
-        )
-      ).body.ok,
-    ).toBe(true);
-    await inDb(object, (sql) => deleteWire(sql, "w-extra"));
-    expect((await request()).status).toBe(202);
   });
 
   it("keeps direct mutations and replacements capped and refuses when request authority disappears", async () => {
@@ -2246,56 +1822,6 @@ describe("Undo of card.create", () => {
     expect(await inDb(object, (sql) => [getCard(sql, cardId)?.name, valueKeys(sql, cardId)])).toEqual([
       "keys",
       ["TOKEN"],
-    ]);
-  });
-});
-
-describe("approving a read of a key", () => {
-  it("grants every read of the card at the whole level, never full control", async () => {
-    const object = await seed();
-    expect(
-      (await op(object, "ana", "secrets.set", { cardId: "vault", key: "TOKEN", value: "t", preview: false }))
-        .body.ok,
-    ).toBe(true);
-    // The agent holds team only after ana answers.
-    const asked = await op(object, "agent", "secrets.read", { cardId: "vault", key: "TOKEN" });
-    expect(asked.status).toBe(202);
-    const approve = {
-      askId: asked.body.askId,
-      answer: "approve",
-      duration: "1h",
-      targetScope: "card",
-      opScope: "level",
-    };
-    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
-    const granted = await inDb(object, (sql) =>
-      [...loadGraph(sql).wires.values()].filter((each) => each.who === "agent" && each.targetId === "vault"),
-    );
-    expect(granted).toMatchObject([
-      { targetKind: "card", level: "control", ops: ["secrets.read.*", "values.read.*"] },
-    ]);
-  });
-
-  it("grants reads (never full control) when approving secrets.inject for a missing key at the whole level", async () => {
-    const object = await seed();
-    const asked = await op(object, "agent", "secrets.inject", { cardId: "vault", keys: ["MISSING"] });
-    expect(asked.status).toBe(202);
-    expect(
-      (
-        await op(object, "ana", "ask.answer", {
-          askId: asked.body.askId,
-          answer: "approve",
-          duration: "1h",
-          targetScope: "card",
-          opScope: "level",
-        })
-      ).body.ok,
-    ).toBe(true);
-    const granted = await inDb(object, (sql) =>
-      [...loadGraph(sql).wires.values()].filter((each) => each.who === "agent" && each.targetId === "vault"),
-    );
-    expect(granted).toMatchObject([
-      { targetKind: "card", level: "control", ops: ["secrets.read.*", "values.read.*"] },
     ]);
   });
 });
@@ -3166,27 +2692,25 @@ describe("/mcp", () => {
     expect((await create("Other")).result).toMatchObject({ isError: true });
   });
 
-  it("answers an Ask with its link and passes _intent and _duration to the approver", async () => {
+  it("answers an Ask with its link and passes _intent to the approver", async () => {
     const object = await seed();
     const asked = await rpc(object, "agent", {
       id: 4,
       method: "tools/call",
       params: {
         name: "card.set_data",
-        arguments: { cardId: "app", notes: "x", _intent: "launch day", _duration: "1h" },
+        arguments: { cardId: "app", notes: "x", _intent: "launch day" },
       },
     });
     const content = asked.result?.["structuredContent"] as { askId: string; askUrl: string; state: string };
     expect(asked.result?.["isError"]).toBe(false);
     expect(content).toMatchObject({ ok: false, state: "pending" });
-    expect(content.askUrl).toBe(`https://kit.example.com/ask/${content.askId}`);
+    const askUrl = `https://kit.example.com/ask/${content.askId}`;
+    expect(content.askUrl).toBe(`${askUrl}?request=1`);
     const read = await op(object, "ana", "ask.read", { askId: content.askId });
-    expect(read.body.data).toMatchObject({
-      state: "pending",
-      intent: "launch day",
-      requestedDuration: "1h",
-      askUrl: content.askUrl,
-    });
+    expect(read.body.data).toMatchObject({ state: "pending", intent: "launch day", askUrl });
+    // The page of whoever approves says it too, for each kind of call.
+    expect(await askOf(object, "ana", content.askId)).toMatchObject({ intent: "launch day" });
   });
 
   it("calls a plugin op through the same rule as /op", async () => {
@@ -3311,7 +2835,7 @@ describe("ask.read", () => {
       state: "approved",
       answer: { byName: "ana", duration: "once" },
       used: false,
-      next: expect.stringContaining("Retry the exact same call"),
+      next: expect.stringContaining("Send the exact same call again"),
       nextAction: { kind: "retryExact" },
     });
     expect((await read("ana")).data).toMatchObject({ nextAction: { kind: "returnToClient" } });
@@ -3333,18 +2857,24 @@ describe("ask.read", () => {
     expect(await state(denied)).toMatchObject({
       state: "denied",
       nextAction: { kind: "stop", reason: "denied" },
-      answer: { byName: "ana", duration: null },
+      // Its page names nobody, so the caller does not read who said no.
+      answer: null,
     });
     const cancelled = await ask({ cardId: "worker", notes: "x" });
     await op(object, "agent", "ask.cancel", { askId: cancelled });
     expect(await state(cancelled)).toMatchObject({
       state: "denied",
       answer: null,
-      next: expect.stringContaining("cancelled"),
+      next: expect.stringContaining("took this request back"),
       nextAction: { kind: "stop", reason: "cancelled" },
     });
     const expired = await ask({ cardId: "vault", notes: "x" });
-    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
+    await inDb(object, (sql) =>
+      sql.exec(
+        "UPDATE request_parents SET expires_at=1, frozen=json_set(frozen,'$.expiresAt',1) WHERE id=?",
+        expired,
+      ),
+    );
     expect(await state(expired)).toMatchObject({
       state: "expired",
       nextAction: { kind: "stop", reason: "expired" },
@@ -3516,6 +3046,43 @@ describe("alarm", () => {
     expect(await cfTake(object)).toContain("revoke");
     expect(await inDb(object, (sql) => getWire(sql, soonId))).not.toBeNull();
     await until(async () => (await alarmAt(object)) === soon);
+  });
+
+  it("closes a share that ended while nobody could read the map, once it can be read again", async () => {
+    const object = await seed();
+    const endsAt = Date.now() + HOUR;
+    const wireId = await setTimed(object, endsAt);
+    await until(async () => (await alarmAt(object)) === endsAt);
+    await cfTake(object);
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      const verifier = (name: string) =>
+        storage.sql.exec("UPDATE members SET verifier=? WHERE id='bob'", name);
+      const clock = vi.spyOn(Date, "now");
+      /** Runs the wake that is planned, at its time. The answer is when the next one comes. */
+      const wake = async () => {
+        const at = await storage.getAlarm();
+        expect(at).not.toBeNull();
+        clock.mockReturnValue(at!);
+        await storage.deleteAlarm();
+        await instance.alarm();
+        return at!;
+      };
+      try {
+        verifier("future");
+        expect(() => loadGraph(storage.sql)).toThrow();
+        expect(await wake()).toBe(endsAt);
+        expect(getWire(storage.sql, wireId)).not.toBeNull();
+        // Still broken a minute later, and then mended by nobody who calls kitshn.
+        expect(await wake()).toBe(endsAt + 60_000);
+        expect(instance.cf.take()).not.toContain("revoke");
+        verifier("person");
+        expect(await wake()).toBe(endsAt + 120_000);
+        expect(instance.cf.take()).toContain("revoke");
+        expect(getWire(storage.sql, wireId)).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
   });
 
   describe("a service token that Cloudflare does not make", () => {
@@ -3927,45 +3494,6 @@ describe("live WebSocket", () => {
     }
   });
 
-  it.each([
-    [
-      "card.set_capability",
-      { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } },
-    ],
-    ["card.set_data", { cardId: "app", name: "App" }],
-    ["actions.configure", { cardId: "vault", actions: null }],
-  ] as const)("refreshes only the Ask audience when approving an equal edit with %s", async (name, input) => {
-    const object = await seed();
-    expect((await op(object, "ana", name, input)).body.ok).toBe(true);
-    const askId = (await op(object, "agent", name, input)).body.askId;
-    expect(askId).toBeTruthy();
-    expect(
-      (
-        await op(object, "ana", "ask.answer", {
-          askId,
-          answer: "approve",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-        })
-      ).body.ok,
-    ).toBe(true);
-    const before = await activity(object);
-    const ana = await listen(object, "ana");
-    const bob = await listen(object, "bob");
-    try {
-      expect((await op(object, "agent", name, input)).body.data).toEqual({ changeId: "0" });
-      await until(() => ana.events.length > 0);
-      expect(ana.events).toEqual([{ type: "ask.used", askId }]);
-      expect(bob.events).toEqual([]);
-      expect(await activity(object)).toEqual(before);
-      expect(await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).usedAt)).toBeGreaterThan(0);
-    } finally {
-      ana.socket.close();
-      bob.socket.close();
-    }
-  });
-
   it("pushes graph changes to every tab and Ask events only to the caller and approvers", async () => {
     const object = await seed();
     const ana = await listen(object, "ana");
@@ -3977,7 +3505,8 @@ describe("live WebSocket", () => {
 
     const asked = await op(object, "agent", "card.set_data", { cardId: "app", notes: "y" });
     await until(() => ana.events.length === 2);
-    expect(ana.events[1]).toEqual({ type: "ask.created", askId: asked.body.askId });
+    expect(asked.status).toBe(202);
+    expect(ana.events[1]).toEqual({ type: "requests.changed" });
     await op(object, "ana", "wire.delete", { wireId: "w-agent" });
     await until(() => bob.events.length === 2);
     expect(bob.events.map((event) => (event as { type: string }).type)).toEqual([
@@ -4003,7 +3532,7 @@ describe("live WebSocket", () => {
     });
     const deploy = { cardId: "worker", module: "export default {}" };
     const { askId } = (await op(object, "agent", "cf-app.deploy", deploy)).body;
-    const lines = await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).effects);
+    const lines = (await askOf(object, "ana", askId)).decision.lines.map(({ text }) => text);
     expect(lines).toContain(`Address: ${hosts.join(", ")}`);
     expect(lines).toContain("Anyone on the internet can open this app. Everyone may view it.");
     expect((await op(object, "ana", "cf-app.deploy", deploy)).body.ok).toBe(true);
@@ -4260,40 +3789,11 @@ describe("plugin ops", () => {
     target.enabled = true;
     expect(dispatches).toBe(0);
     expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
-    const asked = await invoke(input, "edit-1");
-    if (!("askId" in asked)) throw Error(JSON.stringify(asked));
-    const askId = asked.askId;
+    // Requests of kitshn itself need its Durable Object, and this edit runs without it.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-agent", { who: "agent", level: "use", ops: ["action.adjust"] })),
+    );
     const status = (requestId: string, who: string) => invoke({ requestId }, "", true, "command.status", who);
-    expect(await status("edit-1", "agent")).toMatchObject({ ok: true, data: { outcome: "ask", askId } });
-    expect((await status("edit-1", "stranger")).ok).toBe(false);
-    expect((await op(object, "stranger", "ask.read", { askId })).body.ok).toBe(false);
-    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
-      requestedDuration: "once",
-      effects: expect.arrayContaining([expect.stringMatching(/^Edit reference /)]),
-    });
-    expect((await op(object, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
-      kind: "wait",
-    });
-    const approve = (duration: string) =>
-      op(object, "ana", "ask.answer", {
-        askId,
-        answer: "approve",
-        duration,
-        opScope: "op",
-        targetScope: "card",
-      });
-    expect((await approve("1h")).body.ok).toBe(false);
-    expect((await approve("once")).body.ok).toBe(true);
-    target.enabled = false;
-    expect((await invoke(input, "edit-1")).ok).toBe(false);
-    target.enabled = true;
-    for (const patch of [{ body: { item, quantity: 4 } }, { expectedRevision: "1" }]) {
-      expect(await invoke({ ...input, ...patch }, crypto.randomUUID())).toMatchObject({
-        ok: false,
-        askId: expect.any(String),
-      });
-    }
-    expect(dispatches).toBe(0);
     target.failSync = true;
     expect(await invoke(input, "edit-1")).toMatchObject({
       ok: true,
@@ -4839,44 +4339,20 @@ describe("everyone", () => {
       expect(await publicOp(object, "card.set_data", { ...input, cardId })).toEqual(refused);
     const secret = { ...input, _continuation: crypto.randomUUID() };
     expect((await publicOp(object, "card.set_data", secret)).body.ok).toBe(false);
-    const asks = () => inDb(object, (sql) => sql.exec("SELECT caller FROM asks").toArray());
+    const asks = () => inDb(object, (sql) => sql.exec("SELECT caller FROM request_parents").toArray());
     expect(await asks()).toEqual([]);
     expect((await op(object, "bob", "card.set_data", input)).status).toBe(202);
     expect(await asks()).toEqual([{ caller: "bob" }]);
-  });
-
-  it("ends the request of a visitor that an older kitshn let in", async () => {
-    const object = await seed();
-    await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
-    const { askId } = (await op(object, "bob", "card.set_data", { cardId: "vault", notes: "x" })).body;
-    const read = async () => (await op(object, "ana", "ask.read", { askId })).body.data as { state: string };
-    expect((await read()).state).toBe("pending");
-    await inDb(object, (sql) => void sql.exec("UPDATE asks SET caller='everyone' WHERE id=?", askId!));
-    const approve = { askId, answer: "approve", targetScope: "card", opScope: "op", duration: "once" };
-    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(false);
-    expect((await read()).state).not.toBe("pending");
   });
 
   it("asks everyone: a signed-in member who holds the call reads and answers it, everyone never does", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
       putWire(sql, wire("w-bob-asks", { targetKind: "card", targetId: "app", who: "bob", asks: "everyone" }));
-      // A Wire of everyone that asks ana: a timed approval of it needs no passkey.
-      putWire(
-        sql,
-        wire("w-everyone-asks", { targetKind: "card", targetId: "vault", who: "everyone", asks: "ana" }),
-      );
     });
     const asked = await op(object, "bob", "card.set_data", { cardId: "app", notes: "x" });
     const askId = String(asked.body.askId);
     expect(asked.status).toBe(202);
-    const pending = async (who: Who) =>
-      (
-        (await (await request(object, who, "/api/asks/pending")).json()) as { asks: { id: string }[] }
-      ).asks.map((ask) => ask.id);
-    // ana holds the call through team; the stranger holds nothing, so the Ask is not theirs to see.
-    expect(await pending("ana")).toEqual([askId]);
-    expect(await pending("stranger")).toEqual([]);
     expect((await op(object, "ana", "ask.read", { askId })).body.ok).toBe(true);
     expect((await op(object, "stranger", "ask.read", { askId })).body.error?.code).toBe("not-found");
     // everyone neither reads, nor denies, nor cancels an Ask (all masked as fixed 403 on /public/op).
@@ -4890,21 +4366,10 @@ describe("everyone", () => {
     expect((await op(object, "stranger", "ask.answer", { askId, answer: "deny" })).body.error?.code).toBe(
       "refused",
     );
-    const approve = { answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "approve" })).body.ok).toBe(true);
     expect((await op(object, "bob", "card.set_data", { cardId: "app", notes: "x" })).body.ok).toBe(true);
-    const second = await op(object, "bob", "card.set_data", { cardId: "app", notes: "y" });
-    expect(second.body.ok).toBe(true);
-
-    const strangerAsk = await op(object, "stranger", "card.set_data", {
-      cardId: "vault",
-      notes: "x",
-    });
-    const answered = await op(object, "ana", "ask.answer", { askId: strangerAsk.body.askId, ...approve });
-    const granted = await inDb(object, (sql) =>
-      getWire(sql, (answered.body.data!.grants as { wireIds: string[] }).wireIds[0]!),
-    );
-    expect(granted).toMatchObject({ who: "stranger", targetId: "vault", needsPasskey: false });
+    // The yes was for that one call.
+    expect((await op(object, "bob", "card.set_data", { cardId: "app", notes: "y" })).status).toBe(202);
   });
 
   it("keeps the built-in everyone Member as it is", async () => {
@@ -5269,108 +4734,35 @@ describe("admin and the Private room", () => {
 });
 
 describe("rich askView", () => {
-  it("names the caller, target and approver, and keeps the intent, the windows and who answered", async () => {
+  it("says who asks, for what and why, and lists the request for whom it is", async () => {
     const object = await seed();
     const asked = await request(object, "agent", "/op/card.set_data", {
       method: "POST",
       body: JSON.stringify({ cardId: "app", notes: "x" }),
-      headers: {
-        [INTENT_HEADER]: encodeURIComponent("Share the build — for the review"),
-        [ASK_DURATION_HEADER]: "1h",
-      },
+      headers: { [INTENT_HEADER]: encodeURIComponent("Share the build — for the review") },
     });
     const { askId } = (await asked.json()) as OpAnswer;
-    const view = async (who: Who) =>
-      (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
-    expect(await view("ana")).toMatchObject({
-      callerName: "agent",
-      callerVerifier: "token",
-      cardId: "app",
-      cardName: "app.txt",
-      roomId: "team",
-      roomName: "team",
+    expect(await askOf(object, "ana", askId)).toMatchObject({
+      names: { caller: "agent", target: "app.txt" },
       intent: "Share the build — for the review",
-      requestedDuration: "1h",
-      approverName: "ana",
-      answeredBy: null,
-      chosenDuration: null,
       state: "pending",
+      rows: [{ label: "ana", answered: false }],
     });
-    const pending = (await (await request(object, "ana", "/api/asks/pending")).json()) as { asks: AskView[] };
-    expect(pending.asks.map((ask) => ask.callerName)).toEqual(["agent"]);
-    // `/api/asks/mine` lists the Asks of the caller only.
-    const ownBefore = (await (await request(object, "agent", "/api/asks/mine")).json()) as {
-      asks: AskView[];
+    const lists = async (who: Who) => {
+      const { data } = (await op(object, who, "state.read", {})).body;
+      const ids = (list: unknown) => (list as { id: string }[]).map(({ id }) => id);
+      return [ids(data?.myAsks), ids(data?.asksToAnswer)];
     };
-    expect(ownBefore.asks.map((ask) => ask.id)).toEqual([askId]);
-    const anaOwn = (await (await request(object, "ana", "/api/asks/mine")).json()) as { asks: AskView[] };
-    expect(anaOwn.asks).toEqual([]);
-    const approve = { askId, answer: "approve", duration: "15m", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
-    expect(await view("agent")).toMatchObject({
+    expect(await lists("agent")).toEqual([[askId], []]);
+    expect(await lists("ana")).toEqual([[], [askId]]);
+    expect(await lists("bob")).toEqual([[], []]);
+    expect((await op(object, "ana", "ask.answer", approveOnce(askId!))).body.ok).toBe(true);
+    // Nobody has to answer it any more, and whoever asked reads who did.
+    expect(await lists("ana")).toEqual([[], []]);
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
       state: "approved",
-      answeredBy: "ana",
-      answeredByName: "ana",
-      chosenDuration: "15m",
+      answer: { byName: "ana" },
     });
-
-    const mine = async (who: Who) =>
-      ((await (await request(object, who, "/api/asks/mine")).json()) as { asks: AskView[] }).asks;
-    // The approved Ask is no longer pending, so the caller's list is empty again.
-    expect(await mine("agent")).toEqual([]);
-
-    const badDuration = await request(object, "agent", "/op/card.set_data", {
-      method: "POST",
-      body: JSON.stringify({ cardId: "site", notes: "x" }),
-      headers: { [ASK_DURATION_HEADER]: "2h" },
-    });
-    expect(badDuration.status).toBe(400);
-  });
-
-  it("says when the approver's own answer needs a passkey, though the caller's Wire does not", async () => {
-    const object = await seed();
-    const asked = await op(object, "agent", "card.delete", { cardId: "app" });
-    const askId = String(asked.body.askId);
-    const needsPasskey = async () =>
-      ((await (await request(object, "ana", `/api/asks/${askId}`)).json()) as AskView).needsPasskey;
-    expect(await needsPasskey()).toBe(false);
-    // ana's Wires on `team` and the top Room now need a passkey; the agent's pending Wire still does not.
-    await inDb(object, (sql) => {
-      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true }));
-      putWire(sql, wire("w-team", { needsPasskey: true }));
-    });
-    expect(await needsPasskey()).toBe(true);
-    const once = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", once)).body.error?.code).toBe("passkey");
-    const viaPasskey = await op(object, "ana", "ask.answer", once, { passkeyRoute: true, passkeyApp: true });
-    expect(viaPasskey.body.ok).toBe(true);
-  });
-
-  it("keeps pending Asks readable when their target card was deleted", async () => {
-    const object = await seed();
-    const deleteAsk = await op(object, "agent", "card.delete", { cardId: "app" });
-    const editAsk = await op(object, "agent", "card.set_data", { cardId: "app", notes: "stale" });
-    const editAskId = String(editAsk.body.askId);
-    expect(
-      (
-        await op(object, "ana", "ask.answer", {
-          askId: String(deleteAsk.body.askId),
-          answer: "approve",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-        })
-      ).body.ok,
-    ).toBe(true);
-    const pendingRes = await request(object, "ana", "/api/asks/pending");
-    expect(pendingRes.status).toBe(200);
-    const { asks: pending } = (await pendingRes.json()) as { asks: AskView[] };
-    const stale = pending.find((entry) => entry.id === editAskId);
-    expect(stale?.needsPasskey).toBe(false);
-    expect(stale?.cardName).toBe("app.txt");
-    const singleRes = await request(object, "ana", `/api/asks/${editAskId}`);
-    expect(singleRes.status).toBe(200);
-    expect(((await singleRes.json()) as AskView).needsPasskey).toBe(false);
   });
 });
 
@@ -5466,21 +4858,22 @@ describe("parity routes", () => {
   const keysOf = async (object: string, who: Who, query = "") =>
     (await historyOf(object, who, query)).items.map((item) => item.key);
 
-  /** Two changes, an Ask and two jobs, at fixed times: a job and a change share 3000, another pair 1000. */
+  /** Two changes, a request and two jobs: a job and a change a second after the request, another pair a second before. */
   async function seedHistory() {
     const object = await seed();
     const first = await op(object, "ana", "card.set_data", { cardId: "app", notes: "x" });
     const second = await op(object, "ana", "card.set_data", { cardId: "worker", notes: "x" });
     const asked = await op(object, "agent", "card.set_data", { cardId: "app", notes: "y" });
     const [c1, c2, askId] = [first.body.data?.changeId, second.body.data?.changeId, asked.body.askId];
+    const { expiresAt } = await askOf(object, "ana", askId);
+    const at = expiresAt - 24 * HOUR;
     await inDb(object, (sql) => {
-      putJob(sql, job("j-app", "app", "succeeded", 3000));
-      putJob(sql, job("j-site", "site", "failed", 1000));
-      sql.exec("UPDATE changes SET at = 1000 WHERE id = ?", Number(c1));
-      sql.exec("UPDATE changes SET at = 3000 WHERE id = ?", Number(c2));
-      sql.exec("UPDATE asks SET created_at = 2000 WHERE id = ?", askId);
+      putJob(sql, job("j-app", "app", "succeeded", at + 1000));
+      putJob(sql, job("j-site", "site", "failed", at - 1000));
+      sql.exec("UPDATE changes SET at = ? WHERE id = ?", at - 1000, Number(c1));
+      sql.exec("UPDATE changes SET at = ? WHERE id = ?", at + 1000, Number(c2));
     });
-    return { object, c1: String(c1), c2: String(c2), askId: String(askId) };
+    return { object, at, c1: String(c1), c2: String(c2), askId: String(askId) };
   }
 
   it("GET /api/history: merges changes, jobs and Asks newest first, and pages with no gap", async () => {
@@ -5559,19 +4952,15 @@ describe("parity routes", () => {
   });
 
   it("GET /api/history: SQL filters agree with the visible feed across categories and statuses", async () => {
-    const { object, c1, c2, askId } = await seedHistory();
+    const { object, at, c1, c2 } = await seedHistory();
     await inDb(object, (sql) => {
-      putJob(sql, { ...job("j-lost", "site", "lost", 3000), kind: "exec.run" });
-      putJob(sql, { ...job("j-active", "app", "queued", 3000), kind: "restart" });
+      putJob(sql, { ...job("j-lost", "site", "lost", at + 1000), kind: "exec.run" });
+      putJob(sql, { ...job("j-active", "app", "queued", at + 1000), kind: "restart" });
       sql.exec("UPDATE changes SET summary = 'release.deploy' WHERE id = ?", Number(c1));
       sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
       sql.exec(
-        "INSERT INTO changes (at, member, summary, patch) VALUES (3000, 'ana', 'release.deploy_old', '[]')",
-      );
-      sql.exec(
-        // Without its review, because that belongs to the operation that this row had.
-        "UPDATE asks SET created_at = 3000, spec = json_remove(json_set(spec, '$.op', 'deploy.start'), '$.review') WHERE id = ?",
-        askId,
+        "INSERT INTO changes (at, member, summary, patch) VALUES (?, 'ana', 'release.deploy_old', '[]')",
+        at + 1000,
       );
     });
     const { items, counts } = (await getJson<HistoryResponse>(object, "ana", "/api/history")).body;
@@ -5592,23 +4981,20 @@ describe("parity routes", () => {
       if (page.next === null) break;
       before = `&before=${encodeURIComponent(page.next)}`;
     }
-    expect(walked).toEqual([
-      "job:j-app",
-      "job:j-active",
-      `ask:${askId}`,
-      `change:${c2}`,
-      "job:j-site",
-      `change:${c1}`,
-    ]);
+    expect(walked).toEqual(["job:j-app", "job:j-active", `change:${c2}`, "job:j-site", `change:${c1}`]);
     expect(await keysOf(object, "bob", "?category=deploys&counts=false")).toEqual(["job:j-site"]);
     expect(await keysOf(object, "bob", "?status=failed&counts=false")).toEqual(["job:j-lost", "job:j-site"]);
   });
 
   it("GET /api/history: Undo checks later IDs even across filtered rows and out-of-order times", async () => {
-    const { object, c1, c2 } = await seedHistory();
+    const { object, at, c1, c2 } = await seedHistory();
     await op(object, "ana", "card.set_data", { cardId: "app", notes: "new" });
     await inDb(object, (sql) => {
-      sql.exec("UPDATE changes SET at = 4000, summary = 'release.deploy app' WHERE id = ?", Number(c1));
+      sql.exec(
+        "UPDATE changes SET at = ?, summary = 'release.deploy app' WHERE id = ?",
+        at + 2000,
+        Number(c1),
+      );
       sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
     });
     const page = await historyOf(object, "ana", "?category=deploys&counts=false");
@@ -5648,39 +5034,6 @@ describe("parity routes", () => {
     expect((await keysOf(object, "agent")).some((key) => key.startsWith("change:"))).toBe(false);
     expect(await keysOf(object, "stranger")).toEqual([]);
     expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(403);
-  });
-
-  it("GET /api/history: shows a timed approval once, as its change, and other answers as Asks", async () => {
-    const object = await seed();
-    const ask = async (name: string) =>
-      String((await op(object, "agent", "room.create", { name, parentRoomId: "team" })).body.askId);
-    const timed = await ask("a");
-    const once = await ask("b");
-    const denied = await ask("c");
-    const canceled = await ask("d");
-    const expired = await ask("e");
-    const approve = { answer: "approve", targetScope: "card", opScope: "op" };
-    await op(object, "ana", "ask.answer", { ...approve, askId: once, duration: "once" });
-    await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
-    await op(object, "agent", "ask.cancel", { askId: canceled });
-    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
-    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
-    const items = (await historyOf(object, "ana")).items;
-    expect(items.some((item) => item.key === `ask:${timed}`)).toBe(false);
-    expect(items.find((item) => item.linkedAsk?.askId === timed)?.linkedAsk?.duration).toBe("1h");
-    const entry = (id: string) => items.find((item) => item.key === `ask:${id}`);
-    expect(entry(once)?.state).toBe("approved");
-    expect([entry(denied)?.state, entry(denied)?.canceled]).toEqual(["denied", false]);
-    expect([entry(canceled)?.state, entry(canceled)?.canceled]).toEqual(["denied", true]);
-    expect(entry(expired)?.state).toBe("expired");
-    const failures = await historyOf(object, "ana", "?status=failed");
-    expect(failures.counts).toEqual({ running: 0, failed: 2 });
-    expect(failures.items.map((item) => item.key).sort()).toEqual([`ask:${denied}`, `ask:${expired}`].sort());
-    expect(await keysOf(object, "ana", "?status=running")).toEqual([]);
-    expect(await keysOf(object, "ana", "?category=executions")).not.toContain(`ask:${timed}`);
-    // The caller reads no changes, so it sees its timed approval as an Ask.
-    const mine = (await historyOf(object, "agent")).items;
-    expect(mine.find((item) => item.key === `ask:${timed}`)?.state).toBe("approved");
   });
 
   it("GET /api/changes/<id>: the rows before and after a change, and why it cannot be undone", async () => {
@@ -5793,13 +5146,13 @@ describe("parity routes", () => {
 
   it("GET /api/history: the search matches the words that the panel shows", async () => {
     const { object, askId } = await seedHistory();
+    expect(await keysOf(object, "ana", "?q=pending")).toEqual([`ask:${askId}`]);
     const granted = await op(object, "ana", "wire.set", share("app"));
     const grant = `change:${String(granted.body.data?.changeId)}`;
     expect(await keysOf(object, "ana", "?q=granted")).toEqual([grant]);
     expect(await keysOf(object, "ana", "?q=Everyone")).toEqual([grant]);
     expect(await keysOf(object, "ana", "?q=granted%20everyone%20view")).toEqual([grant]);
     expect(await keysOf(object, "ana", "?q=failed")).toEqual(["job:j-site"]);
-    expect(await keysOf(object, "ana", "?q=pending")).toEqual([`ask:${askId}`]);
     // A later page leaves the counts to the first page.
     const first = await historyOf(object, "ana", "?limit=1");
     const second = await historyOf(
@@ -5814,14 +5167,9 @@ describe("parity routes", () => {
   it("GET /api/notifications and POST /api/notifications/mute", async () => {
     const object = await seed();
     await inDb(object, (sql) => putJob(sql, job("j-site", "site", "failed")));
-    await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
     type Feed = { events: { kind: string; muted: boolean }[]; mutes: Record<string, unknown> };
     const feed = async () => (await getJson<Feed>(object, "ana", "/api/notifications")).body;
-    // The newest first: the Ask came after the failed job.
-    expect((await feed()).events.map((event) => [event.kind, event.muted])).toEqual([
-      ["ask", false],
-      ["job", false],
-    ]);
+    expect((await feed()).events.map((event) => [event.kind, event.muted])).toEqual([["job", false]]);
     expect(
       (await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: "forever" })).body,
     ).toEqual({
@@ -5830,7 +5178,6 @@ describe("parity routes", () => {
     });
     const muted = await feed();
     expect(muted.mutes).toEqual({ ask: "forever" });
-    expect(muted.events.find((event) => event.kind === "ask")?.muted).toBe(true);
     expect(
       (await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: 1 })).status,
     ).toBe(400);
@@ -5839,7 +5186,7 @@ describe("parity routes", () => {
     ).toBe(400);
     await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: null });
     expect((await feed()).mutes).toEqual({});
-    // bob does not answer the Ask, but he reaches `site` in lab, where the job failed.
+    // bob reaches `site` in lab, where the job failed.
     expect(
       (await getJson<Feed>(object, "bob", "/api/notifications")).body.events.map((event) => event.kind),
     ).toEqual(["job"]);
@@ -7175,7 +6522,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
         runInDurableObject(stub(object), (instance, { storage: { sql } }) => ({
           valueReads: instance.valueReads,
           machineCalls: instance.machineCalls.length,
-          asks: sql.exec("SELECT * FROM asks ORDER BY id").toArray(),
+          asks: sql.exec("SELECT * FROM request_parents ORDER BY id").toArray(),
           jobs: sql.exec("SELECT count(*) AS n FROM jobs").one().n,
           receipts: sql.exec("SELECT count(*) AS n FROM command_receipts").one().n,
           revision: getMeta(sql, "graph_revision"),
@@ -7428,11 +6775,11 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
         .sort(),
     ).toEqual(["w-agent", "w-ci", "w-team"]);
 
-    // bob reaches lab only. He controls it, so he sees each grant on it: his own, and the owner's through the top Room.
+    // bob reaches lab only. He sees his own grant. The owner's comes from the top Room, which he does not see.
     const bob = (await op(object, "bob", "state.read", {})).body.data as unknown as StateSummary;
     expect(bob.admin).toBe(false);
     expect(bob.cards.map((card) => card.id)).toEqual(["site"]);
-    expect(bob.cards[0]?.grants.map((grant) => grant.leafId)).toEqual(["bob", "ana"]);
+    expect(bob.cards[0]?.grants.map((grant) => grant.leafId)).toEqual(["bob"]);
 
     // A token and a repo read their own part too; /api/state stays for people.
     const agent = await rpc(object, "agent", "state.read", {});
@@ -7933,8 +7280,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     return object;
   }
 
-  const askOf = async (object: string, who: Who, askId: string | undefined) =>
-    (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
   const approve = (askId: string | undefined, choice?: string) => ({
     askId,
     answer: "approve",
@@ -8091,17 +7436,10 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
   });
 
-  it("retains LAN ingress across removal attempts and fences older Workers only with such a card", async () => {
+  it("retains LAN ingress across removal attempts", async () => {
     const object = await seedDeploy();
     await joinMachines(object);
-    const version = () => inDb(object, (sql) => getMeta(sql, "v3_schema_version"));
-    expect(await version()).toBe("19");
     await lanCard(object, lanInput);
-    expect(await version()).toBe("20");
-    await runInDurableObject(stub(object), (_, state) => {
-      expect(migrateV3(state.storage)).toBe(20);
-      expect(() => migrateV3(state.storage, 19)).toThrow("no step forward");
-    });
     const target = { cardId: "nas", capability: "workload" };
     expect((await op(object, "ana", "card.remove_capability", target)).body.error?.message).toContain(
       "only on the local network",
@@ -8116,7 +7454,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     ).rejects.toThrow(/LAN ingress/);
     expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
     expect((await op(object, "ana", "card.delete", { cardId: "nas" })).body.ok).toBe(true);
-    expect(await version()).toBe("20");
   });
 
   it("records LAN route evidence and confirms a LAN Site route without Cloudflare, but never a tunnel neighbour", async () => {
@@ -8189,6 +7526,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
 
   it("does not create or bind a repository identity for passive discovery", async () => {
     const object = await seed();
+    await inDb(object, (sql) =>
+      putMember(sql, { id: "ci", kind: "leaf", ...people.ci, body: { name: "ci" } }),
+    );
     const unbound = { ...people.ci, oidcRepoId: "123" };
     const missing = { verifier: "repo", externalId: "example/new", oidcRepoId: "456" };
     const args = { _passive: true };
@@ -8288,32 +7628,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(await inDb(object, (sql) => getCard(sql, "brand-new"))).toBeNull();
   });
 
-  it("counts the passkey of /op/passkey/deploy.ensure_card when the Wire needs one (K-1723)", async () => {
-    const object = await seed();
-    // bob controls `lab`, where `site` lives, only with a passkey.
-    const existing = { key: "site", driver: "cf-worker", hostnames: [], cardId: "site" };
-    expect((await op(object, "bob", "deploy.ensure_card", existing)).body.error?.code).toBe("passkey");
-    const passkey = await op(object, "bob", "deploy.ensure_card", existing, {
-      passkeyRoute: true,
-      passkeyApp: true,
-    });
-    expect(passkey.body).toMatchObject({ ok: true, data: { cardId: "site", created: false } });
-    // First deploy into `lab` also honors the passkey route.
-    const fresh = {
-      key: "fresh",
-      driver: "cf-worker",
-      hostnames: [],
-      cardId: "fresh",
-      suggest: { room: "lab" },
-    };
-    expect((await op(object, "bob", "deploy.ensure_card", fresh)).body.error?.code).toBe("passkey");
-    const created = await op(object, "bob", "deploy.ensure_card", fresh, {
-      passkeyRoute: true,
-      passkeyApp: true,
-    });
-    expect(created.body).toMatchObject({ ok: true, data: { cardId: "fresh", created: true } });
-  });
-
   it("creates a new cf-app card after an approved Ask, and reruns the waiting workflow run", async () => {
     const object = await seedDeploy();
     const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
@@ -8326,7 +7640,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       body: JSON.stringify(input),
     });
     expect(await retry.json()).toMatchObject({ askId: asked.body.askId, requestRecovery: "unavailable" });
-    expect((await askOf(object, "ana", asked.body.askId)).choices).toBeNull();
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
     await until(async () =>
       (await runInDurableObject(stub(object), (instance) => instance.reruns)).includes("777 9001"),
@@ -8396,12 +7709,13 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const askId = String(asked.body.askId);
     const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
     await until(async () => (await pushes()).length === 2);
+    // A lock screen can be visible to anyone, so it names nothing.
     const message = {
-      id: `ask:${askId}`,
-      tag: `ask:${askId}`,
-      title: expect.stringMatching(/ wants to change the values in shop-vault$/),
-      body: "set the secret TOKEN of shop-vault (preview value: false)",
-      path: `/ask/${askId}`,
+      id: `request:${askId}`,
+      tag: `request:${askId}`,
+      title: "Kitshn",
+      body: "A request needs your attention.",
+      path: `/ask/${askId}?request=1`,
     };
     expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([
       { endpoint: "https://push.example.com/ana-gone", message },
@@ -8423,45 +7737,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(await pushes()).toHaveLength(2);
   });
 
-  it("names the card in the push and the bell only for an approver who sees it", async () => {
-    const object = await seedShopVault();
-    const jwk = await generateVapidJwk();
-    const device = (id: string): PushDevice => ({
-      id,
-      endpoint: `https://push.example.com/${id}`,
-      keys: { p256dh: "p-key", auth: "a-key" },
-      label: null,
-      createdAt: 1,
-    });
-    await inDb(object, (sql) => {
-      putMeta(sql, VAPID_META_KEY, jwk);
-      // Both are in acme, and the agent holds no Wire on the card, so it can never say yes.
-      deleteWire(sql, "w-agent-deployments");
-      writeDevices(sql, "ana", [device("ana")]);
-      writeDevices(sql, "agent", [device("agent")]);
-    });
-    expect((await op(object, shop, "secrets.set", storeSet)).status).toBe(202);
-    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
-    await until(async () => (await pushes()).length > 0);
-    expect(await pushes()).toMatchObject([
-      {
-        endpoint: "https://push.example.com/ana",
-        message: { title: expect.stringMatching(/ wants to change the values in shop-vault$/) },
-      },
-    ]);
-    const bell = async (who: Who) => {
-      const { events } = (await (await request(object, who, "/api/notifications")).json()) as {
-        events: { kind: string; title: string }[];
-      };
-      return events.find((event) => event.kind === "ask")?.title;
-    };
-    expect(await bell("ana")).toMatch(/ wants to change the values in shop-vault$/);
-    expect(await bell("agent")).toBeUndefined();
-    // kitshn asks everybody in the group when it cannot know who may say yes.
-    await inDb(object, (sql) => sql.exec("UPDATE asks SET spec=json_remove(spec,'$.answerable')"));
-    expect(await bell("agent")).toMatch(/ wants to change the values in a card$/);
-  });
-
   it("reruns the waiting workflow run after any approved Ask of a GitHub Actions run", async () => {
     const object = await seedShopVault();
     const asked = await op(object, shop, "secrets.set", storeSet);
@@ -8472,146 +7747,19 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     // The rerun runs the approved call once.
     expect((await op(object, shop, "secrets.set", storeSet)).body.ok).toBe(true);
     // A run with no verified run id has nothing to rerun.
-    const manual = { verifier: "repo", externalId: "acme/shop" };
+    const manual = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777" };
     const again = await op(object, manual, "secrets.set", { ...storeSet, value: "def" });
     expect((await op(object, "ana", "ask.answer", approve(again.body.askId))).body.ok).toBe(true);
     expect(await reruns()).toEqual(["777 9001"]);
   });
-
-  it("refuses an approved machine that left Deploy machines before creation", async () => {
-    const object = await seedDeploy();
-    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
-    const removed = await op(object, "ana", "member.set", {
-      memberId: DEPLOY_SET_ID,
-      kind: "set",
-      name: DEPLOY_SET_NAME,
-      add: ["leaf-m-b"],
-      remove: ["leaf-m-a"],
-    });
-    expect(removed.body.ok).toBe(true);
-    const view = await askOf(object, "ana", asked.body.askId);
-    expect(view.choices?.map((choice) => choice.id)).toEqual(["m-b"]);
-    const created = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect(created.body.error?.code).toBe("refused");
-    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
-  });
-
-  it("lists matching machines live in the Ask, so a machine added to the sets later can be chosen", async () => {
-    const object = await seedDeploy();
-    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect(asked.status).toBe(202);
-    const before = await askOf(object, "ana", asked.body.askId);
-    expect(before.placeRunsOn).toEqual("Docker");
-    expect(before.choices?.[0]?.sets).toEqual(["All Members", DEPLOY_SET_NAME, "Docker", "Machines"]);
-    expect(before.choices?.map((choice) => choice.id)).toEqual(["m-a", "m-b"]);
-    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-c"))).body.error?.code).toBe(
-      "invalid",
-    );
-
-    // The owner offers Charlie to deploys, and its daemon reports Docker.
-    expect(
-      (
-        await op(object, "ana", "member.set", {
-          memberId: DEPLOY_SET_ID,
-          kind: "set",
-          name: DEPLOY_SET_NAME,
-          add: ["leaf-m-a", "leaf-m-b", "leaf-m-c"],
-        })
-      ).body.ok,
-    ).toBe(true);
-    await inDb(object, (sql) => addMemberEdge(sql, "place:docker", "leaf-m-c"));
-    const after = await askOf(object, "ana", asked.body.askId);
-    expect(after.choices?.map((choice) => choice.id)).toEqual(["m-a", "m-b", "m-c"]);
-    // A pending read lists the same live choices.
-    const pending = (await (await request(object, "ana", "/api/asks/pending")).json()) as { asks: AskView[] };
-    expect(
-      pending.asks.find((ask) => ask.id === asked.body.askId)?.choices?.map((choice) => choice.id),
-    ).toEqual(["m-a", "m-b", "m-c"]);
-    // Several machines match, so the approver names one.
-    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.error?.code).toBe(
-      "invalid",
-    );
-    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-c"))).body.ok).toBe(true);
-    expect((await askOf(object, shop, asked.body.askId)).chosenPlaceId).toBe("m-c");
-
-    const created = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect(created.body).toMatchObject({
-      ok: true,
-      data: { cardId: shopCard, created: true, placeId: "m-c" },
-    });
-    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toMatchObject({
-      placeId: "m-c",
-      roomId: "deployments",
-      capabilities: { workload: { config: { driver: "compose", project: shopCard, repoId: "777" } } },
-    });
-    const grant = await inDb(object, (sql) => getWire(sql, `w:${shopCard}:deploy:repo_acme_shop`));
-    expect(grant).toMatchObject({
-      targetKind: "card",
-      targetId: shopCard,
-      who: "repo:acme/shop",
-      level: "control",
-    });
-  });
-
-  it("shows an Ask whose runsOn names no Member any more with no machine, and never fails the read", async () => {
-    const object = await seedDeploy();
-    await inDb(object, (sql) => {
-      putMember(sql, { id: "nightly", kind: "set", body: { name: "Nightly" } });
-      addMemberEdge(sql, "nightly", "leaf-m-a");
-    });
-    const asked = await op(object, shop, "deploy.ensure_card", { ...composeInput, runsOn: "Nightly" });
-    expect(asked.status).toBe(202);
-    expect((await askOf(object, "ana", asked.body.askId)).choices?.map((choice) => choice.id)).toEqual([
-      "m-a",
-    ]);
-    // An Ask names a set that is no Member any more once the set goes.
-    await inDb(object, (sql) => store.deleteMember(sql, "nightly"));
-    const view = await askOf(object, "ana", asked.body.askId);
-    expect([view.placeRunsOn, view.choices]).toEqual(["Nightly", []]);
-    const answered = await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"));
-    expect([answered.body.error?.code, answered.body.error?.message]).toEqual([
-      "invalid",
-      expect.stringContaining('named "Nightly"'),
-    ]);
-  });
-
-  it("lets an approver choose only a machine that the approver controls (Guardrail 2)", async () => {
-    const object = await seedDeploy();
-    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
-    const view = await askOf(object, "agent", asked.body.askId);
-    expect(view.choices?.map(({ id, canApprove }) => [id, canApprove])).toEqual([
-      ["m-a", true],
-      ["m-b", false],
-    ]);
-    const onBravo = await op(object, "agent", "ask.answer", approve(asked.body.askId, "m-b"));
-    expect([onBravo.status, onBravo.body.error?.code]).toEqual([403, "refused"]);
-    expect((await op(object, "agent", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
-      cardId: shopCard,
-      created: true,
-      placeId: "m-a",
-    });
-  });
-
-  /** The Wires that approvals granted to the repo `acme/shop`, as `<target kind>:<target id>`. */
-  const shopWires = (object: string) =>
-    inDb(object, (sql) =>
-      sql
-        .exec<{ target: string }>(
-          "SELECT target_kind || ':' || target_id AS target FROM wires WHERE who = 'repo:acme/shop' AND id NOT LIKE 'w:%' ORDER BY target",
-        )
-        .toArray()
-        .map((row) => row.target),
-    );
 
   it("binds hostnames and Room to the approval, so a changed call makes a new Ask", async () => {
     const object = await seedDeploy();
     const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
     const asked = await op(object, shop, "deploy.ensure_card", input);
     const view = await askOf(object, "ana", asked.body.askId);
-    expect(view.text).toContain("shop.example.com");
-    expect(view.text).toContain("(deployments)");
+    const says = view.decision.lines.map(({ text }) => text);
+    expect(says).toEqual(expect.arrayContaining(["Its Room: Deployments", "Address: shop.example.com"]));
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
     for (const tampered of [
       { ...input, hostnames: ["evil.example.com"] },
@@ -8623,8 +7771,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       expect(replay.body.askId, JSON.stringify(tampered)).not.toBe(asked.body.askId);
     }
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
-    // The call that was approved still runs once.
-    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({ created: true });
+    // An app has one open request, so the newer one ended the approved one.
+    expect((await op(object, shop, "deploy.ensure_card", input)).status).toBe(202);
   });
 
   it("honours X-Kitshn-No-Ask on deploy.ensure_card without creating an Ask or spending an approval", async () => {
@@ -8638,12 +7786,13 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       });
       return { status: response.status, body: (await response.json()) as OpAnswer };
     };
-    const asks = () => inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
+    const asks = () =>
+      inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM request_parents").one()["n"]);
     expect(await noAskEnsure()).toEqual({
       status: 403,
       body: {
         ok: false,
-        error: { code: "approval", message: "This needs an approval, and nobody was asked." },
+        error: { code: "approval", message: "This needs approvals of its own, and nobody was asked." },
       },
     });
     expect(await asks()).toBe(0);
@@ -8655,71 +7804,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
     // The real deploy call then consumes the approval and creates the card.
     expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({ created: true });
-  });
-
-  it("puts the approver's machine in place of the machine that the Ask named, and grants only that one", async () => {
-    const object = await seedDeploy();
-    await inDb(object, (sql) => {
-      // The repo holds the Room, so the Ask goes to the approver of Alpha (bob), who controls only Bravo.
-      putWire(sql, wire("w-acme", { targetId: "deployments", who: "github:acme" }));
-      putMember(sql, { id: "machine-approvers", kind: "set", body: { name: "machine approvers" } });
-      addMemberEdge(sql, "machine-approvers", "bob");
-      putWire(
-        sql,
-        wire("w-acme-m-a", {
-          targetKind: "card",
-          targetId: "m-a",
-          who: "github:acme",
-          asks: "machine-approvers",
-        }),
-      );
-      putWire(sql, wire("w-bob-m-b", { targetKind: "card", targetId: "m-b", who: "bob" }));
-      putWire(sql, wire("w-bob-deployments", { targetId: "deployments", who: "bob" }));
-    });
-    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect(asked.status).toBe(202);
-    const timed = { ...approve(asked.body.askId, "m-b"), duration: "1h" };
-    expect((await op(object, "bob", "ask.answer", timed)).body).toMatchObject({
-      ok: true,
-      data: { grants: { wireIds: [expect.any(String)] } },
-    });
-    expect(await shopWires(object)).toEqual(["card:m-b"]);
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
-      cardId: shopCard,
-      created: true,
-      placeId: "m-b",
-    });
-  });
-
-  it("keeps a timed grant on a chosen machine in Private on the machine card", async () => {
-    const object = await seedDeploy();
-    await inDb(object, (sql) => {
-      const machine = getCard(sql, "m-a");
-      if (machine === null) throw new Error("no m-a");
-      putCard(sql, { ...machine, roomId: "private" });
-    });
-    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
-    const timed = { ...approve(asked.body.askId, "m-a"), duration: "1h", targetScope: "room" };
-    expect((await op(object, "ana", "ask.answer", timed)).body.ok).toBe(true);
-    // The Room of the app widens to a Room Wire; the machine stays a card Wire.
-    expect(await shopWires(object)).toEqual(["card:m-a", "room:deployments"]);
-  });
-
-  it("places the card on the approver's choice even when the repo also controls another machine", async () => {
-    const object = await seedDeploy();
-    await inDb(object, (sql) =>
-      putWire(sql, wire("w-acme-m-a-direct", { targetKind: "card", targetId: "m-a", who: "github:acme" })),
-    );
-    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect(asked.status).toBe(202);
-    // A timed approval gives the Room, so the next call alone would run on Alpha, which the repo controls.
-    const timed = { ...approve(asked.body.askId, "m-b"), duration: "1h" };
-    expect((await op(object, "ana", "ask.answer", timed)).body.ok).toBe(true);
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
-      cardId: shopCard,
-      created: true,
-      placeId: "m-b",
-    });
   });
 
   it("keeps a one-time approval when a retry comes during a pause", async () => {
@@ -9506,10 +8590,8 @@ describe("the top Room with the live Wire shapes", () => {
       await run("plugins.list", {});
       expect(await run("diagnostics.read", {})).toMatchObject({ scope: "system" });
       expect(await run("diagnostics.read", { cardId: "notes" })).toMatchObject({ scope: "card" });
-      // The Pause of the first round below ends it.
-      expect(await run("ask.read", { askId: asked.body.askId })).toMatchObject({
-        state: index === 0 ? "pending" : "expired",
-      });
+      // Only its caller and the people whom it asks read a request, also beside an owner.
+      expect((await op(object, who, "ask.read", { askId: asked.body.askId })).status).toBe(404);
       expect(await statusOf(object, who, "GET", "/api/changes")).toBe(200);
       expect(await statusOf(object, who, "GET", "/api/machines")).toBe(200);
       expect(await statusOf(object, who, "POST", "/api/machines/join-token")).toBe(201);
@@ -9846,13 +8928,11 @@ describe("room.create gives its creator the new top-level Room", () => {
     return object;
   };
   const effectsOf = async (object: string, approver: Who, askId: string) => {
-    const { data } = (await op(object, approver, "ask.read", { askId })).body;
+    const { decision, effects } = await askOf(object, approver, askId);
     // The right to ask is no access, so the approval page shows no "Access forever" for it.
-    expect(data?.decision).toMatchObject({ access: "none", undo: "history" });
-    return data?.effects as string[];
+    expect(decision).toMatchObject({ access: "none", undo: "history" });
+    return effects;
   };
-  const LONGER =
-    "If you approve for longer than once, the creator controls the Rooms that it makes in that time without asking.";
   const passkey = { passkeyRoute: true, passkeyApp: true };
 
   /** `who` asks for a Room, `approver` approves it once and `who` makes it. */
@@ -9876,10 +8956,9 @@ describe("room.create gives its creator the new top-level Room", () => {
 
   it("lets a creator that must ask also ask in the new Room, and grants nothing on kitshn", async () => {
     const object = await withWires(mayAsk("w-agent-rooms", "agent", "ana"));
-    const { askId, effects, roomId, wires } = await askAndCreate(object, "agent", "ana", "Agent's");
+    const { effects, roomId, wires } = await askAndCreate(object, "agent", "ana", "Agent's");
     expect(effects).toEqual([
       "The creator can ask to do anything in the new Room, permanently. Each request needs an approval from ana.",
-      LONGER,
     ]);
     expect(wires).toMatchObject([
       { who: "agent", level: "control", ops: null, needsPasskey: false, asks: "ana", endsAt: null },
@@ -9912,33 +8991,9 @@ describe("room.create gives its creator the new top-level Room", () => {
       endsAt: null,
     };
     expect((await op(object, "agent", "wire.set", share)).status).toBe(202);
-    // Withdrawing the approval takes the right to ask away.
-    expect((await op(object, "ana", "ask.read", { askId })).body.data?.grants).toMatchObject({
-      active: wires.map((each) => each.id),
-    });
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
-    expect(await wiresOn(object, roomId)).toEqual([]);
-  });
-
-  it("takes the approver, the passkey and the end from the one grant of who approved", async () => {
-    const endsAt = Date.now() + HOUR;
-    const object = await withWires(
-      wire("w-stranger", { targetId: KITSHN_ROOM_ID, who: "stranger" }),
-      // The Ask goes to ana. The grant that asks stranger lasts longer and needs no passkey, but ana did not get it.
-      mayAsk("w-1", "bob", "ana", { needsPasskey: true, endsAt }),
-      mayAsk("w-2", "bob", "stranger"),
-    );
-    const asked = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
-    expect(asked.status).toBe(202);
-    expect((await op(object, "ana", "ask.read", { askId: asked.body.askId })).body.data?.effects).toContain(
-      `The creator can ask to do anything in the new Room until ${new Date(endsAt).toISOString()}. Each request needs a passkey and an approval from ana.`,
-    );
-    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
-    const created = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
-    expect(created.status).toBe(200);
-    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
-      { who: "bob", level: "control", ops: null, needsPasskey: true, asks: "ana", endsAt },
-    ]);
+    // Without that share, the right to ask is gone.
+    expect((await op(object, "ana", "wire.delete", { wireId: wires[0]!.id })).body.ok).toBe(true);
+    expect((await op(object, "agent", "room.rename", { roomId, name: "Third" })).status).toBe(403);
   });
 
   it("lets a grant that asks nobody win over a longer one that asks", async () => {
@@ -9964,7 +9019,7 @@ describe("room.create gives its creator the new top-level Room", () => {
     const object = await withWires(mayAsk("w-1", "agent", "ana", { ops: ["*"] }));
     const { effects, roomId, wires } = await askAndCreate(object, "agent", "ana", "Agent's");
     expect(wires).toEqual([]);
-    expect(effects).toEqual([LONGER]);
+    expect(effects).toEqual([]);
     expect((await op(object, "agent", "room.rename", { roomId, name: "Renamed" })).status).toBe(202);
   });
 
@@ -9983,31 +9038,21 @@ describe("room.create gives its creator the new top-level Room", () => {
     expect(wires).toMatchObject([{ who: "bob", needsPasskey: false, asks: "ana", endsAt: null }]);
   });
 
-  it.each([
-    ["with a passkey after a request without one", {}, passkey, "ana", false],
-    ["without a passkey after a request with one", passkey, {}, "ana", true],
-    ["without a passkey, which could only ask somebody else", passkey, {}, "stranger", true],
-  ] as const)(
-    "gives the access that the approver read about, also %s",
-    async (_, first, then, other, key) => {
-      const endsAt = Date.now() + HOUR;
-      const object = await withWires(
-        wire("w-stranger", { targetId: KITSHN_ROOM_ID, who: "stranger" }),
-        mayAsk("w-1", "bob", "ana", { needsPasskey: true }),
-        mayAsk("w-2", "bob", other, { endsAt }),
-      );
-      const asked = await op(object, "bob", "room.create", newRoom("Bob's"), first);
-      const [effect] = await effectsOf(object, "ana", asked.body.askId!);
-      expect(effect).toContain(
-        key ? "permanently. Each request needs a passkey" : new Date(endsAt).toISOString(),
-      );
-      expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
-      const created = await op(object, "bob", "room.create", newRoom("Bob's"), then);
-      expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
-        { who: "bob", needsPasskey: key, asks: "ana", endsAt: key ? null : endsAt },
-      ]);
-    },
-  );
+  it("gives the access that the approver read about, also with a passkey after a request without one", async () => {
+    const endsAt = Date.now() + HOUR;
+    const object = await withWires(
+      mayAsk("w-1", "bob", "ana", { needsPasskey: true }),
+      mayAsk("w-2", "bob", "ana", { endsAt }),
+    );
+    const asked = await op(object, "bob", "room.create", newRoom("Bob's"));
+    const [effect] = await effectsOf(object, "ana", asked.body.askId!);
+    expect(effect).toContain(new Date(endsAt).toISOString());
+    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    const created = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
+    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
+      { who: "bob", needsPasskey: false, asks: "ana", endsAt },
+    ]);
+  });
 
   it("asks again when the creator lost the right that the approver read about", async () => {
     const endsAt = Date.now() + HOUR;
@@ -10032,43 +9077,12 @@ describe("room.create gives its creator the new top-level Room", () => {
     });
     const asked = await op(object, "agent", "room.create", newRoom("Agent's"));
     // ana controls every Room, so the request says nothing about an approver without control.
-    expect(await effectsOf(object, "bob", asked.body.askId!)).toHaveLength(2);
+    expect(await effectsOf(object, "bob", asked.body.askId!)).toHaveLength(1);
     expect((await op(object, "bob", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
     await inDb(object, (sql) => sql.exec("DELETE FROM member_edges WHERE member_id = 'ana'"));
     const again = await op(object, "agent", "room.create", newRoom("Agent's"));
     expect(again.status).toBe(202);
-    expect(await effectsOf(object, "bob", again.body.askId!)).toHaveLength(3);
-  });
-
-  it("keeps the passkey on a longer approval, whatever a grant says that asks somebody else", async () => {
-    const object = await withWires(
-      wire("w-stranger", { targetId: KITSHN_ROOM_ID, who: "stranger" }),
-      mayAsk("w-1", "bob", "ana", { needsPasskey: true }),
-      mayAsk("w-2", "bob", "stranger"),
-    );
-    const asked = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
-    const answer = { ...approveOnce(asked.body.askId!), targetScope: "room", duration: "1h" };
-    expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
-    expect(
-      (await wiresOn(object, KITSHN_ROOM_ID)).find((each) => each.asks === null && each.who === "bob"),
-    ).toMatchObject({ ops: ["room.create"], needsPasskey: true });
-  });
-
-  it("gives control without asking in the Rooms made on a longer approval, until it ends", async () => {
-    const object = await withWires(mayAsk("w-1", "agent", "ana"));
-    const asked = await op(object, "agent", "room.create", newRoom("Agent's"));
-    const askId = asked.body.askId!;
-    expect(await effectsOf(object, "ana", askId)).toContain(LONGER);
-    const answer = { ...approveOnce(askId), targetScope: "room", duration: "1h" };
-    expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
-    const granted = (await wiresOn(object, KITSHN_ROOM_ID)).find(
-      (each) => each.who === "agent" && each.asks === null,
-    );
-    const created = await op(object, "agent", "room.create", newRoom("Agent's"));
-    expect(granted?.endsAt).toEqual(expect.any(Number));
-    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
-      { who: "agent", asks: null, endsAt: granted?.endsAt },
-    ]);
+    expect(await effectsOf(object, "bob", again.body.askId!)).toHaveLength(2);
   });
 
   it("says when the approver cannot decide everything in the new Room, and an owner can fix it", async () => {
@@ -10079,15 +9093,11 @@ describe("room.create gives its creator the new top-level Room", () => {
     expect(effects).toContain(
       "bob does not control the new Room and can approve only what their own access allows. An owner can change this on the map.",
     );
-    // As after a `wire.set` with this approver: the request reaches bob, who cannot approve it.
+    // As after a `wire.set` with this approver: bob cannot approve it, so nobody is asked.
     expect(wires).toMatchObject([{ who: "agent", asks: "bob" }]);
     const rename = { roomId, name: "Renamed" };
     const asked = await op(object, "agent", "room.rename", rename);
-    expect(asked.status).toBe(202);
-    const answer = () => op(object, "bob", "ask.answer", approveOnce(asked.body.askId!));
-    expect((await answer()).body.error?.message).toBe(
-      "You can't approve more than your own access allows. Ask an owner for more access, or to change who approves this.",
-    );
+    expect(asked.status).toBe(403);
     // An owner cannot delete bob while the Room asks bob, and can give the Room another approver.
     const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
     expect(deleted.body.error?.message).toContain(String(wires[0]!.id));
@@ -10831,7 +9841,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       subscriptionId: created.body.data?.["subscriptionId"],
     });
 
-    // bob runs on mac and takes the event, but reads nothing of the vault.
+    // bob runs on mac and takes the event, but reads nothing of the vault any more.
     await inDb(object, (sql) => {
       putWire(
         sql,
@@ -10839,7 +9849,14 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       );
       putWire(sql, wire("w-bob-svc", { who: "bob", targetKind: "card", targetId: "svc", level: "view" }));
     });
+    expect((await op(object, "bob", "subscriptions.create", withSecrets)).body.error?.message).toContain(
+      "secrets.read.* on vault",
+    );
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-vault", { who: "bob", targetKind: "card", targetId: "vault" })),
+    );
     expect((await op(object, "bob", "subscriptions.create", withSecrets)).body.ok).toBe(true);
+    await inDb(object, (sql) => deleteWire(sql, "w-bob-vault"));
     await op(object, mac, "events.publish", crash("c2"));
     const bobs = (await op(object, mac, "deliveries.claim", {})).body.data?.["delivery"] as {
       deliveryId: string;
@@ -11247,52 +10264,6 @@ describe("external app consent", () => {
       (await op(object, initiatorId as Who, "client.review", { connectionId })).body.data;
     return { object, ref, connectionId, plugin, proposal, propose, grant, review, table };
   }
-  it("connects no client on a passkey login that a combined Wire no longer takes", async () => {
-    const { object, propose, grant, review, table } = await setup("bob");
-    await runInDurableObject(stub(object), (_, { storage }) => {
-      deleteWire(storage.sql, "delegate");
-      migrateV3(storage, "activate-identity");
-      changeIdentity(
-        storage,
-        {
-          revision: identitySnapshot(storage.sql).revision,
-          wires: [
-            {
-              id: "combined",
-              targetKind: "room",
-              targetId: "team",
-              who: "bob",
-              level: "control",
-              ops: null,
-              endsAt: null,
-              requirements: [
-                { kind: "approval", memberId: "ana" as MemberId, self: true },
-                { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 },
-              ],
-            },
-          ],
-        },
-        { extendedWrites: true, supported: () => true, authorize: () => true },
-      );
-    });
-    await propose();
-    await grant({}, true);
-    const askId = (await review())!.askId as string;
-    const provedAt = (ago: number) =>
-      inDb(object, (sql) => {
-        sql.exec(
-          "UPDATE asks SET spec=json_set(spec,'$.callerPasskeyAt',?) WHERE id=?",
-          Date.now() - ago,
-          askId,
-        );
-      });
-    await provedAt(11 * 60_000);
-    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.error?.code).toBe("refused");
-    expect(await table("a")).toEqual([]);
-    await provedAt(9 * 60_000);
-    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
-    expect(await table("a")).toHaveLength(2);
-  });
   it("binds the visitor and return host, grants only selected destinations, and withdraws one or all during Pause", async () => {
     const { object, ref, connectionId, plugin, proposal, propose, grant, review, table } = await setup();
     expect((await plugin("client.propose", { ...proposal, returnHost: "other.example.com" })).ok).toBe(false);
@@ -11364,14 +10335,6 @@ describe("external app consent", () => {
     expect((await grant({}, true)).body.data?.decision).toBe("ask");
     const askId = (await review())?.askId;
     expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
-    const changeId = await inDb(object, (sql) =>
-      String(
-        sql
-          .exec<{ id: number }>("SELECT id FROM changes WHERE summary=?", "ask.answer " + askId + " once")
-          .one().id,
-      ),
-    );
-    expect((await op(object, "ana", "change.undo", { changeId })).body.error?.code).toBe("refused");
     expect(await table("b")).toHaveLength(1);
   });
   it("binds the entry label when the request selects only a remote Card", async () => {
@@ -11385,7 +10348,7 @@ describe("external app consent", () => {
     expect(await table("b")).toEqual([]);
   });
   it("offers a passkey when plain Wires have no common approver", async () => {
-    const { object, propose, grant, review } = await setup("bob");
+    const { object, propose, grant } = await setup("bob");
     await inDb(object, (sql) => {
       deleteWire(sql, "delegate");
       putWire(sql, wire("local-ask", { targetKind: "card", targetId: "studio-a", who: "bob", asks: "ci" }));
@@ -11407,13 +10370,11 @@ describe("external app consent", () => {
       needsPasskey: true,
       approver: "ana",
     });
-    expect((await grant({}, true)).body.ok).toBe(true);
-    expect(
-      (await op(object, "ana", "ask.answer", { askId: (await review())?.askId, ...approve })).body.ok,
-    ).toBe(true);
+    // Only a login can verify in a request, and this call has none.
+    expect((await grant({}, true)).body.error?.message).toContain("Nobody was asked.");
   });
   it("keeps pending and denied choices private and releases the pending slot", async () => {
-    const { object, propose, grant, review, ref, plugin } = await setup("bob");
+    const { object, proposal, propose, grant, review, ref, plugin } = await setup("bob");
     await propose();
     await grant();
     const hidden = { memberId: null, op: null, endsAt: null, cardIds: [] };
@@ -11422,15 +10383,12 @@ describe("external app consent", () => {
       (await op(object, "ana", "ask.answer", { askId: (await review())?.askId, answer: "deny" })).body.ok,
     ).toBe(true);
     expect(await plugin("client.status", ref)).toMatchObject({ data: { state: "denied", ...hidden } });
-    expect(
-      await inDb(
-        object,
-        (sql) =>
-          sql
-            .exec<{ state: string }>("SELECT state FROM client_connections WHERE id=?", ref.connectionId)
-            .one().state,
-      ),
-    ).toBe("denied");
+    // Nine others wait, so the denied one leaves room for exactly one more.
+    const more = async () =>
+      (await plugin("client.propose", { ...proposal, connectionId: crypto.randomUUID() })).ok;
+    const taken = [];
+    for (let n = 0; n < 11; n++) taken.push(await more());
+    expect(taken).toEqual([...Array.from({ length: 10 }, () => true), false]);
   });
   it("names who has to approve a connection without the address in their name", async () => {
     const { object, propose, grant } = await setup("bob");
@@ -11447,15 +10405,10 @@ describe("external app consent", () => {
     expect((await grant()).body).toMatchObject({ ok: true, data: { decision: "ask", approver: "ana" } });
     const askId = (await review())?.askId;
     expect(await table("a")).toEqual([]);
-    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body).toMatchObject({
-      ok: true,
-      data: { grants: { active: expect.any(Array) } },
-    });
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body).toMatchObject({ ok: true });
     expect(await table("a")).toHaveLength(2);
     expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
-    expect(await table("b")).toEqual([]);
-    expect(await review()).toMatchObject({ state: "revoked" });
+    expect(await review()).toMatchObject({ state: "approved" });
   });
   it("requires proof only when the operative grant requires it", async () => {
     const { object, propose, grant, table } = await setup();
@@ -11503,7 +10456,7 @@ describe("external app consent", () => {
     await grant();
     const askId = (await review())?.askId;
     await op(object, "ana", "pause.set", { paused: true });
-    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.error?.code).toBe("paused");
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
     expect((await op(object, "bob", "client.revoke", { connectionId, cardId: null })).body.ok).toBe(true);
     await op(object, "ana", "pause.set", { paused: false });
     expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);

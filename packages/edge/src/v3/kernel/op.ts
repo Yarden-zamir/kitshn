@@ -8,7 +8,14 @@ import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { type Asks, lastsAnHour, type NextStep, noRequest, writtenConditions } from "@kitshn/core";
+import {
+  type Asks,
+  isMachineCard,
+  lastsAnHour,
+  type NextStep,
+  noRequest,
+  writtenConditions,
+} from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -449,6 +456,9 @@ import {
   nameOf,
   serviceTokenIdOf,
   wholeGraph,
+  type Titles,
+  titlesIn,
+  withTitles,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
@@ -1935,7 +1945,9 @@ async function run(
   if (call.op === "organize.createRoomAndMove") {
     if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
       throw invalid("Access changed. Check the map again.");
-    for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
+    // With combined approvals, whoever says yes can hold what the caller does not. `check` has the call without a yes.
+    if (!identitySwitchedOn(sql))
+      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
   }
   const share = call.op === "wire.share" ? call.input : undefined;
   if (share && caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in to share.");
@@ -2317,6 +2329,8 @@ async function run(
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
     if (requestedWire && !approved) capWire(graph, caller, requestedWire, now);
+    if (call.op === "organize.createRoomAndMove" && !approved)
+      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
     if (share) {
       checkShare(graph, share, now);
       if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
@@ -2390,6 +2404,7 @@ async function run(
       { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
       trial ? null : behind(sql, caller, used?.id ?? request),
+      request,
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
@@ -2406,16 +2421,8 @@ async function run(
       });
     return { result: { ok: true, data }, events };
   };
-  // Undo that brings a share back is sharing, as a new Room with shares is. Both ask one person, and never several.
-  const oneOnly =
-    (call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) ||
-    (call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
   // A page that brings its files has a gate of its own.
-  const asks =
-    // Cutting off a stolen computer cannot wait for anybody.
-    (call.op === "machine.join" && call.input.cutOff !== true) ||
-    !!pageShare?.requirements ||
-    (isLocalCall(call) && !draft);
+  const asks = call.op === "machine.join" || !!pageShare?.requirements || (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   let left: Graph | null = null;
   const attempt =
@@ -2448,13 +2455,20 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const receivers =
     planned?.wires.map(({ who }) => who) ??
-    undoes?.patch.flatMap(({ table, before }) =>
-      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
-    );
+    undoes?.patch.flatMap(({ table, before }) => {
+      if (table === "wires") return before?.who ?? [];
+      if (table !== "members" || before === null) return [];
+      const { member, memberIds } = before;
+      // An agent that comes back has no Member until then, and the one of its machine is always there.
+      const machine =
+        member.kind === "leaf" && member.verifier === "place"
+          ? findLeaf(graph, "place", member.externalId.split("/")[0]!)
+          : null;
+      return machine === null ? memberIds : [...memberIds, machine];
+    });
   const asked = {
     ...request,
     receivers,
-    ...(oneOnly ? { oneOnly } : {}),
     // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
@@ -2501,9 +2515,6 @@ async function run(
             : null,
         );
   if (gated.kind === "ask") {
-    const { result: asked } = gated.outcome;
-    // The page of the drop follows its request from here on.
-    if (save && !asked.ok && "askId" in asked && "identityRequest" in asked) save(null, asked.askId);
     // Whoever asks for a new code of this machine ends the one before. An older request that is sent again ends none.
     const { result } = gated.outcome;
     if (call.op === "machine.join" && "askId" in result && codeRequests(sql).length > 0) {
@@ -2594,7 +2605,7 @@ async function run(
       const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
-        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql));
+        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql), spec.titles);
         // This throws inside the transaction, so nothing of it stays.
         if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
@@ -2609,11 +2620,6 @@ async function run(
     throw refused({ reason: "request-closed", state: "stale" });
   }
 }
-
-const bringsAccessBack = (sql: SqlStorage, changeId: ChangeId) =>
-  readChange(sql, changeNumber(changeId))?.patch.some(
-    ({ table }) => table !== "cards" && table !== "rooms" && table !== "card_capabilities",
-  ) === true;
 
 /** The capabilities that a kernel op writes a config of. */
 const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
@@ -3380,7 +3386,6 @@ function decideCall(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
-    oneOnly?: SeveralCall["oneOnly"];
     reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
@@ -3621,7 +3626,7 @@ function decideCall(
   if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
-    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share);
+    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share, call.typed);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
@@ -5021,6 +5026,10 @@ function firstWithoutDomain(
   });
 }
 
+const holdsText = (value: unknown, text: string): boolean =>
+  value === text ||
+  (typeof value === "object" && value !== null && Object.values(value).some((each) => holdsText(each, text)));
+
 export function refusal(
   sql: SqlStorage,
   graph: Graph,
@@ -5029,6 +5038,8 @@ export function refusal(
   name: string,
   now: number,
   share?: Share,
+  /** What the caller typed. A machine that they do not see and did not name stays unnamed. */
+  typed?: unknown,
 ): OpFailure {
   if (verdict.reason !== "missing")
     return refused({
@@ -5052,7 +5063,19 @@ export function refusal(
     (missing.length === 0 || (identitySwitchedOn(sql) && holdsLimited(graph, viewer, missing, now)))
   )
     throw new HiddenDomain(hidden.targetId as CardId);
-  const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
+  const unnamed = (need: Requirement) => {
+    const card = typed === undefined ? undefined : graph.cards.get(need.targetId as CardId);
+    return (
+      card &&
+      isMachineCard(card) &&
+      !seesTarget(reviewGraph(graph), viewer, need, now) &&
+      !holdsText(typed, card.id)
+    );
+  };
+  const needs = missing.map(
+    (need) =>
+      `${need.level} on ${unnamed(need) ? "a machine that you do not see" : targetLabel(graph, viewer, need, now)}`,
+  );
   const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
     ? refusalSentence({
         reason: verdict.missing.some(({ atPage }) => atPage === "none") ? "no-page" : "page-cannot",
@@ -5289,15 +5312,19 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
 export function describeAsk(
   sql: SqlStorage,
-  graph: Graph,
+  today: Graph,
   caller: Caller,
   call: Describing,
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
   /** The map with the change in it (`COMPARES_MAP`). */
-  finished?: Graph,
+  after?: Graph,
+  /** Of an open request, to say what its page would say now. */
+  titles?: Titles,
 ): AskSpec & Classified {
+  const graph = withTitles(today, titles);
+  const finished = after && withTitles(after, titles);
   const approver = typeof readers === "string" ? readers : null;
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
   // Whoever approves a share reads who gets it, as one approver does. Without the name it would only be an ID.
@@ -5318,7 +5345,9 @@ export function describeAsk(
   const createsRoom =
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID);
-  const creator = createsRoom ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver) : null;
+  const creator = createsRoom
+    ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, typeof readers === "string" ? [readers] : readers)
+    : null;
   const [first] = ask.requirements;
   const release =
     ask.release ??
@@ -5460,7 +5489,7 @@ export function describeAsk(
     (words !== null
       ? said`Undo: ${words}`.text
       : typeof ask.headline === "function"
-        ? ask.headline(names, (map) => reads().shown(map))
+        ? ask.headline(names, (map) => reads().shown(withTitles(map, titles)))
         : ask.headline) ?? proposal.headline;
   const stated = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
@@ -5469,9 +5498,11 @@ export function describeAsk(
     access: unknown ? null : access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
+  const written = titlesIn(finished ?? graph, [base.text, review]);
   return {
     ...base,
     ...review,
+    ...(Object.keys(written).length > 0 ? { titles: written } : {}),
     ...(ask.brings ? { brings: ask.brings } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
@@ -5697,7 +5728,10 @@ export function createAsk(
       const asks = older.map((id) => store.getAsk(storage.sql, id)!);
       const audience = asks.flatMap((each) => askAudience(graph, each, now));
       endOlder(storage.sql, older);
-      if (older.length > 0) return new AsksAnew(asks, [...new Set(audience)]);
+      // Also a call that comes again with the ID of a request that ended.
+      if (older.length > 0 || command?.legacyAsk()) return new AsksAnew(asks, [...new Set(audience)]);
+      // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
+      if (op !== "identity.set") throw refused({ reason: "approvals-missing" });
     }
     const id = same ?? crypto.randomUUID();
     if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
@@ -6003,7 +6037,8 @@ export async function gateDeployEnsure(
     verdict = { verdict: "ask", pending: asked.pending };
     newApp = { owner: asked.owner, asked: app.asked, text: app.text };
   }
-  if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
+  if (verdict.verdict === "refuse")
+    throw refusal(sql, graph, memberId, verdict, options.op, options.now, undefined, {});
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("approval", NO_ASK_MESSAGE);
   const changed = options.first
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
@@ -7738,8 +7773,8 @@ type CreatorWire = Pick<Wire, "needsPasskey" | "endsAt" | "asks"> & {
 /**
  * The direct `control` Wire that the creator of a new top-level Room gets, or null. It is capped to one grant that
  * actually covered `room.create` in this session: its approver, `needsPasskey` and `endsAt` all come from that grant, so
- * mixed grants never add up to more than one of them gives. A grant that asks nobody wins. Else it is one that asks
- * `approver`, who gets the request.
+ * mixed grants never add up to more than one of them gives. Without a request it is one that asks nobody, and
+ * with one it asks whom the request asks.
  *
  * The Wire keeps every condition of that grant, also one that only combined requirements can say.
  *
@@ -7751,13 +7786,17 @@ function creatorWire(
   caller: Caller,
   roomId: RoomId,
   now: number,
-  approver: MemberId | null,
+  /** Whom the request asks. A login verifies in it, so a share that needs a passkey counts too. null: there is none. */
+  asked: readonly MemberId[] | null,
 ): CreatorWire | null {
-  const mine = creatorGrants(graph, caller, roomId, now);
+  const mine = creatorGrants(asked ? reviewGraph(graph) : graph, caller, roomId, now);
   const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
-  const authorizing = mine.filter((grant) => covers(grant, create, caller.passkey));
-  const direct = authorizing.filter((grant) => grant.asks === null);
-  const used = direct.length > 0 ? direct : authorizing.filter((grant) => grant.asks === approver);
+  const authorizing = mine.filter((grant) =>
+    covers(grant, create, caller.passkey || (asked !== null && !!caller.login)),
+  );
+  const used = authorizing.filter((grant) =>
+    asked ? grant.asks !== null && asked.some((id) => id === grant.asks) : grant.asks === null,
+  );
   if (used.length === 0) return null;
   const best = used.reduce((a, b) => {
     if (a.endsAt === null && b.endsAt !== null) return a;
@@ -7785,8 +7824,10 @@ function creatorWire(
   };
 }
 
-function approvedCreatorWire(sql: SqlStorage, approvalId: AskId): ReturnType<typeof creatorWire> {
-  const { creatorWire: wire } = decodeSpec(found(store.getAsk(sql, approvalId), "Ask", approvalId).spec);
+function approvedCreatorWire(sql: SqlStorage, approvalId: string): ReturnType<typeof creatorWire> {
+  const spec = operationReference(sql, approvalId)?.review.spec;
+  const { creatorWire: wire } =
+    spec ?? decodeSpec(found(store.getAsk(sql, approvalId), "Ask", approvalId).spec);
   if (wire === undefined) return null;
   const { requirements, ...rest } = wire;
   return {
@@ -7803,34 +7844,27 @@ function creatorEffects(
   extra: ReturnType<typeof creatorWire>,
   now: number,
 ): AskLine[] {
-  const lines: AskLine[] = [];
+  if (extra === null) return [];
+  const rows =
+    extra.requirements ?? normalizeWireRequirements({ asks: extra.asks, needsPasskey: extra.needsPasskey });
   // A new Room is never made on a page alone, so its creator asks a Member.
-  const asks = extra && askedMember(extra.asks);
-  if (extra !== null && asks !== null) {
-    const approver = showValue(nameOf(graph, asks));
-    const self = !extra.requirements?.some((row) => row.kind === "approval" && !row.self);
-    const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
-    lines.push(
-      line.change(
-        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approverText(approver, self)}.`,
-      ),
-    );
-    if (!answersEveryOp(graph, caller, asks, self, now))
-      lines.push(
+  const asks = rows.flatMap((row) => (row.kind === "approval" ? [row] : []));
+  if (asks.length === 0) return [];
+  const name = (id: MemberId) => showValue(nameOf(graph, id));
+  const from = asks.map(({ memberId, self }) => approverText(name(memberId), self)).join(" and one from ");
+  const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
+  return [
+    line.change(
+      `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${from}.`,
+    ),
+    ...asks
+      .filter(({ memberId, self }) => !answersEveryOp(graph, caller, memberId, self, now))
+      .map(({ memberId }) =>
         line.change(
-          `${approver} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
+          `${name(memberId)} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
         ),
-      );
-  }
-  // A longer answer is a Wire for `room.create` that asks nobody, so the Rooms made with it ask nobody either.
-  const mine = creatorGrants(graph, caller, KITSHN_ROOM_ID, now);
-  if (mine.length > 0 && !mine.some((grant) => grant.asks === null && runsEveryOp(grant)))
-    lines.push(
-      line.change(
-        "If you approve for longer than once, the creator controls the Rooms that it makes in that time without asking.",
       ),
-    );
-  return lines;
+  ];
 }
 
 /** Whether anybody can answer for `approver` whatever `caller` asks in a new top-level Room, which only inherits. */
@@ -7948,6 +7982,8 @@ function execute(
   approvalId?: AskId,
   /** Who stands behind what it gives. null: a trial. */
   givers: readonly Giver[] | null = [callerSession],
+  /** The request that several people approved. */
+  request: string | null = null,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
@@ -8150,8 +8186,8 @@ function execute(
       const extra =
         parentRoomId !== null
           ? null
-          : approvalId
-            ? approvedCreatorWire(sql, approvalId)
+          : (approvalId ?? request)
+            ? approvedCreatorWire(sql, (approvalId ?? request)!)
             : creatorWire(loadGraph(sql), callerSession, roomId, now, null);
       if (extra !== null) {
         const wireId = crypto.randomUUID() as WireId;

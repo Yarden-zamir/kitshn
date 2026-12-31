@@ -1,6 +1,5 @@
 // The builds of a repository ask once (`events/builds-ask-once`): who gets the question, what a yes makes, when it comes
 // again, and what a repository may do with itself (`events/own-repo`).
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
@@ -57,28 +56,24 @@ const lacks = async (object: string, who: object = run(9)) =>
   (await op(object, who, "subscriptions.list", {})).data?.["lacks"] !== undefined;
 const asks = async (object: string, who?: object, specs?: object[]) => {
   const answer = await sync(object, who, specs);
-  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
+  expect(answer).toMatchObject({ ok: false, askId: expect.any(String) });
   return answer.askId!;
 };
-const yes = async (object: string, askId: string, extra = {}, who: object = ana) =>
-  respond(
-    object,
-    askId,
-    {
-      duration: "forever",
-      review: (await view(object, askId, who))!.review,
-      ...extra,
-    },
-    who,
-  );
+const yes = (object: string, askId: string, extra = {}, who: object = ana) =>
+  respond(object, askId, extra, who);
 const vault = (object: string, id: string) =>
   inDb(object, (sql) => putCard(sql, card(id, { roomId: "team", capabilities: { values_meta: {} } })));
 
+/** What a yes to builds gives, and how somebody takes it back. */
+const BUILT_ON = (where: string) =>
+  `Each new version is built on ${where}, as the user of kitshn. Its code can do there what that user can.`;
+const LASTS = expect.stringMatching(/^Approve: for good\. Take it back /);
+
 const APP = `card:${CARD} control all`;
-const RUN_A = "card:m-a control events.run";
-const RUN_B = "card:m-b control events.run";
-const STORE = "card:store-login control secrets.read.*";
-const KEYS = "card:mac-signing control secrets.read.*";
+const RUN_A = `card:m-a control app.run.${CARD}@m-a_access`;
+const RUN_B = `card:m-b control app.run.${CARD}@m-b_access`;
+const STORE = `card:store-login control app.keys.${CARD}`;
+const KEYS = `card:mac-signing control app.keys.${CARD}`;
 
 const SHA = "d".repeat(40);
 const tag = (repoId: string) =>
@@ -105,38 +100,45 @@ beforeEach(async () => {
 describe("one request", () => {
   it("asks one person once for everything, and the same deploy then passes with exactly these shares", async () => {
     const files = ["release/*.dmg", "release/feed.yml"];
-    const askId = await asks(object, run(2), [build({ files, prerelease: false })]);
+    const specs = [build({ files, prerelease: false })];
+    const askId = await asks(object, run(2), specs);
     const page = (await view(object, askId))!;
     expect(page).toMatchObject({
-      approver: "ana",
-      oneUse: false,
-      lasting: true,
-      requestedDuration: "forever",
+      decision: { headline: "Run the builds of acme/shop on your machines", access: "forever" },
     });
     expect(shown(page)).toEqual([
-      "Run the builds of acme/shop on your machines",
       "acme/shop already has shop here, under the same GitHub number 777.",
       "Starts when somebody pushes a tag to acme/shop.",
-      "Runs on: m-a or m-b",
-      "The code of acme/shop runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.",
-      "Gets all keys of: mac-signing",
+      BUILT_ON("one of these machines: m-a, m-b"),
+      "Its builds get all keys of: mac-signing",
+      "Everyone who can push to acme/shop can change what runs there.",
       'Puts these files into the GitHub release of the tag: "release/*.dmg, release/feed.yml"',
       "If the tag has no release yet, kitshn makes a normal one once all files are there. Installers then get it as the latest.",
+      LASTS,
     ]);
     expect(await yes(object, askId)).toMatchObject({ ok: true });
-    expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
     // The run that waits starts again by itself.
     await settled(object);
     expect(await reruns(object)).toContain("777 2");
-    expect(await sync(object, run(2, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+    expect(await sync(object, run(2, 2), specs)).toMatchObject({ ok: true, data: { changed: 1 } });
     expect(await lacks(object)).toBe(false);
     // The next deploy, and one with another command, ask nobody.
     const requests = await count(object);
-    expect(await sync(object, run(3))).toMatchObject({ ok: true, data: { changed: 0 } });
+    expect(await sync(object, run(3), specs)).toMatchObject({ ok: true, data: { changed: 0 } });
     const other = build({ handler: { kind: "command", run: "make all" } });
     expect(await sync(object, run(4), [other])).toMatchObject({ ok: true, data: { changed: 1 } });
     expect(await count(object)).toBe(requests);
     expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
+  });
+
+  it("keeps the request for a newer push, and a yes starts the newest run", async () => {
+    const askId = await asks(object, run(2));
+    expect(await asks(object, run(3))).toBe(askId);
+    expect(await yes(object, askId)).toMatchObject({ ok: true });
+    await settled(object);
+    const again = await reruns(object);
+    expect(again).toContain("777 3");
+    expect(again).not.toContain("777 2");
   });
 
   it("names every start, a filter and the workflow of the fallback", async () => {
@@ -163,10 +165,11 @@ describe("one request", () => {
     const more = [build({ secrets: ["mac-signing", "store-login"] })];
     const askId = await asks(object, run(4), more);
     expect(shown((await view(object, askId))!)).toEqual([
-      "Give the builds of acme/shop more keys",
       "acme/shop already has shop here, under the same GitHub number 777.",
       "Starts when somebody pushes a tag to acme/shop.",
-      "Gets all keys of: store-login",
+      "Its builds get all keys of: store-login",
+      "Everyone who can push to acme/shop can change what runs there.",
+      LASTS,
     ]);
     await yes(object, askId);
     expect(await sync(object, run(4, 2), more)).toMatchObject({ ok: true });
@@ -201,7 +204,7 @@ describe("one request", () => {
     expect(answer).toMatchObject({ ok: true, data: { changed: 1, askId: expect.any(String) } });
     const askId = answer.data!["askId"] as string;
     const page = (await view(object, askId))!;
-    expect(page.effects).toContain("Can now run on: m-c");
+    expect(page.effects).toContain(BUILT_ON("the machine m-c"));
     expect(page.effects.join()).not.toMatch(/m-a|m-b|mac-signing/);
     // Nobody answers, and the same request waits.
     expect(await sync(object, run(4), other)).toMatchObject({ ok: true, data: { changed: 0, askId } });
@@ -209,14 +212,14 @@ describe("one request", () => {
     const after = await sync(object, run(5), set);
     expect(after).toMatchObject({ ok: true, data: { changed: 1 } });
     expect(after.data).not.toHaveProperty("askId");
-    // One more is another question. Its yes counts from the next event on, and starts no run again.
+    // One more is another question. Its yes counts from the next event on.
     await addMachine(object, "m-d");
     const next = await sync(object, run(6), set);
-    const started = await reruns(object);
     expect(await yes(object, next.data!["askId"] as string)).toMatchObject({ ok: true });
+    // The share comes with the call, so the run that asked starts again and sends it.
     await settled(object);
-    expect(await reruns(object)).toEqual(started);
-    expect((await view(object, next.data!["askId"] as string))!.run).toBeNull();
+    expect(await reruns(object)).toContain("777 6");
+    expect(await sync(object, run(6, 2), set)).toMatchObject({ ok: true });
     await online("m-d" as CardId);
     expect(await stub(object).githubWebhook("d-d", tag("777"))).toMatchObject({ deliveries: 1 });
   });
@@ -226,38 +229,23 @@ describe("one request", () => {
     expect(await sync(object, run(2, 2))).toMatchObject({ ok: true });
     await inDb(object, (sql) => {
       for (const each of loadGraph(sql).wires.values())
-        if (each.who === SHOP && each.ops?.includes("events.run")) deleteWire(sql, each.id);
+        if (each.who === SHOP && each.ops?.some((op) => op.startsWith("app.run."))) deleteWire(sql, each.id);
     });
     expect(await lacks(object)).toBe(true);
-    expect((await view(object, await asks(object, run(4))))!.effects).toContain("Runs on: m-a or m-b");
+    expect((await view(object, await asks(object, run(4))))!.effects).toContain(
+      BUILT_ON("one of these machines: m-a, m-b"),
+    );
   });
 
-  it("keeps every machine whatever the answer picks, also next to an app whose machine somebody picked", async () => {
+  it("keeps every machine, also next to an app that runs on one of them", async () => {
     const app = { key: "api", driver: "compose" };
     const first = await asked(object, run(2), app);
-    expect(await respond(object, first, { choice: "m-a" })).toMatchObject({ ok: true });
+    expect(await respond(object, first)).toMatchObject({ ok: true });
     expect(await deploy(object, run(2, 2), app)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
     const askId = await asks(object, run(2, 2));
-    expect(await yes(object, askId, { choice: "m-a" })).toMatchObject({ ok: true });
+    expect(await yes(object, askId)).toMatchObject({ ok: true });
+    expect(await sync(object, run(2, 3))).toMatchObject({ ok: true });
     expect(await wiresOfRepo(object)).toEqual(expect.arrayContaining([RUN_A, RUN_B, KEYS]));
-  });
-
-  it("offers no answer that counts once or gives more, and takes an end", async () => {
-    const askId = await asks(object);
-    for (const wrong of [{ duration: "once" }, { targetScope: "room" }, { opScope: "level" }])
-      expect(await yes(object, askId, wrong)).toMatchObject({
-        ok: false,
-        error: { code: "invalid", message: expect.stringContaining("exactly what it names") },
-      });
-    expect(await wiresOfRepo(object)).toEqual([APP]);
-    expect(await yes(object, askId, { duration: "24h" })).toMatchObject({ ok: true });
-    const ends = await inDb(object, (sql) =>
-      [...loadGraph(sql).wires.values()]
-        .filter(({ who }) => who === SHOP)
-        .map(({ endsAt }) => endsAt !== null),
-    );
-    expect(ends.filter(Boolean)).toHaveLength(3);
-    expect(ends).toHaveLength(4);
   });
 
   it("holds a no for every run, also with another command, order or time limit", async () => {
@@ -286,8 +274,9 @@ describe("one request", () => {
     );
     const askId = await asks(object, run(2), [build({ secrets: undefined })]);
     expect(await view(object, askId, ana)).toBeNull();
-    expect((await view(object, askId, bob))!.effects).toContain("Runs on: m-a");
+    expect((await view(object, askId, bob))!.effects).toContain(BUILT_ON("the machine m-a"));
     expect(await yes(object, askId, {}, bob)).toMatchObject({ ok: true });
+    expect(await sync(object, run(2, 2), [build({ secrets: undefined })])).toMatchObject({ ok: true });
     expect(await wiresOfRepo(object)).toContain(RUN_A);
     expect(await wiresOfRepo(object)).not.toContain(RUN_B);
   });
@@ -421,7 +410,7 @@ it("takes the keys that an app holds itself, and an empty vault", async () => {
   expect(await op(object, ana, "secrets.set", key)).toMatchObject({ ok: true });
   const askId = await asks(object, run(2), specs);
   const { effects } = (await view(object, askId))!;
-  expect(effects).toContain("Gets all keys of: api and mac-signing");
+  expect(effects).toContainEqual(expect.stringMatching(/^Its builds get all keys of: .*\bapi\b/));
   expect(effects.join()).not.toContain("s3cret");
   await yes(object, askId);
   expect(await sync(object, run(2, 2), specs)).toMatchObject({ ok: true });
@@ -648,7 +637,7 @@ describe("its own repository", () => {
     });
     const subscribe = (files?: string[]) => op(object, bob, "subscriptions.create", spec(files));
     expect(await subscribe()).toMatchObject({ ok: true });
-    expect(await subscribe(["*.dmg"])).toMatchObject(refused("lacks github.mint_token"));
+    expect(await subscribe(["*.dmg"])).toMatchObject(refused("github.mint_token on lib"));
     await inDb(object, (sql) =>
       putWire(sql, wire("w-lib", { who: "bob", targetKind: "card", targetId: "lib", level: "control" })),
     );
@@ -849,6 +838,7 @@ it("stops for another owner on GitHub, until that repository gets the app and a 
   expect(await resync(theirs(4, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
   const both = await heard("t-2");
   expect(both).toHaveLength(2);
-  expect(both).toContainEqual(stopped);
+  // The builds of the earlier owner stay stopped.
+  expect(both.filter(({ state }) => state === "dead")).toHaveLength(1);
   expect(both.filter(({ state }) => state !== "dead")).toHaveLength(1);
 });

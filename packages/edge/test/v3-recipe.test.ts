@@ -1,6 +1,5 @@
 // The recipe contracts of the Worker: typed env checks and values (`stores.check`, `stores.env`, `stores.consumers`,
 // `stores.set_bindings`), stored compiled recipes (`deploy.recipe_*`), and the `suggest` of a first deploy.
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KERNEL_NAMESPACES, KITSHN_ROOM_ID, PLACE_EDGE_ID, REQUEST_HEADER } from "@kitshn/core";
 import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -9,7 +8,6 @@ import {
   addMemberEdge,
   deleteWire,
   getCard,
-  getRoom,
   putCard,
   putMember,
   putRoom,
@@ -1387,138 +1385,51 @@ describe("the suggest of a first deploy (K-819)", () => {
     ...extra,
   });
   const shopCard = "app-shop-777-prod";
+  const NO_ROOM = 'the new Room "Apps": an approval makes no Room. Make it, then move the app there';
 
-  it("asks with a missing Room as the default to create, and makes the approved Room, Members, card and Wires together", async () => {
+  it("names a missing Room and the suggested shares, and the approval makes the card with its shares", async () => {
     const object = await seed();
-    await inDb(object, (sql) => putRoom(sql, { id: "nested", name: "Nested", parentRoomId: "team" }));
     const asked = await op(object, shop, "deploy.ensure_card", input);
     expect(asked.status).toBe(202);
     const askId = asked.body.askId!;
-    const view = await askView(object, ana, askId);
-    expect(view.deploy).toMatchObject({
-      roomId: "deployments",
-      missingRoom: "Apps",
-      envSummary: [{ key: "DB", kind: "secret", optional: false }],
-      wires: [
-        { label: "everyone", memberId: "everyone", skipped: null },
-        {
-          label: "carol@example.com",
-          memberId: null,
-          create: { verifier: "person", externalId: "carol@example.com" },
-        },
-        { label: "Family", memberId: "family", needsPasskey: true, skipped: null },
-        { label: "Nobody", memberId: null, skipped: "no Member named Nobody" },
-      ],
-    });
-    expect(view.deploy!["rooms"]).toContainEqual(
-      expect.objectContaining({ id: "nested", parentRoomId: "team" }),
-    );
+    const said = JSON.stringify((await askView(object, ana, askId))["decision"]);
+    for (const part of ["Apps", "Everyone", "carol@example.com", "Family", "Nobody", "DB"])
+      expect(said).toContain(part);
     // The repo that asks learns no names of the map.
-    expect((await askView(object, shop, askId)).deploy).toMatchObject({ rooms: [], members: [] });
-
-    // Each part on its own: a new Room, the everyone Wire dropped, the new person kept, and a Wire of the approver's own.
-    const wires = [
-      {
-        who: { create: { verifier: "person", externalId: "carol@example.com" } },
-        level: "use",
-        ops: null,
-        needsPasskey: false,
-        asks: null,
-        expiresIn: "7d",
-      },
-      {
-        who: { memberId: "bob" },
-        level: "control",
-        ops: ["cf-app.logs"],
-        needsPasskey: false,
-        asks: "ana",
-        expiresIn: null,
-      },
-    ];
-    const timed = await op(object, ana, "ask.answer", {
-      ...approve(askId, { room: { create: "Apps" }, wires }),
-      duration: "1h",
-    });
-    expect(timed.body.error?.message).toContain("approve it once");
-    expect(
-      (await op(object, ana, "ask.answer", approve(askId, { room: { create: "Apps" }, wires }))).body.ok,
-    ).toBe(true);
+    expect((await askView(object, shop, askId))["decision"]).toBeUndefined();
+    expect((await op(object, ana, "ask.answer", approve(askId, {}))).body.ok).toBe(true);
 
     const created = await data(object, shop, "deploy.ensure_card", input);
     expect(created).toMatchObject({
       cardId: shopCard,
       created: true,
-      skipped: ["the Wire for Nobody: no Member named Nobody"],
+      roomId: "deployments",
+      skipped: ["the Wire for Nobody: no Member named Nobody", NO_ROOM],
     });
     await inDb(object, (sql) => {
-      const card = getCard(sql, shopCard)!;
-      expect(getRoom(sql, card.roomId)?.name).toBe("Apps");
-      expect(created["roomId"]).toBe(card.roomId);
+      expect(getCard(sql, shopCard)?.roomId).toBe("deployments");
       const graph = loadGraph(sql);
       const carol = findLeaf(graph, "person", "carol@example.com");
       expect(carol).not.toBeNull();
       const onCard = [...graph.wires.values()].filter((each) => each.targetId === shopCard);
-      const wires = onCard.map((each) => [each.who, each.level, each.ops, each.asks, each.endsAt === null]);
-      expect(wires).toHaveLength(3);
+      const wires = onCard.map((each) => [each.who, each.level, each.needsPasskey, each.endsAt === null]);
+      expect(wires).toHaveLength(4);
       expect(wires).toEqual(
         expect.arrayContaining([
-          ["bob", "control", ["cf-app.logs"], "ana", true],
-          [carol, "use", null, null, false],
-          ["repo:acme/shop", "control", null, null, true],
+          ["everyone", "view", false, true],
+          [carol, "use", false, false],
+          ["family", "view", true, true],
+          ["repo:acme/shop", "control", false, true],
         ]),
       );
     });
-    const read = await data(object, ana, "ask.read", { askId });
-    expect(read).toMatchObject({ grants: { wireIds: expect.arrayContaining([expect.any(String)]) } });
-    expect((read["grants"] as { wireIds: string[] }).wireIds).toHaveLength(3);
-    expect(await data(object, ana, "ask.answer", { askId, answer: "revoke" })).toMatchObject({
-      grants: { active: [], revoked: true },
-    });
-    await inDb(object, (sql) => {
-      expect(getCard(sql, shopCard)).not.toBeNull();
-      expect([...loadGraph(sql).wires.values()].filter((w) => w.targetId === shopCard)).toEqual([]);
-    });
   });
 
-  it("puts the card in an existing Room that the approver picks, with no Wires when the approver keeps none", async () => {
-    const object = await seed();
-    const asked = await op(object, shop, "deploy.ensure_card", input);
-    const askId = asked.body.askId!;
-    expect(
-      (await op(object, ana, "ask.answer", approve(askId, { room: { roomId: "team" }, wires: [] }))).body.ok,
-    ).toBe(true);
-    const created = await data(object, shop, "deploy.ensure_card", input);
-    expect(created).toMatchObject({ created: true, roomId: "team" });
-    await inDb(object, (sql) => {
-      expect(getRoom(sql, "team")).not.toBeNull();
-      const wires = [...loadGraph(sql).wires.values()].filter((each) => each.targetId === shopCard);
-      expect(wires.map((each) => each.who)).toEqual(["repo:acme/shop"]);
-    });
-  });
-
-  it("requires fresh consent when an approved Member or approver disappears", async () => {
+  it("asks again when somebody whom the approval names is gone before the deploy", async () => {
     const object = await seed();
     const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
-    const approved = (who: Record<string, unknown>, asks: string | null) => ({
-      who,
-      level: "view",
-      ops: null,
-      needsPasskey: false,
-      asks,
-      expiresIn: null,
-    });
-    const wires = [
-      approved({ memberId: "bob" }, null),
-      approved({ create: { verifier: "person", externalId: "carol@example.com" } }, "family"),
-      approved({ memberId: "eve" }, null),
-    ];
-    expect(
-      (await op(object, ana, "ask.answer", approve(askId, { room: { roomId: "team" }, wires }))).body.ok,
-    ).toBe(true);
-    // No Wire names bob or Family as approver yet, so member.delete lets both go between the approval and the deploy.
-    for (const memberId of ["bob", "family"])
-      expect((await op(object, ana, "member.delete", { memberId })).body.ok).toBe(true);
-
+    expect((await op(object, ana, "ask.answer", approve(askId, {}))).body.ok).toBe(true);
+    expect((await op(object, ana, "member.delete", { memberId: "family" })).body.ok).toBe(true);
     const retry = await op(object, shop, "deploy.ensure_card", input);
     expect(retry.status).toBe(202);
     expect(retry.body.askId).not.toBe(askId);
@@ -1529,35 +1440,14 @@ describe("the suggest of a first deploy (K-819)", () => {
     const object = await seed();
     const made = await data(object, ana, "room.create", { name: "Spare", parentRoomId: null });
     const spareId = made["roomId"] as string;
-    const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
-    expect(
-      (await op(object, ana, "ask.answer", approve(askId, { room: { roomId: spareId }, wires: [] }))).body.ok,
-    ).toBe(true);
+    const spare = { ...input, suggest: { ...input.suggest, room: "Spare" } };
+    const askId = (await op(object, shop, "deploy.ensure_card", spare)).body.askId!;
+    expect((await op(object, ana, "ask.answer", approve(askId, {}))).body.ok).toBe(true);
     expect((await op(object, ana, "room.delete", { roomId: spareId })).body.ok).toBe(true);
 
-    const replay = await op(object, shop, "deploy.ensure_card", input);
+    const replay = await op(object, shop, "deploy.ensure_card", spare);
     expect(replay.status).toBe(202);
     expect(replay.body.askId).not.toBe(askId);
-  });
-
-  it("refuses room and wires on an Ask that is no first deploy, and a Wire for a Member that does not exist", async () => {
-    const object = await seed();
-    const asked = await op(object, shop, "deploy.ensure_card", input);
-    const bad = await op(object, ana, "ask.answer", {
-      ...approve(asked.body.askId!, {
-        wires: [
-          {
-            who: { memberId: "ghost" },
-            level: "view",
-            ops: null,
-            needsPasskey: false,
-            asks: null,
-            expiresIn: null,
-          },
-        ],
-      }),
-    });
-    expect(bad.body.error).toMatchObject({ code: "invalid", message: "No Member ghost." });
   });
 
   it("without an Ask, puts the card in the default Room when the caller may not create one, and says so", async () => {
@@ -1702,106 +1592,19 @@ describe("the suggest of a first deploy (K-819)", () => {
     });
   });
 
-  it("refuses an approver who may not create Rooms or Members, or who gives a Wire above what it holds", async () => {
-    const object = await seed();
-    await inDb(object, (sql) => {
-      addMemberEdge(sql, "approvers", "eve");
-      // eve may approve deploys anywhere, and do nothing else.
-      putWire(sql, wire("w-eve", { targetId: KITSHN_ROOM_ID, who: "eve", ops: ["deploy.ensure_card"] }));
-    });
-    const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
-    // A Wire that eve holds, so only the new Member stops it.
-    const carol = {
-      who: { create: { verifier: "person", externalId: "carol@example.com" } },
-      level: "control",
-      ops: ["deploy.ensure_card"],
-      needsPasskey: false,
-      asks: null,
-      expiresIn: null,
-    };
-    const lacks = "You can't approve more than your own access allows.";
-    const tries: [Record<string, unknown>, string][] = [
-      [{ room: { create: "Apps" }, wires: [] }, lacks],
-      // With no room, the approval creates the missing Room that the Ask suggests.
-      [{ wires: [] }, lacks],
-      [{ room: { roomId: "team" }, wires: [carol] }, lacks],
-      // With no wires, the suggested Wires (everyone and Family, with no ops) need what eve does not hold.
-      [{ room: { roomId: "team" } }, "The share for Everyone would give more access than you have."],
-    ];
-    for (const [extra, message] of tries) {
-      const answer = await op(object, eve, "ask.answer", approve(askId, extra));
-      expect([extra, answer.body.error?.code, answer.body.error?.message]).toEqual([
-        extra,
-        "refused",
-        expect.stringContaining(message),
-      ]);
-    }
-    const plain = await op(
-      object,
-      eve,
-      "ask.answer",
-      approve(askId, { room: { roomId: "team" }, wires: [] }),
-    );
-    expect(plain.body.ok).toBe(true);
-    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
-      created: true,
-      roomId: "team",
-    });
-  });
-
-  it("makes one Member for two Wires to one new person, and keeps the Members and Room that the approver saw", async () => {
+  it("gives nothing to another group that got the name of the one that the approver read about", async () => {
     const object = await seed();
     const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
-    const carol = (level: string, ops: string[] | null) => ({
-      who: { create: { verifier: "person", externalId: "Carol@example.com" } },
-      level,
-      ops,
-      needsPasskey: false,
-      asks: null,
-      expiresIn: null,
-    });
-    const timed = await op(object, ana, "ask.answer", { ...approve(askId, {}), duration: "1h" });
-    expect(timed.body.error?.message).toContain("approve it once");
-    expect(
-      (
-        await op(
-          object,
-          ana,
-          "ask.answer",
-          approve(askId, { wires: [carol("view", null), carol("control", ["cf-app.logs"])] }),
-        )
-      ).body.ok,
-    ).toBe(true);
-    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({ created: true });
+    expect((await op(object, ana, "ask.answer", approve(askId, {}))).body.ok).toBe(true);
     await inDb(object, (sql) => {
-      const graph = loadGraph(sql);
-      const carols = [...graph.members.values()].filter(
-        (member) => member.kind === "leaf" && member.externalId === "carol@example.com",
-      );
-      expect(carols).toHaveLength(1);
-      const onCard = [...graph.wires.values()].filter(
-        (each) => each.targetId === shopCard && each.who === carols[0]!.id,
-      );
-      expect(onCard.map((each) => each.level).sort()).toEqual(["control", "view"]);
-      expect(getRoom(sql, getCard(sql, shopCard)!.roomId)?.name).toBe("Apps");
-    });
-
-    // An approval with no wires keeps the suggested Members as the Ask showed them, though a name changes meanwhile.
-    const second = await seed();
-    const secondAsk = (await op(second, shop, "deploy.ensure_card", input)).body.askId!;
-    expect((await op(second, ana, "ask.answer", approve(secondAsk, {}))).body.ok).toBe(true);
-    await inDb(second, (sql) => {
       putMember(sql, { id: "family", kind: "set", body: { name: "Old family" } });
       putMember(sql, { id: "family2", kind: "set", body: { name: "Family" } });
     });
-    expect(await data(second, shop, "deploy.ensure_card", input)).toMatchObject({ created: true });
-    await inDb(second, (sql) => {
-      const whos = [...loadGraph(sql).wires.values()]
-        .filter((each) => each.targetId === shopCard)
-        .map((each) => each.who);
-      expect(whos.sort()).toEqual(["everyone", "family", "repo:acme/shop"]);
-      expect(getRoom(sql, getCard(sql, shopCard)!.roomId)?.name).toBe("Apps");
-    });
+    // Another group has the suggested name now, so this is another question.
+    const next = await op(object, shop, "deploy.ensure_card", input);
+    expect(next.body).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(next.body.askId).not.toBe(askId);
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
   });
 });
 
@@ -1823,28 +1626,20 @@ describe("zone cards on deploys", () => {
       instance.zoneNames = ["example.com", "other.org"];
       syncZoneCards(state.storage.sql, ["example.com", "other.org"]);
     });
-    // In Private the repo holds nothing on the zone card: the zone joins the first deploy's Ask, and a timed approval
-    // grants it on the zone card itself, not on Private.
+    // In Private the repo holds nothing on the zone card, so the zone joins the first deploy's request.
     const asked = await op(object, shop, "deploy.ensure_card", input);
     expect(asked.status).toBe(202);
     const view = await askView(object, ana, asked.body.askId!);
-    expect(view.text).toContain("shop.example.com");
-    const approved = await op(object, ana, "ask.answer", {
-      ...approveOnce(asked.body.askId!),
-      duration: "1h",
-      targetScope: "room",
-    });
+    expect(JSON.stringify(view["decision"])).toContain("shop.example.com");
+    const approved = await op(object, ana, "ask.answer", approveOnce(asked.body.askId!));
     expect(approved.body.ok).toBe(true);
     expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
       cardId: shopCard,
       created: true,
     });
+    // The approval was for this app alone.
     await inDb(object, (sql) => {
-      const zoneWires = [...loadGraph(sql).wires.values()].filter((each) => each.targetId === ZONE);
-      expect(zoneWires).toMatchObject([
-        { targetKind: "card", who: "repo:acme/shop", level: "use", ops: ["deploy.ensure_card"] },
-      ]);
-      for (const each of zoneWires) deleteWire(sql, each.id);
+      expect([...loadGraph(sql).wires.values()].filter((each) => each.targetId === ZONE)).toEqual([]);
     });
 
     // Without any zone grant, the app keeps deploying: its card holds its hostname, and a preview shares its zone.
@@ -1890,7 +1685,10 @@ describe("zone cards on deploys", () => {
     await inDb(object, (sql) => {
       putWire(sql, wire("w-bob-zone", { targetKind: "card", targetId: ZONE, who: "bob", level: "use" }));
     });
-    const approved = await op(object, bob, "ask.answer", approveOnce(asked.body.askId!));
+    // The request was about who could approve it then.
+    expect((await op(object, shop, "deploy.ensure_card", input)).body.askId).toBeUndefined();
+    const again = await op(object, shop, "deploy.ensure_card", input);
+    const approved = await op(object, bob, "ask.answer", approveOnce(again.body.askId!));
     expect(approved.body.ok).toBe(true);
   });
 });
@@ -1921,7 +1719,7 @@ describe("Worker deployment through a phone decision", () => {
     const read = () => data(object, bob, "ask.read", { askId });
     expect(await read()).toMatchObject({ nextAction: { kind: "wait", onApproval: "returnToClient" } });
     const view = await askView(object, ana, askId);
-    expect(view).toMatchObject({ op: "cf-app.deploy", cardId, deploy: null });
+    expect(view).toMatchObject({ op: "cf-app.deploy", target: "card:" + cardId });
     expect(JSON.stringify(view)).not.toContain("new Response");
     await data(object, ana, "ask.answer", {
       askId,
@@ -1935,15 +1733,6 @@ describe("Worker deployment through a phone decision", () => {
       used: false,
       nextAction: { kind: "retryExact" },
     });
-    const changed = await deploy(module.replace("v1", "v2"));
-    expect(changed.status).toBe(202);
-    expect(changed.body.askId).not.toBe(askId);
-    const nextView = await askView(object, ana, changed.body.askId!);
-    expect(nextView).toMatchObject({ op: "cf-app.deploy", cardId, state: "pending" });
-    expect(view.text).toMatch(/Module SHA-256 [a-f0-9]{64}/);
-    expect(nextView.text).not.toEqual(view.text);
-    expect(JSON.stringify(nextView)).not.toContain("new Response");
-    expect(await read()).toMatchObject({ used: false, nextAction: { kind: "retryExact" } });
     expect(await uploads()).toEqual([]);
 
     // Discard the response and recover by the request ID of the approved retry.
@@ -1962,8 +1751,29 @@ describe("Worker deployment through a phone decision", () => {
         sql.exec("SELECT kind, caller, state FROM jobs WHERE card_id = ?", cardId).toArray(),
       ),
     ).toEqual([{ kind: "deploy", caller: "bob", state: "succeeded" }]);
+
+    // Another module is another question.
+    const changed = await deploy(module.replace("v1", "v2"));
+    expect(changed.status).toBe(202);
+    expect(changed.body.askId).not.toBe(askId);
+    const nextView = await askView(object, ana, changed.body.askId!);
+    expect(nextView).toMatchObject({ op: "cf-app.deploy", target: "card:" + cardId, state: "pending" });
+    expect(view.text).toMatch(/Module SHA-256 [a-f0-9]{64}/);
+    expect(nextView.text).not.toEqual(view.text);
+    expect(JSON.stringify(nextView)).not.toContain("new Response");
   });
 });
+
+/** What somebody reads, without what differs between two calls anyway. */
+const alike = (value: unknown) =>
+  JSON.stringify(value)
+    .replaceAll("carol", "#")
+    .replaceAll("nobody", "#")
+    .replace(/app-(one|two)d?/g, "app")
+    .replace(/(["\\]| app |name: )(one|two)d?\b/g, "$1key")
+    .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "id")
+    .replace(/[0-9a-f]{40,}/g, "digest")
+    .replace(/\d{13}/g, "time");
 
 describe("a suggested address (state/addresses)", () => {
   it("a suggested address says to nobody without the right whether somebody has it", async () => {
@@ -1995,13 +1805,11 @@ describe("a suggested address (state/addresses)", () => {
       const read = await op(object, shop, "ask.read", { askId });
       seen.push({
         status: asked.status,
-        wires: mine.deploy?.["wires"],
-        read: JSON.stringify(read.body).slice(0, 1500),
+        page: mine["decision"],
+        read: read.body.data,
       });
     }
-    const [hit, miss] = seen.map(({ wires }) =>
-      (wires as { memberId: string | null }[] | undefined)?.map(({ memberId }) => memberId),
-    );
+    const [hit, miss] = seen.map((each) => alike(each));
     expect(hit).toEqual(miss);
   });
 });
@@ -2052,20 +1860,10 @@ describe("a suggested address, on the page and in the answer", () => {
       out.push({
         asked: asked.body,
         direct: direct.body,
-        wires: page?.deploy?.["wires"],
-        effects: (page as { effects?: unknown } | null)?.effects,
+        page: page && [page["text"], page["effects"], page["decision"]],
       });
     }
-    const plain = (value: unknown) =>
-      JSON.stringify(value)
-        .replaceAll("carol", "#")
-        .replaceAll("nobody", "#")
-        .replace(/app-(one|two)d?/g, "app")
-        .replace(/"(one|two)d?/g, '"key')
-        .replace(/\\"(one|two)d?\\"/g, "key")
-        .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "id")
-        .replace(/[0-9a-f]{40,}/g, "digest");
     expect(out[0]!.asked.askId).toBeTruthy();
-    expect(plain(out[0])).toBe(plain(out[1]));
+    expect(alike(out[0])).toBe(alike(out[1]));
   });
 });

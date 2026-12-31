@@ -717,8 +717,21 @@ describe("a new app under a share that needs two approvals", () => {
     f.grant("garden", "kim");
     f.share([approval("jo"), approval("kim")]);
     const refused = await ensure(f, "compose");
-    expect(refused.error?.message).toContain("needs control on card:box");
-    expect(refused.error?.message).not.toContain("room:garden");
+    expect(refused.error?.message).toContain("needs control on a machine that you do not see");
+    expect(refused.error?.message).not.toMatch(/box|room:garden/);
+    // On a share for it that waits for people, they see it, and read its name.
+    f.shareAll([
+      {
+        id: "sees",
+        targetKind: "card",
+        targetId: "box",
+        level: "view",
+        requirements: [approval("jo"), approval("kim")],
+      },
+    ]);
+    expect((await ensure(f, "compose")).error?.message).toContain("card:box");
+    f.sql.exec("DELETE FROM wires WHERE id='sees'");
+    f.share([approval("jo"), approval("kim")]);
     // A right that asks for a passkey is not one that its holder can lend.
     f.grant("shed", "kim", { needsPasskey: true });
     expect(await ensure(f, "compose")).toMatchObject({ ok: false, error: { code: "refused" } });
@@ -1185,7 +1198,7 @@ describe("a new app under a share that needs two approvals", () => {
     f.share(TWO, { targetKind: "card", targetId: "box" });
     const asked = await ensure(f, "compose", { suggest: { room: "den" } });
     const app = JSON.stringify(await f.view("jo", asked.askId!));
-    expect(app).toContain('in the Room den"');
+    expect(app).toContain("Its Room: den");
     expect(app).not.toContain("Secret");
 
     f.shareWith("jo", { targetId: "zone-example_com" });
@@ -1198,7 +1211,7 @@ describe("a new app under a share that needs two approvals", () => {
     f.grant("den", "jo", { level: "view" });
     f.share(TWO, { targetKind: "card", targetId: "box" });
     const named = await ensure(f, "compose", { suggest: { room: "den" } });
-    expect((await f.view("jo", named.askId!))!.text).toContain('in the Room "Secret Plans"');
+    expect((await f.view("jo", named.askId!))!.effects.join()).toContain('Its Room: "Secret Plans"');
   });
 
   describe("beside a share that asks one person", () => {
@@ -1482,7 +1495,8 @@ describe("a new app under a share that needs two approvals", () => {
     );
     const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
     expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(refused.error!.message).toMatch(/card:box/);
+    expect(refused.error!.message).toContain("a machine that you do not see");
+    expect(refused.error!.message).not.toContain("box");
     const wires = [{ who: { kind: "email", email: "new@example.com" }, level: "control" }];
     const asked = await ensure(f, "site", { suggest: { room: "Garden", wires } });
     expect(await effects(f, asked)).toContain("a new Member needs control on kitshn");
@@ -5670,14 +5684,21 @@ describe("a join code that people approved", () => {
       },
     );
 
-  scenario("a stolen computer is cut off by somebody who needs nobody", async (f) => {
+  scenario("cuts off a stolen computer once everybody whom the share names said yes", async (f) => {
     machineOf(f);
     cloudflare(f);
     f.changed();
-    const cut = await f.op("bot", "machine.join", { placeId: "box", cutOff: true });
-    expect(cut.askId).toBeUndefined();
-    expect(cut.ok).toBe(false);
-    expect(f.requests()).toEqual([]);
+    const cut = () => f.op("bot", "machine.join", { placeId: "box", cutOff: true });
+    const asked = await cut();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await f.approve("owner", asked.askId);
+    expect((await cut()).askId).toBe(asked.askId);
+    expect(clientOf(f)).toBe("studio.access");
+    await f.approve("jo", asked.askId);
+    expect(await cut()).toMatchObject({ ok: true });
+    expect(
+      loadGraph(f.sql).cards.get("box" as never)!.capabilities.place!.config["machine"],
+    ).not.toHaveProperty("clientId");
   });
 });
 

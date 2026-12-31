@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { connectText, newMachineKey, openJoin, signText } from "@kitshn/core/machine";
@@ -395,7 +394,6 @@ describe("Connect again", () => {
     expect(JSON.stringify(read.body)).toContain("let another computer take the place of the machine");
     expect(JSON.stringify(read.body)).toContain("The present computer loses its access when");
     const approve = { askId, answer: "approve", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "1h" })).body.ok).toBe(false);
     expect((await op(object, "ana", "ask.answer", { ...approve, duration: "once" })).body.ok).toBe(true);
     // The approval of a code is no approval of a cut off.
     expect((await op(object, "agent", "machine.join", { placeId: "mac", cutOff: true })).status).toBe(202);

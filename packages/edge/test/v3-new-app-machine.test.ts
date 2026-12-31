@@ -51,6 +51,37 @@ const ask = async (f: Fixture, driver = "compose", who = "bot") => {
     .map(({ l }) => l);
 };
 describe("whom a new app asks", () => {
+  scenario("who approves the machine of a new app lends its machine", async (f) => {
+    start(f, "attic");
+    f.grant("garden", "bot", { id: "alone", asks: "ann" });
+    f.grant("attic", "ann", { id: "ann-attic", targetKind: "card" });
+    f.grant("attic", "bot", { id: "exec", targetKind: "card", ops: ["deploy.*"], asks: "ann" });
+    f.shareAll([{ id: "both", targetKind: "room", targetId: "garden", requirements: both }]);
+    expect(await ask(f)).toEqual(["Ann", "jo", "kim"]);
+  });
+  for (const alone of [false, true])
+    for (const machines of [["attic"], ["attic", "zoo"]])
+      scenario(
+        `several hold a whole app, ${machines.join()}${alone ? ", beside a share that asks one" : ""}`,
+        async (f) => {
+          start(f, ...machines);
+          for (const who of ["jo", "kim"]) f.grant("attic", who, { id: who + "a", targetKind: "card" });
+          if (alone) f.grant("garden", "bot", { id: "alone", asks: "ann" });
+          if (machines.length > 1)
+            f.grant("zoo", "bot", { id: "free", targetKind: "card", ops: ["deploy.*"] });
+          f.shareAll([
+            { id: "both", targetKind: "room", targetId: "garden", requirements: both },
+            { id: "both2", targetKind: "card", targetId: "attic", requirements: both },
+          ]);
+          expect(await ask(f)).toEqual(["jo", "kim"]);
+        },
+      );
+  scenario("nobody can say yes to its machine: refused, and no owner", async (f) => {
+    start(f, "attic");
+    f.shareAll([{ id: "both", targetKind: "room", targetId: "garden", requirements: both }]);
+    expect(await ask(f)).toContain("needs control on a machine that you do not see");
+    expect(await ask(f)).not.toContain("attic");
+  });
   scenario("a caller who needs nobody makes it at once", async (f) => {
     start(f, "attic");
     f.grant("garden", "bot", { id: "room" });

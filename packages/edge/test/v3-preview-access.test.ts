@@ -1,6 +1,5 @@
 // What a workflow run may do with the preview of its pull request (`preview-access.ts`): the answer to
 // `deploy.preview_ensure` belongs to one run.
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID, type CardId, type MemberId } from "@kitshn/core";
 import { OPERATION_LEVELS } from "../../core/src/levels.generated.ts";
@@ -65,8 +64,9 @@ async function seed(share: Partial<Wire> = { asks: "ana" }) {
   });
   return object;
 }
+/** Once: a yes without that covers the later pushes of the pull request too. */
 const approve = async (object: string, askId: string | undefined) => {
-  const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  const answer = { askId, answer: "approve", without: "shares" };
   expect(await op(object, ana, "ask.answer", answer)).toMatchObject({ ok: true });
 };
 /** The preview that people approved for this run. */
@@ -295,6 +295,8 @@ describe("the preview of a pull request whose app needs an approval", () => {
       "cf-app.deploy",
       "cf-app.logs",
       "cf-app.teardown",
+      // Only what became of a call of its own.
+      "command.status",
       "compose.logs",
       "compose.logs_live",
       "compose.remove",
@@ -400,30 +402,6 @@ describe("the preview of a pull request whose app needs an approval", () => {
     }
   });
 
-  it("leaves nothing of an approval for a day once the day is over", async () => {
-    const object = await seed();
-    const asked = await op(object, push("1"), "deploy.preview_ensure", ensure);
-    const answer = {
-      askId: asked.askId,
-      answer: "approve",
-      duration: "24h",
-      targetScope: "card",
-      opScope: "op",
-    };
-    expect(await op(object, ana, "ask.answer", answer)).toMatchObject({ ok: true });
-    for (const run of ["1", "2"]) {
-      expect(text(await op(object, push(run), "deploy.preview_ensure", ensure))).toBe("ran");
-      expect(text(await deploy(object, push(run)))).toBe("ran");
-    }
-    await inDb(object, (sql) => {
-      for (const each of loadGraph(sql).wires.values())
-        if (each.targetId === "app" && each.who === "shop" && each.asks === null)
-          putWire(sql, { ...each, endsAt: 1 } as never);
-    });
-    expect(text(await deploy(object, push("3")))).toContain(NOBODY);
-    expect(text(await op(object, push("3"), "deploy.preview_ensure", ensure))).toBe("asked");
-  });
-
   it("asks before a run of the main branch removes it", async () => {
     const object = await seed();
     await approved(object);
@@ -439,7 +417,9 @@ describe("the preview of a pull request whose app needs an approval", () => {
       await ask(object, "8");
       const newest = await ask(object, "9");
       if (answered) await approve(object, newest.askId);
-      expect(text(await ask(object, "8"))).toContain("A newer run of this pull request");
+      expect(text(await ask(object, "8"))).toContain(
+        "a newer run of this repository already asks for this preview",
+      );
       if (!answered) await approve(object, newest.askId);
       expect(text(await ask(object, "9"))).toBe("ran");
     }
@@ -643,7 +623,7 @@ it.each([
         newest.askId!,
       ),
   );
-  expect(text(await ask("8"))).toContain("A newer run of this pull request");
+  expect(text(await ask("8"))).toContain("a newer run of this repository already asks for this preview");
   if (!answered) await approve(object, newest.askId);
   expect(await ask("9")).toMatchObject({ ok: true });
 });

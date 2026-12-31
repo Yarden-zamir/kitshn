@@ -1,23 +1,11 @@
 // A new app of a trusted repository asks once (`deploys/new-app`, #769): who gets the question, what a yes and a no do,
 // and what the repository learns. `v3-new-app-callers.test.ts` checks who may ask, with signed tokens.
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
+import { PRIVATE_ROOM_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import {
-  addMemberEdge,
-  deleteWire,
-  getCard,
-  putCard,
-  putMember,
-  putMeta,
-  putWire,
-} from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { spendApproval } from "../src/v3/kernel/op.ts";
-import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { inDb, stub, wire } from "./kernel.ts";
 import {
   CARD,
@@ -52,20 +40,21 @@ describe("who gets the question", () => {
     const hostnames = ["shop.example.com"];
     const askId = await asked(object, run(1), { hostnames });
     const request = (await view(object, askId))!;
-    expect(request).toMatchObject({ approver: "ana", oneUse: true });
     // Nothing in it reads as access to the Room or the domain.
     expect(shown(request)).toEqual([
-      'Create Worker app "app" at shop.example.com.',
+      "Its name: shop",
+      "Its Room: Deployments",
       "acme/shop has no app here yet. Check that the name is yours. Its GitHub number is 777.",
-      "Give the deployer permanent control of the new card.",
+      "It runs on Cloudflare.",
+      "Address: shop.example.com",
+      expect.stringMatching(/^Who gets in through its Room: /),
+      expect.stringMatching(/^acme\/shop gets control of this one app, for good\./),
+      "Everyone who can push to main of acme/shop can do all of this.",
+      expect.stringMatching(/^Approve: for good\./),
+      expect.stringMatching(/^Approve once: /),
     ]);
     expect(request.effects).toContain("Its recipe is stored for the map");
     expect(await wiresOfRepo(object)).toEqual([]);
-    // The answer counts once, whatever the client sends.
-    expect(await respond(object, askId, { duration: "forever" })).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("one-time approval") },
-    });
     expect(await respond(object, askId)).toMatchObject({ ok: true });
     expect(await deploy(object, run(1, 2), { hostnames })).toMatchObject({
       ok: true,
@@ -76,33 +65,28 @@ describe("who gets the question", () => {
     // Later deploys run. The next new app asks again, and the request names the first one.
     expect(await deploy(object, run(2), { hostnames })).toMatchObject({ ok: true, data: { created: false } });
     const second = await asked(object, run(2), { key: "admin" });
-    expect((await view(object, second))!.effects.slice(0, 2)).toEqual([
-      'Create Worker app "admin".',
+    expect((await view(object, second))!.effects).toContain(
       "acme/shop already has shop here, under the same GitHub number 777.",
-    ]);
+    );
   });
 
-  it("says what is true of the repository when the owner reads and answers", async () => {
-    const object = await seed();
-    const shop = await asked(object);
-    const admin = await asked(object, run(1), { key: "admin" });
-    const read = async (askId: string) => (await view(object, askId))!;
-    const old = await read(admin);
-    expect(old.effects[1]).toContain("has no app here yet");
-    expect(await respond(object, shop)).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true });
-    const now = await read(admin);
-    expect(now.effects[1]).toBe("acme/shop already has shop here, under the same GitHub number 777.");
-    // An answer to the page as it was does not count.
-    expect(await respond(object, admin, { review: old.review })).toMatchObject(
-      refused("This request changed."),
-    );
-    expect(await respond(object, admin, { review: now.review })).toMatchObject({ ok: true });
-    // Each answered request keeps what its owner read.
-    expect(await deploy(object, run(1, 3), { key: "admin" })).toMatchObject({ ok: true });
-    expect((await read(admin)).effects[1]).toBe(now.effects[1]);
-    expect((await read(shop)).effects[1]).toContain("has no app here yet");
-  });
+  it.each(["before", "after"])(
+    "keeps a yes to a second app that came %s the first app was live",
+    async (when) => {
+      const object = await seed();
+      const shop = await asked(object);
+      const admin = await asked(object, run(1), { key: "admin" });
+      expect(await respond(object, shop)).toMatchObject({ ok: true });
+      if (when === "before") expect(await respond(object, admin)).toMatchObject({ ok: true });
+      await settled(object);
+      expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true });
+      if (when === "after") expect(await respond(object, admin)).toMatchObject({ ok: true });
+      await settled(object);
+      expect(await deploy(object, run(1, 3), { key: "admin" })).toMatchObject({ ok: true });
+      // The page keeps what its owner read, though the repository has an app here by now.
+      expect((await view(object, admin))!.effects.join()).toContain("has no app here yet");
+    },
+  );
 
   it("counts the number of the repository, not its name", async () => {
     const object = await seed();
@@ -115,30 +99,7 @@ describe("who gets the question", () => {
         }),
       ),
     );
-    expect((await view(object, await asked(object)))!.effects[1]).toContain("has no app here yet");
-  });
-
-  it("gives the approver only what the request said, also in another Room with other shares", async () => {
-    const object = await seed();
-    const askId = await asked(object);
-    const answer = {
-      room: { roomId: "team" },
-      wires: [
-        {
-          who: { memberId: "bob" },
-          level: "view",
-          ops: null,
-          needsPasskey: false,
-          asks: null,
-          expiresIn: null,
-        },
-      ],
-    };
-    expect(await respond(object, askId, answer)).toMatchObject({ ok: true });
-    // The approval covers this recipe only.
-    await asked(object, run(1, 2), { hostnames: ["shop.example.com"] });
-    expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true, data: { roomId: "team" } });
-    expect(await wiresOfRepo(object)).toEqual([`card:${CARD} control all`]);
+    expect((await view(object, await asked(object)))!.effects.join()).toContain("has no app here yet");
   });
 
   it("asks nobody when the repository holds what the guide names", async () => {
@@ -148,13 +109,13 @@ describe("who gets the question", () => {
     const ops = ["deploy.ensure_card"];
     await wireRepo(object, "w-room", { targetId: "deployments", ops });
     // The Room alone is not enough for an address or a machine.
-    await asked(object, run(1), app);
+    const first = await asked(object, run(1), app);
     await asked(object, run(1), { hostnames: app.hostnames, key: "edge" });
     const card = { targetKind: "card", ops };
     await wireRepo(object, "w-zone", { ...card, targetId: "zone-example_com", level: "use" });
     await wireRepo(object, "w-machine", { ...card, targetId: "m-a" });
     expect(await deploy(object, run(2), app)).toMatchObject({ ok: true, data: { created: true } });
-    expect(await pending(object)).toHaveLength(1);
+    expect(await view(object, first)).toBeNull();
   });
 
   it("goes to the approver that a Wire names, under the rules of today", async () => {
@@ -163,7 +124,6 @@ describe("who gets the question", () => {
     await inDb(object, (sql) => putWire(sql, wire("w-bob", { who: "bob", targetId: "deployments" })));
     const first = await asked(object);
     const request = (await view(object, first, bob))!;
-    expect(request).toMatchObject({ approver: "bob", oneUse: false });
     expect(request.effects.join()).not.toContain("GitHub number");
     expect(await view(object, first, ana)).toBeNull();
     // Today, a push after a no asks again.
@@ -189,15 +149,13 @@ describe("who gets the question", () => {
     expect(answer.error!.message).toContain("Nobody was asked");
     expect(answer.error!.message).not.toMatch(/bob|ana|Deployments|Secret/);
     expect(await count(object)).toBe(0);
-    // Now bob can say yes to all of it, so bob gets it.
+    // Also when bob holds the Room: the repository has no share that lets it ask for the Room.
     await inDb(object, (sql) => putWire(sql, wire("w-bob-room", { who: "bob", targetId: "deployments" })));
-    const askId = await asked(object, run(1), { hostnames });
-    expect(await view(object, askId, ana)).toBeNull();
-    expect(await respond(object, askId, {}, bob)).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), { hostnames })).toMatchObject({
-      ok: true,
-      data: { created: true },
+    expect(await deploy(object, run(1), { hostnames })).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
     });
+    expect(await count(object)).toBe(0);
   });
 
   it("asks nobody when only a machine or a limited owner controls the map", async () => {
@@ -223,10 +181,9 @@ describe("who gets the question", () => {
       putWire(sql, wire("w-owner", { who: "owners" }));
     });
     const askId = await asked(object);
-    expect(await view(object, askId, robot)).toBeNull();
-    expect(await respond(object, askId, {}, robot)).toMatchObject(refused("Only a person"));
+    expect(await respond(object, askId, {}, robot)).toMatchObject(refused("asks somebody else"));
     expect(await op(object, robot, "ask.answer", { askId, answer: "deny" })).toMatchObject(
-      refused("This request doesn't need your answer."),
+      refused("asks somebody else"),
     );
     expect(await respond(object, askId)).toMatchObject({ ok: true });
   });
@@ -256,17 +213,22 @@ describe("a new app on a machine", () => {
   it("asks nobody when no machine fits", async () => {
     const object = await seed();
     const answer = await deploy(object, run(1), compose);
-    expect(answer).toMatchObject(refused("no machine of Deploy machines for runsOn any machine"));
+    const none = (message: string) => ({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining(message) },
+    });
+    expect(answer).toMatchObject(none("No machine of Deploy machines"));
     expect(await count(object)).toBe(0);
   });
 
-  it("asks the owner, who picks the machine", async () => {
+  it("asks the owner, and runs on the machine that the page names", async () => {
     const object = await seed();
     await addMachine(object, "m-a");
     await addMachine(object, "m-b");
     const askId = await asked(object, run(1), compose);
-    expect(await respond(object, askId, { choice: "m-b" })).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
+    expect((await view(object, askId))!.effects.join()).toMatch(/It runs on the machine [^.]*m-a/);
+    expect(await respond(object, askId)).toMatchObject({ ok: true });
+    expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
     expect(await wiresOfRepo(object)).toEqual([`card:${CARD} control all`]);
   });
 
@@ -275,15 +237,13 @@ describe("a new app on a machine", () => {
     await addMachine(object, "m-win");
     await runInDurableObject(stub(object), (kernel) => void kernel.os.set("m-win", "win32 x64"));
     const site = { driver: "site", runsOn: "Deploy machines" };
-    expect(await deploy(object, run(1), site)).toMatchObject(refused("A Site needs a Mac or Linux machine."));
+    expect(await deploy(object, run(1), site)).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("A Site needs a Mac or Linux machine.") },
+    });
     expect(await count(object)).toBe(0);
     await addMachine(object, "m-b");
     const askId = await asked(object, run(1), site);
-    expect((await view(object, askId))!.choices!.map(({ id }) => id)).toEqual(["m-b"]);
-    expect(await respond(object, askId, { choice: "m-win" })).toMatchObject({
-      ok: false,
-      error: { code: "invalid" },
-    });
     expect(await respond(object, askId)).toMatchObject({ ok: true });
     expect(await deploy(object, run(1, 2), site)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
   });
@@ -328,10 +288,10 @@ describe("a no of the owner", () => {
       expect(await deploy(object, who, release("d"))).toMatchObject(no);
     expect(await letAsk(object, first)).toMatchObject({ ok: true });
     const again = await asked(object, run(6), release("e"));
-    // A push while that request is open takes its place.
-    const latest = await asked(object, run(7), release("f"));
+    // A push with another recipe takes the place of that open request.
+    const latest = await asked(object, run(7), { ...release("f"), hostnames: ["new.example.com"] });
     expect(await pending(object)).toEqual([latest]);
-    expect(await view(object, again)).toMatchObject({ replaced: true, newer: latest });
+    expect(await view(object, again)).toMatchObject({ state: "stale" });
   });
 
   it("holds after an update that finds only its request, and does not come back once it ended", async () => {
@@ -339,8 +299,7 @@ describe("a no of the owner", () => {
     await deny(object, await asked(object, run(1), release("a")));
     const noes = (change: string) =>
       runInDurableObject(stub(object), (_, { storage }) => {
-        const all = () =>
-          storage.sql.exec("SELECT app, asked, request, by_member, text FROM app_noes").toArray();
+        const all = () => storage.sql.exec("SELECT app, asked, request, by_member FROM app_noes").toArray();
         const before = all();
         storage.sql.exec(change);
         storage.sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
@@ -408,52 +367,34 @@ describe("one open request for each app", () => {
     const second = await asked(object, run(2), { ...release("b"), hostnames: ["shop.example.com"] });
     const third = await asked(object, run(3), release("c"));
     expect((await pending(object)).sort()).toEqual([admin, third].sort());
-    // Each older page names the newest request.
-    for (const old of [first, second])
-      expect(await view(object, old)).toMatchObject({ state: "expired", replaced: true, newer: third });
-    expect(await view(object, third)).toMatchObject({ state: "pending", replaced: false, newer: null });
-    expect(await op(object, ana, "ask.read", { askId: first })).toMatchObject({
-      data: { next: "A newer request for the same app took the place of this one." },
-    });
-    expect(await respond(object, first)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    for (const old of [first, second]) expect(await view(object, old)).toMatchObject({ state: "stale" });
+    expect(await view(object, third)).toMatchObject({ state: "pending" });
+    expect(await respond(object, first)).toMatchObject({ ok: false });
     expect(await respond(object, third)).toMatchObject({ ok: true });
     expect(await reruns(object)).toEqual(["777 3"]);
-  });
-
-  it("shows one notification for each app on a phone, and it says what somebody wants", async () => {
-    const object = await seed();
-    const jwk = await generateVapidJwk();
-    await inDb(object, (sql) => {
-      putMeta(sql, VAPID_META_KEY, jwk);
-      const keys = { p256dh: "p-key", auth: "a-key" };
-      const endpoint = "https://push.example.com/phone";
-      writeDevices(sql, "ana", [{ id: "phone", endpoint, keys, label: null, createdAt: 1 }]);
-    });
-    const ids = [
-      await asked(object, run(1), release("a")),
-      await asked(object, run(2), release("b")),
-      await asked(object, run(2), { key: "admin" }),
-    ];
-    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
-    await expect.poll(async () => (await pushes()).length).toBe(3);
-    const push = (id: string | undefined, key: string) => ({
-      id: `ask:${id}`,
-      tag: `ask:777:${key}`,
-      title: "acme/shop wants to deploy an app to Room Deployments",
-    });
-    expect((await pushes()).map((each) => each.message)).toMatchObject([
-      push(ids[0], "app"),
-      push(ids[1], "app"),
-      push(ids[2], "admin"),
-    ]);
   });
 
   it("keeps one request when nothing changed, for the newest run", async () => {
     const object = await seed();
     const first = await asked(object, run(1), release("a"));
-    expect(await asked(object, run(2), release("a"))).toBe(first);
+    // Another commit is no other app.
+    expect(await asked(object, run(2), release("b"))).toBe(first);
+    expect(await count(object)).toBe(1);
     expect(await respond(object, first)).toMatchObject({ ok: true });
     expect(await reruns(object)).toEqual(["777 2"]);
+  });
+
+  it("uses a yes for a newer push, so a busy repository gets its app", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1"));
+    expect(await respond(object, await asked(object, run(1), release("a")))).toMatchObject({ ok: true });
+    expect(await deploy(object, run(2), release("b"))).toMatchObject({ ok: true, data: { created: true } });
+    expect(await count(object)).toBe(1);
+    // Another recipe would be another question.
+    const more = await seed();
+    const first = await asked(more, run(1), release("a"));
+    expect(await respond(more, first)).toMatchObject({ ok: true });
+    expect(await asked(more, run(2), { ...release("b"), hostnames: ["shop.example.com"] })).not.toBe(first);
   });
 
   it("lets no late old run take the place of a newer one", async () => {
@@ -475,7 +416,7 @@ describe("one open request for each app", () => {
     const newer = await asked(object, run(20), release("b"));
     expect(await respond(object, newer)).toMatchObject({ ok: true });
     expect(await deploy(object, run(9), release("a"))).toMatchObject(
-      refused("a newer run of this repository already has the approval"),
+      refused("a newer run of this repository already asks"),
     );
     expect(await pending(object)).toEqual([]);
     expect(await deploy(object, run(20, 2), release("b"))).toMatchObject({
@@ -498,74 +439,107 @@ describe("one open request for each app", () => {
     expect(await pending(object)).toEqual([newer]);
   });
 
-  it("ends every other request and unused yes when the app comes", async () => {
+  it.each([
+    ["another branch", { oidcRef: "refs/heads/other" }],
+    ["a tag", { oidcRef: "refs/tags/v1" }],
+    ["a pull request", { oidcEvent: "pull_request", oidcRef: "refs/pull/1/merge", oidcPr: 1, preview: true }],
+    ["another event", { oidcEvent: "workflow_dispatch" }],
+  ])("gives a yes for a push to main to no run of %s", async (_name, other) => {
     const object = await seed();
-    await onGitHub(object, (github) => github.running.add("1").add("2"));
+    await onGitHub(object, (github) => github.running.add("1"));
     const first = await asked(object, run(1), release("a"));
     expect(await respond(object, first)).toMatchObject({ ok: true });
+    const answer = await deploy(object, { ...run(2), ...other }, release("a"));
+    expect(answer).toMatchObject({ ok: false });
+    expect(await inDb(object, (sql) => getCard(sql, CARD))).toBeNull();
+  });
+
+  it("ends an older yes for a newer recipe, and leaves the request of another app", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1").add("2"));
+    expect(await respond(object, await asked(object, run(1), release("a")))).toMatchObject({ ok: true });
     const admin = await asked(object, run(2), { key: "admin" });
-    const second = await asked(object, run(2), release("b"));
-    expect(await deploy(object, run(1, 2), release("a"))).toMatchObject({
+    const newer = { ...release("b"), hostnames: ["shop.example.com"] };
+    const second = await asked(object, run(2), newer);
+    expect(await deploy(object, run(1, 2), release("a"))).toMatchObject(
+      refused("a newer run of this repository already asks"),
+    );
+    expect((await pending(object)).sort()).toEqual([admin, second].sort());
+    expect(await respond(object, second)).toMatchObject({ ok: true });
+    expect(await deploy(object, run(2, 2), newer)).toMatchObject({
       ok: true,
       data: { created: true },
     });
-    // The request for the other app stays.
-    expect(await pending(object)).toEqual([admin]);
-    expect(await view(object, second)).toMatchObject({
-      state: "expired",
-      exists: true,
-      replaced: false,
-      run: { state: "byHand", url: "https://github.com/acme/shop/actions/runs/2" },
-    });
-    const late = {
-      ok: false,
-      error: { code: "invalid", message: expect.stringContaining("This app exists already") },
-    };
-    expect(await respond(object, second)).toMatchObject(late);
-    expect(await op(object, ana, "ask.answer", { askId: second, answer: "deny" })).toMatchObject(late);
-    // Who may not answer it learns nothing about the app.
-    expect((await respond(object, second, {}, bob)).error!.message).not.toContain("exists");
-    expect(await op(object, ana, "ask.read", { askId: second })).toMatchObject({
-      data: { next: expect.stringContaining("The app exists now") },
-    });
-    // The newer build deploys with no question.
-    expect(await deploy(object, run(2, 2), release("b"))).toMatchObject({
-      ok: true,
-      data: { created: false },
-    });
+    expect(await view(object, admin)).toMatchObject({ state: "pending" });
   });
 
-  it("drops an older yes when the owner says yes to a newer push", async () => {
+  it("drops an older yes when the owner says yes to a newer recipe", async () => {
     const object = await seed();
+    const newer = { ...release("b"), hostnames: ["shop.example.com"] };
     expect(await respond(object, await asked(object, run(1), release("a")))).toMatchObject({ ok: true });
     await settled(object);
-    expect(await respond(object, await asked(object, run(2), release("b")))).toMatchObject({ ok: true });
+    expect(await respond(object, await asked(object, run(2), newer))).toMatchObject({ ok: true });
     // The attempt that the first yes started comes late.
     expect(await deploy(object, run(1, 2), release("a"))).toMatchObject(
-      refused("a newer run of this repository already has the approval"),
+      refused("a newer run of this repository already asks"),
     );
-    expect(await deploy(object, run(2, 2), release("b"))).toMatchObject({
+    expect(await deploy(object, run(2, 2), newer)).toMatchObject({
       ok: true,
       data: { created: true },
     });
   });
 
-  it("takes no answer for an app that came in another way", async () => {
+  it.each(["an owner", "whom a share names"])(
+    "takes no answer of %s for an app that came in another way",
+    async (whom) => {
+      const object = await seed();
+      const named = whom !== "an owner";
+      if (named) {
+        await wireRepo(object, "w-shop", { targetId: "deployments", asks: "bob" });
+        await inDb(object, (sql) => putWire(sql, wire("w-bob", { who: "bob", targetId: "deployments" })));
+      }
+      const askId = await asked(object);
+      await inDb(object, (sql) =>
+        putCard(
+          sql,
+          card("by-hand", {
+            roomId: "team",
+            capabilities: { workload: { driver: "cf-worker", repoId: "777", appKey: "app" } },
+          }),
+        ),
+      );
+      expect(await respond(object, askId, {}, named ? bob : ana)).toMatchObject({ ok: false });
+    },
+  );
+
+  it("takes no answer to an older request for an app that came in another way", async () => {
     const object = await seed();
     const askId = await asked(object);
-    await inDb(object, (sql) =>
-      putCard(
-        sql,
-        card("by-hand", {
-          roomId: "team",
-          capabilities: { workload: { driver: "cf-worker", repoId: "777", appKey: "app" } },
-        }),
-      ),
-    );
-    expect(await respond(object, askId)).toMatchObject({
-      ok: false,
-      error: { code: "invalid", message: expect.stringContaining("This app exists already") },
+    // As kitshn wrote it before `makes`.
+    await inDb(object, (sql) => {
+      sql.exec(
+        "UPDATE request_operation_refs SET projection=json_remove(projection,'$.makes') WHERE parent=?",
+        askId,
+      );
+      const workload = { driver: "cf-worker", repoId: "777", appKey: "app" };
+      putCard(sql, card("by-hand", { roomId: "team", capabilities: { workload } }));
     });
+    expect(await respond(object, askId)).toMatchObject({ ok: false });
+  });
+
+  it("uses a yes for each branch and tag that its page names, and for no other run", async () => {
+    const object = await seed();
+    const trustedRefs = ["refs/heads/main", "refs/tags/v*"];
+    const repo = { repo: "acme/shop", repoId: "777", trustedRefs };
+    await inDb(object, (sql) => putCard(sql, card("repo", { roomId: "team", capabilities: { repo } })));
+    await onGitHub(object, (github) => github.running.add("1"));
+    const askId = await asked(object, run(1), release("a"));
+    expect(shown((await view(object, askId))!).join()).toContain('push to "main, tag v*"');
+    expect(await respond(object, askId)).toMatchObject({ ok: true });
+    const other = { ...run(2), oidcRef: "refs/heads/other" };
+    expect(await deploy(object, other, release("b"))).toMatchObject({ ok: false });
+    const tag = { ...run(3), oidcRef: "refs/tags/v1" };
+    expect(await deploy(object, tag, release("b"))).toMatchObject({ ok: true, data: { created: true } });
   });
 
   it("holds more than ten pushes, also for an approver that a Wire names", async () => {
@@ -575,25 +549,19 @@ describe("one open request for each app", () => {
       await asked(object, run(index + 1), release(letter));
     expect(await pending(object)).toHaveLength(1);
   });
+});
 
-  it("does not end the only request when the new one cannot be made", async () => {
+describe("what somebody without a share learns", () => {
+  it.each(["compose", "site"])("a first deploy of a %s app names no machine", async (driver) => {
     const object = await seed();
-    for (let index = 0; index < 10; index++) await asked(object, run(1), { key: `app-${index}` });
-    expect(await deploy(object, run(1), { key: "app-x" })).toMatchObject(refused("10 pending Asks"));
-    expect(await pending(object)).toHaveLength(10);
-    // A place is free for a newer request of the same app.
-    await asked(object, run(2), { key: "app-1", ...release("a") });
-    expect(await pending(object)).toHaveLength(10);
-  });
-
-  it("links a newer request only for who may read it", async () => {
-    const object = await seed();
-    await wireRepo(object, "w-shop", { targetId: "deployments", asks: "bob" });
-    const first = await asked(object, run(1), release("a"));
-    await inDb(object, (sql) => deleteWire(sql, "w-shop"));
-    const second = await asked(object, run(2), release("b"));
-    expect(await view(object, first, bob)).toMatchObject({ replaced: true, newer: null });
-    expect(await view(object, first, run(2))).toMatchObject({ replaced: true, newer: second });
+    await addMachine(object, "m-secret");
+    const kim = { verifier: "person", externalId: "kim@example.com" };
+    await inDb(object, (sql) =>
+      putMember(sql, { id: "kim-here", kind: "leaf", ...kim, body: { name: "Kim" } }),
+    );
+    const answer = await deploy(object, kim, { cardId: "kims", driver, hostnames: ["shop.example.com"] });
+    expect(answer).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(JSON.stringify(answer)).not.toContain("m-secret");
   });
 });
 
@@ -633,7 +601,6 @@ describe("what the repository learns", () => {
     expect(open).not.toMatch(hidden);
     await deny(object, askId);
     const closed = await read();
-    expect(closed).toContain("kitshn op deploy.ask_again");
     expect(closed).not.toMatch(hidden);
     // The owner reads all of it.
     expect(JSON.stringify(await view(object, askId))).toMatch(/The ana.*Deployments/);
@@ -657,85 +624,24 @@ describe("a Pause", () => {
     // The next push asks.
     await asked(object, run(2));
   });
-  it("the same without a Pause: the later yes counts", async () => {
-    const object = await seed();
-    await onGitHub(object, (github) => github.running.add("1"));
-    const no = await asked(object, run(1));
-    await deny(object, no);
-    await letAsk(object, no);
-    expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
-    expect(await deploy(object, run(2))).toMatchObject({ ok: true });
-  });
-  for (const duration of ["once", "24h"])
-    it(`a first deploy approved ${duration} and not used opens nothing to everyone after a Pause`, async () => {
-      const object = await seed();
-      await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
-      await onGitHub(object, (github) => github.running.add("1"));
-      const suggest = {
-        ...release("a"),
-        suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] },
-      };
-      const first = await deploy(object, run(1), suggest);
-      expect(first, JSON.stringify(first)).toMatchObject({ askId: expect.any(String) });
-      const answer = await respond(object, first.askId!, { duration });
-      expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
-      await pauseAndResume(object);
-      const after = await deploy(object, run(1, 2), suggest);
-      // The share that a longer approval gave may still deploy, but nobody approved that the app opens to everyone.
-      const opened = await inDb(object, (sql) =>
-        sql.exec("SELECT 1 FROM wires WHERE who='everyone'").toArray(),
-      );
-      expect(opened).toEqual([]);
-      if (duration === "once") expect(after).toMatchObject({ ok: false, askId: expect.any(String) });
-    });
-  for (const pause of [false, true])
-    it(`the page of the next request says what the approver took away, ${pause ? "also after" : "without"} a Pause`, async () => {
-      const object = await seed();
-      await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
-      await onGitHub(object, (github) => github.running.add("1"));
-      const suggest = { suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] } };
-      const first = await asked(object, run(1), { ...release("a"), ...suggest });
-      expect(await respond(object, first, { wires: [] })).toMatchObject({ ok: true });
-      if (pause) await pauseAndResume(object);
-      const next = await asked(object, run(2), { ...release("b"), ...suggest });
-      expect((await view(object, next))!.effects.join()).toContain("An earlier approval");
-    });
-});
-
-describe("a share for a time, and a Pause", () => {
-  it("the share of an approval for a time goes on, and its approver can still take it back", async () => {
+  it("a first deploy approved and not used opens nothing to everyone after a Pause", async () => {
     const object = await seed();
     await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
     await onGitHub(object, (github) => github.running.add("1"));
-    const suggest = { suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] } };
-    const first = await asked(object, run(1), { ...release("a"), ...suggest });
-    expect(await respond(object, first, { duration: "24h" })).toMatchObject({ ok: true });
-    const given = () =>
-      inDb(object, (sql) =>
-        sql.exec<{ id: string }>("SELECT id FROM wires WHERE ends_at IS NOT NULL").toArray(),
-      );
-    expect(await given()).toHaveLength(1);
-    const before = await wiresOfRepo(object);
+    const suggest = {
+      ...release("a"),
+      suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] },
+    };
+    const first = await deploy(object, run(1), suggest);
+    expect(first, JSON.stringify(first)).toMatchObject({ askId: expect.any(String) });
+    const answer = await respond(object, first.askId!);
+    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
     await pauseAndResume(object);
-    expect(await wiresOfRepo(object)).toEqual(before);
-    const after = await deploy(object, run(1, 2), { ...release("a"), ...suggest });
-    expect(after).toMatchObject({ ok: true });
-    expect(await op(object, ana, "ask.answer", { askId: first, answer: "revoke" })).toMatchObject({
-      ok: true,
-    });
-    // The share of the approval goes. The one from before it stays, and so does the one of the new app.
-    expect(await given()).toEqual([]);
-  });
-  // A first deploy finds its approval, and uses it in a later transaction.
-  it.each([false, true])("uses its approval only if no Pause came in between: %s", async (pause) => {
-    const object = await seed();
-    await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
-    await onGitHub(object, (github) => github.running.add("1"));
-    const askId = (await asked(object, run(1))) as AskId;
-    expect(await respond(object, askId, { duration: "24h" })).toMatchObject({ ok: true });
-    if (pause) await pauseAndResume(object);
-    const spend = () => inDb(object, (sql) => spendApproval(sql, askId, Date.now()));
-    if (pause) await expect(spend()).rejects.toThrow("Run it again");
-    else await spend();
+    const after = await deploy(object, run(1, 2), suggest);
+    const opened = await inDb(object, (sql) =>
+      sql.exec("SELECT 1 FROM wires WHERE who='everyone'").toArray(),
+    );
+    expect(opened).toEqual([]);
+    expect(after).toMatchObject({ ok: false, askId: expect.any(String) });
   });
 });

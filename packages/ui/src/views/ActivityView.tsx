@@ -7,20 +7,24 @@ import {
   type Graph,
   type MemberId,
   type OpResult,
+  type RoomId,
 } from "@kitshn/core/client";
-import { FAILED_JOB_STATES, type HistoryItem } from "@kitshn/core/history";
+import { FAILED_JOB_STATES, type HistoryItem, type HistoryStatus } from "@kitshn/core/history";
 import { useEffect, useState, type ReactNode } from "react";
 import type { KernelState } from "../lib/state.ts";
 import { HistoryDetail } from "../panels/HistoryDetail.tsx";
-import { groupByDay, keptLine } from "../panels/history.ts";
+import { groupByDay, keptLine, matches } from "../panels/history.ts";
 import type { PanelsSource } from "../panels/source.ts";
 import { LOOK_BACK, NOTHING_NEW, useHistoryFeed } from "../panels/useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
+import { roomMenuItems, roomPath } from "../primitives/room-path.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
+import { CardChip, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
+import { cardFace } from "../rooms/face.ts";
 import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, type JobsSource, summarySaysWhy } from "../rooms/jobs.ts";
+import { MenuButton } from "../viewers/MenuButton.tsx";
 import {
   ACTIVITY_LANES,
   LANE_LABEL,
@@ -39,6 +43,12 @@ import { responsibilityFor } from "./responsibility.ts";
 import { Row } from "./Row.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
+/** One card, one Room, or everything. */
+export interface ActivityScope {
+  readonly cardId?: CardId;
+  readonly roomId?: RoomId;
+}
+
 interface ActivityViewProps {
   readonly recovery?: ReactNode;
   readonly source: PanelsSource;
@@ -52,7 +62,9 @@ interface ActivityViewProps {
   readonly siteReleases: KernelState["siteReleases"];
   /** The card that the view shows the entries of; null for every card. */
   readonly cardId: CardId | null;
-  readonly onCard: (cardId: CardId | null) => void;
+  /** The Room instead. */
+  readonly roomId?: RoomId | undefined;
+  readonly onScope: (scope: ActivityScope) => void;
   /** Counts live events that may add entries. */
   readonly liveTick: number;
   readonly undo: (changeId: string) => Promise<OpResult<"change.undo">>;
@@ -68,13 +80,37 @@ interface Opened {
 /** Each error line is a read of a machine, so only the newest failed commands get one. */
 const ERROR_LINES = 5;
 
+/** The search waits this long after the last key before it asks the Worker. Loaded entries filter at once. */
+const SEARCH_WAIT_MS = 300;
+
+const STATUS_LABEL: Readonly<Record<HistoryStatus, string>> = {
+  all: "Any state",
+  running: "Running",
+  failed: "Failed",
+  undoable: "Can be undone",
+};
+
 export function ActivityView(props: ActivityViewProps) {
-  const { source, graph, cardId, onCard, liveTick, undo, nav, now } = props;
+  const { source, graph, cardId, roomId, onScope, liveTick, undo, nav, now } = props;
   const [lane, setLane] = useState<ActivityLane>("all");
+  const [status, setStatus] = useState<HistoryStatus>("all");
+  const [actor, setActor] = useState<MemberId | null>(null);
+  const [search, setSearch] = useState("");
+  const [asked, setAsked] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setAsked(search.trim()), SEARCH_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const queryFor = (q: string) =>
+    laneQuery(lane, cardId, {
+      ...(status !== "all" && { status }),
+      ...(roomId !== undefined && { roomId }),
+      ...(actor !== null && { actor }),
+      ...(q !== "" && { q }),
+    });
   const [opened, setOpened] = useState<Opened | null>(null);
   const {
     feed,
-    current,
     stale: newer,
     notice,
     setNotice,
@@ -82,11 +118,18 @@ export function ActivityView(props: ActivityViewProps) {
     loadMore,
     loadChange,
     undoOne,
-  } = useHistoryFeed(source, laneQuery(lane, cardId), undo, liveTick);
+  } = useHistoryFeed(source, queryFor(asked), undo, liveTick);
+  // Until the Worker answers a new search, the page of the one before stays, and filters here.
+  const current = feed.status === "ready" && feed.key === JSON.stringify(queryFor(feed.query));
   const stale = feed.status === "ready" && !current;
   const page = feed.status === "ready" && current ? feed.page : null;
-  const items = page?.items ?? [];
+  const needle = search.trim().toLowerCase();
+  const searched = feed.status === "ready" && needle === feed.query.toLowerCase();
+  const items = (page?.items ?? []).filter((item) => searched || matches(item, graph, needle));
+  const narrowed = status !== "all" || roomId !== undefined || actor !== null || needle !== "";
   const scoped = cardId === null ? undefined : graph.cards.get(cardId);
+  const room = roomId === undefined ? undefined : graph.rooms.get(roomId);
+  const scopeName = scoped ? cardFace(scoped).title : room ? roomPath(graph.rooms, room) : (cardId ?? roomId);
   const counts = page?.counts ?? null;
   const more = feed.status === "ready" && feed.more === "loading";
   const withErrorLine = new Set(
@@ -95,7 +138,12 @@ export function ActivityView(props: ActivityViewProps) {
       .slice(0, ERROR_LINES)
       .map((item) => item.key),
   );
-  const row = { ...props, opened, onOpen: setOpened, withErrorLine, loadChange, undoOne };
+  const onSelectChange = (changeId: string) => {
+    const key = `change:${changeId}`;
+    if (items.some((item) => item.key === key)) setOpened({ key, undo: false });
+    else setNotice(`Change #${changeId} is not among the entries that show.`);
+  };
+  const row = { ...props, opened, onOpen: setOpened, onSelectChange, withErrorLine, loadChange, undoOne };
 
   const toolbar = (
     <>
@@ -121,10 +169,17 @@ export function ActivityView(props: ActivityViewProps) {
           setOpened(null);
         }}
       />
-      {cardId !== null && (
+      {(cardId !== null || roomId !== undefined) && (
         <span className="view-scope">
-          On {scoped ? <CardChip card={scoped} nav={nav} /> : <span className="mono">{cardId}</span>}
-          <Button size="sm" onClick={() => onCard(null)}>
+          On{" "}
+          {scoped ? (
+            <CardChip card={scoped} nav={nav} />
+          ) : room ? (
+            <RoomChip room={room} nav={nav} />
+          ) : (
+            <span className="mono">{scopeName}</span>
+          )}
+          <Button size="sm" onClick={() => onScope({})}>
             All cards
           </Button>
         </span>
@@ -135,11 +190,64 @@ export function ActivityView(props: ActivityViewProps) {
     </>
   );
 
+  const filters = (
+    <div className="view-filters" role="group" aria-label="Filters">
+      <input
+        className="field grow"
+        type="search"
+        aria-label="Search Activity"
+        placeholder="Search text, person, card, error…"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      <MenuButton
+        label="Filter by state"
+        items={(["all", "running", "failed", "undoable"] as const)
+          .filter((each) => page?.includeChanges !== false || each !== "undoable")
+          .map((each) => ({ id: each, label: STATUS_LABEL[each], onSelect: () => setStatus(each) }))}
+      >
+        {STATUS_LABEL[status]}
+      </MenuButton>
+      <MenuButton
+        label="Filter by Room or card"
+        items={() => [
+          { id: "all", label: "Everywhere", onSelect: () => onScope({}) },
+          ...roomMenuItems([...graph.rooms.values()], roomId, (each) => ({
+            id: `room ${each.id}`,
+            label: `Room ${each.name}`,
+            onSelect: () => onScope({ roomId: each.id }),
+          })),
+          ...[...graph.cards.values()].map((card) => ({
+            id: `card ${card.id}`,
+            label: cardFace(card).title,
+            onSelect: () => onScope({ cardId: card.id }),
+          })),
+        ]}
+      >
+        {scopeName ?? "Everywhere"}
+      </MenuButton>
+      <MenuButton
+        label="Filter by person"
+        items={() => [
+          { id: "all", label: "Anybody", onSelect: () => setActor(null) },
+          ...[...graph.members.values()].map((member) => ({
+            id: member.id,
+            label: member.name,
+            onSelect: () => setActor(member.id),
+          })),
+        ]}
+      >
+        {actor === null ? "Anybody" : (graph.members.get(actor)?.name ?? actor)}
+      </MenuButton>
+    </div>
+  );
+
   return (
     <ViewFrame view="activity" toolbar={toolbar} notice={notice} onNotice={setNotice}>
       <div className="view-page" aria-busy={feed.status === "loading" || stale}>
-        {(lane === "all" || lane === "recovery" || lane === "deploys") && props.recovery}
-        {page !== null && (lane === "deploys" || (lane === "all" && cardId !== null)) && (
+        {filters}
+        {!narrowed && (lane === "all" || lane === "recovery" || lane === "deploys") && props.recovery}
+        {page !== null && !narrowed && (lane === "deploys" || (lane === "all" && cardId !== null)) && (
           <LiveNow {...props} items={items} />
         )}
         {newer && page !== null && (
@@ -163,11 +271,13 @@ export function ActivityView(props: ActivityViewProps) {
           <p className="muted view-empty">
             {page.next !== null
               ? NOTHING_NEW
-              : lane === "recovery"
-                ? "Nothing failed, and nobody was refused."
-                : props.recovery
-                  ? "No history entries yet."
-                  : "Nothing happened here yet."}
+              : narrowed
+                ? "No entry matches."
+                : lane === "recovery"
+                  ? "Nothing failed, and nobody was refused."
+                  : props.recovery
+                    ? "No history entries yet."
+                    : "Nothing happened here yet."}
           </p>
         )}
         {items.length > 0 && (
@@ -208,6 +318,7 @@ type RowProps = ActivityViewProps &
   Pick<ReturnType<typeof useHistoryFeed>, "loadChange" | "undoOne"> & {
     readonly opened: Opened | null;
     readonly onOpen: (opened: Opened | null) => void;
+    readonly onSelectChange: (changeId: string) => void;
     /** The failed commands whose first error line shows. */
     readonly withErrorLine: ReadonlySet<string>;
   };
@@ -255,7 +366,7 @@ const Words = ({ parts }: { readonly parts: readonly Part[] }) =>
   );
 
 function EntryRow(props: RowProps & { readonly item: HistoryItem }) {
-  const { item, graph, viewer, now, admin, opened, onOpen, nav, cardId, onCard } = props;
+  const { item, graph, viewer, now, admin, opened, onOpen, nav, cardId, onScope } = props;
   const errorLine = useErrorLine(props.jobs, item, props.withErrorLine.has(item.key));
   const { icon, tone, who, parts, pill } = sentenceOf(item, graph, errorLine);
   const open = opened?.key === item.key;
@@ -309,13 +420,13 @@ function EntryRow(props: RowProps & { readonly item: HistoryItem }) {
         loadChange={props.loadChange}
         confirmUndo={opened?.undo === true}
         onUndo={(change) => void props.undoOne(change)}
-        onSelectChange={(changeId) => onOpen({ key: `change:${changeId}`, undo: false })}
+        onSelectChange={props.onSelectChange}
         onOpenCard={(id) => nav.onOpenCard?.(id)}
         nav={nav}
       />
       {card && cardId !== card.id && (
         <div className="row-buttons">
-          <Button size="sm" onClick={() => onCard(card.id)}>
+          <Button size="sm" onClick={() => onScope({ cardId: card.id })}>
             Only this card
           </Button>
         </div>

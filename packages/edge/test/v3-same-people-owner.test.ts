@@ -197,7 +197,7 @@ async function round(
     if (
       old.askId !== undefined &&
       !now.ok &&
-      (!now.error?.message.startsWith("Refused: needs control on card:") || mayStart(f))
+      (!/^Refused: needs control on (card:|a machine that)/.test(now.error?.message ?? "") || mayStart(f))
     )
       tell("NOBODY NOW, SOMEBODY TODAY", now.error);
     if (old.ok !== now.ok) tell("OTHER RESULT", [old, now]);
