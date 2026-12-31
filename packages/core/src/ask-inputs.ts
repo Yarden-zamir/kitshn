@@ -148,8 +148,6 @@ export interface AskNames {
   open(id: string): boolean;
   /** Whether anybody on the internet may use the card, also after a sign-in that everybody can make. */
   uses(id: string): boolean;
-  /** Whether they may call this proxy, and so spend its key. */
-  spends(id: string): boolean;
   /**
    * What strangers can start with an upload after a change and not before, one sentence for each. `change`: a
    * `StartChange` as JSON, because a request keeps what its lines asked for.
@@ -179,8 +177,6 @@ export interface AskNames {
   };
   /** Whether the card is the preview of a pull request, which gets less than the app itself. */
   preview(cardId: string): boolean;
-  /** The proxies that the app calls outside APIs through now. */
-  proxies(cardId: string): readonly string[];
   /** The release that a rollback starts when the call names none, or null when kitshn cannot tell. */
   previousRelease(cardId: string): string | null;
   /**

@@ -6,7 +6,7 @@
 // `at` comes after everything else, so two copies of the same state are equal up to there. The seal covers each byte
 // before it.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { ACCOUNTS_GONE, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
+import { GONE, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
 import { base64, parseWireRequirements, unbase64 } from "@kitshn/core/client";
 import {
   fateOfKind,
@@ -25,6 +25,7 @@ import {
   OLDEST_SCHEMA_VERSION,
   V3_BASE_SCHEMA_VERSION,
   V3_VERSION_KEY,
+  noteWasProxy,
 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { signedOutAt, signOutEverybody } from "./content.ts";
@@ -477,6 +478,10 @@ export function bringBack(
     for (const table of SEEDED) if (Object.hasOwn(copy.tables, table)) sql.exec(`DELETE FROM "${table}"`);
     for (const [table, { columns, rows }] of Object.entries(copy.tables))
       if (!LEFT_TABLES.includes(table)) insertRows(sql, table, columns, rows, sameAccount);
+    const held = copy.tables["card_capabilities"];
+    for (const row of held?.rows ?? [])
+      if (row[held!.columns.indexOf("capability")] === "proxy")
+        sql.exec(noteWasProxy("?"), decodeValue(row[held!.columns.indexOf("card_id")]!));
     for (const trigger of triggers) sql.exec(trigger.sql);
     if (current) {
       sql.exec("UPDATE meta SET value = ? WHERE key = ?", String(copy.schema), V3_VERSION_KEY);
@@ -519,7 +524,7 @@ function insertRows(
     if (fate === "account" && !sameAccount) continue;
     if (table === "card_capabilities") {
       const capability = values[columns.indexOf("capability")];
-      if (capability === ACCOUNTS_GONE) continue;
+      if (typeof capability === "string" && GONE.includes(capability)) continue;
     }
     sql.exec(insert, ...values.map(decodeValue));
   }

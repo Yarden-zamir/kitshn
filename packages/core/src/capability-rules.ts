@@ -56,11 +56,6 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
     ops: ["place.set_ingress", "place.set_mesh", "place.set_local_network", "place.set_build_cache"],
     externalSync: true,
   }),
-  proxy: rules({
-    conflictsWith: ["placeId", "workload", "place", "zone"],
-    ops: ["card.create", "proxy.*"],
-    externalSync: false,
-  }),
   // Only an owner names the repo of a card, and kitshn takes its id from GitHub (`github.link_repo`), so OIDC runs
   // match it by that id alone. Undo could bring back a repo or a trust list that an owner took away: not undoable.
   repo: rules({ ops: ["github.link_repo"], externalSync: false }),

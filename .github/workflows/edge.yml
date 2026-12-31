@@ -61,8 +61,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/proved.ts "$GITHUB_SHA"
 
-  # A Mac of the owner runs these too, as `kitshn / checks` (kitshn.recipe.ts). While that check is not required, a pull
-  # request could merge without it, so it needs them here.
   checks:
     if: ${{ !needs.source.outputs.proved }}
     needs: [source]
@@ -70,8 +68,7 @@ jobs:
     with:
       sha: ${{ needs.source.outputs.sha }}
 
-  # What no Mac runs: the daemon and Docker, because the real kitshn is there, the tests that start thousands of
-  # processes, and what only Linux can show.
+  # The daemon, Docker, the tests that start thousands of processes, and what only Linux can show.
   linux:
     strategy:
       fail-fast: false

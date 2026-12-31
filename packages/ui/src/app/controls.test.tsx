@@ -638,16 +638,18 @@ describe("card menu", () => {
     const user = userEvent.setup();
     renderApp();
     await room("Games");
-    fireEvent.contextMenu(tile(/^Anthropic API/), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(tile(/^trip\.mp4/), { clientX: 40, clientY: 40 });
     await user.click(screen.getByRole("menuitem", { name: "Copy card ID" }));
-    expect(await navigator.clipboard.readText()).toBe("anthropic-7f3a1b");
+    expect(await navigator.clipboard.readText()).toBe("trip-video");
   });
 
-  it("disables Copy address for a card with no address", async () => {
+  it("copies where a card opens on the map when it has no address", async () => {
     renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^secrets/), { clientX: 40, clientY: 40 });
-    expect((screen.getByRole("menuitem", { name: "Copy address" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("menuitem", { name: "Copy address" })).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
+    expect(await navigator.clipboard.readText()).toBe(`${location.origin}/#card/secrets`);
   });
 });
 
@@ -767,31 +769,6 @@ describe("topbar + menu", () => {
     });
     expect(await dialog("flags")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "New Card" })).toBeNull();
-  });
-
-  it("creates an API proxy card with its name, and its panel offers the proxy config", async () => {
-    const { call } = renderApp();
-    await room("Games");
-    await openCreate("Something else");
-    const form = await dialog("New Card");
-    await userEvent.click(
-      within(within(form).getByRole("group", { name: "Preset" })).getByRole("button", { name: "API proxy" }),
-    );
-    await userEvent.type(within(form).getByLabelText("Name"), "OpenAI API");
-    await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
-    expect(call).toHaveBeenCalledWith(
-      "card.create",
-      {
-        name: "OpenAI API",
-        roomId: "private",
-        placeId: null,
-        capabilities: { proxy: {} },
-      },
-      { passkey: true },
-    );
-    const panel = await dialog("OpenAI API");
-    expect(within(panel).getByText("Not configured")).toBeTruthy();
-    expect(within(panel).getByRole("form", { name: "Proxy config" })).toBeTruthy();
   });
 
   it("checks File paths before it sends", async () => {

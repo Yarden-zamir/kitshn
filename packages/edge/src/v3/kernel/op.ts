@@ -201,7 +201,6 @@ import {
   type Level,
   looksIntoData,
   type LookOp,
-  isRestrictedVerifier,
   roomTarget,
   targetKey,
   holdsGrant,
@@ -1269,17 +1268,12 @@ async function runUnshown(
 }
 
 /**
- * Whether this caller can ask for a look. A proxy token has what its owner gave, and a run of a repository asks for
- * each read by itself, so that no other run reads on its approvals.
+ * Whether this caller can ask for a look. A run of a repository asks for each read by itself, so that no other run
+ * reads on its approvals.
  */
 const mayLook = (graph: Graph, id: MemberId) => {
   const leaf = graph.members.get(id);
-  return (
-    id !== EVERYONE_MEMBER_ID &&
-    leaf?.kind === "leaf" &&
-    leaf.verifier !== "repo" &&
-    !isRestrictedVerifier(leaf.verifier)
-  );
+  return id !== EVERYONE_MEMBER_ID && leaf?.kind === "leaf" && leaf.verifier !== "repo";
 };
 
 /** Whether somebody has to approve before this caller gets what `need` asks for. */
@@ -1805,7 +1799,7 @@ async function run(
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
-  // `card.set_capability` never write the Actions, Active Site, proxy, place or zone of a card.
+  // `card.set_capability` never write the Actions, Active Site, place or zone of a card.
   const owned = writtenCapabilities(call).find((key) => !opWritesCapability(key, call.op));
   if (owned !== undefined)
     throw invalid(
@@ -3525,7 +3519,7 @@ function decideCall(
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
     // Direct value reads (`secrets.read`, `values.read`, `secrets.inject`) need `control` only to name the key: the
     // secrets plugin applies the preview rules of each key itself (`allowInPreviews`, preview values), so a preview
-    // may read where its Wires reach without letting `site.configure` / `proxy.configure` bind blocked keys.
+    // may read where its Wires reach without letting `site.configure` bind blocked keys.
     const isDirectValueReadCall =
       call.op === "secrets.read" || call.op === "values.read" || call.op === "secrets.inject";
     const controlNeeds = call.requirements.filter(
@@ -3686,12 +3680,6 @@ function decideCall(
     if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
-  const wire = call.wireChange;
-  if (
-    wire &&
-    !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
-  )
-    throw invalid(PROXY_TOKEN_REFUSAL);
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
@@ -5005,7 +4993,8 @@ function targetLabel(
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : (target.unnamed ?? targetKey(target));
+    if (card && isZoneCard(card)) return "a domain that you do not see";
+    return target.unnamed ?? (target.targetId === KITSHN_ROOM_ID ? "the whole map" : targetKey(target));
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
@@ -5128,7 +5117,12 @@ export function refusal(
     asksPage ??
     limitedShare(sql, graph, viewer, missing, now, name, share) ??
     passkeyShare(graph, viewer, missing, now);
-  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
+  // Nothing else names somebody to go to.
+  const owner = missing.some(
+    (need) => need.targetId === KITSHN_ROOM_ID && !seesTarget(graph, viewer, need, now),
+  );
+  const next = limit ?? (owner ? "Ask an owner to do this." : null);
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${next === null ? "" : ` ${next}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
@@ -7329,8 +7323,6 @@ function undoRequirements(
         add(cardTarget(entry.id as CardId));
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
-        // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
-        // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
           // K-2006: a port that comes back to a machine needs there what a new one needs.
@@ -7355,19 +7347,6 @@ function undoRequirements(
               level: "control",
               op: "card.set_place",
             });
-          const linkKey = (link: { toCardId: string; config: JsonObject }) =>
-            `${link.toCardId} ${canonicalJson(link.config)}`;
-          const currentUses = new Set(
-            currentCard === undefined
-              ? []
-              : currentCard.links.filter((link) => link.relation === "uses").map(linkKey),
-          );
-          for (const link of entry.before.links) {
-            if (link.relation !== "uses" || currentUses.has(linkKey(link))) continue;
-            const target = graph.cards.get(link.toCardId as CardId);
-            if (target !== undefined && target.capabilities.proxy !== undefined)
-              again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
-          }
         }
         break;
       }
@@ -8079,13 +8058,6 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
-      // Only `proxy.configure` writes a real proxy config: it records who reads the key (`grantedBy`) and checks the
-      // upstream, which `card.create` does not.
-      const proxyConfig = capabilities["proxy"];
-      if (proxyConfig !== undefined && Object.keys(proxyConfig).length > 0)
-        throw invalid(
-          "card.create makes a proxy card only with an empty proxy config ({}). Configure it with proxy.configure.",
-        );
       // K-818: hostAccess is approved only through deploy with full machine control, never through card.create.
       if (
         Array.isArray(capabilities["workload"]?.["hostAccess"]) &&
@@ -8401,11 +8373,6 @@ function memberSet(
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
   if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
-  if (existing?.kind === "leaf" && existing.verifier === "proxy_token")
-    throw new OpFailure(
-      "refused",
-      "A proxy token Member cannot be edited here: revoke it with proxy.revoke_token and issue a new one.",
-    );
   if (isView(existing))
     throw invalid("A view is neither a person nor a login, so member.set does not change it.");
   if (existing !== undefined && existing.kind !== input.kind)
@@ -8629,39 +8596,4 @@ function tokenBody(
     ...(kept === null ? {} : { serviceTokenId: kept }),
     ...(stored !== null && madeByInvite(stored) ? { device: true as const } : {}),
   };
-}
-
-const PROXY_TOKEN_REFUSAL =
-  "A proxy token's Wire can only be shortened or removed here: issue a new token with proxy.issue_token.";
-
-const isProxyToken = (graph: Graph, id: string | null) => {
-  if (id === null) return false;
-  const member = graph.members.get(id as MemberId);
-  return member?.kind === "leaf" && member.verifier === "proxy_token";
-};
-
-/**
- * Whether `wire.set` may write `next` over `before`: a Wire of a `proxy_token` Member only ends sooner, and no Wire
- * names one as its approver. Only `proxy.issue_token` gives a token its Wire, so no edit outlives its lifetime cap.
- */
-function allowsProxyTokenWireEdit(
-  graph: Graph,
-  before: Omit<Wire, "id"> | null | undefined,
-  next: Omit<Wire, "id">,
-): boolean {
-  if (isProxyToken(graph, next.asks)) return false;
-  if (!isProxyToken(graph, next.who)) return !before || !isProxyToken(graph, before.who);
-  return (
-    !!before &&
-    before.who === next.who &&
-    before.targetKind === next.targetKind &&
-    before.targetId === next.targetId &&
-    next.level === before.level &&
-    JSON.stringify(next.ops) === JSON.stringify(before.ops) &&
-    next.needsPasskey === before.needsPasskey &&
-    next.asks === before.asks &&
-    next.endsAt !== null &&
-    before.endsAt !== null &&
-    next.endsAt <= before.endsAt
-  );
 }

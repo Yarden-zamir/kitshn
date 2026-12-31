@@ -517,6 +517,10 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.checkSession,
   );
 
+/** Neither the answer nor its receipt came, so nobody can say what happened. */
+const NO_REPLY =
+  "kitshn did not answer, so this may have happened or not. Look at it before you do it again.";
+
 /**
  * A place keeps this text for as long as it stands there, also after the answer. So it says what happened, which stays
  * true, and never that something waits. What happens now, the notice of the map and the Inbox say (`map-requests.ts`).
@@ -581,7 +585,7 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
       if ("confirmedWithoutResult" in recovered) throw new Error(recovered.confirmedWithoutResult);
       return recovered;
     }
-    throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
+    throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, NO_REPLY);
   } finally {
     release();
   }

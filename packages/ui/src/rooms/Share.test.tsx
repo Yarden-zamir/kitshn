@@ -411,9 +411,9 @@ it("withholds the routing Site's address from the tile, metadata reader and Shar
   expect(screen.queryByText("trek.example.com")).toBeNull();
   expect(load.mock.calls.some(([id]) => id === "trek-site")).toBe(false);
   await user.click(menu);
-  expect(
-    ((await screen.findByRole("menuitem", { name: "Copy address" })) as HTMLButtonElement).disabled,
-  ).toBe(true);
+  // Nobody knows yet whether its address works.
+  expect(await screen.findByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Copy address" })).toBeNull();
   await user.click(await screen.findByRole("menuitem", { name: "Share" }));
   expect(await screen.findByText(/checking this Site’s address/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
@@ -1021,28 +1021,6 @@ it("lets a gated owner review a default without editing hidden providers", async
     expect.objectContaining({ trust: { defaultAgeMs: 3600000, providers: [] } }),
   );
 });
-it("offers only removal for an existing proxy token grant", async () => {
-  const restricted = buildGraph({
-    ...input,
-    members: input.members.map((m) =>
-      m.kind === "set"
-        ? { ...m, memberIds: [M("alice")] }
-        : m.id === M("bob") && m.kind === "leaf"
-          ? { ...m, verifier: "proxy_token" as const }
-          : m,
-    ),
-  });
-  const { open, click } = fixture();
-  const identity = identityFixture();
-  open(restricted, identity);
-  await click(/^bob ends/);
-  expect(screen.queryByText("Review access")).toBeNull();
-  await click("Review removal");
-  expect(identity.review).toHaveBeenCalledWith(
-    expect.objectContaining({ wires: [{ id: "direct", delete: true }] }),
-  );
-});
-
 it("lets a gated owner address a known person without a directory", async () => {
   const { open, click } = fixture();
   const identity = identityFixture();
@@ -1318,6 +1296,17 @@ it("starts a new request once the last one was refused", async () => {
   const [first, second] = requestIds(runCall);
   expect(second).toEqual(expect.any(String));
   expect(second).not.toBe(first);
+});
+
+it("gives the message for the person who got access just now", async () => {
+  const world = fixture();
+  await reviewGuest(world);
+  const message = "app is shared with you: https://kit.example.com/#card/app\nSign in with dana@example.com.";
+  world.runCall.mockResolvedValueOnce(guestAnswer(message));
+  await world.click(/^(Share|Request approval)$/);
+  expect((await screen.findByText(/^app is shared with you/)).textContent).toBe(message);
+  await world.click("Copy message");
+  expect(await navigator.clipboard.readText()).toBe(message);
 });
 
 it("says that a share which is already there changed nothing", async () => {

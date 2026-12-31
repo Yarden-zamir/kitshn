@@ -113,7 +113,6 @@ it("calls no read a change", () => {
     "ssh-agent.identities",
     "site.releases",
     "site.sql",
-    "proxy.list_tokens",
     "backup.list",
     ...LOOK_OPS,
   ])

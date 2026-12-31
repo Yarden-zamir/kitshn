@@ -454,10 +454,6 @@ const REASONS = {
   })),
   /** `problem` is the text of a rule that explains itself already. */
   "not-for-sign-in": own<{ readonly problem: string }>(({ problem }) => ({ message: problem, next: null })),
-  "removal-only": about((name) => ({
-    message: `${name} is a token or a connected app, so this share can't be changed.`,
-    next: "Remove it, and connect again with the access that you want.",
-  })),
   "cannot-hold": about((name) => ({
     message: `${name} can't receive a share.`,
     next: "Choose somebody else.",

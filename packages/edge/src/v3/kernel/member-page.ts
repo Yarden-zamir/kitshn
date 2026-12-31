@@ -573,7 +573,6 @@ const KINDS: Partial<Record<Verifier, string>> = {
   repo: "a repository",
   place: "a machine",
   oauth: "a connected app",
-  proxy_token: "a proxy token",
 };
 /** What a login is, for one that is no person. */
 const kindOf = (verifier: Verifier): Said | null => {

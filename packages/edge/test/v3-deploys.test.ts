@@ -12,11 +12,9 @@ import {
   putMember,
   putRoom,
   putWire,
-  recentChanges,
   type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { syncProxyLinks } from "../src/v3/kernel/deploy.ts";
 import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts";
 import { jobsFor } from "../src/v3/kernel/job-builds.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
@@ -468,89 +466,6 @@ describe("deploy.redeploy", () => {
       command: "kitshn deploy --app app",
     });
     expect((await op(object, ana, "deploy.redeploy", { cardId: "web-secrets" })).error?.code).toBe("invalid");
-  });
-});
-
-describe("the proxies of a Compose app (syncProxyLinks)", () => {
-  const proxyCard = (id: string, roomId: string) => ({
-    ...card(id, { roomId, placeId: null, capabilities: { proxy: {} } }),
-  });
-  /** `web` and its proxies: `llm` in team (which repo acme/shop controls), `hidden` in a Room it does not reach. */
-  async function seedProxies() {
-    const object = await seed();
-    await inDb(object, (sql) => {
-      putRoom(sql, { id: "locked", parentRoomId: null, name: "locked" });
-      putCard(sql, proxyCard("llm", "team"));
-      putCard(sql, proxyCard("maps", "team"));
-      putCard(sql, proxyCard("hidden", "locked"));
-      const web = getCard(sql, "web")!;
-      // A `uses` link to a card that is no proxy is not the recipe's to drop.
-      putCard(sql, { ...web, links: [...web.links, { relation: "uses", toCardId: "other", config: {} }] });
-    });
-    return object;
-  }
-  const sync = (object: string, cardId: string, proxies: readonly string[], memberId = "repo:acme/shop") =>
-    runInDurableObject(stub(object), (_, state) =>
-      syncProxyLinks(
-        state.storage,
-        cardId as CardId,
-        proxies,
-        { memberId: memberId as MemberId, passkey: false },
-        Date.now(),
-      ),
-    );
-  const usesOf = async (object: string, cardId: string) =>
-    (await inDb(object, (sql) => getCard(sql, cardId)))!.links
-      .filter((link) => link.relation === "uses")
-      .map((link) => link.toCardId)
-      .sort();
-
-  it("links the proxies of the recipe, unlinks a dropped one, and keeps other uses links", async () => {
-    const object = await seedProxies();
-    expect(await sync(object, "web", ["maps", "llm"])).not.toBeNull();
-    expect(await usesOf(object, "web")).toEqual(["llm", "maps", "other"]);
-    expect(await inDb(object, (sql) => recentChanges(sql, 1)[0]?.summary)).toBe(
-      "deploy.start web: proxies llm, maps",
-    );
-    // The same list changes nothing and records nothing.
-    expect(await sync(object, "web", ["llm", "maps"])).toBeNull();
-    expect(await sync(object, "web", ["llm"])).not.toBeNull();
-    expect(await usesOf(object, "web")).toEqual(["llm", "other"]);
-  });
-
-  it("refuses a proxy that the deployer cannot call, a card that is missing or no proxy, and a proxy card", async () => {
-    const object = await seedProxies();
-    const refusal = async (cardId: string, proxies: readonly string[]) => {
-      try {
-        await sync(object, cardId, proxies);
-        return null;
-      } catch (error) {
-        return error instanceof Error ? error.message : String(error);
-      }
-    };
-    // One answer for a proxy out of reach and a card that does not exist.
-    expect(await refusal("web", ["hidden"])).toContain("You may not call the proxy card hidden");
-    expect(await refusal("web", ["nope"])).toContain("You may not call the proxy card nope");
-    expect(await refusal("web", ["other"])).toContain("other is no proxy card");
-    expect(await refusal("llm", ["maps"])).toContain("is a proxy card");
-    expect(await usesOf(object, "web")).toEqual(["other"]);
-  });
-
-  it("gives a preview card no proxies", async () => {
-    const object = await seedProxies();
-    await inDb(object, (sql) =>
-      putCard(
-        sql,
-        card("web-pr-1", {
-          roomId: "team",
-          placeId: "box",
-          links: [{ relation: "preview_of", toCardId: "web", config: { pr: 1 } }],
-          capabilities: { workload: { driver: "compose", status: "online" } },
-        }),
-      ),
-    );
-    expect(await sync(object, "web-pr-1", ["llm"])).toBeNull();
-    expect(await usesOf(object, "web-pr-1")).toEqual([]);
   });
 });
 

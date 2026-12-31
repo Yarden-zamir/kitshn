@@ -94,7 +94,6 @@ const shown = (externalId: string) => (externalId === "" ? {} : { externalId });
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
   oauth: "Connected app",
-  proxy_token: "Proxy token",
   identity: "Account",
   set: "Group",
   person: "Person",
@@ -196,8 +195,8 @@ export function WhoInspector(props: WhoInspectorProps) {
   const holder = account ?? group;
   /** An automated set (`all:people`, `place:docker`): its keeper holds its members, so nothing here edits it. */
   const app = isConnectedApp(member);
-  /** `member.set` never writes these: nobody signs in as a view, and a proxy token is issued anew. */
-  const fixed = isView(member) || leaf?.verifier === "proxy_token";
+  /** `member.set` never writes a view, because nobody signs in as one. */
+  const fixed = isView(member);
   const automated = group?.managedBy !== undefined;
   const dragMember = props.onDragMember;
   /** A `place` set holds what each daemon reports of itself: it picks machines and takes no Wire. */

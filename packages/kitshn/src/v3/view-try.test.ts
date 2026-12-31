@@ -1,10 +1,10 @@
 // `kitshn try` of a view: the page in a frame with demo data, held to the rule that kitshn holds it to.
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { VIEW_SCRIPT } from "@kitshn/core/client";
+import { VIEW_ASKS, VIEW_SCRIPT } from "@kitshn/core/client";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startStaticTry } from "./active-try.ts";
-import { TRY_VIEW_PATH } from "./view-try.ts";
+import { tryAnswer, tryMay, TRY_VIEW_PATH } from "./view-try.ts";
 
 const upstream = createServer((_, response) => response.end("page"));
 let origin: string;
@@ -99,4 +99,33 @@ it("answers a request as kitshn does, and says which need is missing", async () 
   });
   expect(await ask({ ask: "open-card" })).toMatchObject({ answer: "refused" });
   expect(await ask({ ask: "dance" })).toMatchObject({ answer: "unknown" });
+});
+it("offers a view exactly what it then allows", () => {
+  // One request with the fields of all of them, because a reader takes only its own.
+  const fields = {
+    screen: "screen",
+    cardId: "studio",
+    cardIds: ["studio"],
+    roomId: "home",
+    toRoomId: "empty",
+    folderId: "media",
+    wiresOf: "empty",
+    memberId: "dana",
+    askId: "a",
+    of: { cardId: "pi" },
+    at: { x: 1, y: 1 },
+    things: [],
+    what: "card",
+    text: "",
+    name: "New",
+    level: "view",
+    tiles: {},
+    previews: [],
+  };
+  const all = Object.keys(VIEW_ASKS);
+  for (const may of ["view", "control", "room.*", "card.move", "screen.open", "screen.arrange"]) {
+    const view = { name: "Table", needs: [{ may, ...(may.startsWith("screen.") ? {} : { on: "Home" }) }] };
+    const allowed = all.filter((ask) => tryAnswer(view, { ask, ...fields }).says.startsWith("Allowed"));
+    expect(tryMay(view), may).toEqual([...allowed, "call"]);
+  }
 });

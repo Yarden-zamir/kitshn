@@ -182,12 +182,6 @@ export interface DeployPart {
   }[];
   /** Exact Compose host-access settings that the recipe asks for (`K-818`). */
   readonly hostAccess?: readonly string[];
-  /** Linked API proxies that the recipe calls (`compose({ proxies })`). */
-  readonly proxies?: readonly {
-    readonly cardId: string;
-    readonly name: string;
-    readonly publicSpend: boolean;
-  }[];
   readonly approvedWires?: readonly ApprovedWire[] | null;
   readonly approvedRoom: ApprovedRoom | null;
   /** An existing card that moves to a Site (`release.deploy`), or null for a first deploy. */

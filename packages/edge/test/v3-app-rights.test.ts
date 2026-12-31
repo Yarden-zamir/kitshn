@@ -417,3 +417,26 @@ describe("the builds of a repository", () => {
     });
   });
 });
+
+scenario("the review of a share speaks of a machine and a port only where the card has them", async (f) => {
+  for (const [targetId, onMachine] of [
+    ["app", true],
+    ["site", false],
+  ] as const) {
+    const { viewer, revision } = await f.identity<{ viewer: string; revision: string }>(
+      "owner",
+      "sharing/snapshot",
+      {},
+    );
+    const wire = { id: crypto.randomUUID(), who: "everyone", targetKind: "card", targetId, level: "view" };
+    const wires = [{ ...wire, ops: null, endsAt: null, requirements: [] }];
+    const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires };
+    const { effects } = await f.identity<{ effects: string[] }>("owner", "sharing/review", proposal);
+    const says = effects.join(" ");
+    expect(says).toContain("Who can open its address");
+    expect([says.includes("on its machine"), says.includes("its port")], says).toEqual([
+      onMachine,
+      onMachine,
+    ]);
+  }
+});
