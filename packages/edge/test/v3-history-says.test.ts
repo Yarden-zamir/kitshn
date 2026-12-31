@@ -161,7 +161,10 @@ it("says of an own change neither a new name nor what became of the thing, once 
   const kims = { targetKind: "card", targetId: "trip", who: "kim", level: "view", ...rest };
   await op("eli", "wire.set", { wireId: null, ...kims });
   const made = (await op("eli", "card.create", {
-    ...{ name: "Box", roomId: "work", placeId: null, capabilities: { values_meta: {} } },
+    name: "Box",
+    roomId: "work",
+    placeId: null,
+    capabilities: { values_meta: {} },
   })) as unknown as { cardId: string; changeId: string };
   const undoable = async () => (await history("eli")).filter(isChange).map((each) => each.undoable);
   const why = async () =>
