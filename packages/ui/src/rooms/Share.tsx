@@ -20,7 +20,7 @@ import {
   normalizeWireRequirements,
   roomTarget,
 } from "@kitshn/core/client";
-import { useEffect, useMemo, useState, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useMemo, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -287,17 +287,6 @@ export function useSharing(props: Props) {
     () => (people?.length ? withPeople(props.graph, people) : props.graph),
     [props.graph, people],
   );
-  // The passkey stops counting also while nothing on the map changes, and then this panel would read nothing by itself.
-  const forMs = lookup?.peopleForMs;
-  useEffect(() => {
-    if (forMs === undefined) return;
-    const timer = setTimeout(() => {
-      setProved(false);
-      setLookup(null);
-      setVersion((v) => v + 1);
-    }, forMs);
-    return () => clearTimeout(timer);
-  }, [lookup]);
   const [requests, setRequests] = useState(() => savedShares(key));
   const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
@@ -405,6 +394,21 @@ export function useSharing(props: Props) {
       });
     },
   );
+  const forget = useEffectEvent(() => {
+    changes.interrupt("Your passkey does not count any more. Press Show all shares here and choose again.");
+    setProved(false);
+    setLookup(null);
+    // It can name somebody whom only the passkey showed.
+    setStatus("");
+    setVersion((v) => v + 1);
+  });
+  // The passkey stops counting also while nothing on the map changes, and then this panel would read nothing by itself.
+  const forMs = lookup?.peopleForMs;
+  useEffect(() => {
+    if (forMs === undefined) return;
+    const timer = setTimeout(() => forget(), forMs);
+    return () => clearTimeout(timer);
+  }, [lookup]);
   useEffect(() => {
     let active = true;
     if (!read || error || (intent && review)) return;

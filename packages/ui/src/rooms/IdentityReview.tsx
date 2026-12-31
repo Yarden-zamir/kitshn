@@ -52,6 +52,10 @@ export function useIdentityReview(
     if (!busy && !uncertain) setStage({ kind: "editing" });
   };
   const failed = (message: string) => setStage({ kind: "failed", message });
+  /** Ends an open review that nobody can confirm any more. What was sent goes on. */
+  const interrupt = (message: string) => {
+    if (stage.kind === "review") failed(message);
+  };
   const allowed = (proposal: Proposal) =>
     identity?.extendedWrites &&
     canConfirm(proposal) &&
@@ -226,5 +230,5 @@ export function useIdentityReview(
       {!busy && !uncertain && <Button onClick={back}>Back</Button>}
     </div>
   );
-  return { active, busy, uncertain, controls, back, start };
+  return { active, busy, uncertain, controls, back, start, interrupt };
 }

@@ -1684,6 +1684,16 @@ it("shows all shares of this one card after a passkey, and forgets them once the
   await vi.waitFor(() => expect(read.mock.lastCall![0]).not.toHaveProperty("proved"));
 });
 
+/** No other timer has this length, so a test can end the time of a passkey when it wants. */
+const COUNTS_MS = 598_765;
+const timeEnds = async (timers: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } }) => {
+  const ends = await vi.waitFor(() => {
+    const call = timers.mock.calls.findLast(([, ms]) => ms === COUNTS_MS);
+    expect(call).toBeDefined();
+    return call![0] as () => void;
+  });
+  act(ends);
+};
 it("forgets what a passkey showed when it stops counting, also while nothing happens on the map", async () => {
   const { open, click, read } = fixture(true);
   const normal = read.getMockImplementation()!;
@@ -1694,16 +1704,51 @@ it("forgets what a passkey showed when it stops counting, also while nothing hap
     if (!proof || !("proved" in query)) return { ...result, passkeyShows: true };
     const mia = { id: "mia", kind: "leaf", name: "Mia", verifier: "person", externalId: null } as const;
     const wires = [direct, wire("mias", target, "mia", { endsAt: now + 3600000 })];
-    return { ...result, directWiresComplete: true, wires, people: [mia], peopleForMs: 300 };
+    return { ...result, directWiresComplete: true, wires, people: [mia], peopleForMs: COUNTS_MS };
   });
+  const timers = vi.spyOn(globalThis, "setTimeout");
   open(graph, { ...identityFixture(), showAll: vi.fn(async () => void (proof = true)) });
   await click("Show all shares here");
   // Her share is open for a change as the time ends.
   await click(/Mia/);
+  await timeEnds(timers);
   await vi.waitFor(() => expect(screen.queryByText(/Mia/)).toBeNull());
   await screen.findByRole("button", { name: "Show all shares here" });
   expect(document.body.textContent).not.toContain("Mia");
   expect(read.mock.lastCall![0]).not.toHaveProperty("proved");
+});
+
+it("ends an open review when the passkey stops counting, and names nobody any more", async () => {
+  const { open, click, read } = fixture(true);
+  const normal = read.getMockImplementation()!;
+  let proof = false;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    if (result.kind !== "card") return result;
+    if (!proof || !("proved" in query)) return { ...result, passkeyShows: true };
+    const mia = { id: "mia", kind: "leaf", name: "Mia", verifier: "person", externalId: null } as const;
+    const wires = [wire("mias", target, "mia", { endsAt: now + 3600000 })];
+    const may = { canInvite: true, canRemove: true, directWiresComplete: true };
+    return { ...result, ...may, wires, people: [mia], peopleForMs: COUNTS_MS };
+  });
+  const identity = { ...identityFixture(), showAll: vi.fn(async () => void (proof = true)) };
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: "exact",
+    effects: ["Mia loses this share."],
+  }));
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  open(graph, identity);
+  await click("Show all shares here");
+  await click(/^Mia ends/);
+  await click("Review removal");
+  await screen.findByText("Mia loses this share.");
+  await timeEnds(timers);
+  await screen.findByText(/^Your passkey does not count any more\./);
+  expect(document.body.textContent).not.toContain("Mia");
+  expect(screen.queryByRole("button", { name: "Confirm changes" })).toBeNull();
+  await click("Back");
+  await screen.findByRole("button", { name: "Show all shares here" });
 });
 
 it("offers no button where a passkey shows nothing more, and says why the passkey did not count", async () => {
