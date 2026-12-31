@@ -423,9 +423,6 @@ export function useSharing(props: Props) {
         !!lookup.canInvite &&
         !installation &&
         !privateRoom &&
-        (!lookup.partial ||
-          graph.members.get(next.who)?.kind === "leaf" ||
-          (identity.manageTrust && typeof editor === "string" && !graph.members.has(next.who))) &&
         (next.endsAt === null || next.endsAt > Date.now())
       );
     },

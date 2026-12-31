@@ -4510,6 +4510,105 @@ describe("a look into the data of a Site", () => {
     expect(await rows(f, "open")).toMatchObject(asks);
   });
 
+  describe("a share with control of only some operations", () => {
+    const NAMED = ["site.rows_list", "site.rows_mutate"];
+    /** The bot holds exactly these shares on the Site. */
+    const holds = async (f: Fixture, ...shares: readonly object[]) => {
+      await withData(f);
+      const active = {
+        kv: true,
+        uploads: { enabled: true, read: "control" },
+        collections: {
+          secret: { rules: { read: "control", create: "control", update: "control", delete: "control" } },
+        },
+      };
+      expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+      f.unshare();
+      for (const [at, share] of shares.entries())
+        f.grant(cardId, "bot", { id: `named-${at}`, targetKind: "card", ops: NAMED, ...share });
+      f.changed();
+    };
+    const reads = (f: Fixture, who = "bot") => rows(f, "secret", who);
+    const adds = (f: Fixture, who = "bot") =>
+      f.op(who, "site.rows_mutate", { cardId, collection: "secret", action: "create", data: { text: "x" } });
+    const byRule = {
+      ok: false,
+      error: { message: expect.stringMatching(/rule of secret does not let you/) },
+    };
+
+    scenario("counts with its level for the rules of rows and uploads", async (f) => {
+      await holds(f, { level: "control", ops: [...NAMED, "site.uploads_stats"] });
+      expect((await reads(f)).data.rows).toHaveLength(1);
+      expect(await adds(f)).toMatchObject({ ok: true, data: { row: { data: { text: "x" } } } });
+      expect((await reads(f)).data.rows).toHaveLength(2);
+      expect(await f.op("bot", "site.uploads_stats", { cardId })).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual([]);
+    });
+    scenario("counts for no operation that it does not name", async (f) => {
+      await holds(f, { level: "control", ops: ["site.rows_list"] }, { level: "use", ops: NAMED });
+      expect(await reads(f)).toMatchObject({ ok: true });
+      expect(await adds(f)).toMatchObject(byRule);
+    });
+    scenario("reads nothing by control to write alone", async (f) => {
+      await holds(f, { level: "control", ops: ["site.rows_mutate"] }, { level: "view", ops: null });
+      expect(await reads(f)).toMatchObject(byRule);
+      expect(await f.op("bot", "site.uploads_stats", { cardId })).toMatchObject({ ok: false });
+    });
+    for (const [what, share] of [
+      ["use", { level: "use" }],
+      ["one that asks somebody", { level: "control", asks: "owner" }],
+      ["one that needs a passkey", { level: "control", needsPasskey: true }],
+      ["one that ended", { level: "control", endsAt: 1 }],
+    ] as const)
+      scenario(`stays too little: ${what}`, async (f) => {
+        await holds(f, { level: "use" }, share);
+        expect(await reads(f)).toMatchObject(byRule);
+        const added = await adds(f);
+        // Whoever may ask for control asks. Nothing is written before the yes.
+        if (what === "one that asks somebody") expect(added.askId).toBeDefined();
+        else expect(added).toMatchObject(byRule);
+        expect(await count(f, "secret", "owner")).toBe(1);
+      });
+    scenario("comes from Everyone, except in Lockdown", async (f) => {
+      await holds(f, { level: "view" });
+      f.grant(cardId, "everyone", { id: "all", targetKind: "card", level: "control", ops: NAMED });
+      f.changed();
+      expect(await reads(f)).toMatchObject({ ok: true });
+      putMeta(f.sql, PAUSE_MODE_KEY, "lockdown");
+      f.changed();
+      expect(await reads(f)).toMatchObject(byRule);
+    });
+    for (const [level, status] of [
+      ["control", "ok"],
+      ["use", "error"],
+    ])
+      scenario(`counts for whoever presses a button: ${level}`, async (f) => {
+        await holds(f, { level });
+        const list = {
+          cardId,
+          op: "site.rows_list",
+          fixedInput: { collection: "secret" },
+          grantedBy: "owner",
+        };
+        const site = { workload: { driver: "site" }, data: { ops: { list } } } as never;
+        putCard(f.sql, card("site", { roomId: "garden", capabilities: site }));
+        f.changed();
+        const who = { leafId: "bot" as MemberId, passkey: false };
+        expect(await f.site().siteOp("site", "list", who, {} as never)).toMatchObject({ status });
+      });
+    scenario("gives a person no more than their view holds", async (f) => {
+      await holds(f);
+      const view = "view:map";
+      f.grant(cardId, "kim", { id: "kims", targetKind: "card", level: "control", ops: NAMED });
+      const page = async (level: string, ops: readonly string[] | null) => {
+        f.shareAll([{ id: view, targetId: KITSHN_ROOM_ID, who: view, level, ops, requirements: [] }]);
+        return f.onPage("kim", view, "/op/site.rows_list", { cardId, collection: "secret" });
+      };
+      expect(await page("view", null)).toMatchObject({ ok: false });
+      expect(await page("control", ["site.rows_list"])).toMatchObject({ ok: true });
+    });
+  });
+
   describe("a row whose rule wants more than the call itself", () => {
     const SOME = `r${"0".repeat(32)}`;
     const CONTROL_ALONE = { id: "plain", level: "control", ops: null } as const;
@@ -4912,6 +5011,16 @@ describe("a look into the data of a Site", () => {
     expect((await read("secret")).data.rows).toHaveLength(1);
     expect(await read("own")).toMatchObject(asks);
   });
+  scenario("a workflow run gets the level of a share for only this read too", async (f) => {
+    await withData(f);
+    f.share(TWO, { who: "shop", ops: ["site.rows_list"] });
+    f.changed();
+    const read = () => f.as(CALLERS.repo.as!, "site.rows_list", { cardId, collection: "secret" });
+    const asked = await read();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect((await read()).data.rows).toHaveLength(1);
+  });
 
   scenario("asks nobody for a wrong input", async (f) => {
     await withData(f);
@@ -4924,15 +5033,84 @@ describe("a look into the data of a Site", () => {
     expect(f.requests()).toEqual([]);
   });
 
-  scenario("a share for single operations cannot ask for more than it shows", async (f) => {
+  for (const [level, says] of [
+    ["control", "Shows the entries of its collections, of everybody"],
+    ["use", "that use shows"],
+  ] as const)
+    scenario(
+      `a share for one operation asks for what ${level} opens for it, and for nothing else`,
+      async (f) => {
+        await withData(f);
+        f.share(TWO, { level, ops: ["site.rows_list"] });
+        f.changed();
+        const refused = { ok: false, error: { code: "refused" } };
+        if (level === "use") expect(await look(f, ["site.rows_list"])).toMatchObject(refused);
+        for (const ops of [
+          ["site.rows_list", "site.uploads_stats"],
+          ["site.uploads_stats"],
+          ["site.visitors"],
+        ])
+          expect((await look(f, ops)).ok, ops.join()).toBe(false);
+        expect(f.requests()).toEqual([]);
+        const asked = await rows(f, "open");
+        const lines = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
+        expect(lines).toContain(says);
+        expect(lines).not.toMatch(/files people uploaded|shared state|visitors/);
+        await both(f, asked.askId);
+        expect(await count(f, "open")).toBe(1);
+        const secret = await count(f, "secret");
+        if (level === "control") expect(secret).toBe(1);
+        else expect(secret).toMatchObject(refused);
+        expect((await f.op("bot", "site.uploads_stats", { cardId })).ok).toBe(false);
+        expect(f.requests()).toEqual(["consumed"]);
+      },
+    );
+  scenario("two operations of one share at two levels never open more than each holds", async (f) => {
     await withData(f);
-    f.share(TWO, { ops: ["site.rows_list"] });
+    const active = {
+      uploads: { enabled: true, read: "view" },
+      collections: { secret: { rules: { read: "control" } } },
+    };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const on = { targetId: cardId, targetKind: "card", who: "bot", requirements: TWO } as const;
+    f.unshare();
+    f.shareAll([
+      { ...on, id: "rows", level: "control", ops: ["site.rows_list"] },
+      { ...on, id: "files", level: "view", ops: ["site.uploads_stats"] },
+    ]);
     f.changed();
-    expect(await look(f, ["site.rows_list"])).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(f.requests()).toEqual([]);
-    const asked = await rows(f, "open");
-    const says = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
-    expect(says).toContain("that view shows");
+    const read = await rows(f, "secret");
+    expect(read).toMatchObject(asks);
+    await both(f, read.askId);
+    expect(await count(f, "secret")).toBe(1);
+    const files = () => f.op("bot", "site.uploads_stats", { cardId });
+    const asked = await files();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await files()).toMatchObject({ ok: true });
+  });
+
+  scenario("whoever reads the files first still asks for the entries at their own level", async (f) => {
+    await withData(f);
+    const active = {
+      uploads: { enabled: true, read: "view" },
+      collections: { secret: { rules: { read: "control" } } },
+    };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const on = { targetId: cardId, targetKind: "card", who: "bot", requirements: TWO } as const;
+    f.unshare();
+    f.shareAll([
+      { ...on, id: "rows", level: "control", ops: ["site.rows_list"] },
+      { ...on, id: "files", level: "view", ops: ["site.uploads_stats"] },
+    ]);
+    f.changed();
+    const files = await f.op("bot", "site.uploads_stats", { cardId });
+    await both(f, files.askId);
+    expect(await f.op("bot", "site.uploads_stats", { cardId })).toMatchObject({ ok: true });
+    const read = await rows(f, "secret");
+    expect(read, JSON.stringify(read)).toMatchObject(asks);
+    await both(f, read.askId);
+    expect(await count(f, "secret")).toBe(1);
   });
 
   scenario("nobody else reads on it", async (f) => {

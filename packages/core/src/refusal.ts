@@ -263,6 +263,10 @@ const REASONS = {
     "This change belongs to another account.",
     "Sign in with the account that started it.",
   ),
+  "another-viewer": says(
+    "This browser has another account now, so kitshn did nothing.",
+    "Reload the page to go on with that account.",
+  ),
   "switched-off": says(
     "Combined approvals are off, so this share can't be saved.",
     "An owner turns them on under Settings.",

@@ -143,6 +143,7 @@ import {
   DEPLOY_SESSION_PATH,
   NO_COPIES_HEADER,
   PASS_PARAM,
+  VIEWER_HEADER,
   SESSION_PATH,
   probeSession,
 } from "@kitshn/core";
@@ -590,7 +591,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 }),
               bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
               principalOf: (memberId: MemberId) => authorOf(loadGraph(sql), memberId),
-              levelOf: (cardId, memberId, passkey) =>
+              levelOf: (cardId, memberId, passkey, op) =>
                 siteLevel(
                   loadGraph(sql),
                   cardId,
@@ -598,6 +599,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   passkey,
                   pauseModeOf(sql) === "lockdown",
                   Date.now(),
+                  op,
                 ),
               graph: () => loadGraph(sql),
               sql,
@@ -1926,7 +1928,7 @@ export async function relaySession(
     const target = await stub.checkRelay(
       toForwardedCaller(identity, false),
       url.searchParams.get("check") as CardId,
-      request.headers.get("x-kitshn-viewer") as MemberId,
+      request.headers.get(VIEWER_HEADER) as MemberId,
       generation,
     );
     const result =

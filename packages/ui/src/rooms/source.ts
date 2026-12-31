@@ -42,6 +42,7 @@ import { decodeAsk, getJson } from "../lib/kernel.ts";
 import { AccessAnswer } from "../ask/sharing-client.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
+import { pageViewer, viewerHeader } from "../lib/page-viewer.ts";
 // oxlint-disable-next-line no-restricted-imports -- This is the way of the store, which asks for the passkey.
 import { callOp, fetchWithAuthRedirect, opPath, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
@@ -398,6 +399,7 @@ export const httpRoomsSource: RoomsSource = {
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);
+    pageViewer(snapshot.viewer);
     seedFromState(httpSiteMeta, snapshot.graph.cards, state.siteMeta);
     return snapshot;
   },
@@ -410,6 +412,7 @@ export const httpRoomsSource: RoomsSource = {
         headers: {
           "content-type": "application/json",
           [PAGE_HEADER]: PAGE_ID,
+          ...viewerHeader(),
           [REQUEST_HEADER]: request,
           ...(view === undefined ? {} : { [VIEW_HEADER]: view }),
           ...(yes === undefined ? {} : { [YES_HEADER]: yes }),

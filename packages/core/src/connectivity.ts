@@ -1,3 +1,4 @@
+import { VIEWER_HEADER } from "./ask.ts";
 import { evaluateRule } from "./rule.ts";
 import { cardTarget, EVERYONE_MEMBER_ID, type MemberId, type CardId, type Graph } from "./model.ts";
 
@@ -377,7 +378,7 @@ export async function probeRelay(
   try {
     const response = await fetcher(url, {
       method: "POST",
-      headers: { ...headers, [GENERATION_HEADER]: scope.generation, "x-kitshn-viewer": scope.viewer },
+      headers: { ...headers, [GENERATION_HEADER]: scope.generation, [VIEWER_HEADER]: scope.viewer },
       redirect: "manual",
       signal: AbortSignal.timeout(9000),
     });

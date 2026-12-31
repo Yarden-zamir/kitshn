@@ -1193,6 +1193,21 @@ it("lets a gated owner review a default without editing hidden providers", async
     expect.objectContaining({ trust: { defaultAgeMs: 3600000, providers: [] } }),
   );
 });
+it("reviews a share with a group for somebody who does not see all shares", async () => {
+  const { read, open, click } = fixture();
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => ({ ...(await normal(query)), partial: true }));
+  const identity = { ...identityFixture(), manageTrust: false, partial: true };
+  open(graph, identity);
+  await click("Share");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "team" } });
+  await click("team", "Who");
+  await click("Review access");
+  await screen.findByText("Confirm changes");
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ wires: [expect.objectContaining({ who: "team" })] }),
+  );
+});
 it("lets a gated owner address a known person without a directory", async () => {
   const { open, click } = fixture();
   const identity = identityFixture();
