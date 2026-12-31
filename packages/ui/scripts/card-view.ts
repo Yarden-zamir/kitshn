@@ -593,6 +593,27 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await until(page, "the List moves with a swipe over a card", () =>
         page.locator(".columns .list-rooms").evaluate((element) => element.scrollLeft > 100),
       );
+      // Only this browser takes a finger from here.
+      if (name !== "chromium") return;
+      await page.locator(".columns .list-rooms").evaluate((element) => (element.scrollLeft = 0));
+      const finger = await page.context().newCDPSession(page);
+      await finger.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      const at = await placeOf(card, "a card");
+      const touch = (type: "touchStart" | "touchMove" | "touchEnd", moved = 0) =>
+        finger.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints:
+            type === "touchEnd"
+              ? []
+              : [{ x: at.x + at.width / 2 - moved, y: at.y + at.height / 2 - moved / 50 }],
+        });
+      await touch("touchStart");
+      for (let moved = 20; moved <= 200; moved += 20) await touch("touchMove", moved);
+      await touch("touchEnd");
+      await until(page, "the List moves with a finger on a card", () =>
+        page.locator(".columns .list-rooms").evaluate((element) => element.scrollLeft > 100),
+      );
+      assert.equal(await page.locator(".list-card.picked").count(), 0);
     }),
 
     withView(browser, { view: "second-map", html: example("map") }, async (page) => {
