@@ -485,11 +485,12 @@ export function useRooms(
     const startedLiveSeq = liveSeq.current;
     let next: RoomsSnapshot;
     try {
-      next = await source.load();
+      // No `finally` block: the React Compiler skips the whole hook then.
+      next = await source.load().finally(() => {
+        loading.current -= 1;
+      });
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
-    } finally {
-      loading.current -= 1;
     }
     return seq === loadSeq.current
       ? { status: "ok", snapshot: next, seq, startedLiveSeq }
