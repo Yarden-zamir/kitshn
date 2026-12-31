@@ -1669,10 +1669,10 @@ const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
           name: "New approvals",
           text: `kitshn cannot ask anybody for an approval until this is done. ${approvalsWait.text}`,
           detail:
-            "Whatever needs no approval works as before. kitshn tries again each hour, and changes over by itself then.",
+            "Whatever needs no approval works as before. kitshn tries again every few minutes, and changes over by itself then.",
           facts: [],
           advice: {
-            steps: ["Do what the text above says.", "Within an hour this entry goes away by itself."],
+            steps: ["Do what the text above says.", "A few minutes later this entry goes away by itself."],
             command: approvalsWait.command ? { text: approvalsWait.command, needs: null } : null,
           },
           cardId: null,

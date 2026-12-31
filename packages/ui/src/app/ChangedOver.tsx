@@ -28,7 +28,7 @@ export function ChangedOver({ at }: { readonly at: number }) {
     <div className="pause-banner changed-over" role="status">
       <span className="pause-banner-text">
         kitshn has changed over to the new approvals. Each share gives what it says, also one that gave
-        nothing before.
+        nothing before. Requests that were still open have ended. Send them again.
       </span>
       <a className="btn sm" href={NEWS} target="_blank" rel="noreferrer">
         What is new

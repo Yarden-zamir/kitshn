@@ -14,7 +14,7 @@ This is what kitshn does:
 2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
 3. It starts. About two minutes later the machines use the new rules, and a line on the map says so to everybody who was here before.
 
-**If something is missing, nobody can be asked for an approval until it is done.** Whatever needs one is refused and says so. Everything else goes on: shares that ask nobody, your own work, and what runs already. **Health** says what kitshn waits for, with the command where there is one. kitshn tries again each hour.
+**If something is missing, nobody can be asked for an approval until it is done.** Whatever needs one is refused and says so. Everything else goes on: shares that ask nobody, your own work, and what runs already. **Health** says what kitshn waits for, with the command where there is one. kitshn tries again every five minutes, and each hour if its copy failed.
 
 | What Health says | What to do |
 | --- | --- |

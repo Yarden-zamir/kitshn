@@ -3,7 +3,7 @@
 //
 //   first alarm ──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //                     │
-//                     └── something is missing: the next hour again, and Health says what
+//                     └── something is missing: again in a few minutes, and Health says what
 import {
   checkK105,
   isMachineCard,
@@ -43,9 +43,10 @@ export const BOOKMARK_KEY = "identity-move-bookmark";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** What ends by itself is worth another look soon, because nobody can be asked for an approval until then. */
+/** Whoever repaired what was missing should not wait, because nobody can be asked for an approval until then. */
 const SOON = 5 * MINUTE;
-const waitFor = (code: Missing["code"]) => (code === "passkey-policy-unknown" ? SOON : HOUR);
+/** A copy that fails can cost a lot each time. */
+const waitFor = (code: Missing["code"]) => (code === "copy" ? HOUR : SOON);
 /** Cloudflare can be away for a moment, and so can anything else. Only after this time is it worth a word. */
 const SILENT_MS = HOUR;
 const BY = "kitshn" as MemberId;
