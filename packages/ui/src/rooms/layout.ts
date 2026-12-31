@@ -32,8 +32,16 @@ interface Change {
   patch: ViewTilesPatch;
   /** `open`: the gesture goes on. `unsure`: no answer came. `taken`: kitshn has it, and its places come next. */
   state: "open" | "waits" | "sent" | "unsure" | "taken";
+  /**
+   * The places from kitshn when the person went on to a move or an Undo. The next ones are right whatever they say, so
+   * they show without this change from their first moment.
+   */
+  before?: Layout;
   timer?: ReturnType<typeof setTimeout>;
 }
+
+const isOver = ({ state, before }: Change, now: Layout) =>
+  state === "taken" && before !== undefined && before !== now;
 
 /**
  * The layout to draw and its setter. kitshn alone knows who may place the tiles (`screen.arrange`), so each change goes
@@ -56,16 +64,30 @@ export function useSyncedLayout(
 
   const onTop = (of: Screen, base: Layout, until?: Change) =>
     changes.current.reduce(
-      (tiles, change) => (change.screen === of && change !== until ? patchTiles(tiles, change.patch) : tiles),
+      (tiles, change) =>
+        change.screen === of && change !== until && !isOver(change, base)
+          ? patchTiles(tiles, change.patch)
+          : tiles,
       base,
     );
   const layout = useMemo(() => onTop(screen, server ?? EMPTY_LAYOUT), [version, server, screen]);
   // A reload would lose what kitshn does not have yet.
   useHold(changes.current.some(({ state }) => state !== "taken"));
 
+  /** Who waits until kitshn has these places, or does not answer. */
+  const waiting = useRef<{ readonly places: readonly Change[]; readonly go: () => void }[]>([]);
+  const heard = () => {
+    waiting.current = waiting.current.filter(({ places, go }) => {
+      const states = places.flatMap((each) => (changes.current.includes(each) ? [each.state] : []));
+      if (!states.includes("unsure") && states.some((state) => state !== "taken")) return true;
+      go();
+      return false;
+    });
+  };
   const leave = (change: Change) => {
     clearTimeout(change.timer);
     changes.current = changes.current.filter((each) => each !== change);
+    heard();
     draw();
   };
   const send = () => {
@@ -83,6 +105,7 @@ export function useSyncedLayout(
         change.timer = setTimeout(leave, ECHO_GRACE_MS, change);
         for (const hear of change.hear) hear(true);
         send();
+        heard();
       },
       (error: unknown) => {
         if (done()) return;
@@ -92,6 +115,7 @@ export function useSyncedLayout(
             say.current("Not saved yet: kitshn does not answer. This page tries again by itself.");
           silent.current = true;
           change.timer = setTimeout(send, RETRY_MS);
+          heard();
           return;
         }
         leave(change);
@@ -119,6 +143,7 @@ export function useSyncedLayout(
         state !== "open" && state !== "waits" && tilesPatch(server, patchTiles(server, patch)) === null,
     );
     if (had >= 0) silent.current = false;
+    for (const change of here) if (isOver(change, server)) leave(change);
     // They went out in order, so kitshn has each one before the last that it shows.
     for (const change of here.slice(0, had + 1)) {
       leave(change);
@@ -160,5 +185,27 @@ export function useSyncedLayout(
     draw();
   };
 
-  return [layout, setLayout] as const;
+  /**
+   * Sends the places that wait. A move keeps the place that kitshn has, and Undo brings that one back, so both go out
+   * after them. undefined: none waits. It waits no longer than `ECHO_GRACE_MS`, because a question can stand open for a place.
+   */
+  const settle = (): Promise<void> | undefined => {
+    // What somebody places while this waits goes out after the move, so it shows until kitshn has it.
+    const first = changes.current;
+    const end = () => {
+      for (const change of first) change.before = places.current.get(change.screen) ?? EMPTY_LAYOUT;
+    };
+    for (const change of changes.current.filter(({ state }) => state === "open")) rest(change);
+    if (changes.current.every(({ state }) => state === "taken")) {
+      end();
+      return undefined;
+    }
+    return new Promise<void>((resolve) => {
+      const late = setTimeout(resolve, ECHO_GRACE_MS);
+      waiting.current.push({ places: first, go: () => (clearTimeout(late), resolve()) });
+      heard();
+    }).then(end);
+  };
+
+  return [layout, setLayout, settle] as const;
 }

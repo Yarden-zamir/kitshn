@@ -7514,6 +7514,7 @@ function undo(
       continue;
     writer.restore(entry);
   }
+  writer.placeBack();
   const stands = returning.flatMap((card) => {
     const settings = { request, trial: givers === null, now };
     const back = setUpAgain(loadGraph(sql), card, callerSession, settings);

@@ -153,7 +153,7 @@ import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
+import { isSessionExpired, moveCards, type PlacesFirst, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
@@ -559,7 +559,8 @@ export function App({
   const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
   const due = useRef<DueReads>(NOTHING_DUE);
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
-  const everyScreen = useRooms(source, dispatchEvent);
+  const placesFirst: PlacesFirst = useRef(null);
+  const everyScreen = useRooms(source, dispatchEvent, placesFirst);
   const prefs = useUiPrefs();
   const screenAddress = useScreenAddress();
   const screens = everyScreen.snapshot?.screens ?? NO_SCREENS;
@@ -665,12 +666,15 @@ export function App({
     const known = patchOf(tiles, (target) => here.has(targetKey(target)));
     if (known !== null) await source.saveTiles(known, screen.id, view);
   };
-  const [layout, setLayout] = useSyncedLayout(
+  const [layout, setLayout, settleLayout] = useSyncedLayout(
     store.snapshot?.layout ?? null,
     saveTiles,
     store.setNotice,
     screen?.id ?? null,
   );
+  useInsertionEffect(() => {
+    placesFirst.current = settleLayout;
+  });
 
   /** The last Arrange, while its Undo is still possible: until somebody moves a Room. */
   const [lastArrange, setLastArrange] = useState<Arranged | null>(null);
