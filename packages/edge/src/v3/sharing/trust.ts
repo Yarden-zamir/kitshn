@@ -114,7 +114,7 @@ export function whatEnds(
     .toArray()
     .some(({ member, authority }) => counts(member, authority));
   return [
-    "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
+    "Every login ends. Whoever uses a terminal or Kitshn Desktop signs in again, and other open pages in a browser have to be loaded again.",
     ...(waits.length > 0
       ? [
           "Requests that wait for an answer end if a share with a passkey counts for them. Whoever asked has to send them again.",

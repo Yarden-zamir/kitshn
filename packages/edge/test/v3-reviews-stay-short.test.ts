@@ -53,7 +53,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     change: passkeyFor(HOUR),
     says: [
       "A passkey counts for 1 hour instead of 10 minutes, for each share that does not name its own time.",
-      "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
+      "Every login ends. Whoever uses a terminal or Kitshn Desktop signs in again, and other open pages in a browser have to be loaded again.",
     ],
   },
   "a passkey counts shorter than a website can ask, with a request that waits": {
@@ -61,7 +61,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     says: [
       "A passkey counts for 1 minute instead of 10 minutes, for each share that does not name its own time.",
       "That is too short for a passkey login. Whoever verifies only with that cannot use the shares that follow it.",
-      "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
+      "Every login ends. Whoever uses a terminal or Kitshn Desktop signs in again, and other open pages in a browser have to be loaded again.",
       "Requests that wait for an answer end if a share with a passkey counts for them. Whoever asked has to send them again.",
       "Owners of this kitshn afterwards: owner.",
     ],
