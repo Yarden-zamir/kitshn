@@ -970,7 +970,8 @@ scenario("an approver reads how long combined access lasts, and all of what Undo
   };
   expect(await decisionOf("change.undo", { changeId: deleted.data.changeId })).toMatchObject({
     lines: expect.arrayContaining([
-      line.change("bob can view pond, with approval from owner and sam, with no end."),
+      line.change("bob gains view on the Room pond and all in it, after a yes."),
+      line.detail("bob can see pond (with approval from owner and sam)"),
     ]),
   });
 });

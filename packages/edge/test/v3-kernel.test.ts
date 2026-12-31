@@ -927,7 +927,7 @@ describe("Asks", () => {
     const input = { changeId: moved.body.data?.changeId };
     const asked = await page(object, "change.undo", input);
     expect(asked.says("change")).toContain("Move site.txt → lab");
-    expect(asked.says("public")).toEqual(["Everyone can now see site.txt"]);
+    expect(asked.says("public")).toEqual(["Anyone on the internet gains view on site.txt."]);
     expect(asked.access).toBe("forever");
     const again = await page(object, "change.undo", input);
     expect([again.askId, again.access, again.says("public")]).toEqual([
@@ -955,9 +955,9 @@ describe("Asks", () => {
     const gone = await op(object, "ana", "card.delete", { cardId: "site" });
     const back = await page(object, "change.undo", { changeId: gone.body.data?.changeId });
     expect(back.says("change")).toEqual(
-      expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
+      expect.arrayContaining(["Bring back site.txt.", "ci gains use on site.txt."]),
     );
-    expect(back.says("public")).toEqual(["Everyone can see site.txt"]);
+    expect(back.says("public")).toEqual(["Anyone on the internet gains view on site.txt."]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
   });
   it("says in the words of the change itself what Undo sets back", async () => {
@@ -1015,8 +1015,8 @@ describe("Asks", () => {
     expect(says("change")).toEqual(
       expect.arrayContaining([
         "Move app.txt → Herbs",
-        "ci can view Herbs, with approval from ana, with no end.",
-        "ci can no longer control app.txt",
+        "ci gains view on the Room Herbs and all in it, after a yes.",
+        "ci goes from control to view on app.txt, after a yes.",
       ]),
     );
   });
@@ -1651,7 +1651,7 @@ describe("wire.set grant cap", () => {
       },
       effects: expect.arrayContaining([
         expect.stringContaining("Anyone on the internet"),
-        expect.stringContaining("Current recipients (1)"),
+        "Later members of crew get this access too.",
       ]),
     });
     const own = await viewGrant(object, "agent", askId);
@@ -1665,7 +1665,7 @@ describe("wire.set grant cap", () => {
       decision: { lines: expect.arrayContaining([expect.objectContaining({ kind: "public" })]) },
     });
     expect(view).toMatchObject({
-      effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
+      effects: expect.arrayContaining(["bob gains use on app.txt."]),
     });
   });
 
@@ -4427,7 +4427,6 @@ describe("identities", () => {
     expect(made.body.ok, JSON.stringify(made.body)).toBe(true);
     const id = String(made.body.data?.memberId);
     expect(await inDb(object, (sql) => [getMember(sql, id)?.kind, membersOf(sql, id)])).toEqual([
-      "identity",
       ["agent", "ana"],
     ]);
     const taken = await setIdentity(object, null, ["agent"]);
@@ -6658,7 +6657,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "plugins",
       "state",
       "diagnostics",
-      "identity",
       "oauth",
       "deploy",
       "release",

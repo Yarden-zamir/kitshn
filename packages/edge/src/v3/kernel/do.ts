@@ -185,7 +185,7 @@ import {
   type AttestPayload,
 } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
-import { checkChangedOver, migrateV3 } from "../db/schema.ts";
+import { checkChangedOver, migrateV3, startsActivated } from "../db/schema.ts";
 import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
 import { meterStorageSql, sampleSql } from "../db/cost.ts";
 import {
@@ -1433,6 +1433,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) }, undefined, () => {
             keepCopy = this.copies.beforeUpdate();
           });
+          startsActivated(sql);
           (keepCopy as (() => void) | null)?.();
           const returned = this.returns.started();
           this.returned = returned?.resumedAt === null ? returned : null;

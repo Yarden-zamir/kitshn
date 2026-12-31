@@ -24,7 +24,7 @@ export const SETTLE_MS = 500;
 /** Several decisions stand below each other, and the box around them scrolls. */
 export const Listed = createContext(false);
 /** The changes that show before the rest folds into Details. */
-const SHOWN = 3;
+const SHOWN = 5;
 
 export type PillTone = "plain" | "green" | "coral" | "warning" | "info" | "violet";
 

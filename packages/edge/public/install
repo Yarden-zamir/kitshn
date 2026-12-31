@@ -570,7 +570,7 @@ ask() {
 }
 # Later, `set` gives other arguments to the script.
 argument=${1:-}
-# Since 3.1 the version that runs says whether it still approves in the way from before 3.0. The new one would refuse then.
+# kitshn 3.1 says whether it still approves in the way from before 3.0. The new one would refuse then.
 if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ] && ask && jq -e '.changedOver == false' "$WORK/now" >/dev/null; then
   die "this kitshn has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.
 Open Health on the map. If it says that approvals wait for something, do that first. Five minutes later, run this setup again."

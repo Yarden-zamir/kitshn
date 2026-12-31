@@ -872,6 +872,10 @@ export function wakeGraphSchema(sql: SqlStorage, revision: string) {
 // again. An activation, an update or a return can still be taken back, so the first start after it says so here.
 const activated = new WeakSet<SqlStorage>();
 export const startedActivated = (sql: SqlStorage): boolean => activated.has(storageKey(sql));
+/** The first start of a new kitshn is over, so nothing takes its tables back any more. */
+export function startsActivated(sql: SqlStorage): void {
+  if (!olderKitshn.starts) activated.add(storageKey(sql));
+}
 
 function checkIdentitySchema(sql: SqlStorage) {
   // Prepare against the actual objects. EXPLAIN compiles the DROP without executing it,

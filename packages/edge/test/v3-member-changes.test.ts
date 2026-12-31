@@ -129,7 +129,8 @@ scenario(
     expect(says[0]).toBe("Change who is in Family");
     const text = says.join("\n");
     for (const name of ["NEW", ...PEOPLE.map((id) => id.toUpperCase()), "bot"]) expect(text).toContain(name);
-    expect(says.filter((each) => each?.startsWith("Leaves: "))).toHaveLength(all.length);
+    const leaves = says.find((each) => each?.startsWith("Who leaves: "))!;
+    expect(leaves.split(", ")).toHaveLength(all.length);
     await both(f, askId);
     expect(await f.op("bot", "member.set", family({ add: ["new"], remove: all }))).toMatchObject({
       ok: true,

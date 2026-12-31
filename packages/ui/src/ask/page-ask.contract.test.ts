@@ -5,11 +5,11 @@ import { KITSHN_ROOM_ID, type AskId, type MemberId } from "@kitshn/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { migrateV3 } from "../../../edge/src/v3/db/schema.ts";
+import { migrateV3, olderKitshn } from "../../../edge/src/v3/db/schema.ts";
 import { getAsk, putMember, putRoom, putWire, type Wire } from "../../../edge/src/v3/db/store.ts";
 import { askView } from "../../../edge/src/v3/kernel/asks.ts";
 import { loadGraph } from "../../../edge/src/v3/kernel/graph.ts";
-import { olderKitshn, runOp, type Caller } from "../../../edge/src/v3/kernel/op.ts";
+import { runOp, type Caller } from "../../../edge/src/v3/kernel/op.ts";
 import { syncZoneCards } from "../../../edge/src/v3/kernel/zones.ts";
 import { createRegistry } from "../../../edge/src/v3/plugins/registry.ts";
 import { decodeAsk } from "../lib/kernel.ts";
@@ -17,8 +17,8 @@ import { ApprovalCard } from "./ApprovalCard.tsx";
 import { toAskView } from "./source.ts";
 
 // The page of a request from before the update. It goes with the old code.
-beforeAll(() => void (olderKitshn.asks = true));
-afterAll(() => void (olderKitshn.asks = false));
+beforeAll(() => void (olderKitshn.starts = true));
+afterAll(() => void (olderKitshn.starts = false));
 
 /** The storage of a Durable Object on `bun:sqlite`. */
 function memoryStorage() {
@@ -147,7 +147,7 @@ it("says what the edit of a Wire gives, also when the approval does not end with
   const { id: wireId, ...grant } = { ...wire, id: "kept", targetId: "team", who: "everyone", level: "use" };
   show(await ask("wire.set", { ...grant, wireId, asks: null }));
   expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Everyone can use Team, with no end.");
-  expect(open()).toContain("Anyone on the internet receives this access.");
+  expect(open()).toContain("Anyone on the internet gains use on the Room Team and all in it.");
   expect(pill("Access forever") && pill("Can be undone")).toBe(true);
 });
 

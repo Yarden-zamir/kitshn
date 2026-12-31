@@ -196,7 +196,7 @@ Only 3.0 and 3.1 change a kitshn over to the approvals of 3.0. A later version d
 
 | Way | What happens |
 | --- | --- |
-| The installer over 3.1 or later | It asks `/deploy/check` before its first change. With `changedOver: false` it stops with status 1. |
+| The installer over 3.1 | It asks `/deploy/check` before its first change. With `changedOver: false` it stops with status 1. |
 | The installer over 3.0 or an older version | That version does not say it. The new one answers the check with `refused: "not-changed-over"`. The installer goes back at once, also where another failure could not, and ends with status 3. |
 | Our own release from `main` | It runs the same installer, so the same holds. |
 | A copy from such a kitshn (`KITSHN_IMPORT`) | The installer stops before its first change. |

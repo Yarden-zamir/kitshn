@@ -135,7 +135,13 @@ it("still answers when the kernel cannot read its data", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   await runInDurableObject(stub, (_, { storage }) => putMeta(storage.sql, V3_VERSION_KEY, "99"));
   await evictDurableObject(stub);
-  expect(await check()).toMatchObject({ worker: version, kernel: null, map: false, files: true, pages: [] });
+  expect(await check()).toMatchObject({
+    worker: version,
+    kernel: null,
+    map: false,
+    files: true,
+    pages: [],
+  });
   expect(log).toHaveBeenCalledWith("v3 update check: kernel", expect.anything());
 });
 

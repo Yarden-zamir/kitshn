@@ -16,8 +16,10 @@ const CHANGES: readonly Call[] = [
       headline: null,
       lines: [
         line.change('Move "Holiday photos" → Family'),
-        line.change('ci can no longer use "Holiday photos"'),
-        line.open('Everyone can now see "Holiday photos"'),
+        line.open('Anyone on the internet gains view on "Holiday photos".'),
+        line.change('ci loses use on "Holiday photos".'),
+        line.detail('Everyone can now see "Holiday photos"'),
+        line.detail('ci can no longer use "Holiday photos"'),
       ],
       undo: "history",
       access: "forever",

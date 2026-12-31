@@ -9,7 +9,7 @@ import {
   type Requirement,
   type Wire,
 } from "@kitshn/core";
-import { M, W, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
+import { M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { cfAppPlugin } from "../plugins/cf-app.ts";
@@ -19,7 +19,15 @@ import { githubPlugin } from "../plugins/github.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { sitePlugin } from "../plugins/site.ts";
 import { valuesPlugins } from "../plugins/stores.ts";
-import { accessOf, classified, decisionOf, proposedEffects, type AskSpec } from "./asks.ts";
+import {
+  accessOf,
+  classified,
+  decisionOf,
+  grantOrigin,
+  grantStatus,
+  proposedEffects,
+  type AskSpec,
+} from "./asks.ts";
 import { devicePlugin } from "./devices.ts";
 
 const NOW = 100;
@@ -75,9 +83,7 @@ describe("the kind of each effect line", () => {
     // No `requestedWire`: the approval counts for the call, not for one new Wire.
     const { headline, lines } = proposedEffects(graph, spec, NOW, grant({ wireId: W("kept"), who: M(who) }));
     expect(headline).toBe(`${who} can use first, with no end.`);
-    expect(kinds(lines, "public")).toEqual([
-      "This Wire includes Everyone. Anyone on the internet receives this access.",
-    ]);
+    expect(kinds(lines, "public")).toEqual(["Anyone on the internet gains use on first."]);
     expect(lines).toContainEqual({
       text: "Replace the Wire of bob: can view first, with no end",
       kind: "change",
@@ -102,14 +108,18 @@ describe("the kind of each effect line", () => {
     const after = mapOf([card("first", "work"), card("second", "work")], open);
     const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
     expect(headline).toBe("Move second → work");
-    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone can now see/)]);
+    expect(kinds(lines, "public")).toEqual([
+      expect.stringMatching(/^Anyone on the internet gains view on second/),
+    ]);
     expect(accessOf(gained)).toBe("forever");
   });
   it("says that a new card in an open Room opens", () => {
     const spec = specOf("card.create", [need(onRoom("work"), "card.create")]);
     const after = mapOf([card("first", "work"), card("second", "private"), card("third", "work")], open);
     const { lines } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
-    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone can see/)]);
+    expect(kinds(lines, "public")).toEqual([
+      expect.stringMatching(/^Anyone on the internet gains view on third/),
+    ]);
   });
   it("names no new access when a card moves between Rooms with the same access", () => {
     const both = [wire("a", onRoom("work"), "bob"), wire("b", onRoom("home"), "bob")];
@@ -253,4 +263,61 @@ describe("what each operation leaves behind", () => {
   ])("%s %j states its access", (name, input, access) => {
     expect(after(name, input).access).toEqual(access);
   });
+});
+
+it("counts who still has access through another share, and says it once for all of them", () => {
+  const many = Array.from({ length: 12 }, (_, n) => leaf(`guest-${n}`, "person"));
+  const spec = specOf("wire.set", [], {
+    answer: { grants: [grantOrigin(wire("given", onCard("first"), "guests"))] } as never,
+  });
+  const graph = buildGraph(
+    world(
+      [
+        owner,
+        wire("other", onRoom("work"), "guests"),
+        wire("one", onCard("first"), "guest-3", { level: "use" }),
+      ],
+      {
+        cards: [card("first", "work")],
+        members: [...many, set("guests", ...many.map(({ id }) => id))],
+      },
+    ),
+  );
+  expect([...(grantStatus(graph, M("alice"), spec, NOW)?.remaining ?? [])].sort()).toEqual([
+    "Independent · 12 people still have view on first through guests on work",
+    "Independent · guest-3 still has use on first through a share of their own",
+  ]);
+});
+
+it("puts whoever gets the most first, however many groups get less", () => {
+  const groups = Array.from({ length: 8 }, (_, n) => `group-${n}`);
+  const people = groups.map((_, n) =>
+    Array.from({ length: 30 }, (_, i) => leaf(`guest-${n}-${i}`, "person")),
+  );
+  const members = [
+    leaf("helper", "token"),
+    ...people.flat(),
+    ...groups.map((id, n) => set(id, ...people[n]!.map((each) => each.id))),
+  ];
+  // The share of the helper is the last one, so its place in the map does not help it.
+  const wires = [
+    owner,
+    wire("old", onRoom("home"), "group-0", { level: "control" }),
+    ...groups.map((id, n) => wire(id, onRoom("work"), id, { level: n % 2 ? "use" : "view" })),
+    wire("part", onRoom("work"), "group-7", { level: "control", ops: ["exec.run"] }),
+    wire("helper", onRoom("work"), "helper", { level: "control", asks: M("alice") }),
+  ];
+  const at = (room: string) => buildGraph(world(wires, { cards: [card("first", room)], members }));
+  const spec = specOf("card.move", [need(onCard("first"), "card.move")]);
+  const { headline, lines } = proposedEffects(at("home"), spec, NOW, undefined, at("work"));
+  const open = lines.filter(({ kind }) => kind === "change").map(({ text }) => text);
+  expect(open.slice(0, 3)).toEqual([
+    headline,
+    "30 people can now run any command on first through group-7",
+    "helper gains control on first, after a yes.",
+  ]);
+  expect(open.findIndex((text) => text.includes("gain use"))).toBeLessThan(
+    open.findIndex((text) => text.includes("gain view")),
+  );
+  expect(open.at(-1)).toBe("30 people go from control to view on first.");
 });

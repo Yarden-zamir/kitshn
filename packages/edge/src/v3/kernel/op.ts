@@ -432,10 +432,12 @@ import {
 } from "./through-view.ts";
 import type { Page } from "../plugins/contract.ts";
 import { provedLately } from "../identity/proof.ts";
-import { methods } from "../requests/evidence.ts";
+import { methods } from "../requests/methods.ts";
 import {
   allSee,
   askNames,
+  keepLook,
+  sharesSeen,
   startsOnceFinished,
   chosenRelease,
   inputsOf,
@@ -491,6 +493,7 @@ import {
 } from "../db/identity-store.ts";
 import { explainTo, policyMap } from "../sharing/map.ts";
 import { checkKeys } from "../sharing/proposal.ts";
+import { ageImpact, type Real } from "./request-impact.ts";
 import { easesTrust, sameTrust, trustAfter, trustLines, whatEnds } from "../sharing/trust.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
@@ -2338,6 +2341,7 @@ async function run(
             trustAfter(trustSettings(sql), call.input),
             whatEnds(sql, now),
           ),
+          passkeyAge: call.input.defaultAgeMs,
         }
       : {}),
     ...(restart
@@ -3383,6 +3387,8 @@ const passkeyRuns = (
     askable?: readonly Requirement[];
     share?: Share;
     requestedWire?: OpInput<"wire.set">;
+    /** How long a passkey counts from now on, for each share that follows it. */
+    passkeyAge?: number | undefined;
   },
   now: number,
 ) =>
@@ -3547,6 +3553,8 @@ function decideCall(
     /** Throws where the shares of this call give more than its caller holds, once they give their passkey. */
     givesTooMuch?: () => void;
     requestedWire?: OpInput<"wire.set">;
+    /** How long a passkey counts from now on, for each share that follows it. */
+    passkeyAge?: number | undefined;
     share?: Share;
     wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
@@ -5448,6 +5456,8 @@ export interface Describing {
   gained?: Proposal["gained"] | null;
   wire?: string;
   requestedWire?: OpInput<"wire.set">;
+  /** How long a passkey counts from now on, for each share that follows it. */
+  passkeyAge?: number | undefined;
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
@@ -5631,6 +5641,12 @@ export function describeAsk(
   };
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const shared = next ?? graphWithShare(graph, ask.wireChange ?? ask.requestedWire ?? ask.share);
+  const real: Real = {
+    before: graph,
+    after: next,
+    ageMs: trustSettings(sql).defaultAgeMs,
+    sees: sharesSeen(graph, readers, now),
+  };
   const proposal: Proposal =
     (member && {
       lines: memberLines(sql, graph, caller.memberId, ask.memberChange!, reads(), now),
@@ -5650,6 +5666,7 @@ export function describeAsk(
           allSee(graph, readers, now),
           approver === null,
           saidBefore(caller.over, next && op === "change.undo" ? saysInRed(graph, next, now) : undefined),
+          real,
         ));
   // Whoever does not read History keeps the plain title.
   const undoes =
@@ -5690,11 +5707,15 @@ export function describeAsk(
         )
       : []),
     ...(ask.lines ?? []),
+    ...(ask.passkeyAge === undefined ? [] : ageImpact(known, real, ask.passkeyAge, now, names)),
     ...(ask.provers?.length ? [PROVERS_SAY] : []),
     ...reviewedFor(ask.review, reads),
     // An ordinary Ask shows its text, as before.
     ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
   ];
+  const looked = ask.passkeyAge === undefined ? proposal.looked : ({ follows: true } as const);
+  // The yes of one approver makes the share itself, so there the map differs as soon as it counts.
+  if (looked && approver === null) keepLook(sql, graph, looked, readers, now, asked);
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(known, caller, creator, now));
