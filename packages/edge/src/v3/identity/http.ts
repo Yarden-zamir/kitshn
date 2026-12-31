@@ -451,7 +451,7 @@ export async function identityHttp(
       const name = loginName(request, client.native, body.device);
       const { session, handle } = await s.authenticate(token, undefined, undefined, name);
       wellFormed(handle);
-      // Only now, because the new account has its login. The one before loses nothing but its login in this browser.
+      // Only now, because the new account has its login. As after a sign-out, kitshn makes no share any more that waited for the login before.
       if (replaces) {
         s.leave(client.handle!);
         changed(NOTHING_ENDED);
