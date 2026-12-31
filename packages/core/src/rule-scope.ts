@@ -113,6 +113,19 @@ export function isApprover(
   return [...callerLeaves(graph, leaf)].some((id) => members.has(id));
 }
 
+/**
+ * Whom to ask `isApprover` about, in the order of `all`, which has every login in the order of their IDs. They cannot
+ * disagree: its last line refuses every login where neither it nor Everyone is in the same `leavesOf(approval)`.
+ */
+export function canBeApprovers(
+  graph: Graph,
+  approval: MemberId,
+  all: readonly MemberId[],
+): readonly MemberId[] {
+  const members = leavesOf(graph, approval);
+  return members.has(EVERYONE_MEMBER_ID) ? all : [...members].sort();
+}
+
 /** Whether the choice `self` of this approver can matter for the people who get the share. */
 export function mayAskThemselves(graph: Graph, who: MemberId, approver: MemberId) {
   // `everyone` stands for each login, and so does a view: whoever uses it is the one who asks.
