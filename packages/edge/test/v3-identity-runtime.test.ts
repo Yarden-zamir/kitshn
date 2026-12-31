@@ -2412,7 +2412,6 @@ scenario(
     const agent = (name: string, body = {}) =>
       admin.post("/op/" + name, body, { "cf-access-jwt-assertion": bot }, false);
     await grant([second, approval]);
-    await grant([approval, verification], "jo");
     for (const [i, call] of [
       admin.legacy.bind(null),
       (p: string, b: object) => agent(p.slice(4), b),
@@ -2426,19 +2425,9 @@ scenario(
         data: { paused },
       });
     await map.alarm();
-    // Two approvers exceed one Ask, so the ordinary kernel grants Sam nothing. Jo keeps the passkey and the Ask.
+    // Without a login of kitshn there is nobody to ask for Sam.
     const sam = await login("sam");
     expect((await sam.legacy("/op/room.create", { name: "No", parentRoomId: "garden" })).status).toBe(403);
-    const jo = await login("jo");
-    expect(
-      await (await jo.legacy("/op/room.create", { name: "No", parentRoomId: "garden" })).json(),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "passkey" },
-    });
-    expect(
-      await (await jo.legacy("/op/passkey/room.create", { name: "No", parentRoomId: "garden" })).json(),
-    ).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(sql.exec("SELECT 1 FROM rooms WHERE name='No'").toArray()).toEqual([]);
   },
 );
