@@ -90,6 +90,10 @@ export function placesOf(patch: readonly RowPatch[], before: Graph, after: Graph
   return kept.length > 0 ? kept : null;
 }
 
+/** For a line that changes no row and is about one thing alone, such as a look inside a card. */
+export const placesOn = (graph: Graph, on: Target): readonly Place[] | null =>
+  isThere(graph, on) ? [placeOf(graph, on)] : null;
+
 /** What `placesOf` found, from the row of the change. */
 export const decodePlaces = (text: string | null) =>
   text === null ? null : (JSON.parse(text) as readonly Place[]);

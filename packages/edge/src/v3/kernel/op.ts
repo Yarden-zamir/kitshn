@@ -365,7 +365,7 @@ import {
 } from "./asks.ts";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
 import { afterPause } from "./commit-checks.ts";
-import { placesOf } from "./change-places.ts";
+import { placesOf, placesOn } from "./change-places.ts";
 import {
   Writer,
   approvedWires,
@@ -1459,13 +1459,15 @@ async function lookFirst(
   });
 }
 
+/** Whoever controls the card reads that somebody looked inside, and until when. */
 const recordLook = (
   sql: SqlStorage,
   by: MemberId,
+  cardId: CardId,
   summary: ChangeSummary,
   now: number,
   stays = "Nothing takes back what somebody read.",
-) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
+) => recordChange(sql, new Writer(sql), by, summary, now, null, stays, cardTarget(cardId));
 /** Who paused kitshn, locked it down or resumed it, and who approved that. Nothing here may stop a Pause. */
 function recordPause(
   sql: SqlStorage,
@@ -1506,11 +1508,11 @@ function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">,
     if (!standingOf(sql, input) || !endStanding(sql, request, action, { at: now, why: "end", by }))
       throw new OpFailure("not-found", "This does not run by itself on these approvals any more.");
     const stays = "It runs by itself again only on purpose, with Ask again on its card.";
-    return looked({}, recordLook(sql, by, `card.look_end ${cardId} ${action}`, now, stays));
+    return looked({}, recordLook(sql, by, cardId, `card.look_end ${cardId} ${action}`, now, stays));
   }
   if (!lookOf(sql, input, now)) throw new OpFailure("not-found", "This look inside is over already.");
   lookEnds(sql, input.request, now);
-  return looked({}, recordLook(sql, by, `card.look_end ${input.cardId}`, now));
+  return looked({}, recordLook(sql, by, cardId, `card.look_end ${cardId}`, now));
 }
 
 /** Whether a call decides for somebody. It takes a verification of its own, never one that was given for something else. */
@@ -2509,7 +2511,7 @@ async function run(
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
       const endsAt = plugins.combined!()!.openLook(request);
       const summary: ChangeSummary = `card.look ${call.input.cardId} ${endsAt}`;
-      return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
+      return looked({ request, endsAt }, recordLook(sql, caller.memberId, call.input.cardId, summary, now));
     }
     const mode = pauseModeOf(sql);
     // Only while the mode still says it.
@@ -7924,6 +7926,8 @@ export function recordChange(
   now: number,
   undoes: number | null,
   undoBlocked: string | null,
+  /** The one thing that a line without a changed row is about. */
+  about?: Target,
 ) {
   const id = store.addChange(sql, {
     at: now,
@@ -7932,7 +7936,11 @@ export function recordChange(
     patch: encodePatch(writer.patch),
     undoBlocked,
     undoes,
-    places: writer.before && placesOf(writer.patch, writer.before, wholeGraph(sql)),
+    places: writer.before
+      ? placesOf(writer.patch, writer.before, wholeGraph(sql))
+      : about
+        ? placesOn(wholeGraph(sql), about)
+        : null,
   });
   return String(id) as ChangeId;
 }
