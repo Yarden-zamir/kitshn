@@ -70,12 +70,14 @@ export function dataOf(
   now: number,
   options?: GateOptions,
 ): Look | null {
+  const open = openLookInto(card, viewer, now, options);
   const gateAt = (op: LookOp, level?: Level) =>
     cardOpGate(graph, viewer, card, lookNeed(card.id, op, level).level, op, now, options);
   const level = (["control", "use"] as const).find((each) =>
-    lookOps(card, true).some((op) => showsByLevel(op) && asksSeveral(gateAt(op, each))),
+    lookOps(card, true).some(
+      (op) => showsByLevel(op) && !open?.ops.includes(op) && asksSeveral(gateAt(op, each)),
+    ),
   );
-  const open = openLookInto(card, viewer, now, options);
   const asks = lookOps(card, true).flatMap((op) => {
     if (open?.ops.includes(op)) return [];
     const gate = gateAt(op, level);

@@ -5090,6 +5090,29 @@ describe("a look into the data of a Site", () => {
     expect(await files()).toMatchObject({ ok: true });
   });
 
+  scenario("whoever reads the files first still asks for the entries at their own level", async (f) => {
+    await withData(f);
+    const active = {
+      uploads: { enabled: true, read: "view" },
+      collections: { secret: { rules: { read: "control" } } },
+    };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const on = { targetId: cardId, targetKind: "card", who: "bot", requirements: TWO } as const;
+    f.unshare();
+    f.shareAll([
+      { ...on, id: "rows", level: "control", ops: ["site.rows_list"] },
+      { ...on, id: "files", level: "view", ops: ["site.uploads_stats"] },
+    ]);
+    f.changed();
+    const files = await f.op("bot", "site.uploads_stats", { cardId });
+    await both(f, files.askId);
+    expect(await f.op("bot", "site.uploads_stats", { cardId })).toMatchObject({ ok: true });
+    const read = await rows(f, "secret");
+    expect(read, JSON.stringify(read)).toMatchObject(asks);
+    await both(f, read.askId);
+    expect(await count(f, "secret")).toBe(1);
+  });
+
   scenario("nobody else reads on it", async (f) => {
     await withData(f);
     const asked = await look(f);

@@ -131,6 +131,28 @@ it("asks for the data of a Site at the level of the share, apart from its logs",
   // A share for one read asks for that alone, at its own level.
   const one = dataOf(at("control", ["site.rows_list"]), you, site, now, options)!;
   expect([one.level, one.ops]).toEqual(["control", ["site.rows_list"]]);
+  // Once that is open, the dialog offers what the viewer holds at a lower level.
+  const files = {
+    ...wire,
+    id: "files",
+    targetKind: "card",
+    targetId: site.id,
+    level: "view",
+    ops: ["site.uploads_stats"],
+  };
+  const both = buildGraph({
+    ...input,
+    cards: [...input.cards, site],
+    wires: [
+      { ...wire, targetKind: "card", targetId: site.id, level: "control", ops: ["site.rows_list"] },
+      files as never,
+    ],
+  });
+  const approvers = { ...options.approvers, files: Object.values(options.approvers!)[0]! };
+  const opened = [{ id: "rows", caller: you, cardId: site.id, ops: one.ops, until: now + 60_000 }];
+  expect(dataOf(both, you, site, now, { ...options, approvers })!.ops).toEqual(["site.rows_list"]);
+  const rest = dataOf(both, you, site, now, { ...options, approvers, looks: opened })!;
+  expect([rest.level, rest.ops]).toEqual([undefined, ["site.uploads_stats"]]);
   const viewed = dataOf(at("view"), you, site, now, options)!;
   expect([viewed.level, viewed.ops]).toEqual([
     undefined,

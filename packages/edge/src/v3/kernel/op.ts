@@ -1491,7 +1491,15 @@ async function lookFirst(
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const data = looksIntoData(name);
   const level = data ? dataLevel(graph, caller, card, name, now, combined) : undefined;
-  const all = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
+  // A look has one level. A read that an approval opens further asks by itself, or it would stay at this one for an hour.
+  const further = (op: LookOp) => {
+    const own = data && showsByLevel(op) ? dataLevel(graph, caller, card, op, now, combined) : undefined;
+    const at = level ?? "view";
+    return own !== undefined && higherLevel(at, own) !== at;
+  };
+  const all = lookNeeds(graph, caller, card, data ? { level } : null, now, combined).filter(
+    (op) => !further(op),
+  );
   if (!all.includes(name)) return null;
   // One person who can approve this read is enough: what would ask somebody else too gets a request of its own.
   const asked = (...ops: readonly LookOp[]) =>
@@ -4973,7 +4981,7 @@ async function runPrepared(
       ? (gated.id ?? plugins.combined?.()?.look(caller, call.requirements))
       : null;
   const level = reads
-    ? // A request from before 3.1 named the level without an operation.
+    ? // A request from before 3.2 named the level without an operation.
       (operationReference(sql, reads)?.review.spec.requirements ?? [])
         .filter(({ op }) => op === name || op === null)
         .reduce<Level>((most, need) => higherLevel(most, need.level), "view")
