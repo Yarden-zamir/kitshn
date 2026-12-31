@@ -67,28 +67,39 @@ for (const [table, when] of [
     expect([getRoom(f.sql, "old"), getWire(f.sql, "direct")]).toEqual([null, null]);
   });
 
-scenario("ends with a clear reason when it would do something else by now", async (f) => {
-  ready(f);
-  const askId = await ask(f);
-  await f.approve("jo", askId);
-  // The Folder is not empty any more, so it would stay.
-  putCard(f.sql, card("extra", { roomId: "old" }));
-  f.changed();
-  await f.approve("owner", askId);
-  await f.settle();
-  untouched(f);
-  const why = "Something that this request decides on changed, so nobody can approve it any more.";
-  const page = (await f.view("kim", askId))!;
-  expect(page.state).toBe("stale");
-  expect(requestEnd(page, Date.now())).toContain(why);
-  expect((await f.own("kim", OP, plan())).error?.message).toContain(why);
-  // It does not come back once the card is gone again.
-  f.sql.exec("DELETE FROM cards WHERE id='extra'");
-  f.changed();
-  f.advance(120_000);
-  await f.settle();
-  untouched(f);
-});
+for (const when of ["before the last yes", "after it"] as const)
+  scenario(`ends with a clear reason when it would do something else, ${when}`, async (f) => {
+    ready(f);
+    const askId = await ask(f);
+    await f.approve("jo", askId);
+    const late = when === "after it";
+    if (late) {
+      // kitshn could not make it at once, and tries again.
+      f.sql.exec("CREATE TRIGGER full BEFORE INSERT ON rooms BEGIN SELECT RAISE(ABORT,'full'); END");
+      await f.approve("owner", askId);
+      await f.settle();
+      f.sql.exec("DROP TRIGGER full");
+    }
+    // The Folder is not empty any more, so it would stay.
+    putCard(f.sql, card("extra", { roomId: "old" }));
+    f.changed();
+    // Whoever has not said yes yet is not asked any more.
+    if (!late) expect(await f.view("owner", askId)).toBeUndefined();
+    f.advance(120_000);
+    await f.settle();
+    untouched(f);
+    const why = "Something that this request decides on changed, so nobody can approve it any more.";
+    const page = (await f.view("kim", askId))!;
+    expect(page.state).toBe("stale");
+    expect(requestEnd(page, Date.now())).toContain(late ? why : "Something changed");
+    expect((await f.own("kim", OP, plan())).error?.message).toContain(why);
+    // It does not come back once the card is gone again.
+    f.sql.exec("DELETE FROM cards WHERE id='extra'");
+    f.changed();
+    f.advance(120_000);
+    await f.settle();
+    untouched(f);
+  });
 
 scenario("a call that names the request of another Room gets neither of them", async (f) => {
   ready(f);
@@ -112,15 +123,17 @@ scenario("a call that names the request of another Room gets neither of them", a
 
 plainScenario("an approver reads that somebody loses a card only where that is so", async (f) => {
   ready(f);
-  const texts = async () =>
-    (await f.view("jo", await ask(f)))!.decision!.lines.map(({ text }) => text).join("\n");
-  const both = await texts();
-  // The shares of the new Room give both of them what they have now.
-  expect(both).toMatch(/bot can view Lab/);
+  const texts = async (askId: string) =>
+    (await f.view("jo", askId))!.decision!.lines.map(({ text }) => text).join("\n");
+  const both = await texts(await ask(f));
+  // The shares of the new Room give both of them what they can see and use now.
+  expect(both).toContain("bot gains view on the Room Lab and all in it.");
+  expect(both).toContain("bot goes from control to view on app and note.");
   expect(both).not.toMatch(/no longer (see|use)/);
   const { askId } = await f.own("kim", OP, plan({ requestId: "none", promoteWireIds: [], wires: [] }));
-  const none = (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text).join("\n");
-  expect(none).toContain("bot can no longer see app");
+  const none = await texts(askId!);
+  expect(none).toContain("bot loses control on app and note.");
+  expect(none).toContain("bot can no longer see app and note");
 });
 
 scenario(
