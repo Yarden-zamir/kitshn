@@ -2,7 +2,7 @@
 // change them reads the notes only.
 import { CARD_NAME_MAX, type Card, type Graph, type MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { refusalNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { TextArea } from "../viewers/ActiveSiteParts.tsx";
@@ -102,8 +102,8 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
     };
     const result = await store.run("card.set_data", { cardId: card.id, ...changed, was });
     setSaving(false);
-    if (!result.ok) setAlert(resultNotice(result) ?? "The card was not saved.");
-    else reset();
+    if (result.ok) reset();
+    else setAlert(refusalNotice(result));
   };
   return (
     <form
