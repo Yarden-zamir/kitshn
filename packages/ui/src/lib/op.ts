@@ -23,6 +23,7 @@ import {
 } from "@kitshn/core/client";
 import { SaidNo, untilYes, PAGE_ID } from "./page-questions.ts";
 import { holdPage, holdWhile } from "./reload.ts";
+import { noteSignIn } from "./sign-in-over.ts";
 
 export interface CallOpOptions {
   /** Route through the passkey Access app (K-1723). */
@@ -427,7 +428,10 @@ export async function fetchWithAuthRedirect(
   const first = await fetch(url, requestInit);
   checkPlan(first);
   if (passkey) recordPasskey(isRedirectResponse(first) ? "missing" : "fresh");
-  if (!isRedirectResponse(first)) return first;
+  if (!isRedirectResponse(first)) {
+    if (!passkey) noteSignIn(first);
+    return first;
+  }
   if (prepared) throw new OpTransportError(401, "Passkey confirmation did not finish. Try again.");
   let signedIn = false;
   if (checkSession && !passkey) {

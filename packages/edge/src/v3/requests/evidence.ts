@@ -1,5 +1,4 @@
 import {
-  BROWSER_VERIFICATION_METHOD,
   canonicalJson,
   supportsVerification,
   type MemberId,
@@ -8,14 +7,10 @@ import {
 } from "@kitshn/core";
 import { checkProof, consumeProof, reusableProof, type Verification } from "../identity/proof.ts";
 import { digest, Refused, type Sessions, steady } from "../identity/session.ts";
+import { methods } from "./methods.ts";
 import { rowId, type Plan } from "./planning.ts";
 import type { Answer, Review, Row } from "./authority.ts";
 
-export const methods = {
-  access: "access-passkey",
-  native: "trusted-device",
-  browser: BROWSER_VERIFICATION_METHOD,
-} as const;
 export function live(s: Sessions, ref: string, leaf: string) {
   try {
     return s.current(ref).member === leaf;

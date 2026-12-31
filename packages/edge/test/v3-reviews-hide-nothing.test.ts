@@ -1,24 +1,14 @@
 // A review is short, and still nobody says yes to something that its words leave out.
 import { KERNEL_SETS } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
-import { card } from "../src/v3/db/testkit.ts";
+import { addMemberEdge } from "../src/v3/db/store.ts";
 import { approval, scenario, second, verification, type Fixture, type Login } from "./identity-login.ts";
+import { at, has, person, start } from "./sites-and-people.ts";
 
 const DAY = 86_400_000;
 // The ordinary call keeps a plain passkey share in its old form, which opens a website with every time.
 const onlyPasskey = { ...verification, methods: ["access-passkey"] };
 const passkey = { ...verification, methods: ["access-passkey", "trusted-device"] };
-const at = (id: string, who: string, targetId: string, more: object = {}) => ({
-  id,
-  who,
-  targetKind: targetId === "garden" ? "room" : "card",
-  targetId,
-  level: "view",
-  ops: null,
-  endsAt: null,
-  ...more,
-});
 const sent = (id: string, who: string, targetId: string, more: object = {}) => ({
   wires: [{ requirements: [], ...at(id, who, targetId, more) }],
 });
@@ -26,39 +16,6 @@ const fresh = () => crypto.randomUUID();
 const ends = (id: string) => ({ wires: [{ id, delete: true }] });
 const passkeyFor = (defaultAgeMs: number) => ({ trust: { defaultAgeMs, providers: [] } });
 
-/** Two sites, a server without a website, and the group Team of ann and ben. */
-function start(f: Fixture) {
-  for (const id of ["one", "two"])
-    putCard(f.sql, {
-      ...card(id, {
-        roomId: "garden",
-        capabilities: { workload: { driver: "site", hostname: id + ".example.com" } },
-      }),
-      name: "Site " + id,
-    });
-  putCard(f.sql, card("machine", { capabilities: { place: {} } }));
-  putCard(f.sql, {
-    ...card("server", {
-      placeId: "machine",
-      roomId: "garden",
-      capabilities: { workload: { driver: "compose", mesh: { port: 8080 } } },
-    }),
-    name: "Server",
-  });
-  for (const id of ["ann", "ben"]) person(f, id);
-  putMember(f.sql, { id: "team", kind: "set", body: { name: "Team" } });
-  for (const id of ["ann", "ben"]) addMemberEdge(f.sql, "team", id);
-}
-const person = (f: Fixture, id: string) =>
-  putMember(f.sql, {
-    id,
-    kind: "leaf",
-    verifier: "person",
-    externalId: id + "@example.com",
-    body: { name: id },
-  });
-const has = (f: Fixture, id: string, who: string, targetId: string, more: object = {}) =>
-  putWire(f.sql, { ...at(id, who, targetId), asks: null, needsPasskey: false, ...more } as never);
 async function propose(f: Fixture, change: object, by: Login = f.admin) {
   const { revision } = await f.snapshot();
   const answer = await by.post("sharing/review", {
@@ -152,6 +109,17 @@ describe("addresses", () => {
     const effects = await says(f, sent("x", "ann", "server", { level: "use", requirements: [approval] }));
     expect(effects).toContain("ann can no longer reach Server on its machine.");
     expect(effects).toContain("ann can no longer open the port of Server.");
+  });
+  scenario("names nobody at a port that opens to everybody, or closes for the others only", async (f) => {
+    start(f);
+    has(f, "x", "ann", "server", { level: "use" });
+    const opens = await says(f, sent(fresh(), "everyone", "server"));
+    expect(opens).toContain("Anyone on the internet can open the port of Server.");
+    expect(opens.join()).not.toMatch(/\bann\b|owner can/);
+    has(f, "all", "everyone", "server");
+    const closes = await says(f, ends("all"));
+    expect(closes).toContain("Anyone on the internet can no longer open the port of Server.");
+    expect(closes.join()).not.toMatch(/\bann\b|owner can/);
   });
   scenario("from everybody to those who sign in is less, and not something that opens", async (f) => {
     start(f);

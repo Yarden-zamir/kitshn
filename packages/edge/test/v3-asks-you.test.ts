@@ -376,9 +376,9 @@ scenario("says what somebody loses in plain words, and nothing where they keep i
   ]);
   const { question } = (await send(f, ...MOVE)).error!;
   const lines = question!.decision.lines.map(({ text }) => text);
-  expect(lines).toContain("kim can no longer see site");
-  expect(lines).toContain("jo can no longer control site");
-  expect(lines.join()).not.toMatch(/bot|loses| via /);
+  expect(lines).toContain("kim loses view on site.");
+  expect(lines).toContain("jo loses control on site.");
+  expect(lines.join()).not.toMatch(/bot| via /);
 });
 
 scenario("asks first where somebody also verifies in place, and once for both", async (f) => {

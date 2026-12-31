@@ -1,32 +1,8 @@
-// The demo map (roadmap WP2.4): a realistic graph with a timed Wire, an `asks` Wire and two pending Asks, so the UI
+// The demo map (roadmap WP2.4): a realistic graph with a timed Wire and an `asks` Wire, so the UI
 // runs end to end against a real local KitshnV3 with no Cloudflare credential. The same input gives the same rows.
-import {
-  checkK105,
-  decodeOpInput,
-  evaluateRule,
-  kernelRequirements,
-  targetKey,
-  type KernelCall,
-  type MemberId,
-  KITSHN_ROOM_ID,
-  PLACE_EDGE_ID,
-  UNSTATED,
-  afterOf,
-  askBinding,
-  kernelOps,
-  kernelAskContext,
-} from "@kitshn/core";
+import { checkK105, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
 import type { JsonObject } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import {
-  ASK_TTL_MS,
-  accessOf,
-  classified,
-  encodeSpec,
-  proposedEffects,
-  type AskSpec,
-} from "../kernel/asks.ts";
-import { renderText } from "../kernel/op.ts";
 import { loadGraph } from "../kernel/graph.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -147,42 +123,11 @@ const wires = (now: number) => [
   wire("w-partner-minecraft", { card: "minecraft" }, "partner", "use", { endsAt: now + HOUR }),
 ];
 
-/** The two calls of the agent that wait for the owner. */
-const ASKS = [
-  {
-    id: "ask-groceries-public",
-    op: "card.set_data",
-    input: { cardId: "groceries", notes: "Shared with the family for the weekend." },
-    intent: "Share the shopping list with the family for the weekend.",
-  },
-  {
-    id: "ask-recipes-folder",
-    op: "room.create",
-    input: { name: "Recipes", parentRoomId: "family" },
-    intent: null,
-  },
-] as const;
-
 /**
  * Fills an empty v3 store with the demo map. Throws on a store that holds members already, so it never mixes into
- * real data. One transaction: a seed that fails its own checks (graph, K-105, Asks) writes nothing.
+ * real data. One transaction: a seed that fails its own checks (graph, K-105) writes nothing.
  */
-export async function seedDemoV3(
-  storage: Storage,
-  now: number,
-  askKey: Uint8Array<ArrayBuffer>,
-): Promise<void> {
-  const calls = ASKS.map(({ id, op, input, intent }) => {
-    // Decoding brands the ids, as `/op` does, so the hash matches the agent's real re-send (K-1714).
-    const call = { op, input: decodeOpInput(op, input) } as KernelCall;
-    const text = renderText(
-      kernelOps[op].ask ?? { text: op },
-      call.input,
-      kernelAskContext(call.op, call.input),
-    );
-    return { id, call, text, intent };
-  });
-  const hashes = await Promise.all(calls.map(({ call, text }) => askBinding(askKey, text, call.input)));
+export function seedDemoV3(storage: Storage, now: number): void {
   const sql = storage.sql;
   storage.transactionSync(() => {
     if (store.holdsMembers(sql)) throw new Error("The demo seed needs an empty store.");
@@ -193,47 +138,7 @@ export async function seedDemoV3(
     for (const memberId of HOUSEHOLD.members) store.addMemberEdge(sql, HOUSEHOLD.id, memberId);
     for (const value of wires(now)) store.putWire(sql, value);
 
-    const graph = loadGraph(sql);
-    const k105 = checkK105(graph, now);
+    const k105 = checkK105(loadGraph(sql), now);
     if (!k105.ok) throw new Error(`The demo seed fails K-105: ${k105.reason}`);
-    const caller = "groceries-agent" as MemberId;
-    calls.forEach(({ id, call, text, intent }, index) => {
-      const requirements = kernelRequirements(graph, call);
-      const verdict = evaluateRule(graph, { caller, passkey: false, requirements }, now);
-      if (verdict.verdict !== "ask")
-        throw new Error(`The demo call ${id} gives ${verdict.verdict}, not ask.`);
-      const [first] = verdict.pending;
-      const approver = first?.approvers[0];
-      if (first === undefined || approver === undefined)
-        throw new Error(`The demo call ${id} has no approver.`);
-      const base: AskSpec = {
-        op: call.op,
-        text,
-        requirements,
-        pending: verdict.pending.map(({ requirement }) => ({ requirement, needsPasskey: false })),
-        usedAt: null,
-        intent,
-        requestedDuration: "once",
-        answer: null,
-      };
-      const { undo } = afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never);
-      const { headline, lines, gained } = proposedEffects(graph, base, now);
-      const spec = { ...base, ...classified(lines, { undo, access: accessOf(gained), headline }) };
-      const created = store.createAsk(
-        sql,
-        {
-          id,
-          caller,
-          shape: call.op,
-          target: targetKey(first.requirement),
-          spec: encodeSpec(spec),
-          argsHash: hashes[index]!,
-          approver,
-          expiresAt: now + ASK_TTL_MS,
-        },
-        now,
-      );
-      if (created.kind !== "created") throw new Error(`The demo Ask ${id} was not created: ${created.kind}.`);
-    });
   });
 }

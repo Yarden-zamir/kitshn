@@ -5853,10 +5853,11 @@ describe("more about a join code", () => {
     }
     f.changed();
     const all = await lines(f, (await f.op("bot", "machine.join", NEW)).askId);
-    // jo sees six of seven Rooms, and four show.
+    // jo sees six of seven Rooms. Three show, and the details name all that jo sees.
     expect(all.find((text) => text.startsWith("Like every machine"))).toMatch(
-      /it can reach: (Room\d \(control\), ){3}Room\d \(control\) and \d more$/,
+      /it can reach: (Room\d \(control\), ){2}Room\d \(control\) and 3 more$/,
     );
+    expect(all.filter((text) => /^Room\d through .*: control$/.test(text))).toHaveLength(6);
   });
 
   scenario("a hidden group counts its people", async (f) => {

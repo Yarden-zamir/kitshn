@@ -618,7 +618,7 @@ describe("a page under a share that needs two approvals", () => {
     });
     expect(await says(f, askId)).toEqual([
       ...start,
-      "Who can open it: jo, owner.",
+      "Who can open it: jo and owner.",
       "Publishes 2 files.",
       "Files: about.html, index.html",
     ]);
@@ -632,7 +632,7 @@ describe("a page under a share that needs two approvals", () => {
     expect(await f.view("owner", askId!)).toMatchObject({ state: "stale" });
     const next = await deploy();
     expect(next).toMatchObject(asks);
-    expect(await says(f, next.askId)).toContain("Who can open it: jo, kim, owner.");
+    expect(await says(f, next.askId)).toContain("Who can open it: jo, kim and owner.");
     await both(f, next.askId);
     const { revision } = (await deploy()).data;
     await f.upload(revision);

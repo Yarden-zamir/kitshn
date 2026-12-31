@@ -324,20 +324,24 @@ scenario("somebody without a share asks nobody", async (f) => {
   expect(f.requests()).toEqual([]);
 });
 // Only where combined approvals are off, an approval lasts longer than one press.
-scenario("an approval for an hour starts nothing for another login of the same name", async (f) => {
-  f.flags.enabled = false;
-  await setUp(f, "one approver");
-  const { askId } = await prepared(f).submit();
-  vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
-  await approve(f, "one approver", askId, "1h");
-  const another = { verifier: "person", externalId: "another@example.com", body: {} } as const;
-  putMember(f.sql, { kind: "leaf", id: "kim", ...another });
-  f.changed();
-  f.restart();
-  await f.settle();
-  expect(await runs(f)).toBe(0);
-  expect(await pageOf(f, askId!)).toMatchObject({
-    ran: "refused",
-    why: "The login that pressed the button has ended.",
-  });
-});
+for (const on of [true, false])
+  scenario(
+    `${on ? "a yes" : "a yes for an hour"} starts nothing for another login of the same name`,
+    async (f) => {
+      f.flags.enabled = on;
+      await setUp(f, "one approver");
+      const { askId } = await prepared(f).submit();
+      vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
+      await approve(f, "one approver", askId, on ? "once" : "1h");
+      const another = { verifier: "person", externalId: "another@example.com", body: {} } as const;
+      putMember(f.sql, { kind: "leaf", id: "kim", ...another });
+      f.changed();
+      f.restart();
+      await f.settle();
+      expect(await runs(f)).toBe(0);
+      expect(await pageOf(f, askId!)).toMatchObject({
+        ran: "refused",
+        why: "The login that pressed the button has ended.",
+      });
+    },
+  );
