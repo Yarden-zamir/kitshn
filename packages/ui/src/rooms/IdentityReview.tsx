@@ -57,7 +57,7 @@ export function useIdentityReview(
     canConfirm(proposal) &&
     identity.viewer === proposal.viewer &&
     identity.revision === proposal.revision &&
-    (!("trust" in proposal) || identity.manageTrust);
+    (!("trust" in proposal) || identity.changesTrust);
   /** Reads what the change does now. `seen`: the lines that the person read before somebody else changed access. */
   const check = async (edit: IdentityEdit, seen: readonly string[] | null) => {
     if (!identity || lock.current) return;

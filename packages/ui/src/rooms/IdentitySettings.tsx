@@ -153,7 +153,7 @@ export function IdentitySettings({
   const trust = draft?.trust ?? identity.trust;
   const setTrust = (next: Trust) => setDraft({ trust: next, was: draft?.was ?? identity.trust });
   useHold(canonicalJson(trust) !== canonicalJson(draft?.was ?? trust));
-  if (!identity.manageTrust || viewer !== identity.viewer) return null;
+  if (!identity.changesTrust || viewer !== identity.viewer) return null;
   if (saved === identity.revision)
     return <p role="status">Settings saved. Check the updated methods before making another change.</p>;
   const { providers, defaultAgeMs } = trust;

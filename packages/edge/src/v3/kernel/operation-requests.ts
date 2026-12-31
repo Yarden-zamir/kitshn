@@ -659,6 +659,19 @@ export function newRequestFor(
     : null;
 }
 
+/** Whether one of these people decides alone. Then an owner can take the place of somebody who holds too little for it. */
+export function oneDecides(
+  readers: readonly MemberId[],
+  graph: Graph,
+  caller: MemberId,
+  requirements: readonly Requirement[],
+  now: number,
+): boolean {
+  if (new Set(readers).size <= 1) return true;
+  const rule = evaluateRule(graph, { caller, passkey: false, requirements }, now);
+  return rule.verdict === "ask" && pickApprover(rule.pending) !== null;
+}
+
 /** The one thing that a call or its request is about: the app of a deploy, else its first target. */
 const targetOf = (
   { requirements }: { readonly requirements: readonly Requirement[] },
@@ -733,10 +746,7 @@ function peopleFor(
   // The caller holds the rest, or one of their shares asks one person for all of it, also beside a share that asks several.
   // Without that, no owner is asked for them. A new app follows the same rule (`asksOne` in deploy.ts).
   const one = gives ? people(rest, undefined) : null;
-  const rule = one ? evaluateRule(graph, { caller, passkey: false, requirements: rest }, now) : null;
-  const mayAsk =
-    one !== null &&
-    (new Set(one).size <= 1 || (rule?.verdict === "ask" && pickApprover(rule.pending) !== null));
+  const mayAsk = one !== null && oneDecides(one, graph, caller, rest, now);
   return {
     readers,
     lent,

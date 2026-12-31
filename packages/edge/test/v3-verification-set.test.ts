@@ -206,6 +206,43 @@ for (const [name, share] of [
     f.newLogin("kim");
     expect(await set(f, "kim", SHORTER)).toMatchObject({ ok: true });
   });
+scenario("the review of the settings says who decides, as the call then asks them", async (f) => {
+  const review = async (who: string, change: object) => {
+    const { viewer, revision, trust, changesTrust } = await f.identity<Record<string, never>>(
+      who,
+      "sharing/snapshot",
+      {},
+    );
+    const proposal = {
+      viewer,
+      revision,
+      requestId: crypto.randomUUID(),
+      trust: Object.assign({}, trust, change),
+    };
+    const read = await f.identity<{ effects?: string[]; reviewKey: string }>(who, "sharing/review", proposal);
+    return {
+      changesTrust,
+      read,
+      reviewedWire: { viewerId: who, review: { proposal, reviewKey: read.reviewKey } },
+    };
+  };
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "sees", ops: ["state.read"] });
+  const nobody = await review("jo", LONGER);
+  expect([nobody.changesTrust, nobody.read.effects]).toEqual([false, undefined]);
+  f.grant(KITSHN_ROOM_ID, "kim", { id: "kims", endsAt: Date.now() + HOUR });
+  const shorter = await review("kim", SHORTER);
+  expect([shorter.changesTrust, shorter.read.effects?.some((each) => each.includes("propose"))]).toEqual([
+    true,
+    false,
+  ]);
+  const longer = await review("kim", LONGER);
+  expect(longer.read.effects?.[0]).toMatch(/So you propose it, and an owner decides\.$/);
+  const asked = await set(f, "kim", { input: LONGER, reviewedWire: longer.reviewedWire });
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+  await f.approve("owner", asked.askId);
+  await f.settle();
+  expect(age(f)).toBe(LONGER.defaultAgeMs);
+});
 it("names each change that lets more count by the settings themselves, and the lines follow it", () => {
   const issuer = CI as unknown as TrustSettings["providers"][number];
   const before: TrustSettings = { defaultAgeMs: HOUR, providers: [issuer] };

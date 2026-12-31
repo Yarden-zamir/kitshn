@@ -343,7 +343,7 @@ test("each refused review says why", async ({ api, sql, state, base, wire, edit,
   const bob = apiOf(s, hooks, await login("bob"));
   await expect(
     bob.review({ ...base(), viewer: "bob", trust: { defaultAgeMs: 60000, providers: [] } }),
-  ).rejects.toMatchObject(because("owners-only"));
+  ).rejects.toMatchObject(because("needs-control"));
   putMeta(sql, "pause_mode", "pause");
   await at(wire).toMatchObject(because("paused"));
   putMeta(sql, "pause_mode", "off");
@@ -435,7 +435,6 @@ test("a share says which command strangers can start, and ends when another hand
     expect(starts(quiet)).toEqual([]);
   sql.exec("UPDATE event_subscriptions SET spec = replace(spec, ?, 'another')", RUN);
   expect(api.same(first)).toBe(false);
-  // Bob would need ana's approval, so nobody but the sender ever reads such a review.
   sql.exec("UPDATE event_subscriptions SET owner = 'bob'");
   for (const more of [
     { who: EVERYONE_MEMBER_ID, level: "view" },
@@ -446,9 +445,11 @@ test("a share says which command strangers can start, and ends when another hand
   }
   const bob = apiOf(s, hooks, await login("bob"));
   const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", who: EVERYONE_MEMBER_ID }];
-  await expect(bob.review({ ...base(), viewer: "bob", wires })).rejects.toMatchObject({
-    refusal: { reason: "more-than-you-hold" },
-  });
+  // Bob only proposes it, and reads no command that bob may not see.
+  const proposed = await bob.review({ ...base(), viewer: "bob", wires });
+  expect(proposed.effects[0]).toMatch(/So you propose it, and .* decides?\.$/);
+  expect(starts(proposed)).toEqual([expect.stringMatching(/can start something/)]);
+  expect(JSON.stringify(proposed)).not.toContain(RUN);
   // bob may run commands on no machine, so the handler has none whose rights would show its command.
   expect(starts(await to(EVERYONE_MEMBER_ID))).toEqual([
     "Anyone on the internet can start a command on studio that you cannot read, with a file that they upload.",

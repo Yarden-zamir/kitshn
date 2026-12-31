@@ -28,6 +28,7 @@ const source = {
   wires: [original],
   extendedWrites: true,
   manageTrust: true,
+  changesTrust: true,
 };
 const proposal = {
   viewer: map.viewer,
@@ -80,7 +81,7 @@ it("rejects a revision change during state.access and never edits with a disable
   );
   for (const patch of [
     { extendedWrites: false },
-    { manageTrust: false },
+    { changesTrust: false },
     { viewer: M("bob") },
     { revision: "r2" },
   ]) {

@@ -175,6 +175,42 @@ for (const [way, { review, why, reads }] of Object.entries(WAYS)) {
       const same = [...TWO, { kind: "verification", methods: ["access-passkey"], maxAgeMs: null }] as const;
       expect((await give(f, "kim", { id: ID, requirements: same })).said).toBe("asked");
     });
+    // Both have to answer, whoever approves the new one later.
+    plainScenario(
+      "somebody proposes a share that is easier than their own, and those who hold it decide",
+      async (f) => {
+        kimAsksTwo(f);
+        f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+        const { said, askId } = await give(f, "kim", { requirements: [approval("owner")] });
+        expect(said).toBe("asked");
+        expect(await f.approve("jo", askId)).toEqual({ accepted: true });
+        expect(made(f)).toBe(0);
+        expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+        await f.settle();
+        expect(made(f)).toBe(1);
+        // One that is there gets no easier that way.
+        const id = f.sql.exec("SELECT id FROM wires WHERE target_id='app'").one()["id"] as string;
+        await refuses(f, "kim", { id, requirements: [] }, "more-than-you-hold");
+      },
+    );
+    for (const [who, conditions, said] of [
+      ["one person", [approval("jo")], "asked"],
+      ["several people", [approval("jo"), approval("bot")], "refused"],
+    ] as const)
+      scenario(`an owner decides in the place of ${who} who holds too little for it: ${said}`, async (f) => {
+        f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: conditions }]);
+        f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+        f.sql.exec("UPDATE wires SET ops='[\"wire.*\"]' WHERE who='jo'");
+        f.changed();
+        const answer = await give(f, "kim", { level: "control", requirements: [] });
+        expect(answer.said).toBe(said);
+        if (said === "refused") return;
+        // Whoever asks does not learn who the owners are.
+        expect((await f.view("kim", answer.askId!))!.rows).toMatchObject([{ label: "an owner" }]);
+        expect(await f.approve("owner", answer.askId)).toEqual({ accepted: true });
+        await f.settle();
+        expect(made(f)).toBe(1);
+      });
     scenario("whoever holds all of it makes a share easier, and harder again", async (f) => {
       f.shareAll([
         { id: ID, targetKind: "card", targetId: "app", level: "view", who: "kim", requirements: TWO },
@@ -541,6 +577,41 @@ describe("a share with conditions of its own, by a call", () => {
       expect(await says(TWO)).toContain(LESS);
     },
   );
+
+  scenario("the review says who decides on a share that its sender only proposes", async (f) => {
+    kimAsksTwo(f);
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+    const says = async (requirements: readonly WireRequirement[]) => {
+      const { viewer, revision } = await f.identity<Record<string, string>>("kim", "sharing/snapshot", {});
+      const proposal = {
+        viewer,
+        revision,
+        requestId: crypto.randomUUID(),
+        wires: [filled({ requirements })],
+      };
+      return (await f.identity<{ effects: string[] }>("kim", "sharing/review", proposal)).effects[0];
+    };
+    expect(await says([approval("jo")])).toBe(
+      "You do not hold all of this yourself, or you hold it only under more conditions. So you propose it, and jo and owner decide.",
+    );
+    expect(await says(TWO)).not.toContain("propose");
+  });
+
+  scenario("the review does not say who the owners are", async (f) => {
+    f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: [approval("jo")] }]);
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+    f.sql.exec("UPDATE wires SET ops='[\"wire.*\"]' WHERE who='jo'");
+    f.changed();
+    const { viewer, revision } = await f.identity<Record<string, string>>("kim", "sharing/snapshot", {});
+    const { effects } = await f.identity<{ effects: string[] }>("kim", "sharing/review", {
+      viewer,
+      revision,
+      requestId: crypto.randomUUID(),
+      wires: [filled({ level: "control", requirements: [] })],
+    });
+    expect(effects[0]).toMatch(/So you propose it, and an owner decides\.$/);
+    expect(effects.join(" ")).toContain("Required approval · an owner");
+  });
 
   scenario("a group that grew after the person read the review ends the call", async (f) => {
     putMember(f.sql, { kind: "set", id: "team", body: { name: "team" } });

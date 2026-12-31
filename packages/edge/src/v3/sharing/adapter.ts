@@ -18,12 +18,16 @@ import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
 import type { Authenticated } from "../requests/adapter.ts";
 import { live } from "../requests/evidence.ts";
-import { decisionReasons, index } from "../requests/planning.ts";
+import { decisionReasons, index, type Instead } from "../requests/planning.ts";
+import { loadGraph } from "../kernel/graph.ts";
+import { holdsKitshn } from "../kernel/gives.ts";
+import { oneDecides } from "../kernel/operation-requests.ts";
 import { policyMap } from "./map.ts";
-import { current, prepare, viewer, type SharingHooks } from "./policy.ts";
-import { sameTrust, trustAfter } from "./trust.ts";
+import { current, mayChangeTrust, prepare, viewer, type SharingHooks } from "./policy.ts";
+import { easesTrust, sameTrust, trustAfter } from "./trust.ts";
 import { checkKeys, decodeProposal, type Proposal } from "./proposal.ts";
 
+const names = new Intl.ListFormat("en", { type: "conjunction" });
 function enabled(s: Sessions, h: SharingHooks) {
   return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
@@ -82,12 +86,56 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
   const source = index(before.source, s.auth.trustVersion());
   const who = { memberId: proposal.viewer, plugin: null, preview: false };
   const origin = source.origin(who, installation, { op, argsHash: digest(text, subject, input, old) });
-  const decision = source.plan({ origin, op, id: proposal.requestId }, operation, now);
+  const look = (as: typeof operation) => source.plan({ origin, op, id: proposal.requestId }, as, now);
+  const whoGives = () => {
+    const { requirements } = operation.spec;
+    const readers = (gives?: typeof operation.requestedWire, instead?: Instead) =>
+      source.readers(proposal.viewer, requirements, now, undefined, gives, instead);
+    const named = look({ ...operation, approversGive: true });
+    const all = readers();
+    if (named?.decision || !all || !oneDecides(all, loadGraph(s.sql), proposal.viewer, requirements, now))
+      return named;
+    const owner = source
+      .owners(now)
+      .find((id) => readers(operation.requestedWire, { who: id })?.length === 1);
+    return owner ? look({ ...operation, approversGive: true, instead: { who: owner } }) : named;
+  };
+  let decision = look(operation);
+  // As in `wire.set`: a new share can give more than its sender holds, or more easily. Then whoever approves it gives it,
+  // and an owner in the place of one person who holds too little for that.
+  const ofShare =
+    !old && operation.requestedWire && decision?.refused && decision.refused !== "missing"
+      ? whoGives()
+      : null;
+  // As in `verification.set`: who makes conditions easier holds all of kitshn, or an owner decides.
+  const ofTrust = () => {
+    const how = proposal.trust && decision?.decision;
+    if (!how || !easesTrust(before.snapshot.trust, after.snapshot.trust)) return null;
+    const approvers = how.rows.flatMap((row) =>
+      row.kind === "approval" ? [...(how.eligible.get(row.memberId) ?? [])] : [],
+    );
+    const behind = [proposal.viewer, ...approvers].map((memberId) => ({
+      memberId,
+      passkey: true,
+      said: true,
+    }));
+    if (holdsKitshn(loadGraph(s.sql), behind, now)) return null;
+    const asked = source.owners(now).map((who) => look({ ...operation, instead: { who, only: true } }));
+    return asked.find((each) => each?.decision) ?? null;
+  };
+  const asks = ofShare ?? ofTrust();
+  const deciders = asks ? (asks.requirements ?? []).filter(({ kind }) => kind === "approval") : [];
+  if (asks && deciders.length > 0) decision = asks;
   allow(decision, { reason: "changed" });
   allow(decision.decision, {
     reason: decision.refused === "missing" ? "needs-control" : decisionReasons[decision.refused!],
   });
   const effects = [
+    ...(deciders.length > 0
+      ? [
+          `You do not hold all of this yourself, or you hold it only under more conditions. So you propose it, and ${names.format(deciders.map(({ label }) => label))} ${deciders.length > 1 ? "decide" : "decides"}.`,
+        ]
+      : []),
     ...decision.ask.effects,
     ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label),
   ];
@@ -155,6 +203,7 @@ export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const state = current(s, h, identitySnapshot(s.sql));
   const map = policyMap(state.snapshot, member, now, state.source.input);
   const manageTrust = viewer(state, member, now);
+  const changesTrust = mayChangeTrust(state, member, now);
   const { revision: _, ...trust } = state.snapshot.trust;
   return {
     viewer: member,
@@ -162,10 +211,13 @@ export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
     trust: map.admin && manageTrust ? trust : { ...trust, providers: [] },
     wires: map.sources,
     methods: state.source.settings.methods(member),
-    extendedWrites: (manageTrust || map.canEdit) && blocked(s, h, now) === null,
+    extendedWrites: (changesTrust || map.canEdit) && blocked(s, h, now) === null,
     /** Why nobody can change sharing now, or null. */
     blocked: blocked(s, h, now),
+    /** An owner. */
     manageTrust,
+    /** May change the settings for verification, or ask for it. */
+    changesTrust,
     signedChecks: h.signedChecks !== false,
   };
 }
