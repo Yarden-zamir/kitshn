@@ -73,6 +73,7 @@ import {
   evaluateAnswer,
   evaluateRule,
   leavesOf,
+  receivesWire,
   allowsOwnRequest,
   mayApprove,
   principalOf,
@@ -1914,6 +1915,8 @@ export function proposedEffects(
     const names = namesOn(graph, graph);
     const requirements = wireChange?.requirements;
     const wire = wireChange && plainWire(wireChange);
+    // Refuses a Member who does not exist, before anybody is asked.
+    if (wire && receivesWire(wire, "everyone")) leavesOf(ordinary, wire.who);
     const impact = wireImpact(ordinary, real, replaced, wire && { wire, requirements }, now, names);
     const share = shareLines(
       replaced && storedWire(graph, replaced),
