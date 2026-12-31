@@ -1,12 +1,14 @@
 // What a request does to people, in the words of the review of a share (`impactOf`).
 import {
   buildGraph,
+  asTarget,
   type Graph,
   GraphError,
   type Grant,
   inheritanceChain,
   INITIAL_VERIFICATION_AGE_MS,
   leavesOf,
+  normalizeWireRequirements,
   type PolicyWire,
   canonicalJson,
   type Target,
@@ -31,6 +33,10 @@ interface NewWire {
   readonly wire: Wire;
   readonly requirements?: readonly WireRequirement[] | undefined;
 }
+const requirementsIn = (graph: Graph, { id }: Wire) => {
+  const requirements = combinedRequirements(graph, id);
+  return requirements ? { requirements } : {};
+};
 /** A map as the review of shares takes it. `without`: a share that goes. `more`: one that comes. */
 function side(real: Graph, shown: Graph, ageMs: number, without?: string, more?: NewWire): ReviewGraphs {
   const add = (wires: readonly Wire[]) => [
@@ -95,6 +101,30 @@ export function wireImpact(
             : null,
       whole,
     },
+  ).lines;
+}
+
+/** What another time for a passkey does to people: each share that follows it can open more or less. */
+export function ageImpact(
+  shown: Graph,
+  { before, ageMs, whole }: Real,
+  nextMs: number,
+  now: number,
+  names: Names,
+) {
+  const follow = [...reviewGraph(before).wires.values()].filter((wire) =>
+    normalizeWireRequirements({ ...wire, ...requirementsIn(before, wire) } as PolicyWire).some(
+      (row) => row.kind === "verification" && row.maxAgeMs === null,
+    ),
+  );
+  return impactOf(
+    side(before, shown, ageMs),
+    side(before, shown, nextMs),
+    [...new Map(follow.map((wire) => [targetKey(wire), asTarget(wire)])).values()],
+    new Set(follow.map(({ id }) => id)),
+    now,
+    names,
+    { edited: null, said: null, whole },
   ).lines;
 }
 

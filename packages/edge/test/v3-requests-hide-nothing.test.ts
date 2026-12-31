@@ -3,7 +3,7 @@
 import { KERNEL_SETS } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { addMemberEdge, putWire } from "../src/v3/db/store.ts";
-import { owner, scenario, type Fixture } from "./identity-login.ts";
+import { owner, scenario, verification, type Fixture } from "./identity-login.ts";
 import { at, has, person, start } from "./sites-and-people.ts";
 
 const HOUR = 3_600_000;
@@ -130,6 +130,27 @@ describe("a card that moves", () => {
     expect(page).toContainEqual({ kind: "public", text: "Anyone on the internet can open one.example.com." });
     const server = await says(f, "card.move", { cardId: "server", toRoomId: "shed" });
     expect(server).toContain("ann loses use on Server.");
+  });
+});
+
+describe("another time for a passkey", () => {
+  const onlyPasskey = { ...verification, methods: ["access-passkey"] };
+  scenario("says who can open a website now, and each only what they get", async (f) => {
+    start(f);
+    await f.grant([onlyPasskey], "ann", "one");
+    await f.grant([onlyPasskey], "ben", "two");
+    const page = await says(f, "verification.set", { defaultAgeMs: 24 * HOUR });
+    expect(page).toContain('ann can now open the website of "Site one".');
+    expect(page).toContain('ben can now open the website of "Site two".');
+  });
+  scenario("says who cannot any more", async (f) => {
+    start(f);
+    await f.grant([onlyPasskey], "ann", "one");
+    f.sql.exec("UPDATE trust_settings SET default_age_ms=?", 24 * HOUR);
+    const page = await says(f, "verification.set", { defaultAgeMs: HOUR });
+    expect(page.join()).toMatch(
+      /ann cannot open one\.example\.com with this share: a website cannot ask for a passkey more than once a day/,
+    );
   });
 });
 
