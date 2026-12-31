@@ -73,7 +73,6 @@ export const normalShare = (share: OpInput<"wire.share">, machine: (cardId: Card
 /** Whether everybody who reads a text sees this target. */
 export type Sees = (target: Target) => boolean;
 
-/** What access for a machine means, for whoever approves it. null: this Member is no machine. */
 /** What each person of the share gets. The approver must hold it, as for a requested Wire. */
 export const shareGrant = (share: Share): PlainGrant => ({
   ...asTarget(share),
