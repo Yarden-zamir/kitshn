@@ -248,7 +248,8 @@ import {
   type PreviewTrustMode,
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
-import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
+import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
 import {
