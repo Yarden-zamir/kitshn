@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KERNEL_SETS, buildGraph, type Graph, type Wire } from "@kitshn/core";
 import { M, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
-import { encodeSpec } from "./asks.ts";
 import * as graph from "./graph.ts";
 import { introspectionPlugins, type IntrospectSource } from "./introspect.ts";
 import { NO_ASK_HINT, runOp } from "./op.ts";
@@ -20,20 +19,6 @@ const { id, ...held } = direct;
 const fields = held;
 const grant = { op: "wire.set", input: { ...fields, wireId: null } };
 const revoke = { op: "wire.delete", input: { wireId: id } };
-const pending = JSON.stringify(
-  encodeSpec({
-    op: "wire.set",
-    text: "request",
-    requirements: [],
-    pending: [],
-    usedAt: null,
-    intent: null,
-    requestedDuration: "once",
-    answer: null,
-    requestedWire: grant.input,
-  }),
-);
-
 afterEach(() => vi.restoreAllMocks());
 
 function graphIs(next: Graph) {
@@ -47,21 +32,6 @@ function fixture(extra: Wire[] = [], pause = "off") {
     exec(query: string, key: string) {
       if (query.startsWith("SELECT value FROM meta") && key === "pause_mode")
         return { toArray: () => [{ value: pause }] };
-      if (query.startsWith("SELECT id FROM asks WHERE state = 'pending'"))
-        return { toArray: () => [{ id: "mine" }, { id: "other" }] };
-      if (query.startsWith("SELECT a.id FROM asks")) return { toArray: () => [] };
-      if (query.startsWith("SELECT * FROM asks WHERE id = ?"))
-        return {
-          toArray: () => [
-            {
-              id: key,
-              caller: key === "mine" ? "alice" : "bob",
-              state: "pending",
-              expires_at: 300,
-              spec: pending,
-            },
-          ],
-        };
       throw new Error("Unexpected database access");
     },
   } as unknown as SqlStorage;
@@ -231,7 +201,7 @@ describe("passive state.access", () => {
     });
     expect(JSON.stringify(data)).not.toContain('"leafId":"alice"');
   });
-  it("uses the authenticated caller, its pending proposals and the reviewed predecessor", async () => {
+  it("uses the authenticated caller, and the reviewed predecessor", async () => {
     const { run } = fixture();
     expect(await run({ call: grant })).toMatchObject({
       kind: "direct",
@@ -239,7 +209,6 @@ describe("passive state.access", () => {
       partial: false,
       previous: null,
       proposed: grant.input,
-      pendingProposals: ["mine"],
     });
     expect(await run({ call: revoke, expectedWire: direct })).toMatchObject({
       kind: "direct",

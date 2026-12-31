@@ -87,7 +87,6 @@ export const holdsKitshn = (ordinary: Graph, givers: readonly Giver[], now: numb
 export const OWN_RULES = {
   "wire.set": "compares the share itself with what its caller or its approver holds (`capWire`)",
   "wire.share": "the same as wire.set",
-  "ask.answer": "the approver holds what the approval gives (`evaluateAnswer`)",
   "client.grant":
     "the person who connects the app, or whoever approves it, holds each of its grants (`client-grants.ts`)",
   "oauth.connect": "the person holds what they give the app (`mayGive`)",

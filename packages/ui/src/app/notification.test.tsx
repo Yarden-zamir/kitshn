@@ -63,9 +63,9 @@ describe("the map", () => {
   it("opens the named request in the Inbox, and a second tap moves to its own one", async () => {
     await start();
     expect(await tap("/ask/request-asked")).toBe(true);
-    expect(await within(inbox()!).findByText(/^Kim can use Recipes/)).toBeTruthy();
+    expect(await within(inbox()!).findByText(/^Kim gets use on Recipes/)).toBeTruthy();
     expect(await tap("/ask/request-share")).toBe(true);
-    expect(await within(inbox()!).findByText("Family can use Journal, with no end.")).toBeTruthy();
+    expect(await within(inbox()!).findByText("Family gets use on Journal, without an end.")).toBeTruthy();
   });
 
   it("opens a view and a card in place", async () => {

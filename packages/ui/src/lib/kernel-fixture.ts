@@ -113,6 +113,8 @@ export function identityAnswer(origin: string, path: string, request: RequestVie
       return { ...person, person, requests: [request], devices: [], moves: {}, needs: [] };
     case "requirements":
       return { requirements: [] };
+    case "offer":
+      return { revision: "one", offer: null };
     case "answer":
     case "respond":
       return { accepted: true };
