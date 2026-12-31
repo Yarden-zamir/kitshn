@@ -20,7 +20,7 @@ import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import { cardFace } from "./face.ts";
+import { cardFace, cardLink } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { WireEditor, type NewShare } from "./WireEditor.tsx";
@@ -90,7 +90,15 @@ function Address({ graph, target, committed }: { graph: Graph; target: Target; c
   const address = card && cardFace(card).address;
   const url = address && addressUrl(address);
   if (!address)
-    return <p className="share-note">No web address. Members can still use this Card in kitshn.</p>;
+    return (
+      <div className="share-address">
+        <div className="share-line">
+          <span className="mono">{cardLink(target.targetId)}</span>
+          <CopyButton text={cardLink(target.targetId)} idle="Copy link" label="Copy link" />
+        </div>
+        <p>This link opens the Card in kitshn, for whoever has access. It has no web address.</p>
+      </div>
+    );
   const label = committed && url ? "Copy link" : "Copy address";
   return (
     <div className="share-address">
@@ -252,6 +260,8 @@ export function useSharing(props: Props) {
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
   const [committed, setCommitted] = useState<MemberId | null>(null);
+  /** The text for the person who got access just now. */
+  const [invitation, setInvitation] = useState<string | null>(null);
   const installation = target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
   const privateRoom = target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID;
   const refresh = () => {
@@ -269,8 +279,9 @@ export function useSharing(props: Props) {
     snapshot,
     now,
     runCall,
-    onShared: ({ existing }) => {
+    onShared: ({ existing, invitation }) => {
       setCommitted(null);
+      setInvitation(invitation);
       setStatus(existing ? "Nothing changed. This share is already there." : "Shared.");
       refresh();
     },
@@ -281,6 +292,7 @@ export function useSharing(props: Props) {
     (proposal, asked) => {
       const edited = "wires" in proposal ? proposal.wires[0] : null;
       const given = edited && !("delete" in edited) ? edited.who : null;
+      setInvitation(null);
       setCommitted(asked ? null : given);
       setStatus(
         asked
@@ -660,6 +672,15 @@ export function useSharing(props: Props) {
         <p role="status" className="share-note">
           {status}
         </p>
+      )}
+      {status && invitation !== null && (
+        <div className="share-address">
+          <div className="share-line">
+            <span>kitshn sends no email. Send them this yourself:</span>
+            <CopyButton text={invitation} idle="Copy message" label="Copy message" />
+          </div>
+          <p className="share-message">{invitation}</p>
+        </div>
       )}
       {guests.active ? (
         guests.controls
