@@ -171,11 +171,14 @@ export const lookSays = (ops: readonly LookOp[], level?: Level) => [
 export const lookKind = (op: LookOp) => LOOKS[op][0];
 /** The level that its contract asks for. */
 export const lookLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;
-/**
- * What a look needs. The rules of a Site show more than `view` only to a share that names no single operations, with or
- * without approvals. So a look above that needs such a share, and nothing works its level out a second time.
- */
-export const lookRequires = (cardId: CardId, ops: readonly LookOp[], level?: Level): Requirement[] => [
-  ...ops.map((op) => ({ ...cardTarget(cardId), level: lookLevel(op), op })),
-  ...(level === undefined || level === "view" ? [] : [{ ...cardTarget(cardId), level, op: null }]),
-];
+/** The reads that show more of a Site at a higher level, by its own rules. */
+export const showsByLevel = (op: LookOp) => op === "site.rows_list" || op === "site.uploads_stats";
+/** What one read of a look needs. `level`: the level whose data the look shows. */
+export const lookNeed = (cardId: CardId, op: LookOp, level?: Level) => ({
+  ...cardTarget(cardId),
+  level: level !== undefined && showsByLevel(op) ? level : lookLevel(op),
+  op,
+});
+/** A share of only some operations counts with its level for these, with or without approvals. */
+export const lookRequires = (cardId: CardId, ops: readonly LookOp[], level?: Level): Requirement[] =>
+  ops.map((op) => lookNeed(cardId, op, level));

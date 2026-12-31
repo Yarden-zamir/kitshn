@@ -1,6 +1,6 @@
 import { atLeast, buildGraph, evaluateRule, LEVELS, type Wire } from "@kitshn/core";
 import { expect, it } from "vitest";
-import { M, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
+import { leaf, M, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
 import { siteLevel } from "./content.ts";
 
 const OP = "site.rows_list";
@@ -53,4 +53,18 @@ it("is the highest level at which the rule lets the caller run this op", () => {
         if (one.ops !== null && more.every(({ ops }) => ops !== null)) expect(all).toBeNull();
       }
   expect(named).toBeGreaterThan(50);
+});
+
+it("leaves out what comes from Everyone in Lockdown, and a view as the caller", () => {
+  const named = { level: "control", ops: [OP] } as const;
+  const level = (who: string, lockdown: boolean, ...wires: Wire[]) => {
+    const members = [leaf("view:map", "view")];
+    const graph = buildGraph(world(wires, { members }));
+    return siteLevel(graph, onCard("app").targetId as never, M(who), false, lockdown, 100, OP);
+  };
+  const all = wire("all", onRoom("work"), "everyone", named);
+  expect([false, true].map((lockdown) => level("bob", lockdown, all))).toEqual(["control", null]);
+  const own = wire("own", onCard("app"), "bob", { ...named, level: "use" });
+  expect(level("bob", true, all, own)).toBe("use");
+  expect(level("view:map", false, wire("view", onCard("app"), "view:map", named))).toBeNull();
 });

@@ -2,11 +2,12 @@
 // them asks once, for an hour (`card.look`). The parts themselves show once it is open.
 import {
   approverList,
-  cardTarget,
   isLook,
   looksIntoData,
   lookKind,
   lookLevel,
+  lookNeed,
+  showsByLevel,
   lookOps,
   type Card,
   type Level,
@@ -24,7 +25,7 @@ import { Icon } from "../primitives/Icons.tsx";
 import { clock } from "../viewers/Sparkline.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import { memberName } from "./face.ts";
-import { cardOpGate, gateOf, type Gate, type GateOptions } from "./impact.ts";
+import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
 
 export interface Look {
   readonly ops: readonly LookOp[];
@@ -69,25 +70,23 @@ export function dataOf(
   now: number,
   options?: GateOptions,
 ): Look | null {
-  const full = (["control", "use"] as const)
-    .map((level) => ({
-      level,
-      gate: gateOf(graph, viewer, [{ ...cardTarget(card.id), level, op: null }], now, options),
-    }))
-    .find(({ gate }) => asksSeveral(gate));
+  const gateAt = (op: LookOp, level?: Level) =>
+    cardOpGate(graph, viewer, card, lookNeed(card.id, op, level).level, op, now, options);
+  const level = (["control", "use"] as const).find((each) =>
+    lookOps(card, true).some((op) => showsByLevel(op) && asksSeveral(gateAt(op, each))),
+  );
   const open = openLookInto(card, viewer, now, options);
   const asks = lookOps(card, true).flatMap((op) => {
     if (open?.ops.includes(op)) return [];
-    const gate = cardOpGate(graph, viewer, card, lookLevel(op), op, now, options);
+    const gate = gateAt(op, level);
     // An ordinary share shows a part of it, and the look the rest.
-    return asksSeveral(gate) || (full && gate.kind === "allow") ? [{ op, gate }] : [];
+    return asksSeveral(gate) || (level && gate.kind === "allow") ? [{ op, gate }] : [];
   });
   if (asks.length === 0) return null;
-  const gates = [...asks.map(({ gate }) => gate), ...(full ? [full.gate] : [])].filter(asksSeveral);
   return {
     ops: asks.map(({ op }) => op),
-    who: named(graph, gates),
-    ...(full ? { level: full.level } : {}),
+    who: named(graph, asks.map(({ gate }) => gate).filter(asksSeveral)),
+    ...(level ? { level } : {}),
   };
 }
 /** The look into the data of this Site that the viewer has open. */

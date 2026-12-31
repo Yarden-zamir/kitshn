@@ -122,12 +122,15 @@ it("asks for the data of a Site at the level of the share, apart from its logs",
   const capabilities = { workload: of({ driver: "site" }), data: of({ kv: true }) } as never;
   const site = { ...card, id: "site" as CardId, capabilities };
   const wire = input.wires.find(({ id }) => id === "w-games-you")!;
-  const at = (level: "view" | "control") =>
+  const at = (level: "view" | "control", ops: readonly string[] | null = null) =>
     buildGraph({
       ...input,
       cards: [...input.cards, site],
-      wires: [{ ...wire, targetKind: "card", targetId: site.id, level, ops: null }],
+      wires: [{ ...wire, targetKind: "card", targetId: site.id, level, ops }],
     });
+  // A share for one read asks for that alone, at its own level.
+  const one = dataOf(at("control", ["site.rows_list"]), you, site, now, options)!;
+  expect([one.level, one.ops]).toEqual(["control", ["site.rows_list"]]);
   const viewed = dataOf(at("view"), you, site, now, options)!;
   expect([viewed.level, viewed.ops]).toEqual([
     undefined,

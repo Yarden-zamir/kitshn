@@ -5011,6 +5011,16 @@ describe("a look into the data of a Site", () => {
     expect((await read("secret")).data.rows).toHaveLength(1);
     expect(await read("own")).toMatchObject(asks);
   });
+  scenario("a workflow run gets the level of a share for only this read too", async (f) => {
+    await withData(f);
+    f.share(TWO, { who: "shop", ops: ["site.rows_list"] });
+    f.changed();
+    const read = () => f.as(CALLERS.repo.as!, "site.rows_list", { cardId, collection: "secret" });
+    const asked = await read();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect((await read()).data.rows).toHaveLength(1);
+  });
 
   scenario("asks nobody for a wrong input", async (f) => {
     await withData(f);
@@ -5023,15 +5033,61 @@ describe("a look into the data of a Site", () => {
     expect(f.requests()).toEqual([]);
   });
 
-  scenario("a share for single operations cannot ask for more than it shows", async (f) => {
+  for (const [level, says] of [
+    ["control", "Shows the entries of its collections, of everybody"],
+    ["use", "that use shows"],
+  ] as const)
+    scenario(
+      `a share for one operation asks for what ${level} opens for it, and for nothing else`,
+      async (f) => {
+        await withData(f);
+        f.share(TWO, { level, ops: ["site.rows_list"] });
+        f.changed();
+        const refused = { ok: false, error: { code: "refused" } };
+        if (level === "use") expect(await look(f, ["site.rows_list"])).toMatchObject(refused);
+        for (const ops of [
+          ["site.rows_list", "site.uploads_stats"],
+          ["site.uploads_stats"],
+          ["site.visitors"],
+        ])
+          expect((await look(f, ops)).ok, ops.join()).toBe(false);
+        expect(f.requests()).toEqual([]);
+        const asked = await rows(f, "open");
+        const lines = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
+        expect(lines).toContain(says);
+        expect(lines).not.toMatch(/files people uploaded|shared state|visitors/);
+        await both(f, asked.askId);
+        expect(await count(f, "open")).toBe(1);
+        const secret = await count(f, "secret");
+        if (level === "control") expect(secret).toBe(1);
+        else expect(secret).toMatchObject(refused);
+        expect((await f.op("bot", "site.uploads_stats", { cardId })).ok).toBe(false);
+        expect(f.requests()).toEqual(["consumed"]);
+      },
+    );
+  scenario("two operations of one share at two levels never open more than each holds", async (f) => {
     await withData(f);
-    f.share(TWO, { ops: ["site.rows_list"] });
+    const active = {
+      uploads: { enabled: true, read: "view" },
+      collections: { secret: { rules: { read: "control" } } },
+    };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const on = { targetId: cardId, targetKind: "card", who: "bot", requirements: TWO } as const;
+    f.unshare();
+    f.shareAll([
+      { ...on, id: "rows", level: "control", ops: ["site.rows_list"] },
+      { ...on, id: "files", level: "view", ops: ["site.uploads_stats"] },
+    ]);
     f.changed();
-    expect(await look(f, ["site.rows_list"])).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(f.requests()).toEqual([]);
-    const asked = await rows(f, "open");
-    const says = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
-    expect(says).toContain("that view shows");
+    const read = await rows(f, "secret");
+    expect(read).toMatchObject(asks);
+    await both(f, read.askId);
+    expect(await count(f, "secret")).toBe(1);
+    const files = () => f.op("bot", "site.uploads_stats", { cardId });
+    const asked = await files();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await files()).toMatchObject({ ok: true });
   });
 
   scenario("nobody else reads on it", async (f) => {
