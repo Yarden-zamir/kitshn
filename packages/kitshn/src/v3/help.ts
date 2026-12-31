@@ -1,6 +1,7 @@
 // The help text of the CLI, from the command registry (commands.ts): the grouped overview of `kitshn --help`, the
 // help of one command, the short usage that follows a bad argument, and the "did you mean" of an unknown command.
 // It imports only the registry, so the daemon binary loads it with no app CLI (K-629).
+import { retiredOp } from "@kitshn/core/retired-ops";
 import {
   GROUPS,
   commandNames,
@@ -156,15 +157,27 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 
 const RECENT_CHANGES = "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
 
-/** The message of an op that kitshn does not have: the closest of `ops`, else the plain command for it. */
+/** An operation that ends, removes or replaces something. Nobody should read its name as advice. */
+const TAKES_AWAY =
+  /(?:^|_)(?:remove|delete|revoke|end|stop|cancel|deny|block|disconnect|teardown|replace|restore|rollback|undo|go_back)(?:_|$)/;
+
+/**
+ * The message of an op that kitshn does not have: what to do in place of one that is gone, one of `ops` when at most two
+ * letters are wrong or the end is missing, else the plain command for it.
+ */
 export function unknownOp(name: string, ops: readonly string[], scope: Scope = "app"): string {
+  const gone = retiredOp(name);
+  if (gone !== null) return gone;
   const [word = "", verb = ""] = name.split(".");
   const command = commandNames("app").find((each) => [word, `${word}s`].includes(each));
   // Each half on its own, so a guess never names an op that only looks alike, such as release.revise for release.list.
   const kinds = [...new Set(ops.map((op) => op.split(".")[0]!))];
   const kind = kinds.includes(word) ? word : suggest(word, kinds);
   const verbs = ops.flatMap((op) => (op.startsWith(`${kind}.`) ? [op.slice(op.indexOf(".") + 1)] : []));
-  const close = suggest(verb, verbs) ?? verbs.find((each) => each.startsWith(`${verb}_`));
+  const wrong = kind === null ? 0 : distance(word, kind);
+  const safe = verbs.filter((each) => !TAKES_AWAY.test(each));
+  const guess = wrong > 2 ? null : (suggest(verb, safe) ?? safe.find((each) => each.startsWith(`${verb}_`)));
+  const close = guess && (guess.startsWith(verb) || wrong + distance(verb, guess) <= 2) ? guess : null;
   return [
     `No op ${name}.`,
     word === "history" || word === "changes"
@@ -173,7 +186,7 @@ export function unknownOp(name: string, ops: readonly string[], scope: Scope = "
         ? `Did you mean:\n  kitshn op ${kind}.${close}`
         : command
           ? `The plain command for it:\n  kitshn ${command}`
-          : verbs.length > 0 && verbs.length <= 10
+          : wrong === 0 && verbs.length > 0 && verbs.length <= 10
             ? `The ops of ${kind}: ${verbs.join(", ")}.`
             : null,
     scope === "daemon" ? "Run kitshn ops to see all ops." : "Run kitshn tool list to see all ops.",
@@ -181,6 +194,18 @@ export function unknownOp(name: string, ops: readonly string[], scope: Scope = "
     .filter((line) => line !== null)
     .join("\n");
 }
+
+const CLIPBOARD = "Use kitshn send or kitshn cp for a file, and kitshn vault for a secret.";
+const NEW_KEY = "Use Connect again on the card of the machine, or machine.join with its placeId.";
+/** The commands that left with 3.0, and what to do in place of each. */
+const GONE_COMMANDS: ReadonlyMap<string, string> = new Map([
+  ["clip", CLIPBOARD],
+  ["paste", CLIPBOARD],
+  ["git-cred", "Use gh auth setup-git, or a deploy key."],
+  ["apply", "Use kitshn deploy. A recipe with cardActions() names its card."],
+  ["rekey", NEW_KEY],
+  ["rotate-key", NEW_KEY],
+]);
 
 /** The message of an unknown command: the closest command, and where the list is. */
 export function unknownCommand(word: string, scope: Scope): string {
@@ -190,6 +215,8 @@ export function unknownCommand(word: string, scope: Scope): string {
     case "data":
       return `Did you mean kitshn op site.export '{"cardId":"<site-id>"}' for Active Site data?`;
   }
+  const gone = GONE_COMMANDS.get(word);
+  if (gone !== undefined) return `kitshn ${word} is gone. ${gone}`;
   const close = suggest(word, commandNames(scope));
   return [
     "unknown command.",

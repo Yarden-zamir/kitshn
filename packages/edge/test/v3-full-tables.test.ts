@@ -5,6 +5,7 @@ import { storageKey } from "../src/v3/db/cost.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { putMeta, putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { HISTORY_LOOKS } from "../src/v3/kernel/history.ts";
 import { olderKitshn } from "../src/v3/kernel/op.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
 import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
@@ -164,6 +165,12 @@ async function fill<T>(before?: (box: Awaited<ReturnType<typeof machine>>) => Pr
       });
       expect(sql.exec(`SELECT count(*) AS n FROM ${table}`).one()["n"]).toBeGreaterThan(ASKS);
     }
+    // The oldest one is about the quiet card.
+    const oldest = `${newer}-${ASKS}`;
+    sql.exec(
+      `UPDATE past_requests SET page = json_set(page, '$.target', 'card:${QUIET}') WHERE id = ?`,
+      oldest,
+    );
     const [{ id: delivery }] = sql.exec<{ id: string }>("SELECT id FROM deliveries").toArray() as [
       { id: string },
     ];
@@ -256,10 +263,11 @@ it("reads little of full tables, and says when older entries can follow", { time
     pages.push(page.rows);
     next = page.answer.next;
   }
-  expect(found.map((key) => key.split(":")[0])).toEqual(["job", "change", "ask"]);
-  expect(found[0]).toBe("job:job1");
-  // A page looks at no more than 1,000 requests, and each one of the new kind reads about eight rows.
-  const requests = 8_000;
+  expect(found.map((key) => key.split(":")[0])).toEqual(["ask", "job", "change", "ask"]);
+  expect(found[0]).toMatch(new RegExp(`-${ASKS}$`));
+  expect(found[1]).toBe("job:job1");
+  // For each request that a page looks at: its row in the list and its page. A page looks at so many, however many there are.
+  const requests = 2 * HISTORY_LOOKS;
   expect(pages[0]).toBeLessThan(4_000 + requests);
   // Whether Undo is possible needs the later changes, once a person looked back as far as an old one.
   expect(Math.max(...pages)).toBeLessThan(2_000 + CHANGES + requests);
