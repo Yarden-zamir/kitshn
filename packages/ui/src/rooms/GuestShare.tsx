@@ -64,8 +64,6 @@ function save(key: string, items: readonly Request[]) {
   }
 }
 
-const CAN = { view: "Can view", use: "Can use", control: "Can control" } as const;
-
 export function useGuestShare(props: {
   /** Names this viewer and target in the storage of the tab. */
   readonly storageKey: string;
@@ -238,7 +236,10 @@ export function useGuestShare(props: {
           <Address address={address} />
           <Tag tone="violet">New guest</Tag>
           <p>
-            {CAN[input.level]} <bdi>{titleOf(graph, input)}</bdi> {endText(input.endsAt, input.timeZone)}
+            {/* The words of `shareLines`, which whoever approves it reads. */}
+            Gets {input.level} on {input.targetKind === "room" && "the Room "}
+            <bdi>{titleOf(graph, input)}</bdi>
+            {input.targetKind === "room" && " and all in it"}, {endText(input.endsAt, input.timeZone)}
           </p>
           {limits(graph, input) && <p>{limits(graph, input)}</p>}
         </div>

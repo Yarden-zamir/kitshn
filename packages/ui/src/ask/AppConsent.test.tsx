@@ -120,7 +120,7 @@ it("says what it keeps, until when, and that it may ask already", async () => {
     "Connected already. It keeps Diary and Menu until Dec 31, 2026. This comes on top.",
   ]);
   expect(await says({ ...base, more: 2, until: null, asks: true })).toEqual([
-    "Connected already. It keeps Diary, Menu, and 2 more that you do not see, with no end, and may ask to share them. This comes on top.",
+    "Connected already. It keeps Diary, Menu, and 2 more that you do not see, without an end, and may ask to share them. This comes on top.",
   ]);
   // Nothing of theirs shows, and the page still says that there is something.
   expect(await says({ ...base, names: [], more: 1 })).toEqual([

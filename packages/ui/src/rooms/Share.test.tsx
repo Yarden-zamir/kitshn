@@ -1249,6 +1249,14 @@ it("gives the message for the person who got access just now", async () => {
   expect(await navigator.clipboard.readText()).toBe(message);
 });
 
+it("says what a guest gets in the words that whoever approves it reads", async () => {
+  await reviewGuest(fixture());
+  const line = screen.getByText(
+    (_, element) => element?.tagName === "P" && !!element.textContent?.startsWith("Gets "),
+  );
+  expect(line.textContent).toBe("Gets view on app, without an end");
+});
+
 it("says that a share which is already there changed nothing", async () => {
   const world = fixture();
   await reviewGuest(world);

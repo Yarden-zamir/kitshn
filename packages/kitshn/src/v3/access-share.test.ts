@@ -163,7 +163,7 @@ describe("access grant with an address", () => {
       { memberId: "team" },
       { create: { verifier: "person", externalId: "eli@example.com" } },
     ]);
-    expect(r.text).toContain("with no end");
+    expect(r.text).toContain("without an end");
   });
 
   it("gives the invitation and the exact end as JSON", async () => {
