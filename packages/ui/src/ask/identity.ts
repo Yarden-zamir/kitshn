@@ -329,13 +329,16 @@ export class Identity {
     try {
       return await holdWhile(post((protectedRoute ? protectedApi : api) + route, body, active));
     } catch (error) {
-      if (error instanceof SignedOut && !protectedRoute && (route === "refresh" || route === "inbox"))
-        this.expire();
+      const says = route === "refresh" || route === "inbox" || route.startsWith("sharing/");
+      if (error instanceof SignedOut && !protectedRoute && says) this.expire();
       throw error;
     }
   }
   async refresh(signal: AbortSignal) {
-    const login = await this.send("refresh", {}, signal);
+    this.signedIn(await this.send("refresh", {}, signal));
+  }
+  /** Every answer that names its person says so again, and a page never goes on with that of somebody else. */
+  signedIn(login: Record<string, unknown>) {
     this.lifetime.signal.throwIfAborted();
     this.assertAccount(login);
     check(time(login.expiresAt) && login.expiresAt > Date.now());
