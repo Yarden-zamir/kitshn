@@ -18,4 +18,5 @@ export * from "./secret-mask.ts";
 export * from "./builtin-client.ts";
 export * from "./drivers.ts";
 export * from "./request-contract.ts";
+export * from "./own-origin.ts";
 export { CARD_OPERATIONS } from "./card-operations.generated.ts";

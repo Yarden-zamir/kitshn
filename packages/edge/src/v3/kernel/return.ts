@@ -36,13 +36,11 @@ import {
   type Copy,
   type CopyRefusal,
 } from "./copy.ts";
-import { cardTitle, combinedRequirements, omittedWires, wholeGraph } from "./graph.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
+import { cardTitle, wholeGraph } from "./graph.ts";
 import { retireMachine } from "./join.ts";
 import { APPS_KEY } from "../oauth/connections.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
 import { NO_MEMBERS } from "./history.ts";
-import { keepWord, wordOnMove } from "./identity-move.ts";
 import { KEPT_CHOICE } from "./machine-copies.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
 import { OWNERS_SET_ID } from "./owners.ts";
@@ -253,8 +251,6 @@ export class Returns {
     storage.transactionSync(() => {
       const { sql } = storage;
       const kept = data ? takeAlong(sql) : null;
-      // Also the installer can have said it, on a kitshn that counts as empty.
-      const word = hasMap(sql) ? wordOnMove(sql) : null;
       // A domain that somebody added before they found the copy.
       const zones = store.hasTable(sql, "meta") ? store.getMeta(sql, "publishing_zones") : null;
       clear(sql);
@@ -268,7 +264,6 @@ export class Returns {
         store.putMeta(sql, "publishing_zones", zones);
       if (kept !== null) giveBack(sql, kept, before!, now);
       else if (copy.account === this.source.account()) distrustCloudflare(sql, now);
-      keepWord(sql, word);
       if (!checked) sql.exec(`UPDATE "values" SET value = '' WHERE encrypted = 1`);
       // Nobody saw the key of this kitshn yet, only the one of the kitshn that made the copy.
       if (!data && (!checked || given !== own)) store.deleteMeta(sql, RECOVERY_KEY_SEEN);
@@ -742,14 +737,10 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
       .filter(([id, revision]) => revision === "" && graph.cards.has(id as CardId))
       .map(([id]) => card(id)),
     keySeen: store.getMeta(sql, RECOVERY_KEY_SEEN) !== null,
-    // After Resume it matters only while a share needs it.
-    combinedApprovals: resumed && (identitySwitchedOn(sql) || !holdsCombined(graph)) ? "off" : combined,
+    // After Resume kitshn changes over by itself, and Health says what stops it.
+    combinedApprovals: resumed ? "off" : combined,
   };
 }
-
-const holdsCombined = (graph: Graph) =>
-  [...graph.wires.keys()].some((id) => combinedRequirements(graph, id) !== undefined) ||
-  omittedWires(graph) > 0;
 
 /** What the map says about the return: `waits` for Resume, or work is `left`. undefined: neither. */
 export function returnState(source: ReviewSource): ReturnedState | undefined {
@@ -759,11 +750,7 @@ export function returnState(source: ReviewSource): ReturnedState | undefined {
   const work = workOf(source, wholeGraph(source.sql), returned);
   // A machine that still connects by itself is no work.
   const machines = work.machines.filter(({ state, sshAgain }) => state === "connect-again" || sshAgain);
-  if (
-    machines.length + work.webhooks.length + work.secrets.length + work.sites.length > 0 ||
-    !work.keySeen ||
-    work.combinedApprovals === "on"
-  )
+  if (machines.length + work.webhooks.length + work.secrets.length + work.sites.length > 0 || !work.keySeen)
     return "left";
   // Nothing to show yet. A Site can still turn out to have lost its files.
   if (!returned.sitesChecked) return undefined;

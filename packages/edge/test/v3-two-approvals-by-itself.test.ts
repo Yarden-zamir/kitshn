@@ -5784,32 +5784,24 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
     const { rowsRead, rowsWritten } = await f.costOf(work);
     return `${rowsRead}r ${rowsWritten}w`;
   };
-  for (const on of [true, false])
-    scenario(`cost, the feature ${on ? "on" : "off"}`, async (f) => {
-      await ready(f);
-      if (on) await passed(f);
-      else {
-        f.flags.enabled = false;
-        for (const id of Object.keys(PLACES)) f.grant("r-" + id, "kim", { id: "kim-" + id });
-        f.grant("garden", "kim");
-        f.changed();
-        expect(await set(f, active, "kim")).toMatchObject({ ok: true });
-      }
-      f.changed();
-      expect(await works(f)).toEqual(NAMES);
-      const map = f.site() as unknown as { endLooks(): boolean };
-      const all = {
-        hook: await costOf(f, () => f.site().resolveHook(cardId, "mail", false)),
-        hookWithKey: await costOf(f, () => f.site().resolveHook(cardId, "out", false)),
-        webhook: await costOf(f, () => f.site().inboundSecretMatches(cardId, "ci", "ci-token")),
-        press: await costOf(f, () => press(f, "lamp")),
-        look: await costOf(f, () => map.endLooks()),
-      };
-      const rows = Object.values(all).map((each) => Number(each.split("r")[0]));
-      const most = on ? [32, 32, 31, 90, 70] : [5, 5, 5, 39, 5];
-      rows.forEach((each, at) => expect(each).toBeLessThanOrEqual(most[at]!));
-      expect(Object.values(all).map((each) => each.split(" ")[1])).toEqual(["0w", "0w", "0w", "3w", "0w"]);
-    });
+  scenario("cost", async (f) => {
+    await ready(f);
+    await passed(f);
+    f.changed();
+    expect(await works(f)).toEqual(NAMES);
+    const map = f.site() as unknown as { endLooks(): boolean };
+    const all = {
+      hook: await costOf(f, () => f.site().resolveHook(cardId, "mail", false)),
+      hookWithKey: await costOf(f, () => f.site().resolveHook(cardId, "out", false)),
+      webhook: await costOf(f, () => f.site().inboundSecretMatches(cardId, "ci", "ci-token")),
+      press: await costOf(f, () => press(f, "lamp")),
+      look: await costOf(f, () => map.endLooks()),
+    };
+    const rows = Object.values(all).map((each) => Number(each.split("r")[0]));
+    const most = [32, 32, 31, 90, 70];
+    rows.forEach((each, at) => expect(each).toBeLessThanOrEqual(most[at]!));
+    expect(Object.values(all).map((each) => each.split(" ")[1])).toEqual(["0w", "0w", "0w", "3w", "0w"]);
+  });
 
   // ── the line about a group of machines ──
   const LINE = /another machine of the group, once bot holds that one alone/;

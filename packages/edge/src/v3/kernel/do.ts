@@ -63,12 +63,18 @@ import { severalState, SiteAction } from "./site-actions.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
 import {
   completeIdentitySwitch,
-  offByInstaller,
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
-import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
+import {
+  moveAtOnce,
+  moveByItself,
+  movedFor,
+  moveWaits,
+  passkeyOnly,
+  sharesSinceMove,
+} from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { Copies, within } from "./copies.ts";
@@ -1321,10 +1327,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected importSetting(): string | undefined {
     return undefined;
   }
-  /** The installer turns combined approvals off, `KITSHN_APPROVALS_OFF`: another value for each time. */
-  protected offSetting(): string | undefined {
-    return undefined;
-  }
   /** The recovery key of the kitshn that made that copy, `KITSHN_IMPORT_KEY`. */
   protected copyKey(): string | null {
     return null;
@@ -1454,31 +1456,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
           dueDefaultShares(ctx.storage, Date.now());
-          this.turnedOff = this.offAsked();
         }),
       0,
     );
     return before;
   }
 
-  private turnedOff = false;
-  /** A failure here must not keep kitshn from starting. The next start tries again. */
-  private offAsked(): boolean {
-    try {
-      return offByInstaller(this.ctx.storage, this.offSetting(), Date.now());
-    } catch (offError) {
-      console.error("v3 combined approvals not turned off for the installer", offError);
-      return false;
-    }
-  }
-
   private async arm(before: number): Promise<void> {
     this.tellTabs();
-    // Machines and open tabs hear of it as after the button.
-    if (this.turnedOff)
-      await this.identitySwitch()
-        .changed()
-        .catch(() => this.planInBackground(Date.now()));
     try {
       await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
     } catch (alarmError) {
@@ -2949,7 +2934,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From
    * the identity storage version on, a Wire can ask for the bounds that `ordinaryConditions` takes as given: a login of
    * the last ten minutes, by the policy that kitshn expects.
-   * Pause and turning identity off must work without that proof, or a broken Access app would lock its owner out.
+   * Pause must work without that proof, or a broken Access app would lock its owner out.
    */
   private async passkeyRefusal(
     caller: typeof ForwardedCaller.Type,
@@ -2958,10 +2943,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     const enabled = store.identityEnabled(sql);
-    const recovers =
-      op === "identity.status" ||
-      pausesNow(sql, op, input) ||
-      (op === "identity.set" && isJsonObject(input) && input["enabled"] === false);
+    const recovers = op === "identity.status" || pausesNow(sql, op, input);
     if (recovers) return enabled ? "unchecked" : null;
     // While the account let a sign-in provider stand in for the passkey, this login proved none.
     const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
@@ -6112,12 +6094,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
   protected firstOwner = false;
+  /** This start filled the map with the examples of local development. */
+  protected demo = false;
   /** The first request waits for it, so that nobody sees the map change its rules a moment later. */
   private async freshOwner(): Promise<void> {
     if (!this.firstOwner) return;
     this.firstOwner = false;
-    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
-    await this.moveStep(Date.now());
+    const now = Date.now();
+    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, now));
+    await this.moveStep(now);
     await completeIdentitySwitch(this.identitySwitch(), Date.now()).catch((error: unknown) =>
       console.error("v3 identity start not completed", error),
     );
@@ -6130,6 +6115,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           ...this.identitySwitch(),
           bookmark: async () => storage.getCurrentBookmark(),
+          demo: this.demo,
         },
         now,
       );
@@ -6190,8 +6176,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
       return json({
         ...state,
-        // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
-        canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
         ...((noes) => (noes.length > 0 ? { noes } : {}))(noesFor(sql, graph, memberId, state.members, now)),
         ...((changedOver) => (changedOver === null ? {} : { changedOver }))(movedFor(sql, memberId, now)),
@@ -7147,6 +7131,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
       const newest = path === INSTALLATION_PATH ? await this.newestVersion(now) : null;
+      // These name shares, so only somebody who sees the whole map reads them.
+      const all = holdsTopRoom(reads, memberId, READ_MAP, now);
       const read =
         path === USAGE_PATH
           ? this.usageRead(now, await planView(sql, this.planBucket()))
@@ -7158,8 +7144,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               github: await this.githubHook.missing(),
               newest: newest?.version ?? null,
               ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
-              approvalsWait: moveWaits(sql, now),
+              approvalsWait: all ? moveWaits(sql, now) : null,
               passkeyLogin: await this.passkeyLogin(),
+              passkeyOnly: passkeyOnly(loadGraph(sql), now),
+              sharesSinceMove: all ? sharesSinceMove(sql, now) : [],
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);

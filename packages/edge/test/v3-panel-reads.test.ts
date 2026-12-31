@@ -89,7 +89,7 @@ it.each(READS)("the map takes the answer of %s", async (name) => {
 
 it("the map takes the other answers, and the lists are not empty", async () => {
   await seed();
-  const { changes, changeDetail, jobs, machines, library, notifications, identity, apps } =
+  const { changes, changeDetail, jobs, machines, library, notifications, apps } =
     httpPanelsSource as typeof httpPanelsSource & Record<string, Read>;
   await (
     await fetch("/op/card.set_data", {
@@ -108,6 +108,5 @@ it("the map takes the other answers, and the lists are not empty", async () => {
     { id: "trip", look: "site", url: "https://trip.example.com" },
   ]);
   expect(await notifications!()).toMatchObject({ events: [{ kind: "machine" }, { kind: "job" }] });
-  expect(await identity.status("confirmed")).toMatchObject({ state: expect.any(String) });
   expect(await apps.list()).toBeTruthy();
 });

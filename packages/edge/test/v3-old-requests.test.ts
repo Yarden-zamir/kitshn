@@ -1,21 +1,30 @@
 import { type CardId, type MemberId, noRequest } from "@kitshn/core";
 import type { HistoryResponse } from "@kitshn/core/history";
 import { runInDurableObject } from "cloudflare:test";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { changedAnswer } from "../src/v3/kernel/first-deploy.ts";
 import { ASKS_PER_RUN, pruneAsks } from "../src/v3/kernel/ask-prune.ts";
+import { olderKitshn } from "../src/v3/kernel/op.ts";
 import { stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
-import { dev, kernel, op } from "./worker.ts";
+import { approvals, dev, kernel, op } from "./worker.ts";
 
-/** Requests go after 90 days. One that something still reads stays, because a deleted one does not come back. */
+/**
+ * Requests from before the update go after 90 days. One that something still reads stays, because a deleted one does
+ * not come back.
+ */
 
 const DAY = 86_400_000;
 const SAM = "sam@example.com";
-beforeEach(() => stubAccessCerts());
+beforeAll(() => void Object.assign(approvals, { on: false }));
+beforeEach(() => {
+  stubAccessCerts();
+  olderKitshn.asks = true;
+});
+afterEach(() => void (olderKitshn.asks = false));
 
 const inSql = <T>(work: (sql: SqlStorage, storage: DurableObjectStorage) => T) =>
   runInDurableObject(kernel(), (_, { storage }) => work(storage.sql, storage));

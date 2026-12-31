@@ -74,8 +74,6 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 export interface RoomsSnapshot {
   readonly connections?: Readonly<Record<string, MachineConnection>>;
   readonly siteStorageBound?: boolean;
-  /** The viewer may turn combined approvals on or off (`identity.set`), perhaps with a passkey. */
-  readonly canSwitchIdentity?: boolean;
   readonly changedOver?: number;
   readonly graph: GraphInput;
   /** The Sites without a file. */
@@ -304,7 +302,6 @@ const partsOf = (state: KernelState): Omit<RoomsSnapshot, "screen" | "screens" |
   ...(state.returned ? { returned: state.returned } : {}),
   viewer: state.viewer,
   admin: state.admin,
-  canSwitchIdentity: state.canSwitchIdentity === true,
   ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   recipeNeeds: state.recipeNeeds,

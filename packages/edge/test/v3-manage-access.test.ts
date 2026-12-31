@@ -329,12 +329,11 @@ describe("a passkey sign-in from before", () => {
     expect(mark()).toEqual(first);
   });
 
-  scenario("still pauses kitshn, and turns nothing else off", async (f) => {
+  scenario("still pauses kitshn, and resumes nothing", async (f) => {
     const owner = await f.login("owner", true, 9, Date.now() - 60_000);
     await revoke(owner, (await box(owner)).sessions[0]!.id);
     const send = async (op: string, body: object) =>
       (await owner.post("/op/passkey/" + op, body, {}, false)).status;
-    expect(await send("identity.set", { enabled: false })).toBe(403);
     expect(await send("pause.set", { paused: false })).toBe(403);
     expect(await send("pause.set", { paused: true })).toBe(200);
   });

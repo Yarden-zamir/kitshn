@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 import { random } from "../../core/src/testkit.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { oldRequests } from "../src/v3/kernel/old-requests.ts";
 import { CALLS, given, HOUR, ids, inputOf, loginRow, NOW, OPS, read, type Rng, Steps } from "./gives.ts";
 import { approval, type Fixture, fixture, settings } from "./two-approvals.ts";
 
@@ -72,7 +71,6 @@ async function tried(map: number, several: boolean, ran: Map<string, number>): P
   return await runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
     const f = await fixture(state, "");
     const { sql } = f;
-    oldRequests.unnamed = () => {};
     const rng = random(start * 100_000 + map);
     deal(f, rng, several);
     f.flags.enabled = several;

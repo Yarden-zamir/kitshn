@@ -1,7 +1,6 @@
 // Reads and answers a new request in one call, for the many tests that were written when `ask.answer` did it. A page of
 // kitshn opens a login first, and then sends its yes with the nonce of the row.
 import { CLIENT_HEADER, CLIENT_VERSION, type RequestView } from "@kitshn/core";
-import { runInDurableObject } from "cloudflare:test";
 import { accessToken } from "./access.ts";
 
 const PAGE = /^\/api\/asks\/([^/]+)$/;
@@ -20,8 +19,9 @@ interface Answered {
 export async function answersNew(
   request: Request,
   who: { readonly email: string } | { readonly common_name: string } | null,
-  stub: DurableObjectStub,
+  read: <T>(look: (sql: SqlStorage) => T) => T | Promise<T>,
   forward: (request: Request) => Promise<Response>,
+  audience = "admin-aud",
 ): Promise<Response | null> {
   const { pathname, origin } = new URL(request.url);
   const page = request.method === "GET" ? PAGE.exec(pathname)?.[1] : undefined;
@@ -29,9 +29,8 @@ export async function answersNew(
   const answered: Answered = page ? { askId: page } : await request.clone().json<Answered>();
   if (answered._passive) return null;
   const { askId = "", answer = "" } = answered;
-  const isNew = await runInDurableObject(
-    stub,
-    (_, { storage: { sql } }) =>
+  const isNew = await read(
+    (sql) =>
       sql.exec("SELECT 1 FROM sqlite_master WHERE name='request_parents'").toArray().length > 0 &&
       sql.exec("SELECT 1 FROM request_parents WHERE id=?", askId).toArray().length > 0,
   );
@@ -39,7 +38,7 @@ export async function answersNew(
   // A new request is a yes or a no. Without this, a test could believe that it chose more.
   if (answer === "approve" && ((answered.duration ?? "once") !== "once" || answered.wires !== undefined))
     throw new Error("A new request takes no duration and no Wires with its answer.");
-  const token = await accessToken("admin-aud", who);
+  const token = await accessToken(audience, who);
   const post = async <T>(path: string, body: object, login: Record<string, string> = {}) => {
     const headers = {
       ...Object.fromEntries(request.headers),

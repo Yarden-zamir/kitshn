@@ -37,6 +37,7 @@ export { nextPlainTime } from "./schedule-words.ts";
 export * from "./new-app.ts";
 export * from "./code-change.ts";
 export * from "./k105.ts";
+export * from "./own-origin.ts";
 export * from "./ask.ts";
 export * from "./script.ts";
 export * from "./command-page.ts";

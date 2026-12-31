@@ -30,6 +30,8 @@ import type { AppReview, ConnectedApp } from "@kitshn/core";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { testClock } from "./clock.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { turnOn } from "./changed-over.ts";
+import { answersNew } from "./new-answers.ts";
 
 const settings = {
   ...(env as unknown as V3Env),
@@ -78,6 +80,7 @@ async function fixture(state: DurableObjectState) {
   stubAccessCerts();
   const clock = testClock();
   const { sql } = state.storage;
+  turnOn(state.storage);
   let map = new ProductionKitshnV3(state, settings);
   for (const id of ["owner", "dana", "kim"])
     putMember(sql, {
@@ -109,10 +112,14 @@ async function fixture(state: DurableObjectState) {
       { issuedAt: Math.floor(Date.now() / 1000), expiresAt: Math.floor(Date.now() / 1000) + 300 },
     );
     const headers = { "cf-access-jwt-assertion": token, "content-type": "application/json", ...more };
-    return send(path, {
+    const init = {
       headers,
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-    });
+    };
+    const forward = (each: Request) => worker.fetch(each, bindings);
+    const login = { email: who + "@example.com" };
+    const request = new Request(origin + path, init);
+    return (await answersNew(request, login, (look) => look(sql), forward, "admin")) ?? send(path, init);
   };
   const op = async (who: string, name: string, input: unknown = {}, passkey = false) =>
     (await as(who, `/op/${passkey ? "passkey/" : ""}${name}`, input)).json<Answer>();
@@ -468,12 +475,12 @@ scenario("asks its person before it shares, and the approval makes the share wit
   expect(asked).toMatchObject({
     ok: false,
     askId: expect.any(String),
-    askUrl: `${origin}/ask/${asked.askId}`,
+    askUrl: `${origin}/ask/${asked.askId}?request=1`,
   });
   const page = await (await f.as("dana", "/api/asks/" + asked.askId)).json<any>();
   expect(page).toMatchObject({
-    callerName: "Lunch helper",
-    callerVerifier: "oauth",
+    names: { caller: "Lunch helper" },
+    app: { host: "app.example", by: "dana", you: true },
     intent: "Eli plans the trip with you.",
   });
   expect(await f.tool(app, "ask.read", { askId: asked.askId })).toMatchObject({ data: { state: "pending" } });
@@ -534,7 +541,7 @@ scenario("asks for nothing that it was not given, and never approves by itself",
   // A new person needs somebody who manages Members, exactly as for every other Member.
   const person = await f.tool(ask.tokens.access_token, "wire.share", f.share("new@example.com"));
   expect(await (await f.as("owner", "/api/asks/" + person.askId)).json()).toMatchObject({
-    approver: "owner",
+    rows: [{ label: "an owner", actions: ["approve", "deny"] }],
   });
   // More than its person holds is no request that anybody of the card can grant.
   expect(

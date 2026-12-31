@@ -139,7 +139,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "member.delete": ITSELF,
   "change.undo": to("config", "icon", "notes", "tags", "links"),
   // Who holds the whole map decides whom this can lock out.
-  "identity.set": withAudience(),
   "oauth.grant": ITSELF,
   "oauth.deny": ITSELF,
   "oauth.disconnect": ITSELF,

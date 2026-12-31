@@ -914,7 +914,6 @@ export function demoRoomsSource({
     pauseMode: "off",
     viewer: DEMO_VIEWER,
     admin: true,
-    canSwitchIdentity: true,
     noes: [
       {
         request: "ask-no-api",

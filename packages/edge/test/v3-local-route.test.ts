@@ -30,7 +30,7 @@ async function home(options: { protocol?: string; at?: typeof AT | null; asks?: 
         targetId: id,
         level: "control",
         who: `${id}-caller`,
-        asks: options.asks ? id : null,
+        asks: options.asks ? "owner" : null,
       }),
     ),
   );

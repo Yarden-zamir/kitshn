@@ -175,12 +175,8 @@ describe("one approver", () => {
     });
 });
 
-describe.each([
-  ["combined approvals", true],
-  ["one approver for each request", false],
-] as const)("who ended it, with %s", (_, enabled) => {
+describe("who ended it", () => {
   const asked = async (f: Fixture) => {
-    f.flags.enabled = enabled;
     const app = await begin(f, [approval("owner")]);
     await app.grant();
     return app;
@@ -216,7 +212,6 @@ describe.each([
     await denied(app);
   });
   scenario("the person says no before they ask anybody", async (f) => {
-    f.flags.enabled = enabled;
     const app = await begin(f, [approval("owner")]);
     expect(await cancel(f, app)).toMatchObject({ ok: true });
     expect(await app.end()).toEqual(["denied", "you", app.back]);

@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID, REQUEST_HEADER, type CardId } from "@kitshn/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +7,7 @@ import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { COPY_FORM, openCopy } from "../src/v3/kernel/copy.ts";
-import { offByInstaller } from "../src/v3/kernel/identity-switch.ts";
-import { moveAgain, moveNever, movesByItself } from "../src/v3/kernel/identity-move.ts";
+import { moveDue } from "../src/v3/kernel/identity-move.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, wholeGraph } from "../src/v3/kernel/graph.ts";
@@ -21,6 +19,7 @@ import { fillInstallation, OLD, rights, SECRET, tablesOf } from "./installation.
 import { stub, testEnv, wire } from "./kernel.ts";
 import worker, {
   ownPages,
+  testApprovals,
   TEST_IDENTITY_HEADER,
   TEST_OBJECT_HEADER,
   testBucket,
@@ -29,6 +28,9 @@ import worker, {
 } from "./v3-kernel-worker.ts";
 
 /** kitshn comes back from a copy (kernel/return.ts), through its Durable Object from the first start on. */
+
+// It changes over to combined approvals only after Resume.
+testApprovals.combined = false;
 
 const HOST = "https://kit.example.com";
 const COPIED_AT = Date.UTC(2026, 11, 22, 3);
@@ -309,7 +311,6 @@ it("shows the named owner everything, and lets them only take access and people 
     ["secrets.set", { cardId: "vault", key: "TOKEN", value: "x", preview: false }],
     ["change.undo", { changeId: "1" }],
     ["pause.set", { paused: true }],
-    ["identity.set", { enabled: false }],
     ["files.delete", { cardId: "page", path: "a" }],
   ] as const)
     expect((await op(object, "ana", name, input)).error, name).toMatchObject({
@@ -929,111 +930,26 @@ describe("a kitshn with data", () => {
     expect(await inside(object, (sql) => awaitsResume(sql))).toBeNull();
   });
 
-  for (const [what, now, then, moves] of [
-    ["keeps a no from after the copy", moveNever, () => {}, false],
-    [
-      "keeps an off that only History knows",
-      (sql) => {
-        store.putMeta(sql, "identity-switch", JSON.stringify({ state: "off" }));
-        const summary = { says: "Turned off combined approvals and trusted devices" };
-        const none = { patch: [], undoes: null, undoBlocked: null };
-        store.addChange(sql, { at: Date.now(), member: "ana", summary, ...none });
-      },
-      () => {},
-      false,
-    ],
-    ["keeps the no of the copy", () => {}, moveNever, false],
-    [
-      "forgets the no of the copy where somebody turned them on since",
-      (sql) => (moveAgain(sql), store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" }))),
-      moveNever,
-      true,
-    ],
-    ["moves by itself where nobody ever said no", () => {}, () => {}, true],
-  ] as [string, (sql: SqlStorage) => void, (sql: SqlStorage) => void, boolean][])
-    it(`about combined approvals: ${what}`, async () => {
+  // What a version left that let people turn combined approvals off.
+  for (const [what, left] of [
+    ["said no", { "identity-stays-off": "1", "identity-move": '{"never":true}' }],
+    ["turned them off", { "identity-switch": '{"state":"off"}', "identity-stays-off": "1" }],
+    ["said nothing", {}],
+  ] as [string, Record<string, string>][])
+    it(`changes over to combined approvals after Resume, also where somebody ${what} in the copy`, async () => {
       const { object } = await running();
-      // The full installation holds something under every key.
-      const nobody = (sql: SqlStorage) =>
-        sql.exec("DELETE FROM meta WHERE key IN ('identity-switch', 'identity-move', 'identity-stays-off')");
-      const older = await fullCopy(true, undefined, (sql) => (nobody(sql), then(sql)));
-      await inside(object, (sql) => (nobody(sql), now(sql)));
+      const older = await fullCopy(true, undefined, (sql) => {
+        sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'");
+        for (const [key, value] of Object.entries(left))
+          sql.exec("INSERT INTO meta(key,value) VALUES(?,?)", key, value);
+      });
       await install(older.bytes, { replace: true });
       await evictDurableObject(stub(object));
       expect(await status(object)).toEqual(DONE);
-      expect(await inside(object, movesByItself)).toBe(moves);
+      expect(await inside(object, moveDue)).toBeNull();
+      await resume(object);
+      expect(await inside(object, moveDue)).toEqual(expect.any(Number));
     });
-  const bare = (sql: SqlStorage) =>
-    sql.exec("DELETE FROM meta WHERE key IN ('identity-switch', 'identity-move', 'identity-stays-off')");
-  const on = (sql: SqlStorage, member: string) => {
-    store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" }));
-    store.addChange(sql, {
-      at: Date.now(),
-      member,
-      summary: { says: "Turned on combined approvals and trusted devices" },
-      patch: [],
-      undoes: null,
-      undoBlocked: null,
-    });
-  };
-  const goesBack = async (object: string, zoom: number, change: (sql: SqlStorage) => void) => {
-    const { bytes } = await fullCopy(true, undefined, (sql) => {
-      store.putLayout(sql, "map", { zoom });
-      bare(sql);
-      change(sql);
-    });
-    await install(bytes, { replace: true });
-    await evictDurableObject(stub(object));
-    expect(await status(object)).toEqual(DONE);
-    await quiet(object);
-  };
-  it("keeps the no of a copy where only kitshn itself turned them on", async () => {
-    const { object } = await running();
-    await inside(object, (sql) => (bare(sql), on(sql, "kitshn")));
-    await goesBack(object, 11, moveNever);
-    expect(await inside(object, movesByItself)).toBe(false);
-  });
-  it("keeps the yes of a person through two returns in a row", async () => {
-    const { object } = await running();
-    await inside(object, (sql) => (bare(sql), moveAgain(sql), on(sql, "ana")));
-    await goesBack(object, 12, moveNever);
-    expect(await inside(object, movesByItself)).toBe(true);
-    await goesBack(object, 13, moveNever);
-    expect(await inside(object, movesByItself)).toBe(true);
-  });
-  it("keeps the yes of a person that only History knew, also once History forgets it", async () => {
-    for (const [who, moves] of [
-      ["ana", true],
-      ["kitshn", false],
-    ] as const) {
-      const { object } = await running();
-      await runInDurableObject(stub(object), (_, { storage }) => {
-        const { sql } = storage;
-        bare(sql);
-        on(sql, who);
-        // The update that brings the setting for History.
-        sql.exec("DROP TABLE app_noes");
-        store.putMeta(sql, "v3_additions", "older");
-        migrateV3(storage);
-        sql.exec("DELETE FROM changes");
-      });
-      await goesBack(object, 15, moveNever);
-      expect([who, await inside(object, movesByItself)]).toEqual([who, moves]);
-    }
-  });
-  it("keeps the yes of a person whose start still waits or ended without success", async () => {
-    const { object } = await running();
-    await inside(object, (sql) => (bare(sql), moveAgain(sql)));
-    await goesBack(object, 14, moveNever);
-    expect(await inside(object, movesByItself)).toBe(true);
-  });
-  it("keeps a no through two returns in a row", async () => {
-    const { object } = await running();
-    await inside(object, (sql) => (bare(sql), moveNever(sql)));
-    await goesBack(object, 15, () => {});
-    await goesBack(object, 16, moveAgain);
-    expect(await inside(object, movesByItself)).toBe(false);
-  });
   it("goes back to its own copy as a whole, and keeps the state of before", async () => {
     const { object } = await running();
     const older = await fullCopy(false, undefined, (sql) => {
@@ -1592,36 +1508,18 @@ describe("a kitshn in which nobody did anything yet", () => {
     ["of another account", "account-of-before", "given"],
     ["without its recovery key", ORIGIN.account, "lost"],
   ] as const)
-    it(`takes a copy ${what} after it changed over by itself, with the no in it`, async () => {
+    it(`takes a copy ${what} after it changed over by itself`, async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       const object = await visited();
       await movedOver(object);
       const copy = await fullCopy(false, account, (sql) => {
         sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'");
-        moveNever(sql);
       });
       await install(copy.bytes, { key });
       await evictDurableObject(stub(object));
       expect(await status(object)).toEqual(DONE);
-      expect(await inside(object, movesByItself)).toBe(false);
     });
 
-  it("takes a copy of another account after the installer turned them off, and keeps that no", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const object = await visited();
-    await movedOver(object);
-    await runInDurableObject(stub(object), (_, { storage }) =>
-      offByInstaller(storage, "one-value", Date.now()),
-    );
-    expect(await inside(object, (sql) => [holdsData(sql), movesByItself(sql)])).toEqual([false, false]);
-    const copy = await fullCopy(false, "account-of-before", (sql) =>
-      sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'"),
-    );
-    await install(copy.bytes);
-    await evictDurableObject(stub(object));
-    expect(await status(object)).toEqual(DONE);
-    expect(await inside(object, movesByItself)).toBe(false);
-  });
   it("still holds nothing after four days of its own alarms", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const object = await visited();
@@ -1893,7 +1791,7 @@ describe("the list after Resume", () => {
     expect(list.secrets).toEqual([{ cardId: "vault", name: "vault", keys: ["TOKEN", "TOKEN (preview)"] }]);
   });
 
-  it("names combined approvals while a share still needs them", async () => {
+  it("names combined approvals until Resume, and never as work", async () => {
     const on = await fullCopy(true, undefined, (sql) =>
       store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" })),
     );
@@ -1903,11 +1801,6 @@ describe("the list after Resume", () => {
     await quiet(object);
     expect((await review(object)).combinedApprovals).toBe("on");
     await resume(object);
-    expect((await review(object)).combinedApprovals).toBe("on");
-    // The Wire of bob asks for a passkey of the last two minutes, which only combined approvals can check.
-    await inside(object, (sql) =>
-      sql.exec("DELETE FROM wires WHERE requirements_id IS NOT NULL OR needs_passkey = 1"),
-    );
     expect((await review(object)).combinedApprovals).toBe("off");
   });
 });
