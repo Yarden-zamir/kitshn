@@ -162,8 +162,8 @@ scenario(
     expect((await sam.state(false)).status).toBe(403);
     expect(
       (await sam.op("state.access", { _passive: true, cardId: "orchard", roomId: "garden" })).status,
-    ).toBe(403);
-    expect((await sam.op("state.access", { cardId: "orchard" })).status).toBe(403);
+    ).toBe(400);
+    expect((await sam.op("state.access", { cardId: "orchard" })).status).toBe(400);
     expect((await sam.op("state.read", { viewer: "owner" })).status).toBe(403);
     const old = await sam.legacy("/op/state.read", {});
     expect(old.status).toBe(403);

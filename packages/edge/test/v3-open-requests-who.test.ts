@@ -1,5 +1,6 @@
 // Who finds which open request in `state.read` and at `GET /api/asks/<id>`, also while something about it changes.
 import { describe, expect, vi } from "vitest";
+import { PluginError } from "../src/v3/plugins/contract.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { addMemberEdge, deleteWire, putMember, putRoom, totalChanges } from "../src/v3/db/store.ts";
 import { type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
@@ -256,4 +257,26 @@ scenario("one request that does not read hides itself, and not the map or the ot
   expect(lines.length).toBeGreaterThan(0);
   expect(lines[0]).toContain(broken);
   expect(lines.join()).not.toMatch(/owner|jo|Orchard/);
+});
+
+scenario("a call without a login gets one answer for each failure before it ran", async (f) => {
+  const fails = vi.spyOn(Sessions.prototype, "lookAhead");
+  const input = JSON.stringify({ cardId: "site", toRoomId: "shed" });
+  for (const cause of [
+    new PluginError("not-found", "No card secret-card."),
+    new PluginError("invalid", "The card secret-card takes no such place."),
+    new Error("secret-card"),
+  ]) {
+    fails.mockImplementationOnce(() => {
+      throw cause;
+    });
+    const response = await f.post("kim", "/public/op/card.move", input);
+    expect([response.status, await response.json()]).toEqual([
+      403,
+      {
+        ok: false,
+        error: { code: "refused", message: "Everyone holds no such call. Sign in and call /op instead." },
+      },
+    ]);
+  }
 });

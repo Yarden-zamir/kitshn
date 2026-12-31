@@ -124,7 +124,10 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     await scheduler.wait(5);
     await approve(object, await asked(object, { unlimitedUploads: true }));
     await allowRepo(object);
-    expect(await deploy(object, { unlimitedUploads: true })).toMatchObject({ ok: true, data: { created: true } });
+    expect(await deploy(object, { unlimitedUploads: true })).toMatchObject({
+      ok: true,
+      data: { created: true },
+    });
     expect(await appOf(object)).toEqual(OPEN);
   });
 

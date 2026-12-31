@@ -48,8 +48,6 @@ interface Row {
   /** Where nothing stays in the database: what the program says. */
   readonly says?: RegExp;
   readonly answers?: Partial<Record<Me, Answer>>;
-  /** A fault: the change went through, and the program still ends with 1 and says this. */
-  readonly fails?: Partial<Record<Me, RegExp>>;
   readonly who?: readonly Me[];
 }
 const USUAL: Record<Me, Answer> = { owner: "done", jo: "passkey", sam: "approval" };
@@ -146,14 +144,15 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: (me) => `access revoke revoke-${me}`,
       there: level("revoke"),
       leaves: null,
-      fails: { sam: /Committed\. Could not verify the current Wire\./ },
     },
     // Somebody whose changes need a yes does not see the shares of others.
     {
       run: (me) => `access revoke hidden-${me}`,
       there: level("hidden"),
       leaves: null,
-      answers: { sam: /Choose an exact visible card Wire ID\./ },
+      answers: {
+        sam: /You see no share with this ID on a card\. kitshn access <card> lists the ones that you see\./,
+      },
     },
   ],
   "vault set": [{ run: (me) => `vault set box-${me} KEY`, there: holdsKey, leaves: 1 }],
@@ -469,9 +468,7 @@ async function check(name: string, row: Row, me: Me) {
     // The same command again goes on with the answer.
     last = await run(args);
   }
-  const fails = row.fails?.[me];
-  expect(last.code, `${name}, ${me}: ${last.said}`).toBe(fails ? 1 : 0);
-  if (fails) expect(last.said).toMatch(fails);
+  expect(last.code, `${name}, ${me}: ${last.said}`).toBe(0);
   if (row.there) expect(there(), what).toEqual(row.leaves);
   if (row.says) expect(last.said).toMatch(row.says);
 }
@@ -559,7 +556,9 @@ it("kitshn mcp takes a renewed login of the same person, and stops for another o
     for (const line of answered.slice(0, 2))
       expect(line).toContain("Only the person of this login can open https://home.example.com/ask/");
     const read = await terminals.get("jo")!(`op ask.read {"askId":"${ASK.exec(answered[0]!)![1]}"}`);
-    expect(read.said).toContain("Waiting for the passkey of jo. Only they can open askUrl");
+    expect(read.said).toContain("Waiting for a passkey. Only jo can open askUrl and confirm it there");
+    const shown = await terminals.get("jo")!("asks show " + ASK.exec(answered[0]!)![1]);
+    expect(shown.said).toContain("Only jo can open the link and confirm it there");
     expect(answered[2]).toContain("Another person signed in on this computer");
     expect(room(f.sql, "jo")).toBe(before);
   })());
