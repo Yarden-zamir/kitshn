@@ -119,13 +119,13 @@ A supported version is a build that already runs in our own kitshn, with a name 
 
 1. Write its section in [`CHANGELOG.md`](../../CHANGELOG.md) and merge it: `## 3.1` with the same parts as the one before. Delete each comment that you replaced. A part that still has one stops the workflow.
 
-   Bring the database that this version leaves into the same pull request, from a checkout of the build:
+   Bring the databases that this version leaves into the same pull request, from a checkout of the build:
 
    ```sh
    pnpm --filter @kitshn/edge run older-database 3.1
    ```
 
-   The tests of later versions update it ([`v3-older-kitshn.test.ts`](../../packages/edge/test/v3-older-kitshn.test.ts)). They fail while the database of a finished section is missing. The command also deletes the one that is too old.
+   The tests of later versions update them ([`v3-older-kitshn.test.ts`](../../packages/edge/test/v3-older-kitshn.test.ts), [`v3-older-site.test.ts`](../../packages/edge/test/v3-older-site.test.ts)). They fail while those of a finished section are missing. The command also deletes the ones that are too old.
 2. Start [the workflow](../../.github/workflows/supported-version.yml) on `main` with the build and the name:
 
    ```sh

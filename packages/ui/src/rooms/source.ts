@@ -39,6 +39,7 @@ import type { IdentityReview } from "../ask/identity-sharing.ts";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { decodeAsk, getJson } from "../lib/kernel.ts";
+import { AccessAnswer } from "../ask/sharing-client.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
 // oxlint-disable-next-line no-restricted-imports -- This is the way of the store, which asks for the passkey.
@@ -443,7 +444,7 @@ export const httpRoomsSource: RoomsSource = {
   },
   async access(input) {
     const result = await callPluginOp("state.access", input, null, { interactive: false });
-    if (!result.ok) throw new Error("Access unavailable.");
+    if (!result.ok) throw new AccessAnswer("Access unavailable.");
     return result.data as BuiltinOutput<"state.access">;
   },
   call: (name, input, options) => {
