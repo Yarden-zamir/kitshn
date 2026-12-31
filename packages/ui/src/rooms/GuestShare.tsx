@@ -196,6 +196,7 @@ export function useGuestShare(props: {
         setWaitsFor(null);
         answered();
       },
+      lost: () => setWaitsFor(null),
     });
     follow(asked);
     return () => {

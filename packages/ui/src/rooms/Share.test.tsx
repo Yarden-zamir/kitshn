@@ -1455,6 +1455,37 @@ describe("a page that hears of its requests", () => {
     requests.close();
   });
 
+  it.each([
+    [
+      "the page stops hearing of it",
+      (page: Awaited<ReturnType<typeof asked>>) => act(async () => page.requests.close()),
+    ],
+    [
+      "the call that it sends by itself fails",
+      async ({ runCall, tell }: Awaited<ReturnType<typeof asked>>) => {
+        runCall.mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "No." } } as never);
+        await tell("ready");
+      },
+    ],
+    [
+      "the call that it sends by itself gets no reply",
+      async ({ runCall, tell }: Awaited<ReturnType<typeof asked>>) => {
+        runCall.mockRejectedValueOnce(new Error("Lost."));
+        await tell("ready");
+      },
+    ],
+  ])("gives the button back once %s", async (_, happens) => {
+    const page = await asked();
+    expect(screen.queryByText("Finish sharing")).toBeNull();
+    await happens(page);
+    page.runCall
+      .mockResolvedValueOnce(answer("approved", "done"))
+      .mockResolvedValueOnce(guestAnswer("Hello"));
+    await page.click("Finish sharing");
+    expect(await screen.findByText("Hello")).toBeTruthy();
+    page.requests.close();
+  });
+
   it("says that somebody changed the share since", async () => {
     const { runCall, requests, tell } = await asked();
     runCall

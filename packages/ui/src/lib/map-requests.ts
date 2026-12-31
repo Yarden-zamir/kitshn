@@ -91,6 +91,8 @@ let lostOf: string | undefined;
 export interface Listener {
   readonly waits: (text: string) => void;
   readonly ended: () => void;
+  /** The page does not hear of the request any more, so its person has to press again. */
+  readonly lost: () => void;
 }
 const listeners = new Map<string, Listener>();
 /** What this page heard of each request last, for a place that comes later. null: it is over. */
@@ -103,6 +105,11 @@ function tellPlace(id: string, text: string | null): boolean {
   if (text === null) place.ended();
   else place.waits(text);
   return true;
+}
+/** Nothing that this page heard of it counts any more. */
+function loseTouch(id: string) {
+  heard.delete(id);
+  listeners.get(id)?.lost();
 }
 export function listenTo(id: string, listener: Listener): () => void {
   listeners.set(id, listener);
@@ -253,7 +260,8 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
               const { dialog } = operation;
               if (result.ok && tellPlace(id, null)) return;
               if (result.ok && dialog?.went && dialogs.includes(dialog)) dialog.went();
-              else if (watch === register)
+              else if (watch === register) {
+                if (!result.ok) loseTouch(id);
                 finish(
                   result.ok
                     ? "Change applied."
@@ -261,8 +269,10 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
                       ? result.error.message
                       : "The change wasn’t confirmed. Check the map before trying again.",
                 );
+              }
             },
             () => {
+              loseTouch(id);
               if (watch === register) finish("No reply. Check the map before trying again.");
             },
           ),
@@ -275,6 +285,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
       if (watch === register) watch = undefined;
       for (const [id, operation] of left) {
         operation.reader?.lost();
+        loseTouch(id);
         inDialog(operation, (dialog) => dialog.show({ id, text: LOST, stop: null }));
       }
       if (left.some(([, { reader }]) => !reader)) lostOf = member;
