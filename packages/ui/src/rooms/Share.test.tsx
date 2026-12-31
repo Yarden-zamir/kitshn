@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { watchMapRequests } from "../lib/map-requests.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
@@ -13,7 +14,9 @@ import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
 import { Identity } from "../ask/identity.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
-import { MapSharing } from "./MapSharing.tsx";
+import { OtherMap } from "../ask/sharing-client.ts";
+import { MapIdentitySettings } from "../panels/SettingsPanel.tsx";
+import { MapSharing, OTHER_MAP_MS } from "./MapSharing.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
@@ -1363,60 +1366,102 @@ it("finds a person by address, and offers no second one", async () => {
   expect(read.mock.calls.at(-1)?.[0]).toMatchObject({ call: { op: "wire.set", input: { who: "dana" } } });
 });
 
-it("keeps what stands in the panel while kitshn has a new share and the map of the page does not", async () => {
-  const { matrix, click, runCall, read, snapshot } = fixture();
-  const login = new Identity(
-    { origin: location.origin, installation: "home", member: snapshot.viewer, email: "alice@example.test" },
-    Date.now() + 60_000,
-    vi.fn(),
-  );
-  const check = vi.fn(async () => ({
-    viewer: snapshot.viewer,
-    revision: "r1",
-    wires: new Map([direct, team].map((each) => [each.id, { ...each, requirements: [] }])),
-    methods: [],
-    trust: { defaultAgeMs: 0, providers: [] },
-    extendedWrites: true,
-    manageTrust: true,
-  }));
-  const client = { snapshot: check, access: () => read, editor: (source: object) => source };
-  const page = (map: typeof snapshot) => (
-    <MapSharing.Provider
-      value={
-        {
-          client,
-          login,
-          map,
-          receipts: [],
-          count: 0,
-          version: 0,
-          openInbox: vi.fn(),
-          refresh: vi.fn(),
-        } as never
-      }
-    >
-      {matrix()}
-    </MapSharing.Provider>
-  );
-  const view = render(page(snapshot));
-  await click("Share");
-  await typeAddress("dana@example.com{Enter}");
-  await click("Review access");
-  runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
-  await click(/^(Share|Request approval)$/);
-  const waits = await screen.findByText("Open approval");
-  // The list of shares does not fit the map that the page has.
-  check.mockRejectedValueOnce(new Error("Another share"));
-  await act(async () => login.invalidate());
-  expect(screen.getByRole("alert").textContent).toBe("Could not check sharing for this account.");
-  expect(waits.isConnected).toBe(true);
-  // Nobody presses anything in it meanwhile.
-  expect(getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display).toBe("none");
-  view.rerender(page({ ...snapshot, graph: { ...snapshot.graph } }));
-  await act(async () => {});
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByText("Open approval")).toBe(waits);
-  expect(getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display).not.toBe("none");
+describe("while the list of shares and the map of the page do not fit", () => {
+  const failed = "Could not check sharing for this account.";
+  function sharing(content: (matrix: ReturnType<typeof fixture>["matrix"]) => ReactNode) {
+    const { matrix, read, snapshot, ...rest } = fixture();
+    const login = new Identity(
+      { origin: location.origin, installation: "home", member: snapshot.viewer, email: "alice@example.test" },
+      Date.now() + 60_000,
+      vi.fn(),
+    );
+    const { trust, wires, methods } = identityFixture();
+    const source = { viewer: snapshot.viewer, revision: "r1", wires, methods, trust };
+    const check = vi.fn(async () => ({ ...source, extendedWrites: true, manageTrust: true, partial: false }));
+    const client = { snapshot: check, access: () => read, editor: (now: object) => now };
+    const nothing = { receipts: [], count: 0, version: 0, openInbox: vi.fn(), refresh: vi.fn() };
+    const page = (map: typeof snapshot) => (
+      <MapSharing.Provider value={{ client, login, map, ...nothing } as never}>
+        {content(matrix)}
+      </MapSharing.Provider>
+    );
+    const view = render(page(snapshot));
+    return {
+      ...rest,
+      check,
+      /** Something changed, and the check that follows goes wrong like this. */
+      goesWrong: async (error: Error) => {
+        check.mockRejectedValueOnce(error);
+        await act(async () => login.invalidate());
+      },
+      /** The next map is there, and it fits. */
+      newMap: async () => {
+        view.rerender(page({ ...snapshot, graph: { ...snapshot.graph } }));
+        await act(async () => {});
+      },
+    };
+  }
+
+  it.each([
+    ["only says that it checks, for the next map", new OtherMap(), "status", "Checking sharing…"],
+    ["says that a check failed", new Error("offline"), "alert", failed],
+  ])("%s, and keeps what stands in the panel", async (_, error, role, text) => {
+    const { click, runCall, goesWrong, newMap } = sharing((matrix) => matrix());
+    await click("Share");
+    await typeAddress("dana@example.com{Enter}");
+    await click("Review access");
+    runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+    await click(/^(Share|Request approval)$/);
+    const waits = await screen.findByText("Open approval");
+    const shown = () => getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display !== "none";
+    await goesWrong(error);
+    expect(screen.getByText(text).getAttribute("role")).toBe(role);
+    expect(screen.queryAllByRole("alert")).toHaveLength(role === "alert" ? 1 : 0);
+    // Nobody presses anything in it meanwhile.
+    expect([waits.isConnected, shown()]).toEqual([true, false]);
+    await newMap();
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByText("Open approval")).toBe(waits);
+    expect(shown()).toBe(true);
+  });
+
+  it("says so after a while, when no map comes that fits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { goesWrong } = sharing((matrix) => matrix());
+      await screen.findByRole("button", { name: "Share" });
+      await goesWrong(new OtherMap());
+      expect(screen.queryByText(failed)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(OTHER_MAP_MS));
+      expect(screen.getByRole("alert").textContent).toBe(failed);
+      expect(screen.getByRole("button", { name: "Reload access" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps what stands in the settings for sharing, and lets a person save it after the next map", async () => {
+    const { check, goesWrong, newMap } = sharing(() => <MapIdentitySettings />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Custom" }));
+    const field = screen.getByLabelText("Custom duration in seconds");
+    fireEvent.change(field, { target: { value: "90" } });
+    await goesWrong(new OtherMap());
+    expect(screen.queryByRole("alert")).toBeNull();
+    const now = await check();
+    check.mockResolvedValueOnce({ ...now, revision: "r2" });
+    await newMap();
+    expect(screen.getByLabelText("Custom duration in seconds")).toBe(field);
+    expect((field as HTMLInputElement).value).toBe("90");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review settings" }).disabled).toBe(false);
+    // Somebody else changed these settings themselves.
+    check.mockResolvedValueOnce({ ...now, revision: "r3", trust: { ...now.trust, defaultAgeMs: 3_600_000 } });
+    await newMap();
+    expect(screen.getByText(/^Somebody changed these settings meanwhile/).textContent).toMatch(/1 hour/);
+    expect(screen.queryByRole("button", { name: "Review settings" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start again from theirs" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review settings" }).disabled).toBe(true);
+  });
 });
 
 it("keeps a guest that waits for approval, and sends it again only once it is approved", async () => {
