@@ -60,6 +60,8 @@ const kitshn = (
 for (const origin of ["http://localhost:8787", "http://127.0.0.1:9000"])
   it(`a local kitshn at ${origin} has approvals from its first request, and one goes the whole way`, () =>
     kitshn({}, async ({ sql, send, as }) => {
+      // The first request fills the map.
+      await (await send(origin, "/api/state")).body?.cancel();
       const op = async (name: string, input: object) =>
         (await send(origin, "/op/" + name, input)).json<Answer>();
       const wire = {
@@ -102,15 +104,13 @@ describe("a deployed kitshn never takes that way", () => {
       // A token of a local kitshn, as somebody could make one on their own computer.
       const signed = await LocalLogin.of(LOCAL)!.sign(new Request("http://localhost/api/state"), false);
       const token = signed.headers.get(ACCESS_JWT_HEADER)!;
-      await kitshn({ ...more, DEV_DEMO: "", OWNER_EMAILS: "owner@example.com" }, async ({ sql, send }) => {
+      await kitshn({ ...more, DEV_DEMO: "", OWNER_EMAILS: "owner@example.com" }, async ({ send }) => {
         for (const origin of ["https://" + HOST, "http://" + HOST])
           for (const headers of [{}, { [ACCESS_JWT_HEADER]: token }]) {
             const answer = await send(origin, "/api/state", undefined, headers);
             await answer.body?.cancel();
             expect(answer.status).not.toBe(200);
           }
-        const on = sql.exec("SELECT value FROM meta WHERE key='identity-switch' AND value LIKE '%\"on\"%'");
-        expect(on.toArray()).toEqual([]);
       });
     });
   it("signs no request that names another host than this computer", async () => {

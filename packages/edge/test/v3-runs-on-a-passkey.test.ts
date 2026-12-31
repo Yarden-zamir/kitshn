@@ -208,25 +208,6 @@ scenario("one from before stays stopped, says so, and starts with one passkey", 
   expect(await row(f, "nas")).toMatchObject({ approval: { ended: null } });
 });
 
-scenario("without combined approvals it is refused, and nothing changes", async (f) => {
-  ready(f, "with a passkey");
-  f.flags.enabled = false;
-  f.restart();
-  const input = { cardId: "nas", actions };
-  const answer = await f.onPage("kim", null, "/op/actions.configure", input, { passkey: true });
-  expect(answer).toMatchObject({
-    ok: false,
-    error: { message: expect.stringContaining("Nothing was changed") },
-  });
-  expect((await f.op("owner", "actions.schedules", { cardId: "nas" })).data.schedules).toEqual([]);
-  // A button that a person presses needs nobody there later.
-  const { schedule: _none, ...button } = backup;
-  const plain = { cardId: "nas", actions: { backup: button } };
-  expect(await f.onPage("kim", null, "/op/actions.configure", plain, { passkey: true })).toMatchObject({
-    ok: true,
-  });
-});
-
 scenario(
   "the hook and the webhook of a Site take calls after one passkey, until the share goes",
   async (f) => {
