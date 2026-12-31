@@ -1,7 +1,7 @@
 // The review of a share or of the settings says whom the call then asks. Both are tried on many maps that a fixed seed
 // makes, so that no rule of the one can part from the other.
 import { KITSHN_ROOM_ID, parseWireRequirements, type WireRequirement } from "@kitshn/core";
-import { expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { addMemberEdge, putMember, putWire, type Wire } from "../src/v3/db/store.ts";
 import { verification } from "./identity-login.ts";
 import { approval, type Fixture, scenario } from "./two-approvals.ts";
@@ -96,7 +96,8 @@ const ready = (f: Fixture) => {
   putMember(f.sql, { kind: "set", id: "team", body: { name: "team" } });
   for (const who of ["jo", "owner"]) addMemberEdge(f.sql, "team", who);
 };
-const CASES = 120;
+/** Small lots, so that a slow computer has time for each. */
+const [LOTS, MAPS] = [4, 30];
 const newShare = (pick: ReturnType<typeof chooser>) => ({
   who: pick(["shop", "bot"]),
   targetKind: "card",
@@ -145,21 +146,25 @@ for (const [name, seed, run] of [
     },
   ],
 ] as const)
-  scenario(`the review of ${name} says whom the call asks, on ${CASES} maps`, async (f) => {
-    ready(f);
-    const pick = chooser(seed);
+  describe(`the review of ${name} says whom the call asks`, () => {
     const seen = new Set<string>();
-    const apart: string[] = [];
-    for (let at = 0; at < CASES; at++) {
-      const shares = newMap(f, pick);
-      const { share, result } = run(f, pick);
-      const { review, call, why } = await result;
-      seen.add(call === REFUSED ? "refused" : call.length === 0 ? "alone" : "asks");
-      if (String(review) === String(call)) continue;
-      const others = f.sql.exec("SELECT * FROM wires WHERE id LIKE '%-holds'").toArray();
-      apart.push(JSON.stringify({ at, review, call, why, shares, others, share }));
-    }
-    expect(apart, apart.join("\n")).toEqual([]);
-    // The maps reach each kind of answer, or this would prove little.
-    expect([...seen].sort()).toEqual(["alone", "asks", "refused"]);
+    for (let lot = 0; lot < LOTS; lot++)
+      scenario(`on ${MAPS} maps, lot ${lot + 1}`, async (f) => {
+        ready(f);
+        const pick = chooser(seed * 1000 + lot);
+        const apart: string[] = [];
+        for (let at = 0; at < MAPS; at++) {
+          const shares = newMap(f, pick);
+          const { share, result } = run(f, pick);
+          const { review, call, why } = await result;
+          seen.add(call === REFUSED ? "refused" : call.length === 0 ? "alone" : "asks");
+          if (String(review) === String(call)) continue;
+          const others = f.sql.exec("SELECT * FROM wires WHERE id LIKE '%-holds'").toArray();
+          apart.push(JSON.stringify({ at, review, call, why, shares, others, share }));
+        }
+        expect(apart, apart.join("\n")).toEqual([]);
+      });
+    // Else this would prove little.
+    it("on maps that lead to each kind of answer", () =>
+      expect([...seen].sort()).toEqual(["alone", "asks", "refused"]));
   });
