@@ -177,7 +177,9 @@ export const previewSays = (
     ? [line.power(said`Its code can get some keys of these cards now: ${gets.some}`.text)]
     : []),
   ...(address
-    ? []
+    ? shares
+      ? [line.choice("Approve once: no share comes from it.")]
+      : []
     : [
         {
           ...line.power(

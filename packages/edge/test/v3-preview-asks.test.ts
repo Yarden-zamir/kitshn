@@ -621,3 +621,53 @@ scenario(
     expect(shared()).toBe(0);
   },
 );
+
+scenario("a yes for good gives every share that its page names, whatever was approved before", async (f) => {
+  start(f);
+  const open = { id: "open", targetKind: "card", targetId: "site", who: "everyone", level: "view" } as const;
+  putWire(f.sql, { ...open, ops: null, needsPasskey: false, asks: null, endsAt: null } as never);
+  f.changed();
+  const everyone = { who: { kind: "everyone" }, level: "view" };
+  const kim = { who: { kind: "member", name: "kim" }, level: "view" };
+  let run = 0;
+  const send = async (wires: object[], how: "once" | "good", hostname = "site-pr-5.example.com") => {
+    const [who, input] = [push(++run), { hostname, suggest: { room: "Garden", wires } }];
+    const { askId } = await ensure(f, who, input);
+    if (askId === undefined) return "asks nobody";
+    await (how === "once" ? f.approveOnce("jo", askId) : f.approve("jo", askId));
+    await f.approve("owner", askId);
+    expect(await ensure(f, who, input)).toMatchObject({ ok: true });
+    return f.sql
+      .exec("SELECT who FROM wires WHERE target_id='site-pr-5' AND id NOT LIKE 'w:%' ORDER BY who")
+      .toArray()
+      .map((each) => each["who"]);
+  };
+  // The recipe names its shares only after the first push.
+  expect(await send([], "once")).toEqual([]);
+  expect(await send([everyone], "once")).toEqual([]);
+  expect(await send([], "once")).toEqual([]);
+  expect(await send([everyone], "good")).toEqual(["everyone"]);
+  // Nobody read this one.
+  expect(await send([everyone, kim], "good")).toBe("asks nobody");
+  // Another address asks again, and what is there does not come twice.
+  expect(await send([everyone, kim], "once", "two.example.com")).toEqual(["everyone"]);
+  expect(await send([everyone, kim], "good", "two.example.com")).toEqual(["everyone", "kim"]);
+});
+
+scenario("a page about only the address says that once gives no share", async (f) => {
+  f.unshare();
+  f.grant("garden", "shop", { id: "free" });
+  f.grant("zone-example_com", "shop", { id: "zone", targetKind: "card", level: "use" });
+  f.changed();
+  const input = {
+    suggest: { room: "Garden", wires: [{ who: { kind: "member", name: "kim" }, level: "view" }] },
+  };
+  const { askId } = await ensure(f, push(1), input);
+  expect((await f.view("owner", askId!))!.effects).toContain("Approve once: no share comes from it.");
+  await f.approveOnce("owner", askId!);
+  expect(await ensure(f, push(1), input)).toMatchObject({ ok: true });
+  const view = (await f.view("owner", askId!))!;
+  expect(saidOnce(view, true)).toBe("an owner approved this once, and no share comes from it.");
+  // Unlike the yes to a push, this one stays: the preview has its address now.
+  expect(await ensure(f, push(2), input)).toMatchObject({ ok: true });
+});

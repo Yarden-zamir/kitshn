@@ -34,7 +34,7 @@ import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 
-import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 
 /** One suggested Wire after resolution: for an existing Member, for a leaf that an approval may create, or skipped. */
 export const SuggestedWireView = Schema.Struct({
@@ -396,6 +396,22 @@ export function writeWires(
   }
   return skipped;
 }
+
+/** Whether the card has this Wire already, with the same terms and without an end. */
+export const hasWire = (graph: Graph, cardId: CardId, wire: ApprovedWire): boolean =>
+  [...reviewGraph(graph).wires.values()].some(
+    (each) =>
+      each.targetKind === "card" &&
+      each.targetId === cardId &&
+      "memberId" in wire.who &&
+      each.who === wire.who.memberId &&
+      each.level === wire.level &&
+      (each.ops ?? []).join() === (wire.ops ?? []).join() &&
+      (each.ops === null) === (wire.ops === null) &&
+      each.needsPasskey === wire.needsPasskey &&
+      each.asks === wire.asks &&
+      each.endsAt === null,
+  );
 
 /** The suggestions of a request for whoever approves it. Only who reads addresses learns that somebody has one already. */
 export const suggestedFor = (
