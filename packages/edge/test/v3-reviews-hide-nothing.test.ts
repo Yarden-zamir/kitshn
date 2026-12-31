@@ -59,6 +59,19 @@ describe("a review leaves out nobody", () => {
     ])
       expect(effects).toContain(`${who} has use on "Site one" already, but only ${limit}. That limit goes.`);
   });
+  scenario("whose limit only moves, or becomes another one", async (f) => {
+    start(f);
+    const endsAt = Date.now() + DAY;
+    has(f, "x", "ann", "one", { level: "use", endsAt: Date.now() + 3_600_000 });
+    has(f, "y", "ben", "one", { level: "use", asks: "owner" });
+    const more = { level: "use", endsAt, requirements: [verification] };
+    expect((await says(f, sent(fresh(), "team", "one", { level: "use", endsAt }))).join()).toMatch(
+      /ann has use on "Site one" already, but only for a time\. From now on until \d+ \w+ \d{4}/,
+    );
+    expect((await says(f, sent(fresh(), "team", "one", more))).join()).toMatch(
+      /ben has use on "Site one" already, but only after a yes\. From now on with a passkey and until \d+/,
+    );
+  });
   scenario("who had more with a limit, and gets a part of it without one", async (f) => {
     start(f);
     has(f, "x", "ann", "one", { level: "control", asks: "owner" });
