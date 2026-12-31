@@ -7,6 +7,7 @@ import {
   buildWirePolicy,
   canonicalJson,
   covers,
+  coversScope,
   effectiveAudience,
   getLeaf,
   isApprover,
@@ -35,14 +36,7 @@ import {
   type WireRequirement,
 } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
-import {
-  affectedTargets,
-  decisionOf,
-  fingerprint,
-  reviewKey,
-  type AskSpec,
-  type Classified,
-} from "../kernel/asks.ts";
+import { decisionOf, fingerprint, reviewKey, type AskSpec, type Classified } from "../kernel/asks.ts";
 import { reviewMember } from "../kernel/graph.ts";
 import type { Caller } from "../kernel/op.ts";
 import type { CheckTrust } from "../plugins/signed-check.ts";
@@ -384,12 +378,17 @@ export function index(source: Source, trustVersion: string) {
       ...counting([...decision.eligible.values(), ...decision.deniers.values()].flat()),
       EVERYONE_MEMBER_ID,
     ]);
+    // The shares that this rests on: those that let the caller ask, and those that let an approver say yes. A share of
+    // somebody else at the same place, or one that is too small for a yes, leaves the request alone.
     const wireIds = new Set(paths);
-    const wireEdit = op === "wire.set" || op === "wire.delete";
-    const targets = wireEdit ? affectedTargets(graph, spec) : spec.requirements;
-    for (const need of [...targets, ...(requestedWire ? [requestedWire] : [])])
+    const needs = [
+      ...spec.requirements.map((need) => ({ ...need, ops: [need.op] })),
+      ...(requestedWire ? [{ ...requestedWire, ops: requestedWire.ops ?? [null] }] : []),
+    ];
+    for (const need of audience ? needs : [])
       for (const grant of effectiveAudience(graph, need, now).grants)
-        if (wireEdit || (audience && involved.has(grant.leafId))) wireIds.add(grant.source.wireId);
+        if (involved.has(grant.leafId) && need.ops.some((each) => coversScope(grant, need.level, each)))
+          wireIds.add(grant.source.wireId);
     const wires = input.wires.filter((w) => wireIds.has(w.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
     const checks = decision.rows
       .filter((r) => r.kind === "signed-check")
