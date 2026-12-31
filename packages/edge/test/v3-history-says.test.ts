@@ -1,5 +1,5 @@
 // History says what a change did then, whatever became of the share or the person since.
-import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { KITSHN_ROOM_ID, UNSEEN_PERSON } from "@kitshn/core";
 import type { HistoryChangeItem, HistoryItem, HistoryResponse } from "@kitshn/core/history";
 import { expect, it } from "vitest";
 import { putCard, putJob, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
@@ -16,7 +16,7 @@ async function seed() {
     for (const id of ["ana", "eli", "kim", "lou"])
       putMember(sql, { id, kind: "leaf", ...person(id), body: { name: id === "kim" ? "Kim" : id } } as never);
     putWire(sql, wire("w-ana", { targetId: KITSHN_ROOM_ID }));
-    // eli sees one Room and its Jobs, and no change.
+    // eli controls one Room.
     putWire(sql, wire("w-eli", { who: "eli", targetId: "work" }));
     putCard(sql, card("trip", { roomId: "work" }));
   });
@@ -139,7 +139,7 @@ it("keeps an own change after the share is gone, and says nothing new of the car
   const texts = async (who: string, query = "") =>
     (await history(who, query)).filter(isChange).map(({ summary }) => summary);
   await op("ana", "card.set_data", { cardId: "trip", notes: "hers" });
-  expect(await texts("eli")).toEqual(["card.set_data trip notes"]);
+  expect(await texts("eli")).toHaveLength(2);
   await op("ana", "wire.delete", { wireId: "w-eli" });
   await op("ana", "card.set_data", { cardId: "trip", name: "Merger" });
   await op("ana", "card.move", { cardId: "trip", toRoomId: "cellar" });
@@ -200,7 +200,8 @@ it("finds no own share by what somebody else made of it later, and shows no hidd
   });
   await op("ana", "wire.set", { ...wire, wireId, who: "lou", asks: null, endsAt: null });
   expect((await history("eli", "?q=kim")).filter(isChange)).toHaveLength(1);
-  expect((await history("eli", "?q=lou")).filter(isChange)).toEqual([]);
+  // What the owner made of it is a line of its own.
+  expect((await history("eli", "?q=lou")).filter(isChange)).toMatchObject([{ actorName: UNSEEN_PERSON }]);
   const setting = { cardId: "trip", capability: "values_meta", config: { keys: { TOKEN: { note: "x" } } } };
   const { changeId } = (await op("eli", "card.set_capability", setting)) as unknown as { changeId: string };
   // From now on eli may not read which keys there are.

@@ -249,6 +249,7 @@ function theRest(sql: SqlStorage) {
   );
   sql.exec("INSERT INTO blobs VALUES (?, 'image/png', ?)", LEAK, new Uint8Array([1]).buffer);
   sql.exec("INSERT INTO changes (at, member, summary, patch) VALUES (1, 'ana', ?, '[]')", LEAK);
+  sql.exec("INSERT INTO gone_card_ids VALUES ('app-1-pr-7', 1)");
   sql.exec(
     "INSERT INTO jobs (id, kind, caller, state, summary, created_at) VALUES ('job', 'deploy', 'ana', 'running', ?, 1)",
     LEAK,

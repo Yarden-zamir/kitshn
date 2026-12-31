@@ -5044,7 +5044,7 @@ describe("parity routes", () => {
     });
   });
 
-  it("GET /api/history: a viewer without change.read sees reachable jobs, own Asks and own changes, and no change of others", async () => {
+  it("GET /api/history: a viewer without change.read sees reachable jobs, own Asks and own changes, and those of others on a card that it controls", async () => {
     const { object, c1, askId } = await seedHistory();
     const bob = await historyOf(object, "bob");
     expect([bob.includeChanges, bob.items.map((item) => item.key)]).toEqual([false, ["job:j-site"]]);
@@ -5062,7 +5062,7 @@ describe("parity routes", () => {
     const own = `change:${String(changeId)}`;
     const read = async () => (await keysOf(object, "bob")).filter((key) => key.startsWith("change:"));
     // The older one is of the owner, on the same card.
-    expect(await read()).toEqual([own]);
+    expect(await read()).toEqual([own, `change:${c1}`]);
     expect(await keysOf(object, "bob", "?status=undoable")).toEqual([own]);
     const detail = async () =>
       (

@@ -250,7 +250,7 @@ export interface HistoryResponse {
    * stops after so many rows, and older entries can follow.
    */
   readonly next: string | null;
-  /** False for a viewer who does not read changes: the UI hides `Map & Cards` and `Undoable`. */
+  /** false: only what the reader did, and what others did where the reader controls it. */
   readonly includeChanges: boolean;
   /**
    * Running and failed entries in the scope (card, Room, actor, search), whatever the category and status.

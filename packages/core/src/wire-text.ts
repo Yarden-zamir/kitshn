@@ -33,6 +33,8 @@ const UNSEEN = ":hidden-";
 export const unseenApprover = (n: number) => (UNSEEN + n) as MemberId;
 export const isUnseenApprover = (id: string) => id.startsWith(UNSEEN);
 export const UNSEEN_PERSON = "somebody whom you do not see";
+/** A stored row for a person, who reads that something stands there and not the sign for it. */
+export const withoutUnseen = (text: string) => text.replace(/:hidden-\d+/g, "something that you do not see");
 
 type Members = { readonly members: ReadonlyMap<MemberId, Member> };
 // A single review can name the same people on many descendant Cards.

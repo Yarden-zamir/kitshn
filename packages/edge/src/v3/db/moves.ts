@@ -48,6 +48,7 @@ export const TABLE_FATES = {
   // Only favicons that kitshn fetched. A custom icon is in `card_icons`.
   blobs: "again",
   changes: "never",
+  gone_card_ids: "never",
   jobs: "never",
   job_causes: "never",
   commit_checks: "never",

@@ -50,6 +50,7 @@ const kernelTests = [
   "test/v3-held-tunnel.test.ts",
   "test/v3-copies.test.ts",
   "test/v3-return.test.ts",
+  "test/v3-history-places.test.ts",
   "test/v3-history-says.test.ts",
 ];
 

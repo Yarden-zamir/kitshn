@@ -189,8 +189,11 @@ export const TABLES = {
     summary TEXT NOT NULL,
     ${json("patch")},
     undoes INTEGER REFERENCES changes (id) ON DELETE SET NULL,
-    undo_blocked TEXT
+    undo_blocked TEXT,
+    places TEXT
   ) STRICT`,
+  // Up to which change the ID of a card meant one that is gone. A preview gets the same ID again (`kernel/change-places.ts`).
+  gone_card_ids: `CREATE TABLE IF NOT EXISTS gone_card_ids (card_id TEXT PRIMARY KEY, change_id INTEGER NOT NULL) STRICT, WITHOUT ROWID`,
   // `exit_code` and `signal`: how its process ended (`exit_code` is null when a signal ended it). `notify`: push the
   // caller at its end.
   jobs: `CREATE TABLE IF NOT EXISTS jobs (
@@ -1118,6 +1121,11 @@ export const ADDITIONS: readonly Addition[] = [
   {
     when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('values') WHERE name = 'set_at')",
     run: ['ALTER TABLE "values" ADD COLUMN set_at INTEGER'],
+  },
+  // Where a change happened, so that whoever controls the place can read it. An older one says nothing (kernel/change-places.ts).
+  {
+    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('changes') WHERE name = 'places')",
+    run: ["ALTER TABLE changes ADD COLUMN places TEXT"],
   },
   // Each person hears once that an Action fails, also one who could not hear its first failure.
   {

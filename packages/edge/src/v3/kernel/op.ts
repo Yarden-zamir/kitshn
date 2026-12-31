@@ -365,6 +365,7 @@ import {
 } from "./asks.ts";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
 import { afterPause } from "./commit-checks.ts";
+import { placesOf } from "./change-places.ts";
 import {
   Writer,
   approvedWires,
@@ -7931,6 +7932,7 @@ export function recordChange(
     patch: encodePatch(writer.patch),
     undoBlocked,
     undoes,
+    places: writer.before && placesOf(writer.patch, writer.before, wholeGraph(sql)),
   });
   return String(id) as ChangeId;
 }

@@ -1,7 +1,14 @@
 // The pure rules of the History panel: day groups, durations, the categories shared with the Worker, and the access
 // diff of one change that MatrixDiff shows.
 import { demoJob } from "../rooms/demo-exec.ts";
-import { buildGraph, type Card, type Wire, type WireId } from "@kitshn/core/client";
+import {
+  buildGraph,
+  type Card,
+  type CardId,
+  unseenApprover,
+  type Wire,
+  type WireId,
+} from "@kitshn/core/client";
 import { categoriesOf, hasStatus, type ChangeDetail, type HistoryItem } from "@kitshn/core/history";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
@@ -133,6 +140,12 @@ describe("changeDiff", () => {
     };
     const added = detail([{ table: "wires", id: wire.id, before: null, after: wire }]);
     expect(fieldChanges(added, graph)[0]?.label).toBe("sam → use Wire on riffle created");
+    // A machine that the reader does not see.
+    const hidden = { ...riffle, placeId: unseenApprover(0) as unknown as CardId };
+    const moved = detail([{ table: "cards", id: riffle.id, before: riffle, after: hidden }]);
+    expect(fieldChanges(moved, graph)[0]?.fields).toMatchObject([
+      { field: "placeId", after: "something that you do not see" },
+    ]);
     const diff = changeDiff(graph, added);
     expect(diff?.diff.tiers.use.find((chip) => chip.member.id === "sam")?.tone).toBe("gain");
     // An Undo reads the other way: sam loses the tier.

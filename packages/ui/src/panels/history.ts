@@ -13,6 +13,7 @@ import {
   type Wire,
   type WireId,
   isRecord,
+  withoutUnseen,
 } from "@kitshn/core/client";
 import {
   categoriesOf,
@@ -314,7 +315,7 @@ export interface FieldChange {
 }
 
 const text = (value: unknown): string | null =>
-  value === undefined ? null : typeof value === "string" ? value : JSON.stringify(value);
+  value === undefined ? null : withoutUnseen(typeof value === "string" ? value : JSON.stringify(value));
 
 const ROW_NOUN = {
   rooms: "Room",
@@ -359,6 +360,9 @@ export function fieldChanges(
   });
 }
 
+/** For whoever does not read every change. */
+export const WHOSE_CHANGES =
+  "You see your own changes, and what others did in the cards and Rooms that you control. Changes from before kitshn kept their place show only to an owner and to whoever made them.";
 /** The end of Activity: what kitshn does not keep any longer. */
 export const keptLine = ({ days, jobDays, changes }: HistoryKept) =>
   `kitshn keeps changes and requests for ${days} days, Jobs for ${jobDays}, and at most the newest ${changes.toLocaleString("en")} changes. An owner can change that in Settings.`;

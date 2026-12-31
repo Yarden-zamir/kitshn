@@ -342,6 +342,10 @@ describe("over the Worker", () => {
     for (const text of ["CANCELED", "Dana", "Not by the person whose name it has"])
       within(row).getByText(text);
     within(row).getByText("Dana and Sam");
+    // Whoever reads only a part hears which one.
+    screen.getByText(
+      /^You see your own changes, and what others did in the cards and Rooms that you control/,
+    );
     // kitshn does not know which login reads, so it does not say "another".
     within(row).getByText(
       (_, element) =>

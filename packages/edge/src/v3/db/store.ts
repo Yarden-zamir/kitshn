@@ -577,6 +577,8 @@ export const deleteCard = (sql: SqlStorage, id: string): void => {
   if (id.startsWith("app-") && !/-pr-\d+$/.test(id))
     putMeta(sql, APPS_DELETED, String(Number(appsDeleted(sql)) + 1));
   sql.exec("DELETE FROM cards WHERE id = ?", id);
+  // The change of this deletion comes after it. The removal of a preview is no change.
+  sql.exec("INSERT OR REPLACE INTO gone_card_ids SELECT ?, coalesce(max(id), 0) FROM changes", id);
   forgetWaiting(sql);
   // A machine takes its last report with it, and a card with values their revision.
   sql.exec(
@@ -1227,17 +1229,20 @@ export const addChange = (
   value: Omit<Change, "id" | "summary"> & {
     readonly summary: ChangeSummary;
     readonly undoBlocked?: string | null;
+    /** What it touched (`placesOf`). Without it, only an owner and `member` read the change. */
+    readonly places?: readonly (readonly string[])[] | null;
   },
 ): number => {
   const row = sql
     .exec<{ id: number }>(
-      "INSERT INTO changes (at, member, summary, patch, undoes,undo_blocked) VALUES (?, ?, ?, ?, ?,?) RETURNING id",
+      "INSERT INTO changes (at, member, summary, patch, undoes, undo_blocked, places) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
       value.at,
       value.member,
       typeof value.summary === "string" ? value.summary : value.summary.says,
       JSON.stringify(value.patch),
       value.undoes,
       value.undoBlocked ?? null,
+      value.places ? JSON.stringify(value.places) : null,
     )
     .one();
   return row.id;
@@ -1301,7 +1306,10 @@ export function pruneHistory(
   const kept = historyKept(sql);
   const jobs = pruneJobs(sql, now, kept);
   const changes = pruneChanges(sql, now, kept);
-  if (changes > 0) forgetLayouts(sql);
+  if (changes > 0) {
+    forgetLayouts(sql);
+    sql.exec("DELETE FROM gone_card_ids WHERE change_id < (SELECT min(id) FROM changes)");
+  }
   const requests = identityEnabled(sql) ? prunePastRequests(sql, now, kept) : 0;
   if (more || jobs === BATCH || changes === BATCH || requests === BATCH) deferRetention(sql, now);
   else putMeta(sql, RETENTION, String(now + DAY));

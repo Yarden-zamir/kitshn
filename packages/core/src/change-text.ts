@@ -2,6 +2,7 @@
 // page of an Undo uses the same words. Pure and free of `effect`, for the map and the Worker.
 import { isChange } from "./history.ts";
 import type { CardId, Graph, MemberId, RoomId } from "./model.ts";
+import { isUnseenApprover, UNSEEN_PERSON } from "./wire-text.ts";
 
 /** How the reader writes a time. */
 export interface Times {
@@ -158,10 +159,16 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
   const op = parts[0] ?? "";
   // An older text can hold a name here, which stays.
   const part = (kind: "card" | "room", id: string): Segment =>
-    resolveKey(kind, id, graph) ?? (/^[\da-f]{8}-[\da-f-]{27}$/.test(id) ? unseen(`${kind}:${id}`) : id);
+    resolveKey(kind, id, graph) ??
+    (isUnseenApprover(id)
+      ? `a ${kind === "card" ? "card" : "Room"} that you do not see`
+      : /^[\da-f]{8}-[\da-f-]{27}$/.test(id)
+        ? unseen(`${kind}:${id}`)
+        : id);
   const cardPart = (id: string) => part("card", id);
   const roomPart = (id: string) => part("room", id);
-  const memberPart = (id: string): Segment => resolveKey("member", id, graph) ?? id;
+  const memberPart = (id: string): Segment =>
+    resolveKey("member", id, graph) ?? (isUnseenApprover(id) ? UNSEEN_PERSON : id);
 
   if (!isChange(op)) return parseEntityText(summary, graph);
   const rest = parts.slice(1).join(" ");
