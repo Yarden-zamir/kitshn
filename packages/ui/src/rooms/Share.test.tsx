@@ -11,7 +11,9 @@ import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
+import { Identity } from "../ask/identity.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
+import { MapSharing } from "./MapSharing.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
@@ -119,7 +121,7 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
     const place = group ? within(await screen.findByRole("group", { name: group })) : screen;
     await user.click(await place.findByRole("button", { name }));
   };
-  return { open, matrix, click, read, runCall };
+  return { open, matrix, click, read, runCall, snapshot };
 }
 
 it("opens the inline Matrix from the map and copies the address without a Wire", async () => {
@@ -1359,6 +1361,62 @@ it("finds a person by address, and offers no second one", async () => {
   await click("Dana", "Who");
   await click("Review access");
   expect(read.mock.calls.at(-1)?.[0]).toMatchObject({ call: { op: "wire.set", input: { who: "dana" } } });
+});
+
+it("keeps what stands in the panel while kitshn has a new share and the map of the page does not", async () => {
+  const { matrix, click, runCall, read, snapshot } = fixture();
+  const login = new Identity(
+    { origin: location.origin, installation: "home", member: snapshot.viewer, email: "alice@example.test" },
+    Date.now() + 60_000,
+    vi.fn(),
+  );
+  const check = vi.fn(async () => ({
+    viewer: snapshot.viewer,
+    revision: "r1",
+    wires: new Map([direct, team].map((each) => [each.id, { ...each, requirements: [] }])),
+    methods: [],
+    trust: { defaultAgeMs: 0, providers: [] },
+    extendedWrites: true,
+    manageTrust: true,
+  }));
+  const client = { snapshot: check, access: () => read, editor: (source: object) => source };
+  const page = (map: typeof snapshot) => (
+    <MapSharing.Provider
+      value={
+        {
+          client,
+          login,
+          map,
+          receipts: [],
+          count: 0,
+          version: 0,
+          openInbox: vi.fn(),
+          refresh: vi.fn(),
+        } as never
+      }
+    >
+      {matrix()}
+    </MapSharing.Provider>
+  );
+  const view = render(page(snapshot));
+  await click("Share");
+  await typeAddress("dana@example.com{Enter}");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+  await click(/^(Share|Request approval)$/);
+  const waits = await screen.findByText("Open approval");
+  // The list of shares does not fit the map that the page has.
+  check.mockRejectedValueOnce(new Error("Another share"));
+  await act(async () => login.invalidate());
+  expect(screen.getByRole("alert").textContent).toBe("Could not check sharing for this account.");
+  expect(waits.isConnected).toBe(true);
+  // Nobody presses anything in it meanwhile.
+  expect(getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display).toBe("none");
+  view.rerender(page({ ...snapshot, graph: { ...snapshot.graph } }));
+  await act(async () => {});
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("Open approval")).toBe(waits);
+  expect(getComputedStyle(waits.closest<HTMLElement>(".matrix")!).display).not.toBe("none");
 });
 
 it("keeps a guest that waits for approval, and sends it again only once it is approved", async () => {
