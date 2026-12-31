@@ -116,6 +116,7 @@ import {
   OpFailure,
   pauseModeOf,
   NEWER_RUN_ASKS,
+  MoreThanHeld,
   NO_ASK_HINT,
   describeAsk,
   endOlder,
@@ -461,9 +462,12 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         const ask = (needs: readonly Requirement[]) => (find(needs) ?? []).filter((id) => id !== caller);
         if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
       } else if (!started && instead?.only && spec.owner) {
-        // They gave more than they hold. Without the right to do it, or to ask one person for it, they ask no owner.
+        // They gave more than they hold. Without the right to do it, or to ask somebody for it, they ask no owner.
         const { requirements } = spec;
-        if (evaluateRule(graph, { caller, passkey: true, requirements }, s.now()).verdict === "refuse")
+        if (
+          evaluateRule(graph, { caller, passkey: true, requirements }, s.now()).verdict === "refuse" &&
+          !scope.readers(caller, requirements, s.now())?.length
+        )
           return null;
       } else if (!started && instead?.only) {
         // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
@@ -854,7 +858,9 @@ export function gateSeveral(
     !readers?.length &&
     maintenance.readers(caller.memberId, call.requirements, s.now())?.length
   )
-    throw weak ? refused({ reason: "approvers-hold-less" }) : new OpFailure("refused", ONLY_GAINERS);
+    throw weak && call.approvers
+      ? new MoreThanHeld(call.approvers.gifts)
+      : new OpFailure("refused", ONLY_GAINERS);
   if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);

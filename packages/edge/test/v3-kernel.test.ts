@@ -5030,7 +5030,7 @@ describe("parity routes", () => {
     });
   });
 
-  it("GET /api/history: a viewer without change.read sees reachable jobs and own Asks, never changes", async () => {
+  it("GET /api/history: a viewer without change.read sees reachable jobs, own Asks and own changes, and no change of others", async () => {
     const { object, c1, askId } = await seedHistory();
     const bob = await historyOf(object, "bob");
     expect([bob.includeChanges, bob.items.map((item) => item.key)]).toEqual([false, ["job:j-site"]]);
@@ -5038,7 +5038,31 @@ describe("parity routes", () => {
     expect(await keysOf(object, "agent")).toContain(`ask:${askId}`);
     expect((await keysOf(object, "agent")).some((key) => key.startsWith("change:"))).toBe(false);
     expect(await keysOf(object, "stranger")).toEqual([]);
-    expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(403);
+    // As for a change that does not exist.
+    expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(404);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-own", { who: "bob", targetKind: "card", targetId: "app" })),
+    );
+    const { changeId } = (await op(object, "bob", "card.set_data", { cardId: "app", notes: "mine" })).body
+      .data!;
+    const own = `change:${String(changeId)}`;
+    const read = async () => (await keysOf(object, "bob")).filter((key) => key.startsWith("change:"));
+    // The older one is of the owner, on the same card.
+    expect(await read()).toEqual([own]);
+    expect(await keysOf(object, "bob", "?status=undoable")).toEqual([own]);
+    const detail = async () =>
+      (
+        await getJson<{ undoable: boolean; entries: unknown[] }>(
+          object,
+          "bob",
+          `/api/changes/${String(changeId)}`,
+        )
+      ).body;
+    expect(await detail()).toMatchObject({ undoable: true, entries: [{ table: "cards", id: "app" }] });
+    // Without the share, what the card holds now is none of theirs.
+    await inDb(object, (sql) => deleteWire(sql, "w-bob-own"));
+    expect((await detail()).entries).toEqual([]);
+    expect(await read()).toEqual([own]);
   });
 
   it("GET /api/changes/<id>: the rows before and after a change, and why it cannot be undone", async () => {

@@ -42,7 +42,7 @@ async function seed() {
     ((await send(who, `/api/history${query}`)) as HistoryResponse).items;
   const jobs = async (who: string) =>
     ((await send(who, "/api/jobs")) as { jobs: { callerName: string }[] }).jobs.map((job) => job.callerName);
-  return { object, op, history, jobs };
+  return { object, op, history, jobs, send };
 }
 const isChange = (item: HistoryItem): item is HistoryChangeItem => item.kind === "change";
 const shares = (items: readonly HistoryItem[]) =>
@@ -129,3 +129,85 @@ it("names somebody who was deleted, and only to whoever reads the changes", asyn
     sql.exec("DROP INDEX probe");
   });
 });
+
+it("keeps an own change after the share is gone, and says nothing new of the card", async () => {
+  const { object, op, history, send } = await seed();
+  await inDb(object, (sql) => putRoom(sql, { id: "cellar", parentRoomId: null, name: "Vaultroom" }));
+  const { changeId } = (await op("eli", "card.set_data", { cardId: "trip", notes: "mine" })) as unknown as {
+    changeId: string;
+  };
+  const texts = async (who: string, query = "") =>
+    (await history(who, query)).filter(isChange).map(({ summary }) => summary);
+  await op("ana", "card.set_data", { cardId: "trip", notes: "hers" });
+  expect(await texts("eli")).toEqual(["card.set_data trip notes"]);
+  await op("ana", "wire.delete", { wireId: "w-eli" });
+  await op("ana", "card.set_data", { cardId: "trip", name: "Merger" });
+  await op("ana", "card.move", { cardId: "trip", toRoomId: "cellar" });
+  expect(await texts("eli")).toEqual(["card.set_data trip notes"]);
+  expect((await history("eli")).filter(isChange)[0]).toMatchObject({ cardId: null, roomId: null });
+  for (const query of ["?q=merger", "?q=vaultroom", "?roomId=cellar", "?cardId=trip"])
+    expect(await texts("eli", query), query).toEqual([]);
+  expect(await send("eli", `/api/changes/${changeId}`)).toMatchObject({ entries: [] });
+  // Somebody else gets this Member, and did none of that.
+  const nora = { verifier: "person", externalId: "nora@example.com" };
+  await op("ana", "member.set", { memberId: "eli", kind: "leaf", name: "Nora", ...nora });
+  expect(await texts("nora")).toEqual([]);
+  expect(await send("nora", `/api/changes/${changeId}`)).toMatchObject({ error: { code: "not-found" } });
+});
+
+it("says of an own change neither a new name nor what became of the thing, once the share is gone", async () => {
+  const { object, op, history, send } = await seed();
+  const rest = { ops: null, needsPasskey: false, asks: null, endsAt: null };
+  const kims = { targetKind: "card", targetId: "trip", who: "kim", level: "view", ...rest };
+  await op("eli", "wire.set", { wireId: null, ...kims });
+  const made = (await op("eli", "card.create", {
+    name: "Box",
+    roomId: "work",
+    placeId: null,
+    capabilities: { values_meta: {} },
+  })) as unknown as { cardId: string; changeId: string };
+  const undoable = async () => (await history("eli")).filter(isChange).map((each) => each.undoable);
+  const why = async () =>
+    ((await send("eli", `/api/changes/${made.changeId}`)) as { undoBlockedReason: string }).undoBlockedReason;
+  expect([await undoable(), await why()]).toEqual([[true, true], null]);
+  expect(shares(await history("eli"))).toEqual([["wire.set", "Kim", null, "view"]]);
+  await op("ana", "wire.delete", { wireId: "w-eli" });
+  await op("ana", "member.set", { memberId: "kim", kind: "leaf", name: "Smith", verifier: "person" });
+  const before = await why();
+  await inDb(object, (sql) =>
+    sql.exec("INSERT INTO \"values\" (card_id, key, value) VALUES (?, 'TOKEN', 'x')", made.cardId),
+  );
+  expect(await why()).toBe(before);
+  expect(before).toMatch(/do not see any more/);
+  expect(await undoable()).toEqual([false, false]);
+  expect(shares(await history("eli"))).toEqual([["wire.set", "Kim", null, "view"]]);
+  expect((await history("eli", "?q=smith")).filter(isChange)).toEqual([]);
+});
+
+it("finds no own share by what somebody else made of it later, and shows no hidden card of a setting", async () => {
+  const { object, op, history, send } = await seed();
+  await inDb(object, (sql) => {
+    putRoom(sql, { id: "cellar", parentRoomId: null, name: "Vaultroom" });
+    putCard(sql, card("tools", { roomId: "cellar" }));
+  });
+  const wire = { targetKind: "card", targetId: "trip", level: "view", ops: null, needsPasskey: false };
+  const { wireId } = await op("eli", "wire.set", {
+    ...wire,
+    wireId: null,
+    who: "kim",
+    asks: null,
+    endsAt: null,
+  });
+  await op("ana", "wire.set", { ...wire, wireId, who: "lou", asks: null, endsAt: null });
+  expect((await history("eli", "?q=kim")).filter(isChange)).toHaveLength(1);
+  expect((await history("eli", "?q=lou")).filter(isChange)).toEqual([]);
+  const setting = { cardId: "trip", capability: "values_meta", config: { keys: { TOKEN: { note: "x" } } } };
+  const { changeId } = (await op("eli", "card.set_capability", setting)) as unknown as { changeId: string };
+  // From now on eli may not read which keys there are.
+  await inDb(object, (sql) => putWire(sql, wire_("card.*")));
+  const { entries } = (await send("eli", `/api/changes/${changeId}`)) as { entries: unknown };
+  const read = JSON.stringify(entries);
+  expect(read).toContain("values_meta");
+  expect(read).not.toContain("TOKEN");
+});
+const wire_ = (op: string) => wire("w-eli", { who: "eli", targetId: "work", ops: [op] });
