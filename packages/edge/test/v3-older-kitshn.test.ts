@@ -5,7 +5,7 @@ import { captureCopy, openCopy } from "../src/v3/kernel/copy.ts";
 import { testClock } from "./clock.ts";
 import { copyOf, ORIGIN, RECOVERY_KEY } from "./copy.ts";
 import { inDb, testEnv } from "./kernel.ts";
-import { tablesOf } from "./installation.ts";
+import { databaseOf, LEAVES, supported, wanted } from "./older-databases.ts";
 import worker, { testDatabase, TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 
 const databases = import.meta.glob<string>("./databases/used/*.sql", {
@@ -14,20 +14,7 @@ const databases = import.meta.glob<string>("./databases/used/*.sql", {
   eager: true,
 });
 
-const [changelog] = Object.values(
-  import.meta.glob<string>("../../../CHANGELOG.md", { query: "?raw", import: "default", eager: true }),
-);
-/** The last three supported versions, newest first. One whose text still has a part to write is not out yet. */
-const supported = changelog!
-  .split(/^## (?=\d)/m)
-  .slice(1)
-  .filter((section) => !section.includes("<!--"))
-  .map((section) => section.slice(0, section.indexOf("\n")).trim())
-  .slice(0, 3);
-/** The one that starts with kitshn 2 stays for good: only such an app does not say its repository. */
-const FROM_KITSHN_2 = "2026-12-23";
 const fileOf = (name: string) => `./databases/used/${name}.sql`;
-
 const ana = { verifier: "person", externalId: "ana@example.com", passkeyApp: true };
 const bob = { verifier: "person", externalId: "bob@example.com", passkeyApp: false };
 const repo = (name: string, oidcRepoId: string) => ({
@@ -71,8 +58,6 @@ const appsOf = (version: string) => {
 };
 for (const version of supported) if (version !== "3.0") Object.assign(apps, appsOf(version));
 
-/** The name of the version that leaves its database now. Empty in an ordinary run. */
-const { LEAVES } = testEnv as unknown as { LEAVES: string };
 let object = "";
 async function op(who: { readonly passkeyApp: boolean }, name: string, input: object) {
   const request = new Request(`https://kit.example.com/op/${who.passkeyApp ? "passkey/" : ""}${name}`, {
@@ -81,36 +66,6 @@ async function op(who: { readonly passkeyApp: boolean }, name: string, input: ob
     body: JSON.stringify(input),
   });
   return (await worker.fetch(request, testEnv)).json();
-}
-/** All of a database as statements, with a line `--` between them, as `testDatabase` takes it. */
-function databaseOf(sql: SqlStorage): string {
-  const value = (of: SqlStorageValue) =>
-    of instanceof ArrayBuffer
-      ? `X'${[...new Uint8Array(of)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}'`
-      : typeof of === "string"
-        ? `'${of.replaceAll("'", "''")}'`
-        : String(of);
-  const made = (type: string) =>
-    sql
-      .exec<{ sql: string }>(
-        "SELECT sql FROM sqlite_master WHERE type=? AND sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'",
-        type,
-      )
-      .toArray()
-      .map((row) => row.sql + ";");
-  const rows = tablesOf(sql).flatMap((table) => {
-    const columns = sql
-      .exec<{ name: string }>(`SELECT name FROM pragma_table_xinfo('${table}') WHERE hidden = 0`)
-      .toArray()
-      .map(({ name }) => `"${name}"`)
-      .join();
-    return sql
-      .exec(`SELECT ${columns} FROM "${table}"`)
-      .toArray()
-      .map((row) => `INSERT INTO "${table}" (${columns}) VALUES (${Object.values(row).map(value).join()});`);
-  });
-  const first = `-- A kitshn in use, as kitshn ${LEAVES} left it. Never edit it.\nPRAGMA defer_foreign_keys = ON;`;
-  return [first, ...made("table"), ...rows, ...made("index"), ...made("trigger")].join("\n--\n") + "\n";
 }
 /** The ID of each card, by its name. */
 const cards = () =>
@@ -220,7 +175,7 @@ describe.each(Object.entries(databases))("after an update of %s", (_, text) => {
 
 it.skipIf(LEAVES)("holds a database of each of the last three supported versions, and of kitshn 2", () => {
   // pnpm --filter @kitshn/edge run older-database <version>
-  expect(Object.keys(databases).toSorted()).toEqual([FROM_KITSHN_2, ...supported].map(fileOf).toSorted());
+  expect(Object.keys(databases).toSorted()).toEqual(wanted("used"));
 });
 
 it.runIf(LEAVES)("leaves its database, for the tests of later versions", async () => {
@@ -247,6 +202,6 @@ it.runIf(LEAVES)("leaves its database, for the tests of later versions", async (
     };
     await ok(id === undefined ? ana : repo("web", id), "deploy.ensure_card", call);
   }
-  const text = await inDb(object, databaseOf);
+  const text = await inDb(object, (sql) => databaseOf(sql, "A kitshn"));
   await expect(text).toMatchFileSnapshot(fileOf(LEAVES));
 });

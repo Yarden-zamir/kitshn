@@ -121,6 +121,7 @@ export default defineConfig({
                 DEV_DEMO: "1",
                 // A longer run of v3-gives-what-it-holds.test.ts: how many maps, and the seed.
                 GIVES: process.env.GIVES ?? "",
+                LEAVES: process.env.KITSHN_LEAVES ?? "",
                 // Only a request on the real host bootstraps owners; a localhost request seeds the demo first.
                 OWNER_EMAILS: "Owner@Example.com, second@example.com",
               },
