@@ -2759,6 +2759,7 @@ export type AdapterOperations = {
           readonly kind: "card";
           readonly caller: string;
           readonly partial: boolean;
+          readonly revision?: string;
           readonly name: string;
           readonly directWiresComplete: boolean;
           readonly wires: globalThis.ReadonlyArray<
@@ -2950,6 +2951,7 @@ export type AdapterOperations = {
           readonly kind: "room";
           readonly caller: string;
           readonly partial: boolean;
+          readonly revision?: string;
           readonly name: string;
           readonly directWiresComplete: boolean;
           readonly wires: globalThis.ReadonlyArray<
@@ -3191,11 +3193,17 @@ export type AdapterOperations = {
             } | null;
           }>;
         }
-      | { readonly kind: "unavailable"; readonly caller: string; readonly partial: boolean }
+      | {
+          readonly kind: "unavailable";
+          readonly caller: string;
+          readonly partial: boolean;
+          readonly revision?: string;
+        }
       | {
           readonly kind: "blocked";
           readonly caller: string;
           readonly partial: boolean;
+          readonly revision?: string;
           readonly reason:
             | "paused"
             | "missing-access"
@@ -3214,6 +3222,7 @@ export type AdapterOperations = {
           readonly approvalId?: string;
           readonly caller: string;
           readonly partial: boolean;
+          readonly revision?: string;
           readonly previous:
             | {
                 readonly targetKind: "room";
@@ -3387,6 +3396,7 @@ export type AdapterOperations = {
           readonly approvalId?: string;
           readonly caller: string;
           readonly partial: boolean;
+          readonly revision?: string;
           readonly previous:
             | {
                 readonly targetKind: "room";
@@ -3565,6 +3575,7 @@ export type AdapterOperations = {
           readonly approvalId?: string;
           readonly caller: string;
           readonly partial: boolean;
+          readonly revision?: string;
           readonly previous:
             | {
                 readonly targetKind: "room";

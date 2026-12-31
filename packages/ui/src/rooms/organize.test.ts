@@ -1,8 +1,9 @@
 import { type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mapRequestWatcher, watchMapRequests } from "../lib/map-requests.ts";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
-import { askReload, loginExpired, resetReload, watchPage } from "../lib/reload.ts";
+import { organize } from "./organize.ts";
 import { httpRoomsSource } from "./source.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { useRooms } from "./store.ts";
@@ -65,65 +66,8 @@ describe("one organization request", () => {
     }
   });
 
-  it("stops a socket replay when the Worker adds a passkey requirement", async () => {
-    const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const hook = renderHook(() => useRooms(source, () => {}));
-    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
-    const pending = await act(() => hook.result.current.run(name, input));
-    if (pending.ok || !("askId" in pending)) throw new Error("Missing Ask");
-    const spy = vi.spyOn(source, "call").mockResolvedValue({
-      ok: false,
-      error: { code: "passkey", message: "Passkey required" },
-    });
-    await act(() =>
-      source.asks.answer(
-        { askId: pending.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" },
-        { passkey: false, keepalive: false },
-      ),
-    );
-    await waitFor(() => expect(hook.result.current.notice).toContain("Passkey required"));
-    expect(spy.mock.calls).toEqual([[name, input, { interactive: false }]]);
-  });
-
-  it("finishes the approved change before the page reloads for a pressed button", async () => {
-    const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const hook = renderHook(() => useRooms(source, () => {}));
-    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
-    const pending = await act(() => hook.result.current.run(name, input));
-    if (pending.ok || !("askId" in pending)) throw new Error("Missing Ask");
-    const reload = vi.fn();
-    const stop = watchPage(reload);
-    try {
-      loginExpired(false);
-      askReload();
-      expect(reload).not.toHaveBeenCalled();
-      const sent = Promise.withResolvers<void>();
-      const send = source.call;
-      const spy = vi.spyOn(source, "call").mockImplementation(async (op, values, options) => {
-        await sent.promise;
-        return send(op, values, options);
-      });
-      await act(() =>
-        source.asks.answer(
-          { askId: pending.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" },
-          { passkey: false, keepalive: false },
-        ),
-      );
-      expect(spy).toHaveBeenCalledOnce();
-      expect(reload).not.toHaveBeenCalled();
-      // The map load after the change would say that the login works again.
-      vi.spyOn(source, "load").mockRejectedValue(new Error("offline"));
-      await act(async () => sent.resolve());
-      await waitFor(() => expect(reload).toHaveBeenCalledOnce());
-      expect(await spy.mock.results[0]!.value).toMatchObject({ ok: true });
-    } finally {
-      stop();
-      resetReload();
-    }
-  });
-
   it.each(["approve", "deny"] as const)(
-    "keeps the map intact until an answer and retries only on approval (%s)",
+    "keeps the map intact until an answer, and the approval makes the Room (%s)",
     async (answer) => {
       const source = demoRoomsSource({ latencyMs: 0, live: false });
       const spy = vi.spyOn(source, "call");
@@ -150,16 +94,16 @@ describe("one organization request", () => {
         expect((await source.load()).graph).toEqual(before);
         return;
       }
-      await waitFor(() => expect(hook.result.current.canUndo).toBe(true));
-      expect(spy.mock.calls).toEqual([
-        [name, input],
-        [name, input, { interactive: false }],
-      ]);
+      expect(spy.mock.calls).toEqual([[name, input]]);
       const after = (await source.load()).graph;
       const room = after.rooms.find((room) => room.name === input.name);
       expect(room?.parentRoomId).toBe("games");
       expect(after.cards.find((card) => card.id === "minecraft")?.roomId).toBe(room?.id);
-      expect(await source.call(name, input)).toEqual(await spy.mock.results[1]!.value);
+      // The same call again answers what was made.
+      expect(await act(() => hook.result.current.run(name, input))).toMatchObject({
+        ok: true,
+        data: { roomId: room?.id },
+      });
       expect(await source.call(name, { ...input, name: "Different" })).toMatchObject({
         ok: false,
         error: { code: "invalid" },
@@ -170,4 +114,34 @@ describe("one organization request", () => {
       expect((await source.load()).graph).toEqual(before);
     },
   );
+
+  it.each([
+    ["approved", { state: "consumed", ran: "done" }, "done", 1],
+    ["refused", { state: "denied" }, "stop", 0],
+  ] as const)("places a Room on the open page once it is made (%s)", async (_, end, kind, times) => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const requests = watchMapRequests("sam", vi.fn(), vi.fn());
+    onTestFinished(() => requests.close());
+    let asked = false;
+    const spy = vi.spyOn(source, "call").mockImplementation(async (op) => {
+      if (op === "ask.read") return { ok: true, data: { nextAction: { kind } } } as never;
+      if (asked) return { ok: true, data: { roomId: "made", changeId: "9" } } as never;
+      asked = true;
+      mapRequestWatcher()!("ask-1", { op: name, retry: vi.fn() });
+      return { ok: false, askId: "ask-1", identityRequest: true } as never;
+    });
+    const onCommit = vi.fn();
+    const { requestId: _id, ...plan } = input;
+    expect(await act(() => organize(hook.result.current, plan, { onCommit }))).toBeNull();
+    expect(onCommit).not.toHaveBeenCalled();
+    const view = { id: "ask-1", op: name, caller: "sam", expiresAt: Date.now() + 60_000, ...end };
+    await act(async () => requests.update([view as never]));
+    await waitFor(() => expect(spy.mock.calls.map(([op]) => op)).toContain("ask.read"));
+    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(times));
+    const sent = spy.mock.calls.flatMap(([op, values]) => (op === name ? [values] : []));
+    expect(sent).toEqual(Array(times + 1).fill(sent[0]));
+    if (times) expect(onCommit).toHaveBeenCalledWith("made");
+  });
 });

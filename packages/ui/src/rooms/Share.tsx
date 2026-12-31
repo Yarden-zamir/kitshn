@@ -52,7 +52,7 @@ import {
   type ReadAccess,
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
-import { ReadsAgain } from "./MapSharing.tsx";
+import { listOf, ReadsAgain } from "./MapSharing.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { reasonFor } from "../ask/identity.ts";
 import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
@@ -463,9 +463,8 @@ export function useSharing(props: Props) {
         setReview(result);
       } else {
         const result = await read({
-          _passive: true,
+          ...listOf(target),
           ...(proved && { proved }),
-          ...(target.targetKind === "room" ? { roomId: target.targetId } : { cardId: target.targetId }),
         });
         if (!active) return;
         if (

@@ -241,7 +241,7 @@ export interface AccessMatrixProps {
 }
 
 export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: AccessMatrixProps) {
-  const surface = useSharingSurface(props.store?.access);
+  const surface = useSharingSurface(props.store?.access, props.target);
   if (surface) {
     const status = (
       <div

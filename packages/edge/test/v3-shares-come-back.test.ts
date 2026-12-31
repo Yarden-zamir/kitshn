@@ -92,10 +92,18 @@ describe("a new Room with shares", () => {
     expect((await f.view("jo", asked.askId!))!.effects.join("\n")).toMatch(/kim .*Lab/);
     expect(labs(f)).toEqual([]);
     expect(await f.approve("jo", asked.askId)).toEqual({ accepted: true });
-    expect(await send()).toMatchObject({ ok: true });
+    await f.settle();
+    // Nobody has to send it again. Whoever does reads what was made.
     expect(labs(f)).toMatchObject([{ who: "kim" }]);
-    await send();
+    const made = await send();
+    expect(made).toMatchObject({ ok: true, data: { roomId: expect.any(String) } });
+    expect(await send()).toEqual(made);
     expect(labs(f)).toHaveLength(1);
+    const read = await f.op("bot", "ask.read", { askId: asked.askId });
+    expect(read.data).toMatchObject({
+      nextAction: { kind: "done" },
+      next: expect.stringMatching(/^Approved\. The Room/),
+    });
   });
   scenario("the yes counts for these shares only", async (f) => {
     setUp(f, [approval("jo")]);
@@ -104,7 +112,7 @@ describe("a new Room with shares", () => {
     const other = await f.op("bot", "organize.createRoomAndMove", room("two", ["kim", "shop"]));
     expect(other).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(other.askId).not.toBe(askId);
-    expect(labs(f)).toEqual([]);
+    expect(labs(f)).toMatchObject([{ who: "kim" }]);
   });
   scenario("asks both where two have to approve, and one of them is not enough", async (f) => {
     setUp(f, TWO);
