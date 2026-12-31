@@ -190,6 +190,7 @@ import {
   type KernelCall,
   portOf,
   portRequires,
+  startRequires,
   lookOps,
   lookLevel,
   isLook,
@@ -3778,7 +3779,7 @@ function confirmAtPage(
   if (kept(caller.onlyOn)) return sayYes();
   if (!page) throw refused({ reason: "asks-at-page" });
   // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
-  call.beforeAsk?.(false);
+  asIfSaid(() => call.beforeAsk?.(false));
   const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
   const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
   if (finished) viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
@@ -4972,11 +4973,16 @@ function pluginAskText(
     : askText(renderText(call.op.ask, rawInput, {}), []);
 }
 
-function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
+function targetLabel(
+  graph: Graph,
+  viewer: MemberId,
+  target: Target & Pick<Requirement, "unnamed">,
+  now: number,
+): string {
   if (!seesTarget(graph, viewer, target, now)) {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     // The ID of its card is the name of a domain.
-    return card && isZoneCard(card) ? "a domain that you do not see" : targetKey(target);
+    return card && isZoneCard(card) ? "a domain that you do not see" : (target.unnamed ?? targetKey(target));
   }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
@@ -7335,6 +7341,9 @@ function undoRequirements(
       }
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
+        // A Screen that comes back as the start takes that from the one of now, as a call does.
+        if (entry.capability === "screen")
+          again.push(...startRequires(graph, entry.cardId as CardId, entry.before?.config));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
         if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId)) {
           const card = graph.cards.get(entry.cardId as CardId)!;
@@ -7501,12 +7510,31 @@ const givesAccess = (op: string) =>
 
 // ── The ops ─────────────────────────────────────────────────────────────────
 
-/** `access/view`: whatever change takes the last Screen away brings a new one, as at the first start, in the same change. */
+/**
+ * `access/view`: whatever changes a Screen, one stays, and exactly one is the start. A new one comes for the last that goes.
+ * The one that a change names as the start takes that from the one before, in the same change.
+ */
 function screenStays(sql: SqlStorage, writer: Writer): void {
-  const touched = writer.patch.some(
-    (entry) => entry.table === "card_capabilities" && entry.capability === "screen",
+  const touched = writer.patch.flatMap((entry) =>
+    entry.table === "card_capabilities" && entry.capability === "screen" ? [entry] : [],
   );
-  if (!touched || store.hasScreen(sql)) return;
+  if (touched.length === 0) return;
+  const screens = store.screenConfigs(sql);
+  const starts = (config: JsonObject | undefined) => config?.["start"] === true;
+  if (screens.size > 0) {
+    const named = touched.findLast(
+      ({ cardId, before }) => starts(screens.get(cardId)) && !starts(before?.config),
+    );
+    const ids = [...screens.keys()];
+    const start = named?.cardId ?? ids.find((id) => starts(screens.get(id))) ?? ids[0];
+    for (const [id, { start: old, ...config }] of screens)
+      if ((old === true) !== (id === start))
+        writer.capability(id, "screen", {
+          config: id === start ? { ...config, start: true } : config,
+          grantedBy: null,
+        });
+    return;
+  }
   const id = `screen-${crypto.randomUUID()}`;
   writer.card(id, {
     id,
@@ -7899,8 +7927,11 @@ function writeMetadata(
   switch (call.op) {
     case "card.set_data": {
       // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
-      const { cardId, ...fields } = call.input;
+      const { cardId, was = {}, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
+      for (const each of ["name", "notes"] as const)
+        if (was[each] !== undefined && was[each] !== card[each])
+          throw refused({ reason: "settings-changed" });
       writer.cardRow(cardId, {
         ...card,
         ...(fields.name === undefined ? {} : { name: fields.name }),

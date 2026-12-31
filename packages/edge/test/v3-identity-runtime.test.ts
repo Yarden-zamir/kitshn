@@ -521,11 +521,11 @@ scenario(
     expect(await commit()).toEqual({ state: "committed" });
     expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
     expect(
-      sql.exec("SELECT member,summary,patch FROM changes WHERE summary='sharing.update'").toArray(),
+      sql.exec("SELECT member,summary,patch FROM changes WHERE summary GLOB 'wire.set *'").toArray(),
     ).toEqual([
       {
         member: "jo",
-        summary: "sharing.update",
+        summary: `wire.set ${proposal.wires[0]!.id} on card:app`,
         patch: JSON.stringify([{ table: "wires", id: proposal.wires[0]!.id, before: null }]),
       },
     ]);
@@ -1250,7 +1250,7 @@ scenario(
       await (await jo.post("sharing/status", { requestId }, { "cf-access-jwt-assertion": renewed })).json(),
     ).toEqual({ state: "committed" });
     expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
-    expect(sql.exec("SELECT 1 FROM changes WHERE summary='sharing.update'").toArray()).toHaveLength(1);
+    expect(sql.exec("SELECT 1 FROM changes WHERE summary GLOB 'wire.set *'").toArray()).toHaveLength(1);
   },
 );
 

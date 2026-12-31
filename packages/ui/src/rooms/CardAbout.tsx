@@ -17,8 +17,10 @@ interface Draft {
   /** null: untouched, so it follows a change that somebody else makes. */
   readonly name: string | null;
   readonly notes: string | null;
+  /** What stood there when this person began to type over it. */
+  readonly was: { readonly name?: string; readonly notes?: string };
 }
-const UNTOUCHED: Draft = { name: null, notes: null };
+const UNTOUCHED: Draft = { name: null, notes: null, was: {} };
 /** What somebody typed stays in this tab when they close the card, until they save or reset it. */
 function useDraft(viewer: MemberId, cardId: string) {
   const key = draftKey(viewer, cardId);
@@ -79,13 +81,26 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
     ...(title !== card.name ? { name: title } : {}),
     ...(notes !== card.notes ? { notes } : {}),
   };
+  /** What somebody else changed since this person began to type over it. */
+  const theirs = (["name", "notes"] as const).filter(
+    (field) => changed[field] !== undefined && (draft.was[field] ?? card[field]) !== card[field],
+  );
+  /** `text`: null for what stands on the card, so it follows the card again. */
+  const type = (field: "name" | "notes", text: string | null) => {
+    const { [field]: before = card[field], ...was } = draft.was;
+    setDraft({ ...draft, [field]: text, was: text === null ? was : { ...was, [field]: before } });
+  };
   const nameError = title === "" ? "Give the card a name." : null;
   const ready = Object.keys(changed).length > 0 && nameError === null && !saving;
   const reset = () => setDraft(UNTOUCHED);
-  const save = async () => {
+  const save = async (over = draft.was) => {
     setSaving(true);
     setAlert(null);
-    const result = await store.run("card.set_data", { cardId: card.id, ...changed });
+    const was = {
+      ...(changed.name === undefined ? {} : { name: over.name ?? card.name }),
+      ...(changed.notes === undefined ? {} : { notes: over.notes ?? card.notes }),
+    };
+    const result = await store.run("card.set_data", { cardId: card.id, ...changed, was });
     setSaving(false);
     if (!result.ok) setAlert(resultNotice(result) ?? "The card was not saved.");
     else reset();
@@ -96,7 +111,8 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
       aria-label="Name and notes"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) void save();
+        // They read what the other one wrote, so theirs is what this one replaces.
+        if (ready) void save(theirs.length > 0 ? {} : draft.was);
       }}
     >
       <Field
@@ -104,28 +120,39 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
         value={name}
         maxLength={CARD_NAME_MAX}
         error={nameError}
-        onChange={({ target }) =>
-          setDraft({ ...draft, name: target.value === card.name ? null : target.value })
-        }
+        onChange={({ target }) => type("name", target.value === card.name ? null : target.value)}
       />
       <TextArea
         label="Notes"
         value={notes}
         rows={3}
         placeholder="What this card is for"
-        onChange={(next) => setDraft({ ...draft, notes: next === card.notes ? null : next })}
+        onChange={(next) => type("notes", next === card.notes ? null : next)}
       />
       {notes.length > MAX_NOTES && <span className="field-error">At most {MAX_NOTES} characters.</span>}
+      {theirs.length > 0 && (
+        <div className="card-about-meanwhile" role="status">
+          <span>
+            Somebody changed the {theirs.join(" and the ")} meanwhile. What you typed is not saved yet. Now it
+            says:
+          </span>
+          {theirs.map((field) => (
+            <p key={field} className="card-notes">
+              {card[field] || "Nothing"}
+            </p>
+          ))}
+        </div>
+      )}
       <span className="card-about-actions">
         <GateTag gate={gate} />
         <Button size="sm" disabled={saving || Object.keys(changed).length === 0} onClick={reset}>
-          Reset
+          {theirs.length > 0 ? "Keep theirs" : "Reset"}
         </Button>
         <Button type="submit" size="sm" variant="primary" disabled={!ready || notes.length > MAX_NOTES}>
-          {saving ? "Saving…" : "Save"}
+          {saving ? "Saving…" : theirs.length > 0 ? "Save mine" : "Save"}
         </Button>
       </span>
-      {alert !== null && (
+      {alert !== null && theirs.length === 0 && (
         <p className="matrix-alert" role="alert">
           {alert}
         </p>

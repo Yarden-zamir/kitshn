@@ -2,7 +2,16 @@
 // real curl, and the Worker that it uploads runs in workerd with its Durable Object and its bucket. Access is here only
 // the keys that sign a login, so nothing shows that Cloudflare itself lets somebody through.
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -85,7 +94,10 @@ export class LocalCloudflare {
   waitsAtOnce = false;
   private bindings: Binding[] = [];
   private secrets = new Map<string, string>();
+  /** How many versions there are, which one runs, and what each one is. */
   private versions = 0;
+  private live = 0;
+  private readonly uploaded = new Map<string, { worker: string; bindings: Binding[] }>();
   private made = 0;
   private running: Miniflare | null = null;
   private keys!: Awaited<ReturnType<typeof generateKeyPair>>;
@@ -100,7 +112,9 @@ export class LocalCloudflare {
     private readonly host = HOST,
     /** The build of `packages/ui`, for a test that opens the page of kitshn itself. */
     private readonly pages: string | null = null,
-  ) {}
+  ) {
+    this.ownAddress = `POST /accounts/${account}/workers/scripts/kitshn/subdomain`;
+  }
 
   async start(): Promise<this> {
     this.keys = await generateKeyPair("RS256");
@@ -123,7 +137,8 @@ export class LocalCloudflare {
         if (url.startsWith("/site/")) {
           this.asked.push(url.slice("/site".length));
           // Without an address, no request of the installer reaches kitshn.
-          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === this.host))
+          const free = this.host.endsWith(".workers.dev") && this.writes.includes(this.ownAddress);
+          if (this.silent || !(free || this.lists["domains"]!.some((each) => each["hostname"] === this.host)))
             return void request.socket.destroy();
         }
         const answer = url.startsWith("/site/")
@@ -152,10 +167,17 @@ export class LocalCloudflare {
     rmSync(this.dir, { recursive: true, force: true });
   }
 
-  /** Runs `public/install`, without a terminal or with one on which somebody types `typed`. */
-  async install(env: Record<string, string>, typed?: string) {
+  /** Gives the Worker its address below workers.dev. */
+  private readonly ownAddress: string;
+
+  /** Runs the installer, without a terminal or with one on which somebody types `typed`. */
+  async install(
+    env: Record<string, string>,
+    typed?: string,
+    script = join(import.meta.dirname, "../../public/install"),
+    ...args: string[]
+  ) {
     const real = (process.env["PATH"] ?? "").split(":");
-    let script = join(import.meta.dirname, "../../public/install");
     rmSync(join(this.dir, "stty"), { force: true });
     if (typed !== undefined) {
       // As in install.test.ts: only the device is another one, and `stty` notes what it hides.
@@ -175,7 +197,7 @@ export class LocalCloudflare {
       for (const [name, text] of Object.entries(CLOCK_PROGRAMS))
         writeFileSync(join(this.dir, name), text, { mode: 0o755 });
     }
-    const child = spawn("sh", [script], {
+    const child = spawn("sh", [script, ...args], {
       // A new session has no terminal, also when a person runs these tests in one.
       detached: true,
       env: {
@@ -196,6 +218,14 @@ export class LocalCloudflare {
     return { status, text };
   }
 
+  /** The files of the databases of one class of Durable Objects. */
+  databases(name: "Kitshn" | "SiteDO"): string[] {
+    const data = join(this.dir, "data");
+    return readdirSync(data, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.includes(`kitshn-${name}/`) && /\/[0-9a-f]{64}\.sqlite$/.test(file))
+      .map((file) => join(data, file));
+  }
+
   /** A file of the bucket. */
   async bucket() {
     if (this.running === null) await this.run();
@@ -209,6 +239,11 @@ export class LocalCloudflare {
   visit(path: string, init: object = {}): Promise<Response> {
     if (this.running === null) return Promise.resolve(new Response("no such host", { status: 502 }));
     return this.running.dispatchFetch(`https://${this.host}${path}`, init) as unknown as Promise<Response>;
+  }
+
+  /** What a visitor without a login gets at any address of this kitshn. */
+  open(url: string): Promise<Response> {
+    return this.running!.dispatchFetch(url, { redirect: "manual" }) as unknown as Promise<Response>;
   }
 
   /** What Access adds to a request that it lets through: the login of a person, or a service token. */
@@ -237,14 +272,14 @@ export class LocalCloudflare {
   }
 
   /** A call of a person with the login that Access gives after their code, or after their passkey. */
-  async as(email: string, path: string, input?: object, passkey = false) {
+  async as(email: string, path: string, input?: object, passkey = false, method = "POST") {
     const token = await this.login(
       { email },
       this.variable(passkey ? "ACCESS_PASSKEY_AUD" : "ACCESS_ADMIN_AUD")!,
     );
     return await this.visit(path, {
       headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
-      ...(input === undefined ? {} : { method: "POST", body: JSON.stringify(input) }),
+      ...(input === undefined ? {} : { method, body: JSON.stringify(input) }),
     });
   }
 
@@ -293,8 +328,7 @@ export class LocalCloudflare {
           outboundService: (request: Request) => this.outside(request),
         },
       ],
-      durableObjectsPersist: join(this.dir, "objects"),
-      r2Persist: join(this.dir, "bucket"),
+      resourcePersistencePath: join(this.dir, "data"),
     } as never);
     if (this.running === null) this.running = new Miniflare(options);
     else await this.running.setOptions(options);
@@ -318,8 +352,16 @@ export class LocalCloudflare {
     return this.internet(request);
   }
 
-  private readonly versionId = (version = this.versions) =>
+  private readonly versionId = (version = this.live) =>
     `00000000-0000-4000-8000-${String(version).padStart(12, "0")}`;
+
+  /** A new version of the Worker, which runs from now on. */
+  private async release(): Promise<string> {
+    this.live = this.versions += 1;
+    this.uploaded.set(this.versionId(), { worker: this.worker, bindings: this.bindings });
+    await this.run();
+    return this.versionId();
+  }
 
   private async api(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -352,22 +394,37 @@ export class LocalCloudflare {
       this.bindings = metadata.bindings.filter(({ type }) => type !== "secret_text");
       for (const { type, name, text } of metadata.bindings)
         if (type === "secret_text") this.secrets.set(name, text ?? "");
-      const version = this.versionId((this.versions += 1));
+      const version = this.versionId(this.versions + 1);
       if (this.overtaken) {
         this.versions += 1;
         this.bindings = this.bindings.map((each) =>
           each.name === "KITSHN_CHECK_KEY" ? { ...each, text: "k".repeat(43) } : each,
         );
       }
-      await this.run();
+      await this.release();
       return answer({ deployment_id: version.replaceAll("-", "") });
+    }
+    // The installers from before 22 December 2026 write each secret on its own.
+    if (path === `${script}/kitshn/secrets` && method === "PUT") {
+      const { name, text } = (await request.json()) as { name: string; text: string };
+      this.secrets.set(name, text);
+      await this.release();
+      return answer({ name, type: "secret_text" });
     }
     const secret = /\/scripts\/kitshn\/secrets\/([^/]+)$/.exec(path)?.[1];
     if (secret !== undefined && method === "DELETE") {
       if (this.keepsSecrets || !this.secrets.delete(secret)) return refuse(404, 10056, "not found");
-      this.versions += 1;
-      await this.run();
+      await this.release();
       return answer(null);
+    }
+    if (path === `${script}/kitshn/deployments` && method === "POST") {
+      const { versions } = (await request.json()) as { versions: { version_id: string }[] };
+      const before = this.uploaded.get(versions[0]!.version_id);
+      if (before === undefined) return refuse(404, 10007, "not found");
+      this.live = Number(versions[0]!.version_id.split("-").at(-1));
+      ({ worker: this.worker, bindings: this.bindings } = before);
+      await this.run();
+      return answer({ id: "deployment" });
     }
     switch (`${method} ${path}`) {
       case "GET /user/tokens/verify":
@@ -382,6 +439,11 @@ export class LocalCloudflare {
         return answer([{ id: "pin", type: "onetimepin" }]);
       case `GET /accounts/${this.account}/access/custom_pages`:
         return refuse(403, 10000, "Authentication error");
+      case `GET /accounts/${this.account}/workers/subdomain`:
+        return answer({ subdomain: this.host.split(".")[1] });
+      // The Worker of a page with a free address.
+      case `POST /accounts/${this.account}/workers/workers`:
+        return answer({ id: `worker-${++this.made}` });
       case `GET ${script}`:
         return answer(
           installed ? [{ id: "kitshn", tag: "t", etag: String(this.versions), migration_tag: "v2" }] : [],
@@ -396,12 +458,14 @@ export class LocalCloudflare {
             })
           : refuse(404, 10007, "not found");
       case `GET ${script}/kitshn/versions`:
-        return answer({ items: [{ id: this.versionId() }] });
-      case `GET ${script}/kitshn/versions/${this.versionId()}`:
+        return answer({ items: [{ id: this.versionId(this.versions) }] });
+      case `GET ${script}/kitshn/versions/${this.versionId(this.versions)}`:
         return answer({
-          id: this.versionId(),
+          id: this.versionId(this.versions),
           resources: { bindings: [...this.secrets.keys()].map((name) => ({ type: "secret_text", name })) },
         });
+      case `GET ${script}/kitshn/secrets`:
+        return answer([...this.secrets.keys()].map((name) => ({ type: "secret_text", name })));
       case `GET ${script}/kitshn/deployments`:
         return answer({ deployments: [{ versions: [{ version_id: this.versionId(), percentage: 100 }] }] });
       case `POST ${script}/kitshn/assets-upload-session`:

@@ -1069,6 +1069,27 @@ describe("the kept names", () => {
     expect((await tab(["jobs", ""], env)).names).toEqual(["logs", "attach", "stop"]);
   });
 
+  it("a key that needs a passkey shows no names, opens no page and says the same as any refusal", async () => {
+    const line = async (code: string) => {
+      rmSync(join(dir, "cache"), { recursive: true, force: true });
+      await kitshn((path) =>
+        path === "/op/secrets.names" ? refuse("Confirm with your passkey.", code) : undefined,
+      );
+      await tab(["vault", "get", ""]);
+      const { it, out, err } = io();
+      const openUrl = vi.fn();
+      const words = ["__complete", "--shell", "zsh", "--", "vault", "get", "personal-tokens", ""];
+      expect(await runCli(words, { ...it, openUrl })).toBe(EXIT.ok);
+      expect([err, openUrl.mock.calls]).toEqual([[], []]);
+      const asked = server!.calls
+        .filter(({ path }) => path.endsWith("secrets.names"))
+        .map(({ path }) => path);
+      expect(asked).toEqual(["/op/secrets.names"]);
+      return out;
+    };
+    expect(await line("passkey")).toEqual(await line("refused"));
+  });
+
   it("go when kitshn refuses them", async () => {
     let allowed = true;
     await kitshn((path) => (path === "/op/state.read" && !allowed ? refuse("no") : undefined));

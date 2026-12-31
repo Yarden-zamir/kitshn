@@ -117,6 +117,9 @@ export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null):
   return place === undefined ? (unseenPlace(placeId) ?? HIDDEN_PLACE) : cardFace(place).title;
 }
 
+/** Where a card opens on the map of this kitshn, for whoever has access to it. */
+export const cardLink = (cardId: CardId) => `${location.origin}/#card/${encodeURIComponent(cardId)}`;
+
 /** The face of a card (title, icon, status, address): its name, and the config of its look. */
 export function cardFace(card: Card): CardFace {
   const body: Record<string, unknown> = lookConfig(card);
