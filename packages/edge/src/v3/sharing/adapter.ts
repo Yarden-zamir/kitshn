@@ -87,14 +87,25 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
   allow(decision.decision, {
     reason: decision.refused === "missing" ? "needs-control" : decisionReasons[decision.refused!],
   });
-  const effects = [
-    ...decision.ask.effects,
-    ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label),
-  ];
+  const { kinds, effects: said } = operation.spec;
+  const shown = said.filter((_, at) => kinds[at] !== "detail");
+  const effects = [...shown, ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label)];
+  // What stands behind each line: the names that it only counts, or its exact terms.
+  const details: Record<string, string> = {};
+  let last = -1;
+  for (const [at, text] of said.entries()) {
+    if (kinds[at] !== "detail") last += 1;
+    if (kinds[at] !== "detail" || last < 0) continue;
+    // Names stand below their sentence here, so it is not said a second time.
+    const sentence = shown[last]!.replace(/\.$/, "") + ": ";
+    const behind = text.startsWith(sentence) ? text.slice(sentence.length) : text;
+    details[last] = details[last] === undefined ? behind : details[last] + "\n" + behind;
+  }
   return {
     proposal,
     reviewKey: decision.ask.scopeDigest,
     effects,
+    ...(Object.keys(details).length === 0 ? {} : { details }),
     before: before.snapshot,
     after: after.snapshot,
   };
@@ -146,9 +157,9 @@ export async function sharingRoute(
   allow(proposal.viewer === member, { reason: "another-account" });
   await checkKeys(proposal.trust?.providers);
   authenticate();
-  const { reviewKey, effects } = plan(s, h, proposal, login!.sessionRef);
+  const { reviewKey, effects, details } = plan(s, h, proposal, login!.sessionRef);
   // Only a page or a command line from before 3.1 looks at `revisionProof`. It needs one to get to its clear refusal.
-  return { proposal, reviewKey, effects, revisionProof: "none" };
+  return { proposal, reviewKey, effects, ...(details && { details }), revisionProof: "none" };
 }
 export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const now = s.now();

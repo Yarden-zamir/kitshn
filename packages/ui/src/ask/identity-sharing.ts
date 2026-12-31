@@ -44,6 +44,8 @@ export interface IdentityReview {
   readonly reviewKey: string;
   /** Authority-computed changes including affected descendants, external omissions and proof needs. */
   readonly effects: readonly string[];
+  /** By the place of an effect: the names that it only counts, or its exact terms. */
+  readonly details?: Readonly<Record<string, string>>;
   readonly blocked?: string;
 }
 export interface IdentitySharing {

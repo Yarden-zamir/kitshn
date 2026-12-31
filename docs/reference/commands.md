@@ -339,7 +339,7 @@ kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
 
-**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--ask-at-page` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval [s]` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--names` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--ask-at-page` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval [s]` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
