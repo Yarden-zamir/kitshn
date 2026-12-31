@@ -28,8 +28,8 @@ const RELEASES = {
     "kitshn-install.sh": "85700ec6d9b8f3f08b1181bac03485a48065f6479c5b894918ad9fa0e44b6fe3",
   },
   /** kitshn 3.1, which changes an older one over to its approvals. */
-  "54815f44ff4a": {
-    "kitshn-edge.tar.gz": "10d6c041d52ee3491976831c94a2ca258e9f9b433557120aa92d7c4c7ca7a42e",
+  "9773de82be56": {
+    "kitshn-edge.tar.gz": "0683abf091dfc500d5207391b67f844c88380ffe8c96e349ee6f4f03a9ce58f3",
     "kitshn-install.sh": "9d01a826446b2cd7724394001f70b514f9701537ece00c35a6c5df19cf18ea24",
   },
 } as const;
