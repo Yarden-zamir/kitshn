@@ -77,6 +77,7 @@ import {
   type Described,
   isDeploy,
   isMapOperation,
+  isShareCall,
   lastYesMakes,
   projectIdentity,
   type Projection,
@@ -616,6 +617,7 @@ type Asking = Asker &
   Partial<
     Pick<
       Caller,
+      | "over"
       | "ask"
       | "device"
       | "lately"
@@ -1011,7 +1013,13 @@ export function gateSeveral(
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
   const reference = app ? null : command?.requestReference();
   const { tryOut, onAsk } = call;
-  const finish = tryOut && (() => project(tryOut()));
+  const finish =
+    tryOut &&
+    (() => {
+      const finished = tryOut();
+      // A share says all of it from its call, and only what somebody may not give alone needs the finished map.
+      return isShareCall(op) && !caller.over ? projection : project(finished);
+    });
   const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
