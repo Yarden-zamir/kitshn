@@ -52,12 +52,14 @@ export function meterStorageSql(storage: DurableObjectStorage, outside?: SqlScop
 
 export function trackSql(sql: SqlStorage) {
   const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+  const ran: (readonly [statement: string, first: SqlStorageValue | undefined])[] = [];
   const tracked = new Proxy(sql, {
     get(target, key) {
       if (key !== "exec") return Reflect.get(target, key, target);
       return (statement: string, ...args: SqlStorageValue[]) => {
         const cursor = target.exec(statement, ...args);
         cursors.push(cursor);
+        ran.push([statement, args[0]]);
         return cursor;
       };
     },
@@ -71,6 +73,16 @@ export function trackSql(sql: SqlStorage) {
       rowsWritten: cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0),
       truncated: false,
     }),
+    /** For tests: each statement that wrote, after its rows and before its first value, which is the key in `meta`. */
+    writes: () =>
+      cursors.flatMap(({ rowsWritten }, at) => {
+        const [statement, first] = ran[at]!;
+        return rowsWritten > 0
+          ? [
+              `${rowsWritten} ${statement.replace(/\s+/g, " ").slice(0, 100)} | ${JSON.stringify(first)?.slice(0, 40)}`,
+            ]
+          : [];
+      }),
   };
 }
 

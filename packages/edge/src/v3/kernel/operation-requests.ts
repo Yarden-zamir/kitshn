@@ -35,6 +35,7 @@ import {
   type Target,
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
+  passOn,
 } from "@kitshn/core";
 import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
@@ -1871,8 +1872,8 @@ export async function requestStatus(
                     : view.state === "pending" && waitsForCaller(sessions.sql, id)
                       ? [
                           STATUS.pending[0],
-                          `Waiting for the passkey of ${callerName}. Only they can open askUrl and confirm it there. Then read this request again.`,
-                          STATUS.pending[2],
+                          `Waiting for a passkey. ${passOn("askUrl", callerName)} Then read this request again.`,
+                          { kind: "wait", onApproval: "returnToClient", onlyCaller: true },
                         ]
                       : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
@@ -1954,7 +1955,7 @@ const STATUS: Record<
 > = {
   pending: [
     "pending",
-    "Waiting for approval. Share askUrl with the approvers, then read this request again.",
+    `Waiting for approval. ${passOn("askUrl", null)} Then read this request again.`,
     { kind: "wait", onApproval: "returnToClient" },
   ],
   ready: [

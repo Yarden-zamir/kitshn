@@ -15,6 +15,7 @@ import {
   lastsAnHour,
   type NextStep,
   noRequest,
+  passOn,
   writtenConditions,
 } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
@@ -447,7 +448,7 @@ import {
   type Says,
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
-import { digest } from "../identity/session.ts";
+import { digest, Refused } from "../identity/session.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
@@ -1121,6 +1122,7 @@ export function toOpError(error: unknown): OpError {
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
+  if (error instanceof Refused) return toOpError(refused(error.refusal));
   if (dailyLimit(error)) throw error;
   console.error("kernel op failed", error);
   return { code: "internal", message: "The op failed inside kitshn." };
@@ -7134,7 +7136,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
-      return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
+      return step(`Waiting for approval. ${passOn("askUrl", null)} Then read this Ask again.`, {
         kind: "wait",
         onApproval: spec.run ? "startJob" : spec.applies ? "takesEffect" : "returnToClient",
       });
