@@ -42,13 +42,13 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type AskNames,
   type JsonObject,
   type MemberId,
   type Requirement,
   type SiteRelease,
   type SiteArtifactFile,
   BY_CALL,
-  line,
   lost,
   said,
   withHostnames,
@@ -94,7 +94,7 @@ import {
 } from "../plugins/release-shows.ts";
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { moveLines, callerRepo } from "./asks.ts";
+import { goneLines, moveLines, callerRepo } from "./asks.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -221,7 +221,7 @@ interface Plan {
   lent?: Requirement[];
   /** The request that it started on. The start used it up. */
   combinedId?: string;
-  /** The moves from before 3.0 whose old app it removes, as its request said. */
+  /** The unfinished moves whose old app it removes, as its request said. */
   removes?: readonly string[];
   /** The functions and commands that its people approved with it. kitshn stores them when it is live. */
   events?: readonly BroughtEvent[];
@@ -475,13 +475,6 @@ const goes = (retire: Exclude<Retirement, { kind: "site" }>) =>
           "any Durable Object data of the Worker",
         ],
       };
-/** The same for the app that an unfinished move left. */
-const goneLines = (retire: Retirement) =>
-  retire.kind === "site"
-    ? []
-    : [`Retire the app from before the move: ${goes(retire).retire}`]
-        .concat(goes(retire).deletes.map((item) => `Permanently delete ${item}`))
-        .map((text) => line.final(text));
 
 /** What it takes to remove the app that a Site replaces, on the Card and in the Room where it is now. */
 const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirement[] =>
@@ -1125,13 +1118,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (begun) return begun;
     const retire = await predecessor(config, card, caller, placeId);
     if (retire) requirements.push(...removalNeeds(card, retire, placeId));
-    // Nobody stands behind a move from before 3.0 any more. Whoever approves this deploy approves what that one left.
-    const older =
-      control.verdict === "run" ? [] : openMoves(sql, cardId).map((row) => ({ row, ...planOf(row) }));
-    const removes = older.filter(({ row, combinedId }) => !combinedId && !mayRemove(caller, row));
+    // An app that an unfinished move left, and that this caller may not remove: whoever approves the deploy approves that.
+    const left = control.verdict === "run" ? [] : openMoves(sql, cardId);
+    const removes = left.filter((row) => !mayRemove(caller, row)).map((row) => ({ row, ...planOf(row) }));
     const toRemove = removes.flatMap((each) => removalNeeds(card, each.retire!, each.placeId));
+    // Nobody who can say yes is an empty list. The deploy goes on without the removal then.
     const removing =
-      toRemove.length > 0 && !!several?.readers(caller.memberId, [...requirements, ...toRemove]);
+      toRemove.length > 0 && !!several?.readers(caller.memberId, [...requirements, ...toRemove])?.length;
     if (removing) requirements.push(...toRemove);
     // A recipe without features keeps those of the map.
     const leaves = retire?.kind === "site" && (manifest.active ?? activeConfigOf(card) ?? {});
@@ -1289,7 +1282,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           text: pageText(name, addresses, !!head),
         };
       },
-      inputs: () => pageFiles(manifest.files),
     };
     const view: ReleaseView = {
       cardId,
@@ -1302,6 +1294,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       serves,
       manifest,
       artifactDigest,
+      removes: removing,
     };
     const render = (name: string) => releaseTitle(view, name);
     const bind = { plan, digest, requestId: id ?? null, ...(brought?.count ? { subscriptions } : {}) };
@@ -1379,7 +1372,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const hash = await askBinding(key, OP, bind);
       const other = startedRow({ retire, previousMachineSite });
       if (other) return other;
+      const on = (names: AskNames, id: string) =>
+        id === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(id)}`.text;
       const gated = combined.gate(caller, {
+        ...pageSays,
         op: OP,
         hash,
         requirements: asked,
@@ -1391,26 +1387,31 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         // Going live changes the app, and may not end what it brought. Until then `before` compares the app.
         ...(rests.size > 0 || brought?.count ? { fields: [] } : {}),
         inputs: (names, titled, sees) => [
-          ...(transition
-            ? moveLines(
-                transition,
-                placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
+          ...(transition ? moveLines(transition, on(names, placeId)) : []),
+          ...(removing
+            ? removes.flatMap(({ retire: old }) =>
+                old!.kind === "site"
+                  ? []
+                  : goneLines(
+                      { from: old!.kind, ...goes(old!) },
+                      `the app from before the move${old!.kind === "compose" ? ` on ${on(names, old!.placeId)}` : ""}: `,
+                    ),
               )
             : []),
-          ...(removing ? removes.flatMap(({ retire }) => goneLines(retire!)) : []),
-          ...releaseLines(
-            view,
-            names,
-            rests.size === 0
-              ? undefined
-              : (settings, also) =>
-                  entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
-          ),
+          ...(page
+            ? pageFiles(manifest.files)
+            : releaseLines(
+                view,
+                names,
+                rests.size === 0
+                  ? undefined
+                  : (settings, also) =>
+                      entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
+              )),
           ...(brought?.adds(names, titled, sees) ?? []),
           ...(brought?.count ? [onApprovals(who)] : []),
           ...eachEnds(rests.size + (brought?.count ?? 0)),
         ],
-        ...pageSays,
       });
       if (!gated) changed();
       if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);

@@ -1450,6 +1450,88 @@ describe("Site release recovery", () => {
     ]);
   });
 
+  it.each([
+    ["nobody stands behind the move", "jo"],
+    ["somebody else started the move", "kim"],
+  ])("says on the request of a page that the app from before goes for good when %s", async (_, next) => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    await inDb(object, (sql) => {
+      for (const id of ["jo", "kim"]) {
+        const login = { verifier: "person", externalId: `${id}@example.com` } as const;
+        putMember(sql, { id, kind: "leaf", ...login, body: { name: id } });
+        putWire(sql, wire(`w-${id}`, { who: id, targetId: "deployments", asks: "ana" }));
+      }
+    });
+    const input = toSite("web", ["web.example.com"]);
+    const ask = async (sent: object, by: Identity = jo) =>
+      (await op(object, by, "release.deploy", sent as never)).body.askId;
+    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    await op(object, ana, "ask.answer", { askId: await ask(input), ...yes });
+    await publish(object, jo, input);
+    if (next === "jo")
+      await inDb(
+        object,
+        (sql) =>
+          void sql.exec(
+            "UPDATE site_releases SET plan=json_set(json_remove(plan,'$.combinedId'),'$.approvalId','old')",
+          ),
+      );
+    const { files, hostnames } = input.manifest;
+    const page = {
+      cardId: "web",
+      requestId: "page",
+      manifest: { key: "site", move: false, hostnames, files },
+    };
+    const view = await (
+      await call(object, ana, `/api/asks/${await ask(page, { ...jo, externalId: `${next}@example.com` })}`)
+    ).json();
+    expect(linesOf(view as RequestView)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^Retire the app from before the move: Worker script kitshn-web/),
+        expect.stringMatching(/^Permanently delete KV namespace CACHE/),
+        "Permanently delete any Durable Object data of the Worker",
+        "Publishes 1 file.",
+      ]),
+    );
+  });
+
+  it("deploys without the removal where the approver may not remove the app from before", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    const bo = { verifier: "person", externalId: "bo@example.com" } as const;
+    const asks = (who: string) => wire("w-jo", { who: "jo", targetId: "deployments", asks: who });
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putMember(sql, { id: "bo", kind: "leaf", ...bo, body: { name: "Bo" } });
+      putWire(sql, wire("w-bo", { who: "bo", targetKind: "card", targetId: "web" }));
+      putWire(sql, asks("ana"));
+    });
+    const input = toSite("web", ["web.example.com"]);
+    const deploy = async (sent: typeof input, by: Identity) => {
+      const { body } = await op(object, jo, "release.deploy", sent);
+      expect(body, JSON.stringify(body)).toMatchObject({ askId: expect.any(String) });
+      const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect((await op(object, by, "ask.answer", { askId: body.askId, ...yes })).body.ok).toBe(true);
+      return publish(object, jo, sent);
+    };
+    await deploy(input, ana);
+    await inDb(object, (sql) => {
+      sql.exec(
+        "UPDATE site_releases SET plan=json_set(json_remove(plan,'$.combinedId'),'$.approvalId','old')",
+      );
+      // Bo controls the card, and not its Room.
+      putWire(sql, asks("bo"));
+    });
+    const next = await deploy({ ...input, requestId: "next" }, bo);
+    await routed(object, "web");
+    expect((await op(object, jo, "release.activate", next)).body.data).toMatchObject({
+      state: "confirmed",
+      oldAppStays: true,
+    });
+    expect(await deletes(object)).toEqual([]);
+  });
+
   it("lets the deployer of a move from before 3.0 finish it with a new deploy", async () => {
     const object = await seed();
     const jo = { verifier: "person", externalId: "jo@example.com" } as const;
@@ -1476,10 +1558,15 @@ describe("Site release recovery", () => {
     );
     await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
     const [says, state] = await deploy({ ...input, requestId: "next" });
-    // Whoever says yes reads that the old app goes.
-    expect(says).toContainEqual(
-      expect.stringMatching(/^Retire the app from before the move: Compose project/),
+    // Whoever says yes reads that the old app goes, where it is and what stays, also with the same files again.
+    expect(says).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^Retire the app from before the move on .*box.*: Compose project/i),
+        "Keep the volumes.",
+        "The app keeps the same files and settings.",
+      ]),
     );
+    expect(String(says)).not.toContain("Changes nothing");
     expect(state).toBe("confirmed");
     expect(await inDb(object, (sql) => openMoves(sql, "api" as never))).toHaveLength(0);
     // The next one has nothing to remove any more.

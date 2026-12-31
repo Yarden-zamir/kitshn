@@ -1709,6 +1709,18 @@ describe("a Compose app under a share that needs two approvals", () => {
           const read = Schema.decodeUnknownOption(eventOps["subscriptions.list"].output as never)(list);
           expect((read as any)._tag).toBe("Some");
         });
+        scenario("the request of a page names the functions that it brings", async (f) => {
+          prepared(f);
+          const asked = await f.op("bot", "release.deploy", {
+            cardId: "form",
+            manifest: await manifestOf(FILES, { key: "site", hostnames: [] }),
+            subscriptions: { source: "acme/shop", specs: [fn("welcome")] },
+          });
+          expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+          const { effects, decision } = (await f.view("jo", asked.askId!))!;
+          expect(effects).toContain("Publishes 2 files.");
+          expect(JSON.stringify([effects, decision])).toContain("welcome");
+        });
         scenario("a deploy that cannot work asks nobody, also with functions", async (f) => {
           prepared(f);
           const bad = { envNames: ["1 BAD"] };

@@ -1184,15 +1184,17 @@ export function giftLines(
 }
 const GIFTS_SHOWN = 6;
 
-/** What becomes of an app that turns into a Site on `place`. */
-export const moveLines = (
-  { from, retire, deletes }: Pick<typeof TransitionSchema.Type, "from" | "retire" | "deletes">,
-  place: string,
-): AskLine[] => [
-  line.change(`${from} → site on ${place}. Keep the Room and its Wires.`),
-  line.final(`Retire ${retire}`),
+type GoneApp = Pick<typeof TransitionSchema.Type, "from" | "retire" | "deletes">;
+/** What becomes of an app that a Site replaces. `which`: says which one, where it is not the app of now. */
+export const goneLines = ({ from, retire, deletes }: GoneApp, which = ""): AskLine[] => [
+  line.final(`Retire ${which}${retire}`),
   ...deletes.map((item) => line.final(`Permanently delete ${item}`)),
   ...(from === "compose" ? [line.change("Keep the volumes.")] : []),
+];
+/** The same for an app that turns into a Site on `place`. */
+export const moveLines = (app: GoneApp, place: string): AskLine[] => [
+  line.change(`${app.from} → site on ${place}. Keep the Room and its Wires.`),
+  ...goneLines(app),
 ];
 
 export function proposedEffects(
