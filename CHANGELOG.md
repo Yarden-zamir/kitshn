@@ -321,5 +321,4 @@ The repairs that you may notice. The [list of all changes](https://github.com/Ya
 - **"Show everybody" on a card** can leave out people who get access through a longer chain of groups. `kitshn access <card>` names them. [#1380](https://github.com/Yarden-zamir/kitshn/issues/1380)
 - **Two people who change the same note at the same time:** the later one gets a message and has to save again.
 - **kitshn on Windows** runs Compose apps and commands. Sites of your own on the machine need Linux or a Mac.
-- **A share that two people have to approve** waits after both said yes. Whoever asked opens the request in the Inbox and presses **Check result**, then **Retry reviewed change**. With one approver it goes ahead by itself.
 - **A machine that you see only through a share that asks somebody** does not change live on your map. Reload the page to see its state.
