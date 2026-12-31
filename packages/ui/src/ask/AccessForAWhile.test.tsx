@@ -1,10 +1,4 @@
-import {
-  type AskId,
-  CHANGED_SINCE_READ,
-  type OpInput,
-  type OpResult,
-  type RequestView,
-} from "@kitshn/core/client";
+import { type AskId, CHANGED_SINCE_READ, type OpResult, type RequestView } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { IdentityReview, Proposal } from "./identity-sharing.ts";
@@ -58,7 +52,7 @@ const answers = ({ given = made, offered = offer as object | null } = {}) => {
   const share = {
     viewer: "alex" as never,
     review,
-    give: vi.fn(async (_wire: OpInput<"wire.set">, _read: IdentityReview) => given),
+    give: vi.fn(async (_read: IdentityReview) => given),
   };
   return {
     ...share,
@@ -114,7 +108,8 @@ it("shares one operation for an hour, and names who still approves", async () =>
   // What the person read is what kitshn gets, whole.
   const read = (await source.review.mock.results[0]!.value) as IdentityReview;
   const { id: _, ...wire } = wireOf(read.proposal);
-  expect(source.give.mock.calls).toEqual([[{ ...wire, wireId: null }, read]]);
+  expect(source.give.mock.calls).toEqual([[{ ...read, endsAt: wire.endsAt }]]);
+  expect(read.proposal.call).toEqual({ name: "wire.set", input: { ...wire, wireId: null } });
   expect(read.proposal).toMatchObject({ viewer: "alex", revision: "v1", wires: [scope] });
   expect(wireOf(read.proposal).endsAt).toBeLessThanOrEqual(Date.now() + HOUR);
 });
@@ -290,7 +285,7 @@ async function changedMeanwhile(more: { effects?: string[]; scope?: object; agai
 it("gives the same share with one press, also when the map changed since it was read", async () => {
   const { source, done } = await changedMeanwhile();
   await waitFor(() => expect(done).toHaveBeenCalledWith(expect.stringContaining("Shared until")));
-  const [first, second] = source.give.mock.calls.map(([, { proposal }]) => proposal);
+  const [first, second] = source.give.mock.calls.map(([{ proposal }]) => proposal);
   expect(second).toEqual({ ...first, revision: "v2" });
   // One for the request, one for its page and one for the second try.
   expect(source.offer).toHaveBeenCalledTimes(3);

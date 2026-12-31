@@ -226,7 +226,7 @@ function recipients(
   return leaves;
 }
 /** What a share gives, whichever way its conditions are written. Its end is not in it. */
-export const termsOf = (each: PolicyWire) =>
+const termsOf = (each: PolicyWire) =>
   canonicalJson([
     each.who,
     targetKey(each),
@@ -385,12 +385,12 @@ export function prepare(
     // A redacted Settings form edits only the default. Neither echo nor replace
     // hidden pins. The write must consume this prepared trust, never the form.
     const sees = map.admin && viewer(before, p.viewer, now);
-    if (sees)
-      for (const pin of p.trust.providers)
-        allow(h.allowed(pin) === true, { reason: "no-issuer", predicate: pin.predicate });
-    else allow(p.trust.providers.length === 0, { reason: "hidden" });
-    const providers = sees ? p.trust.providers : prior.providers;
-    trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
+    const { added, gone } = p.issuers!;
+    allow(sees || added.length + gone.length === 0, { reason: "hidden" });
+    // What the call leaves as it is, nobody has to be able to add again.
+    for (const pin of added)
+      allow(h.allowed(pin) === true, { reason: "no-issuer", predicate: pin.predicate });
+    trust = { ...snapshot.trust, ...p.trust };
     allow(!sameTrust(prior, trust), { reason: "nothing-changed" });
     lines.push(
       ...trustLines(

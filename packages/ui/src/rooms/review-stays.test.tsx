@@ -60,8 +60,7 @@ function page(what: "share" | "settings" = "share") {
     await Promise.resolve();
     signal.throwIfAborted();
     const says = { person: { kind: "person", ...account }, expiresAt: Date.now() + 600_000 };
-    if (route === "sharing/review")
-      return { ...says, proposal: body, reviewKey: now.effects.join(), effects: now.effects };
+    if (route === "sharing/review") return { ...says, reviewKey: now.effects.join(), effects: now.effects };
     return {
       ...says,
       viewer,
@@ -273,7 +272,9 @@ it("says what somebody else did to the share that is edited, and goes on with wh
   calm();
   await on.click("Review access");
   expect(await screen.findByText(GAINS)).toBeTruthy();
-  expect(on.send.mock.lastCall![1]).toMatchObject({ wires: [{ id: "bobs", level: "use", endsAt }] });
+  expect(on.send.mock.lastCall![1]).toMatchObject({
+    call: { op: "wire.set", input: { wireId: "bobs", level: "use", endsAt } },
+  });
 });
 
 it("makes a new share of what was chosen when somebody took the edited one away", async () => {
@@ -285,9 +286,9 @@ it("makes a new share of what was chosen when somebody took the edited one away"
   expect(screen.queryByRole("button", { name: "Review removal" })).toBeNull();
   await on.click("Review access");
   await screen.findByText(GAINS);
-  const [change] = (on.send.mock.lastCall![1] as { wires: { id: string; who: string }[] }).wires;
-  expect(change).toMatchObject({ who: "bob", level: "use" });
-  expect(change!.id).not.toBe("bobs");
+  expect(on.send.mock.lastCall![1]).toMatchObject({
+    call: { op: "wire.set", input: { wireId: null, who: "bob", level: "use" } },
+  });
 });
 
 it("says that the connection failed only when it did", async () => {

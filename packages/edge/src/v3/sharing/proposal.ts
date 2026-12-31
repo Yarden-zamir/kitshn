@@ -1,22 +1,16 @@
-import {
-  canonicalJson,
-  kernelOps,
-  parseWireRequirements,
-  PRIVATE_ROOM_ID,
-  type MemberId,
-} from "@kitshn/core";
-import { Schema } from "effect";
+import { type MemberId } from "@kitshn/core";
 import { importJWK, base64url } from "jose";
 import type { TrustSettings } from "../db/identity-store.ts";
 import type { StoredPolicyWire } from "../db/store.ts";
 import { wellFormed } from "../identity/session.ts";
 
+/** What a call would change, for the person who reads it. */
 export interface Proposal {
   readonly viewer: MemberId;
-  readonly requestId: string;
-  readonly revision: string;
   readonly wires?: readonly ({ readonly id: string; readonly delete: true } | StoredPolicyWire)[];
-  readonly trust?: TrustSettings;
+  readonly trust?: Omit<TrustSettings, "revision">;
+  /** The issuers of signed checks that the call adds, and the ones that it takes away. Not everybody may see them. */
+  readonly issuers?: { readonly added: readonly Pin[]; readonly gone: readonly string[] };
 }
 export type Pin = TrustSettings["providers"][number];
 export const uuid = (id: unknown): id is string =>
@@ -70,7 +64,7 @@ function pin(p: unknown): asserts p is Pin {
   }
 }
 
-// Import once before signing the exact proposal. Every subsequent transition rechecks
+// Import once before the review. Every subsequent transition rechecks
 // the owner's permission to trust this particular public key and claim.
 export async function checkKeys(providers: readonly Pin[] = []) {
   for (const p of providers) {
@@ -78,53 +72,4 @@ export async function checkKeys(providers: readonly Pin[] = []) {
     const key = await importJWK(p.publicKey, p.algorithm).catch(() => null);
     wellFormed(key && !(key instanceof Uint8Array) && key.type === "public" && key.usages.includes("verify"));
   }
-}
-
-export function decodeProposal(input: unknown): Proposal {
-  wellFormed(input && typeof input === "object" && JSON.stringify(input).length <= 131072);
-  fields(input, "requestId revision " + ("trust" in input ? "trust viewer" : "viewer wires"));
-  wellFormed(name(input.revision) && name(input.viewer) && uuid(input.requestId));
-  if ("trust" in input) {
-    const t = input.trust;
-    fields(t, "defaultAgeMs providers");
-    wellFormed(
-      Number.isSafeInteger(t.defaultAgeMs) &&
-        Number(t.defaultAgeMs) >= 0 &&
-        Array.isArray(t.providers) &&
-        t.providers.length <= 128,
-    );
-    const ids = new Set<string>();
-    for (const provider of t.providers) {
-      pin(provider);
-      wellFormed(!ids.has(provider.id));
-      ids.add(provider.id);
-    }
-  } else {
-    wellFormed(Array.isArray(input.wires) && input.wires.length === 1);
-    const w: unknown = input.wires[0];
-    wellFormed(w && typeof w === "object");
-    if ("delete" in w) {
-      fields(w, "delete id");
-      wellFormed(w.delete === true);
-      Schema.decodeUnknownSync(kernelOps["wire.delete"].input)({ wireId: Reflect.get(w, "id") });
-    } else {
-      fields(w, "endsAt id level ops requirements targetId targetKind who");
-      const { id, requirements, ...scope } = w;
-      Schema.decodeUnknownSync(kernelOps["wire.set"].input)({
-        ...scope,
-        wireId: id,
-        needsPasskey: false,
-        asks: null,
-      });
-      wellFormed(
-        name(id) &&
-          !(w.targetKind === "room" && w.targetId === PRIVATE_ROOM_ID) &&
-          (w.endsAt === null ||
-            (Number.isSafeInteger(w.endsAt) && Number.isFinite(new Date(Number(w.endsAt)).getTime()))) &&
-          (!Array.isArray(w.ops) || new Set(w.ops).size === w.ops.length) &&
-          canonicalJson(parseWireRequirements(requirements)) === canonicalJson(requirements),
-      );
-    }
-  }
-  return input as unknown as Proposal;
 }

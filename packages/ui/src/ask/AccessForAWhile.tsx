@@ -6,7 +6,6 @@ import {
   CHANGED_SINCE_READ,
   isRecord,
   wantWords,
-  type OpInput,
   type OpResult,
   type RequestView,
   type WireId,
@@ -25,7 +24,7 @@ export interface ForAWhile {
   readonly offer: (request: string) => Promise<Record<string, unknown>>;
   /** The way of every share, for the map that the offer was made from. */
   readonly share: (revision: string) => Pick<IdentitySharing, "viewer" | "review"> & {
-    readonly give: (wire: OpInput<"wire.set">, read: IdentityReview) => Promise<OpResult<"wire.set">>;
+    readonly give: (read: IdentityReview) => Promise<OpResult<"wire.set">>;
   };
 }
 interface Offer {
@@ -180,13 +179,10 @@ function Give(props: {
     const endsAt = Math.min(until, offer.expiresAt);
     const share = source.share(offer.revision);
     const wire = { ...offer.scope, id: requestId.current as WireId, endsAt };
+    const input = { ...offer.scope, wireId: null, endsAt };
     // The Worker reads the whole share again.
-    const proposal = {
-      viewer: share.viewer,
-      revision: offer.revision,
-      requestId: requestId.current,
-      wires: [wire],
-    };
+    const { viewer } = share;
+    const proposal = { viewer, revision: offer.revision, wires: [wire], call: { name: "wire.set", input } };
     return { ...(await share.review(proposal as unknown as Proposal)), endsAt };
   }
   useEffect(() => {
@@ -218,8 +214,7 @@ function Give(props: {
     if (!review || busy) return;
     setBusy(true);
     setNotice("");
-    const send = ({ revision, scope }: Made, { endsAt, ...read }: Review) =>
-      source.share(revision).give({ ...scope, wireId: null, endsAt } as OpInput<"wire.set">, read);
+    const send = ({ revision }: Made, read: Review) => source.share(revision).give(read);
     try {
       let answer = await send(offer, review);
       if (!answer.ok && "error" in answer && answer.error.message === CHANGED_SINCE_READ) {
