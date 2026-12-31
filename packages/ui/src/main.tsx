@@ -6,6 +6,7 @@ import { httpRoomsSource } from "./rooms/source.ts";
 import { watchInstall } from "./lib/install.ts";
 import { animatePresses } from "./lib/press.ts";
 import "./styles/tokens.css";
+import "./styles/lift.css";
 import "./styles/primitives.css";
 import "./styles/controls.css";
 import "./ask/ask.css";

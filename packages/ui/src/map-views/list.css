@@ -406,7 +406,6 @@
       box-shadow 150ms var(--spring);
   }
   .columns:not(.dragging) .list-card:not(.coming, .picked, .open):hover {
-    transform: translate(-1px, -1px);
     box-shadow: 3px 3px 0 0 var(--shadow-ink);
   }
   .columns .list-card:not(.coming):active {

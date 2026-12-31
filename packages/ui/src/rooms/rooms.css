@@ -259,7 +259,6 @@
     box-shadow 140ms var(--spring);
 }
 .room-hoist-star:hover {
-  transform: translate(-1px, -1px) rotate(-1deg);
   box-shadow: var(--shadow);
 }
 .room-hoist-star:active {
@@ -292,7 +291,6 @@
   height: 12px;
 }
 .room-tab:hover {
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow);
 }
 .room-tab:active {
@@ -483,7 +481,9 @@
 }
 .tile:hover {
   z-index: 8;
-  transform: translate(-1px, -1px);
+  /* It clips what lies outside, so it cannot use styles/lift.css. This way its lower right corner stays under the pointer. */
+  transform: scale(1.01);
+  transform-origin: 100% 100%;
   box-shadow: 4px 4px 0 0 var(--shadow-ink);
 }
 .tile.down {
@@ -2429,9 +2429,6 @@ body:has(.pick-bar) {
     transform 150ms var(--spring),
     box-shadow 150ms var(--spring);
 }
-.site-done:hover {
-  transform: translate(-1px, -1px);
-}
 .site-done:active {
   transform: translate(2px, 2px);
   box-shadow: none;
@@ -3178,7 +3175,6 @@ body:has(.pick-bar) {
   background: color-mix(in srgb, var(--info) 24%, var(--surface));
 }
 .pending-ghost:hover {
-  translate: -1px -1px;
   box-shadow: var(--shadow-sm);
 }
 .pending-ghost:focus-visible {
@@ -3212,7 +3208,6 @@ body:has(.pick-bar) {
   cursor: default;
 }
 .pending-ghost.flight:hover {
-  translate: none;
   box-shadow: none;
 }
 /* Changes of this tab under way (pending-actions.ts): a mark on the tile or Room that changes in place, a dashed
@@ -3331,9 +3326,6 @@ body:has(.pick-bar) {
   .pending-line {
     animation: none;
   }
-  .pending-ghost:hover {
-    translate: none;
-  }
 }
 
 /* A direct Wire chip in a drag to another tier (AccessMatrix.tsx). */
@@ -3412,7 +3404,6 @@ body:has(.pick-bar) {
     box-shadow 150ms var(--spring);
 }
 .new-card-kind:hover {
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow);
 }
 .new-card-kind:active {

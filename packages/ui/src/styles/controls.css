@@ -268,7 +268,6 @@ button.entity-chip {
     color 120ms;
 }
 button.entity-chip:hover {
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow-sm);
   background: var(--accent);
   color: var(--accent-fg);

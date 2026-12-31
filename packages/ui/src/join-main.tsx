@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { JoinPage } from "./join/JoinPage.tsx";
 import { animatePresses } from "./lib/press.ts";
 import "./styles/tokens.css";
+import "./styles/lift.css";
 import "./styles/primitives.css";
 import "./join/join.css";
 
