@@ -61,7 +61,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     says: [
       "A passkey counts for 1 minute instead of 10 minutes, for each share that does not name its own time.",
       "Whoever uses kitshn in a terminal or in Kitshn Desktop signs in there again. An open page in a browser goes on by itself.",
-      "Requests that wait for an answer end. Whoever asked has to send them again.",
+      "Requests that wait for an answer end if a share with a passkey counts for them. Whoever asked has to send them again.",
       "That is shorter than a passkey login at Cloudflare can prove, so each share that follows it opens less.",
       "Owners of this kitshn afterwards: owner.",
     ],

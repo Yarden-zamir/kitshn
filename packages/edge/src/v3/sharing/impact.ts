@@ -5,12 +5,12 @@ import {
   asTarget,
   type AskLine,
   type AskNames,
-  atLeast,
   canonicalJson,
   cardHostnames,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
+  type Grant,
   type Level,
   LEVELS,
   line,
@@ -20,6 +20,7 @@ import {
   type PolicyWire,
   type Target,
   targetKey,
+  utcTime,
 } from "@kitshn/core";
 import { targetText } from "../kernel/ask-names.ts";
 import { crowd, inOrder, people, things, told } from "../kernel/crowd.ts";
@@ -127,9 +128,41 @@ const NO_ADDRESS = {
   "operation-scope": "it covers only some operations",
 } satisfies Record<ReturnType<PolicyMap["projection"]["omitted"]["get"]> & string, string>;
 
+/** A share of some operations gives none of its level, so it never counts as that level. */
+const SOME = "some operations";
+type Has = Level | typeof SOME | null;
+const RANKS: readonly Has[] = [null, SOME, ...LEVELS];
+const covers = (has: Has, other: Has) => RANKS.indexOf(has) >= RANKS.indexOf(other);
+export const givesOf = ({ level, ops }: Pick<Grant, "level" | "ops">): Level | typeof SOME =>
+  ops === null ? level : SOME;
+/** What somebody has to do or wait for each time, and when it ends, of the easiest way to have this. */
+function limitsOf(grants: readonly Grant[], has: Has) {
+  const all = grants
+    .filter((grant) => covers(givesOf(grant), has))
+    .map((grant) => ({
+      asks: grant.asks !== null,
+      passkey: grant.needsPasskey,
+      endsAt: grant.endsAt ?? Infinity,
+    }));
+  const count = (each: (typeof all)[number]) => Number(each.asks) * 2 + Number(each.passkey);
+  return all.sort((a, b) => count(a) - count(b) || b.endsAt - a.endsAt)[0];
+}
+type Limits = ReturnType<typeof limitsOf>;
+const limitText = (limits: Limits, until: (at: number) => string) =>
+  limits === undefined
+    ? ""
+    : [
+        limits.asks && "after a yes",
+        limits.passkey && "with a passkey",
+        limits.endsAt < Infinity && until(limits.endsAt),
+      ]
+        .filter(Boolean)
+        .join(" and ");
+
 /** What the change does to one person at one place. `stays`: it takes the share, and another one still gives something. */
-type Does = { readonly was: Level | null; readonly is: Level | null; readonly stays: boolean };
-const gains = ({ was, is }: Does) => is !== null && (was === null || !atLeast(was, is));
+type Does = { readonly was: Has; readonly is: Has; readonly stays: boolean };
+const gains = ({ was, is }: Does) => !covers(was, is);
+const NOTHING: Does = { was: null, is: null, stays: false };
 const nothing = ({ was, is, stays }: Does) => was === is && !stays;
 
 /**
@@ -149,7 +182,7 @@ export function impactOf(
     said,
   }: {
     readonly edited: string | null;
-    readonly said: { readonly who: MemberId; readonly was: Level | null; readonly is: Level | null } | null;
+    readonly said: { readonly who: MemberId; readonly was: Has; readonly is: Has } | null;
   },
 ) {
   const lines: AskLine[] = [];
@@ -157,14 +190,19 @@ export function impactOf(
   const name = (id: MemberId) => names.member(id).text;
   const graph = { ...after.display, members: new Map([...before.display.members, ...after.display.members]) };
   const who = (ids: Iterable<MemberId>) => people(graph, ids, name);
-  const best = (grants: readonly { readonly level: Level }[]) =>
-    LEVELS.findLast((level) => grants.some((grant) => grant.level === level)) ?? null;
+  const best = (grants: readonly Grant[]): Has =>
+    RANKS.findLast((has) => grants.some((grant) => givesOf(grant) === has)) ?? null;
   const top = new Set(roots.map(targetKey));
   const places = impactTargets(before.display, [...roots], null);
   /** For each person, what happens where the share stands and below it. */
   const at = new Map<MemberId, Map<string, Does>>();
   const opened: { readonly way: Way; readonly place: Target; readonly was: Open }[] = [];
-  const passed = new Map<string, { readonly ids: Set<MemberId>; readonly places: Set<string> }>();
+  /** By what they can do now: each person with the places where it holds. */
+  const passed = new Map<string, Map<MemberId, Set<string>>>();
+  /** Whoever keeps a level and gets rid of a limit of it, by place. */
+  const freed = new Map<MemberId, Map<string, { readonly has: Has; readonly limit: string }>>();
+  /** What still limits somebody afterwards, for the lines about those who still have something. */
+  const limited = new Map<string, string>();
   for (const place of places) {
     const key = targetKey(place);
     const [prior, next] = [
@@ -186,10 +224,27 @@ export function impactOf(
         best(grants.filter((grant) => affected.has(grant.source.wireId)));
       const [held, holds] = [share(had), share(has)];
       // The change takes something of the share, and does not show, because another one gives it too.
-      const less = held !== null && (holds === null || !atLeast(holds, held));
+      const less = held !== null && !covers(holds, held);
       const row = at.get(id) ?? new Map<string, Does>();
       row.set(key, { was, is, stays: less && was === is });
       at.set(id, row);
+      const [then, next_] = [limitsOf(had, was), limitsOf(has, is)];
+      limited.set(
+        canonicalJson([id, key]),
+        limitText(next_, (end) => `until ${utcTime(end)}`),
+      );
+      // Of the share that somebody edits, the line about it says this.
+      if (was !== null && was === is && held === null && then && next_) {
+        const limit = limitText(
+          {
+            asks: then.asks && !next_.asks,
+            passkey: then.passkey && !next_.passkey && !next_.asks,
+            endsAt: then.endsAt < next_.endsAt ? then.endsAt : Infinity,
+          },
+          () => "for a time",
+        );
+        if (limit !== "") freed.set(id, (freed.get(id) ?? new Map()).set(key, { has: is, limit }));
+      }
     }
     const old = new Map(waysIn(before, place, now).map((way) => [way.does, way]));
     for (const way of waysIn(after, place, now)) {
@@ -206,9 +261,8 @@ export function impactOf(
           const does = at.get(id)?.get(key);
           if (to?.who.has(id) || (does && !nothing(does) && !does.stays)) continue;
           const text = `${verb} ${way.does}`;
-          const row = passed.get(text) ?? { ids: new Set(), places: new Set() };
-          row.ids.add(id);
-          row.places.add(names.card(place.targetId).text);
+          const row = passed.get(text) ?? new Map<MemberId, Set<string>>();
+          row.set(id, (row.get(id) ?? new Set()).add(names.card(place.targetId).text));
           passed.set(text, row);
         }
     }
@@ -223,7 +277,7 @@ export function impactOf(
         : `${many ? "go" : "goes"} from ${was} to ${is} on`;
   type Group = { readonly does: Does; readonly on: Set<string>; readonly ids: Set<MemberId> };
   const groups = new Map<string, Group>();
-  const still = new Map<MemberId, Map<string, Level>>();
+  const still = new Map<MemberId, Map<string, Exclude<Has, null>>>();
   const put = (does: Does, on: string, id: MemberId) => {
     // Those who get the same at the same place stand together, and so do the places of one person.
     const key = canonicalJson([does.was, does.is, top.has(on) ? on : id]);
@@ -243,7 +297,7 @@ export function impactOf(
         !gains(does) &&
         above.some((each) => each.was !== each.is && !gains(each) && each.is !== does.is);
       if ((does.stays || keeps) && does.is !== null) {
-        const mine = still.get(id) ?? new Map<string, Level>();
+        const mine = still.get(id) ?? new Map<string, Exclude<Has, null>>();
         mine.set(on, does.is);
         still.set(id, mine);
       }
@@ -308,14 +362,48 @@ export function impactOf(
       lines.push(...rest.filter(({ kind }) => kind === "change").map(({ text }) => line.detail(text)));
     }
   }
+  // Somebody who has the same level already, and until now only with a limit.
+  const freer = new Map<string, { has: Has; limit: string; on: string; ids: Set<MemberId> }>();
+  for (const [id, row] of freed)
+    for (const [on, { has, limit }] of row) {
+      const above = roots.map(targetKey).filter((root) => root !== on);
+      if (above.some((root) => row.has(root) || gains(at.get(id)?.get(root) ?? NOTHING))) continue;
+      const key = canonicalJson([has, limit, on]);
+      const group = freer.get(key) ?? { has, limit, on, ids: new Set() };
+      group.ids.add(id);
+      freer.set(key, group);
+    }
+  const ends = [...freer.values()].map(({ has, limit, on, ids }) => {
+    const them = who(ids);
+    const place = where([on]).text;
+    return told(
+      `${them.text} ${them.many ? "have" : "has"} ${has} on ${place} already, but only ${limit}. That limit goes.`,
+      [them],
+    );
+  });
+  if (ends.length <= 3) lines.push(...ends.flat());
+  else {
+    const all = [...freer.values()];
+    const them = who(all.flatMap(({ ids }) => [...ids]));
+    lines.push(
+      line.change(
+        `${them.text} ${them.many ? "have" : "has"} this already with a limit, on ${where(all.map(({ on }) => on)).text}. That limit goes.`,
+      ),
+      ...ends.flatMap(([first, ...names]) => [line.detail(first!.text), ...names]),
+    );
+  }
   // Else the press would not do what somebody expects.
   if (still.size > 0) {
     const own = [...still].map(([id, row]) => {
-      const level = LEVELS.findLast((each) => [...row.values()].includes(each))!;
+      const level = RANKS.findLast((each) => each !== null && [...row.values()].includes(each))!;
       // Where the share stands, this covers all below it.
       const on = [...row.keys()].filter((key) => top.has(key));
       const place = where(on.length > 0 ? on : row.keys());
-      return `${name(id)} still has ${on.length > 0 || row.size === 1 ? level : "access"} on ${place.text} through another share.`;
+      const limits = new Set(
+        (on.length > 0 ? on : [...row.keys()]).map((key) => limited.get(canonicalJson([id, key]))),
+      );
+      const only = limits.size === 1 ? [...limits][0] : "sometimes with a limit";
+      return `${name(id)} still has ${on.length > 0 || row.size === 1 ? level : "access"} on ${place.text} through another share${only ? `, ${only}` : ""}.`;
     });
     if (own.length <= 3) lines.push(...own.map(line.change));
     else {
@@ -330,28 +418,34 @@ export function impactOf(
 
   // ── Websites, ports and Sites ──
   const strangers = { internet: "Anyone on the internet", login: "Anyone who signs in" };
-  const doors = new Map<string, { readonly opens: boolean; readonly at: string[] }>();
+  const doors = new Map<string, { readonly opens: boolean; readonly rest: string; readonly at: string[] }>();
   for (const { way, place, was } of opened) {
     const card = after.display.cards.get(place.targetId as never)!;
     const hosts = way.does.includes("website") ? cardHostnames(card) : [];
-    const whom = strangers[way.open ?? was!];
-    const text = `${whom} can ${way.open === null ? "no longer " : ""}${hosts.length > 0 ? "open $" : way.does}`;
-    const row = doors.get(text) ?? { opens: way.open !== null, at: [] };
+    // From everybody to those who sign in is less than before.
+    const closes = way.open === null || was === "internet";
+    const whom = strangers[closes ? was! : way.open];
+    const rest = closes && way.open === "login" ? ` ${strangers.login} still can.` : "";
+    const text = `${whom} can ${closes ? "no longer " : ""}${hosts.length > 0 ? "open $" : way.does}`;
+    const row = doors.get(text + rest) ?? { opens: !closes, rest, at: [] };
     row.at.push(...(hosts.length > 0 ? hosts : [names.card(place.targetId).text]));
-    doors.set(text, row);
+    doors.set(text + rest, row);
   }
-  for (const [text, { opens, at }] of doors)
+  for (const [whole, { opens, rest, at }] of doors) {
+    const text = rest === "" ? whole : whole.slice(0, -rest.length);
     // What opens to strangers has its name, however many there are.
     if (opens) lines.push(line.open(`${fill(text, inOrder(at).join(", "))}.`));
     else {
       const what = crowd(at, things("address", "addresses"));
-      lines.push(...told(`${fill(text, what.text)}.`, [what]));
+      const [first, ...names] = told(`${fill(text, what.text)}.`, [what]);
+      lines.push(line.change(first!.text + rest), ...names);
     }
+  }
   const omitted = new Map<
     string,
     { readonly who: MemberId; readonly why: string; readonly sites: Set<string> }
   >();
-  const cannot = new Set<string>();
+  const cannot = new Set<MemberId>();
   for (const [id, reason] of after.projection.omitted) {
     if (!affected.has(id)) continue;
     bound.push(id);
@@ -361,27 +455,52 @@ export function impactOf(
       const card = target.targetKind === "card" ? after.display.cards.get(target.targetId) : undefined;
       return card ? cardHostnames(card) : [];
     });
-    for (const leaf of after.display.leavesOf.get(wire.who) ?? []) cannot.add(leaf);
     if (sites.length === 0 || (id !== edited && before.projection.omitted.get(id) === reason)) continue;
+    for (const leaf of after.display.leavesOf.get(wire.who) ?? []) cannot.add(leaf);
     const key = canonicalJson([wire.who, reason]);
     const row = omitted.get(key) ?? { who: wire.who, why: NO_ADDRESS[reason], sites: new Set() };
     for (const site of sites) row.sites.add(site);
     omitted.set(key, row);
   }
-  for (const { who: id, why, sites } of omitted.values()) {
-    const what = crowd(sites, things("website"));
-    lines.push(
-      ...told(`${name(id)} cannot open ${what.text} with this share: ${why}. Everything in kitshn works.`, [
-        what,
-      ]),
-    );
+  const refused = Map.groupBy(omitted.values(), ({ why }) => why);
+  for (const [why, all] of refused) {
+    const each = all.map(({ who: id, sites }) => {
+      const what = crowd(sites, things("website"));
+      return told(
+        `${name(id)} cannot open ${what.text} with this share: ${why}. Everything in kitshn works.`,
+        [what],
+      );
+    });
+    if (each.length <= 3) lines.push(...each.flat());
+    else {
+      const what = crowd(new Set(all.flatMap(({ sites }) => [...sites])), things("website"));
+      lines.push(
+        line.change(
+          `${each.length} shares do not open their websites, together ${what.text}: ${why}. Everything in kitshn works.`,
+        ),
+        ...each.flatMap(([first, ...names]) => [line.detail(first!.text), ...names]),
+      );
+    }
   }
-  for (const [text, { ids, places }] of passed) {
+  for (const [text, people] of passed) {
     // The line above says already why.
-    if (text.startsWith("can no longer")) for (const id of ids) if (cannot.has(id)) ids.delete(id);
-    if (ids.size === 0) continue;
-    const [them, what] = [who(ids), crowd(places, things("card"))];
-    lines.push(...told(`${them.text} ${fill(text, what.text)}.`, [them, what]));
+    if (text === "can no longer open the website of $") for (const id of cannot) people.delete(id);
+    if (people.size === 0) continue;
+    // Only those who get the same at the same places stand together.
+    const groups = Map.groupBy(people, ([, places]) => canonicalJson([...places].sort()));
+    const each = [...groups.values()].map((group) => {
+      const [them, what] = [who(group.map(([id]) => id)), crowd(group[0]![1], things("card"))];
+      return told(`${them.text} ${fill(text, what.text)}.`, [them, what]);
+    });
+    if (each.length <= 3) lines.push(...each.flat());
+    else {
+      const cards = new Set([...people.values()].flatMap((places) => [...places]));
+      const what = `one or more of ${cards.size} cards`;
+      lines.push(
+        line.change(`Each of ${who(people.keys()).text} ${fill(text, what)}.`),
+        ...each.flatMap(([first, ...names]) => [line.detail(first!.text), ...names]),
+      );
+    }
   }
   return { lines, bound };
 }

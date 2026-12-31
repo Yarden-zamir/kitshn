@@ -246,8 +246,10 @@ test("says in plain words who gets what, and never an internal id", async ({ api
   expect(weaker.effects).toContain("Kim goes from control to use on the Room Garden and all in it.");
   const plain = { ...wire, id: crypto.randomUUID(), who: "kim", targetId: "trip", level: "control" };
   const second = await api.review({ ...base(), wires: [plain] });
-  // Kim has it already through the share of the Room.
-  expect(second.effects).toEqual(['Kim gets control on "Trip planner", without an end.']);
+  expect(second.effects).toEqual([
+    'Kim gets control on "Trip planner", without an end.',
+    'Kim has control on "Trip planner" already, but only after a yes. That limit goes.',
+  ]);
   expect(api.commit(second).state).toBe("committed");
   const gone = await api.review({ ...base(), wires: [{ id: share.id, delete: true }] });
   expect(gone.effects).toEqual([
