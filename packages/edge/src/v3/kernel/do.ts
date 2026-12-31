@@ -8632,7 +8632,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       .map(({ host }) => host);
     const due = this.nextAlarm(sql, now, null, false);
     const alarm = due === null || this.alarmRuns || (await this.ctx.storage.getAlarm()) !== null;
-    return { version: this.deployment()?.id ?? null, alarm, ...machines, pages };
+    const changedOver = identitySwitchedOn(sql);
+    return { version: this.deployment()?.id ?? null, alarm, ...machines, pages, changedOver };
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */

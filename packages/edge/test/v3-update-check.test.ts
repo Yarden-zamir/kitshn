@@ -9,6 +9,8 @@ import { moveDue } from "../src/v3/kernel/identity-move.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { control, replaceControl } from "../src/v3/page-control.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { turnOn } from "./changed-over.ts";
 
 const settings = env as unknown as V3Env;
 const KEY = "k".repeat(43);
@@ -88,9 +90,27 @@ it("reports the map, the files, the alarm and the live public pages of the versi
     connected: 0,
     reached: 0,
     pages: ["open.example.com", "renewed.example.com"],
+    changedOver: false,
   });
   // An update can change the admin host, and the installer asks at the old one.
   expect((await ask(KEY, { KITSHN_HOST: "new.example.com" })).status).toBe(200);
+});
+
+it("says whether kitshn has changed over to combined approvals", async () => {
+  const { stub, check, seed } = kitshn();
+  await seed();
+  expect(await check()).toMatchObject({ changedOver: false });
+  await runInDurableObject(stub, (_, { storage }) => turnOn(storage));
+  expect(await check()).toMatchObject({ changedOver: true });
+  // A start that waits for the machines is not there yet.
+  await runInDurableObject(stub, (_, { storage }) =>
+    putMeta(
+      storage.sql,
+      IDENTITY_SWITCH_KEY,
+      JSON.stringify({ state: "starting", by: "kitshn", readyAt: 0 }),
+    ),
+  );
+  expect(await check()).toMatchObject({ changedOver: false });
 });
 
 it("looks like any unknown address without the key", async () => {
@@ -121,7 +141,14 @@ it("still answers when the kernel cannot read its data", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   await runInDurableObject(stub, (_, { storage }) => putMeta(storage.sql, V3_VERSION_KEY, "99"));
   await evictDurableObject(stub);
-  expect(await check()).toMatchObject({ worker: version, kernel: null, map: false, files: true, pages: [] });
+  expect(await check()).toMatchObject({
+    worker: version,
+    kernel: null,
+    map: false,
+    files: true,
+    pages: [],
+    changedOver: null,
+  });
   expect(log).toHaveBeenCalledWith("v3 update check: kernel", expect.anything());
 });
 
