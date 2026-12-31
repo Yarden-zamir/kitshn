@@ -1021,28 +1021,6 @@ it("lets a gated owner review a default without editing hidden providers", async
     expect.objectContaining({ trust: { defaultAgeMs: 3600000, providers: [] } }),
   );
 });
-it("offers only removal for an existing proxy token grant", async () => {
-  const restricted = buildGraph({
-    ...input,
-    members: input.members.map((m) =>
-      m.kind === "set"
-        ? { ...m, memberIds: [M("alice")] }
-        : m.id === M("bob") && m.kind === "leaf"
-          ? { ...m, verifier: "proxy_token" as const }
-          : m,
-    ),
-  });
-  const { open, click } = fixture();
-  const identity = identityFixture();
-  open(restricted, identity);
-  await click(/^bob ends/);
-  expect(screen.queryByText("Review access")).toBeNull();
-  await click("Review removal");
-  expect(identity.review).toHaveBeenCalledWith(
-    expect.objectContaining({ wires: [{ id: "direct", delete: true }] }),
-  );
-});
-
 it("lets a gated owner address a known person without a directory", async () => {
   const { open, click } = fixture();
   const identity = identityFixture();

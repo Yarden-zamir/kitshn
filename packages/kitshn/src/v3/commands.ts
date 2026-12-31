@@ -193,8 +193,8 @@ const SKILL_GUIDES = [
   "local-cli",
   "machines",
   "places",
-  "proxies",
   "remote",
+  "screens",
   "site-examples",
 ];
 

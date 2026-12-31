@@ -377,6 +377,31 @@ describe("What somebody typed", () => {
     expect(token.queryByLabelText("Value")).toBeNull();
   });
 
+  it("shows whether previews get a key from the list, where the map says nothing about it", async () => {
+    let allowInPreviews = false;
+    const bare = (answer: StoreList) => ({
+      ...answer,
+      keys: answer.keys.map((each) => (each.key === "NO_SETTINGS" ? { ...each, allowInPreviews } : each)),
+    });
+    const { run } = renderStore("secrets", undefined, (answer) =>
+      bare({ ...answer, keys: [...answer.keys, { ...answer.keys[0]!, key: "NO_SETTINGS" }] }),
+    );
+    const previews = () =>
+      within(screen.getByRole("listitem", { name: "NO_SETTINGS" })).getByLabelText<HTMLInputElement>(
+        "Previews",
+      );
+    await key("NO_SETTINGS");
+    expect(previews().checked).toBe(false);
+    allowInPreviews = true;
+    await userEvent.click(previews());
+    expect(run).toHaveBeenCalledWith("card.set_capability", {
+      cardId: "secrets",
+      capability: "values_meta",
+      config: { keys: { NO_SETTINGS: { allowInPreviews: true } } },
+    });
+    await waitFor(() => expect(previews().checked).toBe(true));
+  });
+
   it("adds a new key once, however often somebody presses", async () => {
     const { set } = renderStore("secrets");
     await key("CF_API_TOKEN");

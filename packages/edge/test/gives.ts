@@ -83,7 +83,7 @@ export function read(sql: SqlStorage): State {
       // Somebody with a login and no Member.
       [ANYONE, { in: new Set([signedIn]), person: false }] as const,
       ...members.flatMap((row) =>
-        row.kind === "leaf" && row.verifier !== "proxy_token"
+        row.kind === "leaf"
           ? ([
               [
                 `${row.verifier}:${row.externalId}`,
@@ -229,13 +229,7 @@ export const ids = (sql: SqlStorage, table: "rooms" | "cards" | "members", where
 const topLevel = (sql: SqlStorage) =>
   ids(sql, "rooms", `parent_room_id IS NULL AND id NOT IN ('${KITSHN_ROOM_ID}','${PRIVATE_ROOM_ID}')`);
 const someone = ({ rng, sql }: Turn) =>
-  rng.pick(
-    ids(
-      sql,
-      "members",
-      "id NOT LIKE 'place:%' AND id<>'all:signed-in' AND ifnull(verifier,'')<>'proxy_token'",
-    ),
-  );
+  rng.pick(ids(sql, "members", "id NOT LIKE 'place:%' AND id<>'all:signed-in'"));
 const target = ({ rng, sql }: Turn) =>
   rng.chance(0.5)
     ? { targetKind: "card", targetId: rng.pick(ids(sql, "cards")) }

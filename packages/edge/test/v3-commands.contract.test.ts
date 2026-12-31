@@ -43,7 +43,7 @@ interface Row {
   readonly run: (me: Me) => string;
   readonly before?: readonly Before[];
   /** What is there. It is `leaves` after the command went through, and not before. */
-  readonly there?: (sql: SqlStorage, me: Me) => unknown;
+  readonly there?: (sql: SqlStorage, me: Me, id: string) => unknown;
   readonly leaves?: unknown;
   /** Where nothing stays in the database: what the program says. */
   readonly says?: RegExp;
@@ -54,8 +54,6 @@ interface Row {
 }
 const USUAL: Record<Me, Answer> = { owner: "done", jo: "passkey", sam: "approval" };
 const AT_ONCE = { jo: "done", sam: "done" } as const;
-/** A dead end: an owner with a passkey hears no way on, and another command would ask them for the passkey. */
-const NO_WAY_ON = / needs you in person, with your passkey\. Do it in the map\./;
 
 const value = (sql: SqlStorage, query: string, ...args: string[]) =>
   Object.values(sql.exec(query, ...args).toArray()[0] ?? { none: null })[0];
@@ -73,8 +71,9 @@ const live = (name: string) => (sql: SqlStorage, me: Me) =>
     "SELECT count(*) FROM site_releases JOIN cards ON cards.id=card_id WHERE current=1 AND name=?",
     name + me,
   );
-const lastRequest = (sql: SqlStorage) =>
-  value(sql, "SELECT closed FROM request_parents ORDER BY rowid DESC LIMIT 1");
+/** How the request ID ended. */
+const ended = (sql: SqlStorage, _: Me, id: string) =>
+  value(sql, "SELECT closed FROM request_parents WHERE id=?", id);
 /** Whom the app behind the Action heard. */
 const greeted: string[] = [];
 const ASK = /\/ask\/([0-9a-f-]+)/;
@@ -109,8 +108,12 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: (me) => `tool call room.rename {"roomId":"room-${me}","name":"Meadow"}`,
       there: room,
       leaves: "Meadow",
-      // A dead end like NO_WAY_ON, in the words of the door for agents.
-      answers: { jo: /requires a passkey session from a person in the browser/ },
+    },
+    {
+      who: ["owner", "jo"],
+      run: (me) => `tool call wire.delete {"wireId":"tool-${me}"}`,
+      there: level("tool"),
+      leaves: null,
     },
   ],
   usage: [
@@ -174,7 +177,6 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: (me) => `publish hello.html --name hello-${me} --room Garden`,
       there: live("hello-"),
       leaves: 1,
-      answers: { jo: NO_WAY_ON },
     },
     { run: (me) => `publish hello.html --to page-${me}`, there: live("page-"), leaves: 1 },
   ],
@@ -192,9 +194,8 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       who: ["owner", "jo"],
       run: () => "asks cancel ID",
       before: [lee("Barn")],
-      there: lastRequest,
+      there: ended,
       leaves: "cancelled",
-      answers: { jo: NO_WAY_ON },
     },
     // Their own request.
     {
@@ -202,7 +203,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: () => "asks cancel ID",
       answers: AT_ONCE,
       before: [asks("Shed")],
-      there: lastRequest,
+      there: ended,
       leaves: "cancelled",
     },
   ],
@@ -212,7 +213,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: () => "requests answer ID deny",
       answers: { jo: /Verify and answer this request in your browser at https:/ },
       before: [lee("Pond"), { run: () => "requests read ID", takes: /requests answer (\S+ \S+) approve/ }],
-      there: lastRequest,
+      there: ended,
       leaves: "denied",
     },
     {
@@ -223,11 +224,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
         lee("Lake"),
         { run: () => "requests read ID", takes: /requests answer (\S+ \S+ approve --confirm \S+)/ },
       ],
-      there: (sql) =>
-        value(
-          sql,
-          "SELECT count(*) FROM request_answers WHERE parent=(SELECT id FROM request_parents ORDER BY rowid DESC LIMIT 1)",
-        ),
+      there: (sql, _, id) => value(sql, "SELECT count(*) FROM request_answers WHERE parent=?", id),
       leaves: 1,
     },
   ],
@@ -269,7 +266,16 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
 
 const home = settings.KITSHN.getByName(crypto.randomUUID());
 let f: Fixture;
-const terminals = new Map<string, (args: string) => Promise<{ code: unknown; said: string }>>();
+interface Login {
+  readonly fetch: (url: URL, init?: RequestInit) => Promise<Response>;
+  readonly read: () => LoginTokens;
+  readonly write: (next: LoginTokens) => void;
+}
+const logins = new Map<string, Login>();
+const terminals = new Map<
+  string,
+  (args: string, more?: object) => Promise<{ code: unknown; said: string }>
+>();
 
 async function terminal(me: string) {
   const cwd = mkdtempSync("/tmp/k-") + "-" + me;
@@ -299,7 +305,8 @@ async function terminal(me: string) {
     write: async (_, tokens) => ((saved = tokens), "the test"),
   };
   saved = { ...saved, identity: (await connectIdentity(origin, kitshn, fetch as never, login))! };
-  return async (args: string) => {
+  logins.set(me, { fetch, read: () => saved, write: (next) => void (saved = next) });
+  return async (args: string, more: object = {}) => {
     const said: string[] = [];
     const say = (line: string) => void said.push(line);
     let waits = 0;
@@ -317,6 +324,7 @@ async function terminal(me: string) {
       },
       openUrl: () => {},
       accessLogin: async () => kitshn,
+      ...more,
     };
     const words = args.match(/\{.*\}|\S+/g)!;
     const code = await runCli(words, io as never).catch(
@@ -374,7 +382,7 @@ async function world(state: DurableObjectState) {
         },
       }),
     );
-    for (const id of ["edit", "revoke", "hidden"]) {
+    for (const id of ["edit", "revoke", "hidden", "tool"]) {
       putCard(sql, card(`${id}-${me}`, { roomId: "garden" }));
       putWire(sql, {
         ...owner,
@@ -431,8 +439,8 @@ async function check(name: string, row: Row, me: Me) {
   // A passkey counts for ten minutes. Here it counts for no other row.
   f.sql.exec("DELETE FROM verification_proofs");
   const run = terminals.get(me)!;
-  const there = () => row.there?.(f.sql, me);
   let id = "";
+  const there = () => row.there?.(f.sql, me, id.split(" ")[0]!);
   const fill = (args: string) => args.replace("ID", id);
   for (const { by, run: words, takes } of row.before ?? []) {
     const { said } = await terminals.get(by ?? me)!(fill(words(me)));
@@ -477,3 +485,82 @@ it("names every command", () => {
   });
   expect(Object.keys(COMMANDS).toSorted()).toEqual(names.toSorted());
 });
+
+const inWorld = (work: () => Promise<void>) => () =>
+  runInDurableObject(home, async (_, state) => {
+    if (!f) await world(state);
+    f.sql.exec("DELETE FROM verification_proofs");
+    await work();
+  });
+
+it.each(["op", "tool call"])("kitshn %s stops where somebody else signs in while it waits", (command) =>
+  inWorld(async () => {
+    const [jo, owner] = [logins.get("jo")!, logins.get("owner")!];
+    const mine = jo.read();
+    const name = "Not of " + command;
+    const fetch = async (url: URL, init?: RequestInit) => {
+      const id = /"askId":"([0-9a-f-]+)/.exec(typeof init?.body === "string" ? init.body : "")?.[1];
+      if (id && jo.read() === mine) {
+        await settle(id);
+        jo.write(owner.read());
+      }
+      return jo.fetch(url, init);
+    };
+    const args = `${command} room.rename {"roomId":"room-jo","name":"${name}"} --wait-for-approval 15`;
+    const { code, said } = await terminals.get("jo")!(args, { fetch });
+    jo.write(mine);
+    expect(code, said).toBe(1);
+    expect(room(f.sql, "jo")).not.toBe(name);
+  })(),
+);
+
+it("kitshn ready knows what this kitshn offers", () =>
+  inWorld(async () => {
+    const { said } = await terminals.get("jo")!("ready room.rename app-jo");
+    expect(said).not.toContain("does not advertise");
+  })());
+
+it("kitshn mcp takes a renewed login of the same person, and stops for another one", () =>
+  inWorld(async () => {
+    const [jo, owner] = [logins.get("jo")!, logins.get("owner")!];
+    const mine = jo.read();
+    const before = room(f.sql, "jo");
+    const call = (id: number) =>
+      new TextEncoder().encode(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "room.rename", arguments: { roomId: "room-jo", name: "By mcp " + id } },
+        }) + "\n",
+      );
+    const answered: string[] = [];
+    const until = (count: number) => vi.waitFor(() => expect(answered).toHaveLength(count));
+    async function* input() {
+      yield call(1);
+      await until(1);
+      const kitshn = await accessToken("admin", { email: "jo@example.com" });
+      const renewed = { ...mine, kitshn };
+      const store = { read: async () => renewed, write: async () => "" };
+      jo.write({ ...renewed, identity: (await connectIdentity(origin, kitshn, jo.fetch as never, store))! });
+      yield call(2);
+      await until(2);
+      jo.write(owner.read());
+      yield call(3);
+      // An agent leaves the input open.
+      await new Promise(() => {});
+    }
+    const { code, said } = await terminals.get("jo")!("mcp", {
+      input,
+      out: (line: string) => void answered.push(line),
+    });
+    jo.write(mine);
+    expect(code, said).toBe(1);
+    expect(answered).toHaveLength(3);
+    for (const line of answered.slice(0, 2))
+      expect(line).toContain("Only the person of this login can open https://home.example.com/ask/");
+    const read = await terminals.get("jo")!(`op ask.read {"askId":"${ASK.exec(answered[0]!)![1]}"}`);
+    expect(read.said).toContain("Waiting for the passkey of jo. Only they can open askUrl");
+    expect(answered[2]).toContain("Another person signed in on this computer");
+    expect(room(f.sql, "jo")).toBe(before);
+  })());

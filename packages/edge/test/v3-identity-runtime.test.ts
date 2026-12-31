@@ -452,6 +452,7 @@ scenario(
     expect(await (await other.op("room.rename", input, id)).json()).toEqual({
       ok: false,
       identityRequest: true,
+      onlyCaller: true,
       askId: id,
     });
     expect((await run(crypto.randomUUID())).ok).toBe(false);
@@ -545,7 +546,7 @@ scenario(
       (await admin.post("/op/room.rename", input, { "x-kitshn-request-parent": crypto.randomUUID() })).status,
     ).toBe(403);
     expect((await admin.op("state.read", {}, crypto.randomUUID())).status).toBe(403);
-    expect((await admin.op("wire.set", {})).status).toBe(403);
+    expect((await admin.op("wire.set", {})).status).toBe(400);
     expect((await admin.op("room.rename", input, crypto.randomUUID())).ok).toBe(false);
     expect(room()).toBe("Garden");
     const proposal = {
@@ -2362,72 +2363,6 @@ scenario(
 );
 
 scenario(
-  "revoking the last proxy_token grant retires the credential atomically",
-  async ({ sql, admin, snapshot, flags }) => {
-    const verifier = "proxy_token";
-    const who = "delegated";
-    putMember(sql, {
-      id: who,
-      kind: "leaf",
-      verifier,
-      externalId: "app:nonce",
-      body: {},
-    });
-    const wire = {
-      ...owner,
-      id: "restricted",
-      targetKind: "card",
-      targetId: "app",
-      who,
-      level: "use",
-      ops: ["proxy.call"],
-      endsAt: Date.now() + 3600000,
-    } as const;
-    putWire(sql, wire);
-
-    const review = async (edit: unknown) =>
-      admin.post("sharing/review", {
-        viewer: "owner",
-        requestId: crypto.randomUUID(),
-        revision: (await snapshot()).revision,
-        wires: [edit],
-      });
-    const grant = {
-      who,
-      level: "use",
-      targetKind: "card",
-      targetId: "app",
-      ops: null,
-      endsAt: null,
-      requirements: [],
-    };
-    expect((await review({ ...grant, id: crypto.randomUUID() })).status).toBe(409);
-    expect((await review({ ...grant, id: wire.id, who: "sam" })).status).toBe(409);
-
-    const result = await review({ id: wire.id, delete: true });
-    expect(result.status).toBe(200);
-    const body = await result.json();
-    const commit = () => admin.post("sharing/commit", body);
-    flags.fail = true;
-    expect((await commit()).ok).toBe(false);
-    expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(1);
-    expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(1);
-    flags.fail = false;
-    expect(await (await commit()).json()).toEqual({ state: "committed" });
-    expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
-    // History names the credential, so Undo of an older change cannot miss that it went.
-    const [last] = sql
-      .exec<{ patch: string }>("SELECT patch FROM changes ORDER BY id DESC LIMIT 1")
-      .toArray();
-    expect(JSON.parse(last!.patch)).toMatchObject([
-      { table: "wires", id: wire.id, before: { who } },
-      { table: "members", id: who, before: { member: { id: who, verifier } } },
-    ]);
-    expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
-  },
-);
-
-scenario(
   "enrollment is offered only for immediate member.set on a representable graph",
   async ({ sql, admin, login, grant }) => {
     const sam = await login("sam");
@@ -2769,7 +2704,6 @@ describe("a person whose share needs a passkey, at a command line", () => {
       "secrets.set": { cardId: "app", key: "TOKEN", value: "x", preview: false },
       "site.configure": { cardId: "app", active: {} },
       "actions.configure": { cardId: "app", actions: {} },
-      "proxy.configure": { cardId: "app", proxy: { endpoints: {} } },
       "release.deploy": { cardId: "site", manifest: { key: "site", move: false, files, hostnames: [] } },
       "deploy.ensure_card": { cardId: "site", key: "site", driver: "site", hostnames: [] },
     };

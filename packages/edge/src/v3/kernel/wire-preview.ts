@@ -256,9 +256,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     next &&
     !unseen.length &&
     recipient &&
-    (recipient.kind === "leaf"
-      ? recipient.verifier === "proxy_token" || receivesWire(next, recipient.verifier)
-      : full)
+    (recipient.kind === "leaf" ? receivesWire(next, recipient.verifier) : full)
       ? requestedWireEffects(
           shown,
           next,

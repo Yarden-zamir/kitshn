@@ -5,7 +5,7 @@
 import { base64url, unbase64url } from "./base64.ts";
 import { signText, verifyText, type MachinePrivateKey } from "./machine.ts";
 
-/** The header that carries an attestation on `/op/*`, `/mcp`, `/proxy/*` and local `plugins.sock` `check`. */
+/** The header that carries an attestation on `/op/*`, `/mcp` and local `plugins.sock` `check`. */
 export const ATTEST_HEADER = "x-kitshn-attest";
 /**
  * The header of a call that carries no attestation (bare `call-op`): a plugin-call token that the machine key signs
@@ -14,13 +14,6 @@ export const ATTEST_HEADER = "x-kitshn-attest";
 export const PLUGIN_HEADER = "x-kitshn-plugin";
 /** A plugin-call token proves one call, so it lives this long. */
 export const PLUGIN_CALL_TTL_MS = 60_000;
-/**
- * The header of a signed card delegation token (`signCardCall`): the daemon of `placeId` signs a short-lived token
- * naming the Compose `cardId` calling `proxyId`, so the host machine does not need a Wire on the proxy card.
- */
-export const CARD_CALL_HEADER = "x-kitshn-card-call";
-/** A card-call token proves one proxied request from one Compose card, so it lives this long. */
-export const CARD_CALL_TTL_MS = 60_000;
 
 /** A plugin name: lowercase, the part of an op or card kind before the dot. */
 export const PLUGIN_NAME = /^[a-z][a-z0-9-]{0,39}$/;
@@ -49,16 +42,6 @@ export interface AttestPayload {
   readonly exp: number;
 }
 
-/** The claim of a card-call token: the daemon of `placeId` sends this call on behalf of Compose card `cardId` to `proxyId`. */
-export interface CardCallPayload {
-  readonly v: 1;
-  readonly placeId: string;
-  readonly cardId: string;
-  readonly proxyId: string;
-  /** Epoch ms. The token is valid while `now < exp`. */
-  readonly exp: number;
-}
-
 /** The claim of a plugin-call token: the daemon of `placeId` sends this call for its plugin `plugin`. */
 export interface PluginCallPayload {
   readonly v: 1;
@@ -72,7 +55,6 @@ export type TokenCheck<P> =
   { readonly ok: true; readonly payload: P } | { readonly ok: false; readonly reason: string };
 export type AttestCheck = TokenCheck<AttestPayload>;
 export type PluginCallCheck = TokenCheck<PluginCallPayload>;
-export type CardCallCheck = TokenCheck<CardCallPayload>;
 
 const isControl = (code: number) => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
 const hasControl = (text: string) => [...text].some((char) => isControl(char.codePointAt(0)!));
@@ -153,7 +135,6 @@ export const attestedExternalId = (placeId: string, plugin: string, subject: str
 /** The domain prefix of each token kind keeps a connect or forward signature, or another token, from passing as one. */
 const ATTEST_DOMAIN = "kitshn-attest-v1";
 const PLUGIN_CALL_DOMAIN = "kitshn-plugin-call-v1";
-const CARD_CALL_DOMAIN = "kitshn-card-call-v1";
 
 /** `<base64url JSON payload>.<signature of the domain and the payload>`. */
 async function signToken(key: MachinePrivateKey, domain: string, payload: object): Promise<string> {
@@ -307,45 +288,5 @@ export async function verifyPluginCall(
   const check = await openToken(token, PLUGIN_CALL_DOMAIN, decodePluginCallPayload, keyOf);
   if (!check.ok) return check;
   const problem = expiryProblem(check.payload.exp, now, PLUGIN_CALL_TTL_MS);
-  return problem === null ? check : { ok: false, reason: problem };
-}
-
-/** Signs a card-call delegation token (`CARD_CALL_HEADER`) proving Compose `cardId` on `placeId` calls `proxyId`. */
-export function signCardCall(
-  key: MachinePrivateKey,
-  claim: { readonly placeId: string; readonly cardId: string; readonly proxyId: string },
-  now: number,
-): Promise<string> {
-  if (claim.placeId === "" || claim.cardId === "" || claim.proxyId === "")
-    throw new Error("a card-call token names placeId, cardId and proxyId");
-  const payload: CardCallPayload = {
-    v: 1,
-    placeId: claim.placeId,
-    cardId: claim.cardId,
-    proxyId: claim.proxyId,
-    exp: now + CARD_CALL_TTL_MS,
-  };
-  return signToken(key, CARD_CALL_DOMAIN, payload);
-}
-
-function decodeCardCallPayload(value: Record<string, unknown>): CardCallPayload | string {
-  const { v, placeId, cardId, proxyId, exp } = value;
-  if (v !== 1) return "the token has an unknown version";
-  if (typeof placeId !== "string" || placeId === "") return "the token names no place";
-  if (typeof cardId !== "string" || cardId === "") return "the token names no card";
-  if (typeof proxyId !== "string" || proxyId === "") return "the token names no proxy";
-  if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return "the token has no expiry";
-  return { v, placeId, cardId, proxyId, exp };
-}
-
-/** Verifies a card-call token against the public key of the place that it names, like `verifyPluginCall`. */
-export async function verifyCardCall(
-  token: string,
-  keyOf: (placeId: string) => string | null,
-  now: number,
-): Promise<CardCallCheck> {
-  const check = await openToken(token, CARD_CALL_DOMAIN, decodeCardCallPayload, keyOf);
-  if (!check.ok) return check;
-  const problem = expiryProblem(check.payload.exp, now, CARD_CALL_TTL_MS);
   return problem === null ? check : { ok: false, reason: problem };
 }

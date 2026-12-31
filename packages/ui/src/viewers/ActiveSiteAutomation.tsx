@@ -61,11 +61,10 @@ export function ActiveSiteAutomation({
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const entries = [config.hooks, config.inbound, config.ops].flatMap((all) => Object.values(all ?? {}));
-  const rests = entries.some(({ approval }) => approval !== undefined);
-  // The time of the last End is in no config, so the End itself loads again.
+  // Also without approvals: one can need them, and then it takes no calls. The time of the last End is in no config, so the End itself loads again.
   const approvals = useLoad(
-    async (call) => (rests ? sites.approvals(card.id, call) : null),
-    `${card.id} ${card.capabilities.data?.version} ${rests}`,
+    async (call) => (entries.length > 0 ? sites.approvals(card.id, call) : null),
+    `${card.id} ${card.capabilities.data?.version} ${entries.length > 0}`,
   );
   const views = approvals.state.status === "ready" ? approvals.state.data : null;
   const send = async (...call: Parameters<typeof standingCall>) => {

@@ -1290,8 +1290,6 @@ describe("the data and the source of a Compose app (#868)", () => {
     mkdirSync(media);
     const drop = setComposeContainment(data, {
       hostAccess: () => [`bind:${media}`],
-      meshProxies: () => [],
-      bridge: () => null,
       places: () => false,
       portHolder: () => null,
       sees: () => false,
@@ -1331,8 +1329,6 @@ describe("the data and the source of a Compose app (#868)", () => {
     onTestFinished(
       setComposeContainment(data, {
         hostAccess: () => [`bind:${realpathSync(media)}`],
-        meshProxies: () => [],
-        bridge: () => null,
         places: () => false,
         portHolder: () => null,
         sees: () => false,
@@ -1531,8 +1527,6 @@ configs: { extra: { file: conf/app.conf } }
     const allow = (hostAccess: readonly string[]) =>
       setComposeContainment(data, {
         hostAccess: () => hostAccess,
-        meshProxies: () => [],
-        bridge: () => null,
         places: () => false,
         portHolder: () => null,
         sees: () => false,

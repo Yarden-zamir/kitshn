@@ -57,7 +57,6 @@ export * from "./machine-copies.ts";
 export * from "./returned.ts";
 export * from "./http-rules.ts";
 export * from "./key-meta.ts";
-export * from "./proxy-rules.ts";
 export type {
   ActionOpInput,
   ExecOpInput,
@@ -127,7 +126,7 @@ export { readinessOperations } from "./readiness.generated.ts";
 export * from "./readiness.ts";
 export type { RequestAction, RequestResponse, RequestState, RequestView } from "./request-contract.ts";
 export * from "./view-contract.ts";
-export * from "./view-message.ts";
+export * from "./view-asks.ts";
 export * from "./view-script.ts";
 export * from "./view-facts.ts";
 export { readOperations } from "./receipts.generated.ts";

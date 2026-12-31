@@ -11,9 +11,7 @@ import {
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
   PROBLEM_EFFECTS,
-  capabilityConfig,
   cardTarget,
-  effectiveWires,
   externalPluginOf,
   capabilityKeys,
   isActive,
@@ -21,14 +19,10 @@ import {
   isMachineCard,
   isPlaceCard,
   issueMuteKey,
-  linksOf,
   largeText,
   openText,
-  PROXY_CALL_OP,
-  opPatternCovers,
   parseIssueMuteKey,
   roomTarget,
-  secretReadOp,
   sshAgainSteps,
   storageText,
   unknownEffect,
@@ -44,7 +38,6 @@ import {
   type ReturnedCopy,
   type RoomId,
   type Target,
-  type Wire,
   isRecord,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
@@ -73,7 +66,6 @@ import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
 import { alertBadge, alertsOf, healthText } from "../rooms/health.ts";
 import type { EnvChecks } from "../rooms/use-env-checks.ts";
-import { cardOpGate } from "../rooms/impact.ts";
 import { hasOutput } from "../rooms/jobs.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { command, look, type Advice, type Steps } from "./advice.ts";
@@ -124,8 +116,6 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   plugin_unregistered: "Plugin not set up",
   mixed_host_loopback: "Apps can reach other machines",
   server_mesh_unchecked: "Programs can reach other machines",
-  proxy_backend_bypass: "Rules of a proxy can be skipped",
-  public_proxy_spend: "Anyone can spend a key",
   wire_public: "Anyone can do more than look",
   visitors_ask: "Visitors can ask for access",
   cloudflare_problem: "Cloudflare problem",
@@ -179,8 +169,6 @@ const CARD_LINE: Readonly<Record<string, string>> = {
   pr_waiting: "A run waits for your OK",
   mixed_host_loopback: "Its apps can reach your other machines",
   server_mesh_unchecked: "Its programs can reach your other machines",
-  proxy_backend_bypass: "Its rules can be skipped",
-  public_proxy_spend: "Anyone can spend its key",
   cloudflare_problem: "Its last change did not reach Cloudflare",
   files_missed: "New files start nothing",
   usage_anomaly: "Uses more than on other days",
@@ -1187,7 +1175,7 @@ function actionIssues(input: HealthInput): Issue[] {
   return [...runs, ...failed];
 }
 
-// ── Containment and proxies (K-701, K-818) ──────────────────────────────────
+// ── Containment (K-701, K-818) ──────────────────────────────────────────────
 
 /** A host process or plugin beside the containers: an external capability, or a workload that is no container. */
 const isHostTool = (card: Card) =>
@@ -1269,119 +1257,6 @@ function containmentIssues(input: HealthInput): Issue[] {
             ),
           ]
         : []),
-    ];
-  });
-}
-
-/** An active Wire of everyone that lets anyone call the proxy with no approval: it spends the key of the proxy. */
-const spendsPublicly = (wire: Wire, now: number) =>
-  wire.who === EVERYONE_MEMBER_ID &&
-  isActive(wire, now) &&
-  wire.asks === null &&
-  (wire.level === "use" || wire.level === "control") &&
-  (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP)));
-
-/** The secret headers of a proxy config: `auth` as one header or a list of them. */
-function proxyKeys(card: Card): string[] {
-  const auth = capabilityConfig(card, "proxy")?.["auth"];
-  const list = Array.isArray(auth) ? auth : auth === undefined || auth === null ? [] : [auth];
-  return list.flatMap((each) => (isRecord(each) && typeof each.key === "string" ? [each.key] : []));
-}
-
-const hostOf = (text: unknown): string | null => {
-  if (typeof text !== "string") return null;
-  const withScheme = text.includes("://") ? text : `https://${text}`;
-  return URL.canParse(withScheme) ? new URL(withScheme).hostname.toLowerCase() : null;
-};
-
-function proxyIssues(input: HealthInput): Issue[] {
-  const { graph, now } = input;
-  const proxies = [...graph.cards.values()].filter((card) => capabilityConfig(card, "proxy") !== null);
-  const machineLeaves = [...graph.members.values()].filter(
-    (member) => member.kind === "leaf" && member.verifier === "place",
-  );
-  return proxies.flatMap((proxy): Issue[] => {
-    const base = {
-      icon: "token",
-      name: cardFace(proxy).title,
-      cardId: proxy.id,
-      fix: { kind: "card", cardId: proxy.id, label: "Change access" },
-    } as const;
-    const access = command(["access", proxy.id], null);
-    const publicWire = effectiveWires(graph, cardTarget(proxy.id)).find((wire) => spendsPublicly(wire, now));
-    // A machine that reads the key of the proxy itself can hand it to its apps, which then skip the proxy's rules.
-    const vault = graph.cards.get((linksOf(proxy, "uses")[0]?.toCardId ?? proxy.id) as CardId);
-    const readers =
-      vault === undefined
-        ? []
-        : machineLeaves.filter((leaf) =>
-            proxyKeys(proxy).some(
-              (key) =>
-                cardOpGate(graph, leaf.id as MemberId, vault, "control", secretReadOp(key), now).kind ===
-                "allow",
-            ),
-          );
-    // The upstream of the proxy is an app on the map that callers also reach without it.
-    const upstream = hostOf(capabilityConfig(proxy, "proxy")?.["baseUrl"]);
-    const backends =
-      upstream === null
-        ? []
-        : [...graph.cards.values()].filter(
-            (card) =>
-              card.id !== proxy.id &&
-              workloadDriver(card) !== null &&
-              hostOf(cardFace(card).address) === upstream &&
-              effectiveWires(graph, cardTarget(card.id)).some(
-                (wire) => isActive(wire, now) && wire.level !== "view",
-              ),
-          );
-    return [
-      ...(publicWire === undefined
-        ? []
-        : [
-            issue({
-              ...base,
-              id: `public_proxy_spend:${proxy.id}`,
-              kind: "public_proxy_spend",
-              when: "now",
-              text: `Anyone on the internet can spend its key${publicWire.targetKind === "room" ? ", through its Room" : ""}.`,
-              detail: "Remove the Wire of everyone. Give callers a Wire of their own or a proxy token.",
-              advice: {
-                steps: [
-                  "See who can use it.",
-                  `Remove the share of Everyone${publicWire.targetKind === "room" ? " from its Room" : ""}, under Access.`,
-                  "Give each caller a share or a proxy token of their own.",
-                ],
-                command: access,
-              },
-            }),
-          ]),
-      ...(readers.length === 0 && backends.length === 0
-        ? []
-        : [
-            issue({
-              ...base,
-              id: `proxy_backend_bypass:${proxy.id}`,
-              kind: "proxy_backend_bypass",
-              when: "later",
-              text:
-                readers.length > 0
-                  ? `${readers.map((leaf) => leaf.name).join(", ")} can read its key, so its rules do not stop them. Take that access away.`
-                  : `People also reach ${names(backends)} directly, so its rules do not stop them. Take that access away.`,
-              detail:
-                "Keep the key in a vault that only this proxy reads, and let people reach the app only through it.",
-              advice:
-                readers.length > 0
-                  ? look(
-                      "Move the key to a vault that only this proxy reads.",
-                      "Take the shares away that let a machine read it.",
-                    )
-                  : look(
-                      "Look who can use the app itself, under Access on its card.",
-                      "Take those shares away, and share the proxy instead.",
-                    ),
-            }),
-          ]),
     ];
   });
 }
@@ -1875,7 +1750,6 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...actionIssues(input).filter(current),
     ...permissionIssues(input),
     ...usageIssues(input),
-    ...proxyIssues(input),
     ...integrationIssues(input),
     ...gitHubIssues(input),
     ...missedFiles(input),

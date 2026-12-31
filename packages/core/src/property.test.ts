@@ -12,7 +12,6 @@ import {
   PRIVATE_ROOM_ID,
   atLeast,
   cardTarget,
-  isRestrictedVerifier,
   roomTarget,
   type GraphInput,
   type Level,
@@ -94,7 +93,6 @@ function oracle(input: GraphInput) {
     now: number,
     ownOnly = false,
   ) => {
-    if (isRestrictedVerifier(verifierOf(leaf))) return "refuse";
     const wires = covering(leaf, need, passkey, now, ownOnly);
     if (wires.some((w) => w.asks === null)) return "run";
     // Somebody else answers, or a login of the same person if the Wire lets them.
@@ -105,7 +103,7 @@ function oracle(input: GraphInput) {
         leaves(w.asks).some((id) =>
           personOf(id) === personOf(leaf)
             ? w.self !== false && isPerson(id)
-            : !["proxy_token", "oauth", "view"].includes(verifierOf(id)!),
+            : !["oauth", "view"].includes(verifierOf(id)!),
         ),
     )
       ? "ask"
@@ -121,7 +119,6 @@ function oracle(input: GraphInput) {
     person: MemberId,
     said: boolean,
   ): Asked | null => {
-    if (isRestrictedVerifier(verifierOf(leaf))) return null;
     const isView = verifierOf(leaf) === "view";
     const wires = covering(leaf, need, passkey, now, false, isView ? person : leaf);
     if (wires.some((w) => w.asks === null)) return { page: false, member: false };
@@ -140,7 +137,7 @@ function oracle(input: GraphInput) {
         leaves(w.asks).some((id) =>
           personOf(id) === personOf(asker)
             ? w.self !== false && isPerson(id)
-            : !["proxy_token", "oauth", "view"].includes(verifierOf(id)!),
+            : !["oauth", "view"].includes(verifierOf(id)!),
         ),
     );
     return answered ? { page: false, member: true } : null;

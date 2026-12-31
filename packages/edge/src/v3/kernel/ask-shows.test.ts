@@ -53,14 +53,12 @@ const NAMES: AskNames = {
   storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
   uses: () => false,
-  spends: () => false,
   machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   config: () => null,
   hostnames: () => [],
   preview: () => false,
-  proxies: () => [],
   builds: () => [],
   repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261221100000-abc1234",
@@ -246,7 +244,6 @@ describe("the page of a request", () => {
         "exec.run.env{}.value",
         "github.set_check_run.text",
         "place.update.jobIds[]",
-        "proxy.configure.proxy.headers{}.value",
         "screen.open.open.askId",
         "screen.open_any.open.askId",
         "secrets.delete.cardId",
@@ -320,7 +317,6 @@ function leftOutInputs(schema: Schema.Top): readonly (readonly [name: string, va
 const KEEPS: AskNames = {
   ...NAMES,
   hostnames: () => ["a.example.com"],
-  proxies: () => ["prices-api"],
   config: (_id, capability) =>
     capability === "actions" ? { sync: { run: ["bin/sync"] } } : { hostAccess: ["devices"] },
 };
@@ -539,26 +535,6 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     { port: 5173, hostname: "try.example.com" },
     ["Port of the machine: 5173", "Address: try.example.com"],
   ],
-  [
-    "proxy.configure",
-    {
-      proxy: {
-        baseUrl: "https://api.example.com",
-        rules: [{ methods: ["GET"], path: "/v1/*" }],
-        auth: { header: "Authorization", key: "API_TOKEN", prefix: "Bearer " },
-      },
-    },
-    [
-      "Calls: https://api.example.com",
-      'Allows: GET "/v1/*"',
-      'Each call sends the key API_TOKEN of app in the header Authorization after "Bearer "',
-    ],
-  ],
-  [
-    "proxy.issue_token",
-    { name: "checker", rules: [{ methods: ["GET"], path: "/v1/*" }] },
-    ['Whoever holds the token can call: GET "/v1/*"', "The token works for: 30 days"],
-  ],
   ["compose.restart", {}, ["Restarts: every service of the app"]],
   ["compose.restart", { service: "web" }, []],
   ["compose.rollback", {}, ["The app gets the values that its keys have now."]],
@@ -724,9 +700,4 @@ it("says what a preview does not get, whatever the call sends", () => {
   const cron = says("cf-app.deploy", { module: "export {}", crons: ["*/5 * * * *"] });
   expect(cron).toContain("It is a preview, so it never starts by itself.");
   expect(cron.join("\n")).not.toContain("*/5");
-  const deploy = { hostnames: ["a.example.com"], bundle: {} };
-  const linked = says("deploy.start", { ...deploy, proxies: ["prices-api"] });
-  expect(linked).toContain("It is a preview, so it gets none of the proxies of the app.");
-  expect(linked.join("\n")).not.toContain("prices-api");
-  expect(says("deploy.start", deploy).join("\n")).not.toContain("prox");
 });

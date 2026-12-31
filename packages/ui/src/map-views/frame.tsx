@@ -3,6 +3,7 @@
 // code and none of them holds a right of its own.
 import {
   VIEW_CONTRACT,
+  asksByItself,
   isViewAsk,
   cardTarget,
   refusalMessage,
@@ -118,6 +119,7 @@ import type { ViewPageState } from "./page.ts";
 import { pageAddresses, useKnownPages } from "./pages.ts";
 import {
   accessRefusal,
+  callOf,
   folderPlan,
   isHere,
   NO_SCREEN,
@@ -125,13 +127,14 @@ import {
   mayAsk,
   mayShareView,
   refusalOf,
-  renameCall,
+  renameOf,
   roomPlan,
   sameSubject,
   subjectOf,
   targetOf,
   viewMayPart,
   viewRefusesOnly,
+  asksForBoth,
   leavesToPerson,
   viewRefusalOf,
   type Rights,
@@ -180,7 +183,7 @@ export interface FrameFacts {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly search: string;
-  /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
+  /** One card that a panel points at, such as "Show on map" in the History. Each view gets it in `show`. */
   readonly spotlight?: CardId | null;
   /** The card of a link that opened the page. */
   readonly linkedId?: CardId | null;
@@ -289,8 +292,6 @@ type Answer = Exclude<ViewAnswer, "refused"> | { readonly refused: string | null
 const TOLD: Answer = { refused: null };
 /** The name goes into an address, so nothing else may stand there. */
 const isOperation = (name: string): name is PluginOpName => /^[a-z][a-z0-9-]*(\.[A-Za-z0-9_-]+)+$/.test(name);
-/** What a view asks for by itself, as it draws. Nobody waits for it, so a refusal shows no message each time. */
-const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages", "show-previews"]);
 const NO_PREVIEWS: PlacedPreviews = [];
 /** Where the view itself is. The page of a card has a bar of kitshn above it. */
 const viewBoxIn = (frame: Element) =>
@@ -497,8 +498,7 @@ export function ViewFrame({
   const [previewsOver, setPreviewsOver] = useState<Element | null>(null);
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
-  const spotlight = isCard(facts.spotlight);
-  const pointed = spotlight ?? isCard(facts.linkedId);
+  const pointed = isCard(facts.spotlight) ?? isCard(facts.linkedId);
   const searchText = facts.search.trim() === "" ? null : facts.search.trim();
   const found = useMemo(
     () => (searchText === null ? null : searchOf(graph, searchText)),
@@ -698,11 +698,12 @@ export function ViewFrame({
     drawnTiles.current = { graph, layout };
   });
   /** Saves the places of tiles that came into a Room, in the render that shows them there. */
-  const land = (roomId: RoomId, coming: readonly Coming[], what: string) => {
+  const land = (roomId: RoomId, coming: readonly Coming[], what: string, asked: boolean) => {
     const { graph: seen } = drawnTiles.current;
     facts.onLayout(
       (current) => landTiles(seen, current, roomId, coming),
-      by,
+      // The yes to the move was for this place, so the person puts it there and the view asks no second time.
+      asked ? undefined : by,
       undefined,
       `${what} now in ${nameOf(seen, { roomId }) ?? "the Room"}, at a free place.`,
     );
@@ -1017,6 +1018,7 @@ export function ViewFrame({
         if (leaving.length === 0) return "done";
         const coming = slots?.map(({ cardId, ...rect }) => ({ ...rect, key: targetKey(cardTarget(cardId)) }));
         const [first] = slots ?? NO_LIST;
+        const asked = asksForBoth(request, rights);
         const waitsThere =
           coming !== undefined &&
           first !== undefined &&
@@ -1038,6 +1040,7 @@ export function ViewFrame({
                 cards.length === 1
                   ? `${nameOf(graph, { cardId: cards[0]!.id }) ?? "The card"} is`
                   : `${cards.length} cards are`,
+                asked,
               )),
         });
         return ok ? "done" : waits ? "waits" : TOLD;
@@ -1046,6 +1049,7 @@ export function ViewFrame({
         const { roomId, toRoomId } = request;
         const slot = viewMayPart("move-room", "slots", rights) ? request.slot : undefined;
         if (graph.rooms.get(roomId)?.parentRoomId === toRoomId) return "done";
+        const asked = asksForBoth(request, rights);
         const [result] = await store.runBatch(
           [{ name: "room.move", input: { roomId, toParentRoomId: toRoomId } }],
           {
@@ -1057,6 +1061,7 @@ export function ViewFrame({
                   toRoomId,
                   [{ ...rectIn(slot), key: folderKey(roomId) }],
                   `${nameOf(graph, { roomId }) ?? "The Folder"} is`,
+                  asked,
                 );
             },
           },
@@ -1064,7 +1069,8 @@ export function ViewFrame({
         return answerOf(result);
       }
       case "turn-into-room":
-        return answerOf(await store.run("room.turn_into_room", { roomId: request.folderId }, { view: by }));
+      case "new-folder":
+        return answerOf(await store.runCall(callOf(request)!, { view: by }));
       case "rename-card":
       case "rename-room": {
         const name = request.name.trim();
@@ -1073,12 +1079,8 @@ export function ViewFrame({
         if (name === "" || name === started) return "done";
         if (current !== started)
           return { refused: "The name changed or disappeared. Look at it again and try once more." };
-        return answerOf(await store.runCall(renameCall(request, name), { view: by }));
+        return answerOf(await store.runCall(callOf({ ...request, name })!, { view: by }));
       }
-      case "new-folder":
-        return answerOf(
-          await store.run("room.create", { name: "New folder", parentRoomId: request.roomId }, { view: by }),
-        );
       case "make-folder":
       case "make-room": {
         const cards =
@@ -1150,7 +1152,7 @@ export function ViewFrame({
    */
   const serve = async (sent: ViewRequest): Promise<ViewAnswer> => {
     if (!isViewAsk(sent.ask)) return "unknown";
-    if (isPausedView(by) && !BY_ITSELF.has(sent.ask)) {
+    if (isPausedView(by) && !asksByItself(sent)) {
       // A view can ask by itself all the time. Only somebody who presses something wonders why nothing happens.
       if (navigator.userActivation?.isActive !== false)
         store.setNotice(`You paused ${name}, so nothing happened. Press "Let it go on" first.`);
@@ -1166,7 +1168,7 @@ export function ViewFrame({
     if (refused !== null && request.ask === "show-previews") setPreviews(NO_PREVIEWS);
     const given = refused === null ? await answer(request) : { refused };
     if (typeof given === "string" || !("refused" in given)) return given;
-    if (given.refused !== null && !BY_ITSELF.has(request.ask))
+    if (given.refused !== null && !asksByItself(request))
       store.setNotice(refused === null ? given.refused : sayNo(request, refused));
     return "refused";
   };
@@ -1184,7 +1186,6 @@ export function ViewFrame({
     tiles: layout,
     selected,
     openCard: facts.openCard ?? null,
-    spotlight,
     linked: isLinked,
     searchText,
     found,
@@ -1386,11 +1387,6 @@ const rectIn = ({ col, row, w, h }: ViewRect) => {
   const span = toSpan(w, h);
   return { col, row, w: span.w, h: span.h };
 };
-
-const renameOf = (of: ViewSubject, name: string) =>
-  "cardId" in of
-    ? ({ ask: "rename-card", cardId: of.cardId, name } as const)
-    : ({ ask: "rename-room", roomId: of.roomId, name } as const);
 
 function NameDialog({
   naming,

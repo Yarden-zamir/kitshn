@@ -7,7 +7,6 @@ import {
   defaultPlaceOf,
   machinePlace,
   previewOf,
-  proxySetupProblem,
   roomTarget,
   siteFile,
   workloadDriver,
@@ -27,7 +26,7 @@ import type { CardCapabilitiesProps } from "./CardCapabilities.tsx";
 import { cardFace, lookName } from "./face.ts";
 import { cardOpGate, gateOf, type Gate } from "./impact.ts";
 
-export type Setup = "data" | "automation" | "secret" | "value" | "proxy" | "plugins" | "machine" | "machines";
+export type Setup = "data" | "automation" | "secret" | "value" | "plugins" | "machine" | "machines";
 type Group = "Run" | "Connect" | "Automate" | "Store" | "Integrate";
 const drivers: Record<WorkloadDriver, [Group, IconName, string, string]> = {
   site: ["Run", "globe", "Website", "Host files or build an Active Site."],
@@ -105,7 +104,6 @@ export function CapabilityPicker({
   const problem = (driver: WorkloadDriver) => {
     if (held.includes("workload"))
       return workloadDriver(card) === driver ? "Already on this card" : "One workload per card";
-    if (held.includes("proxy") && machinePlace(card)) return "Machine route used by the API proxy";
     const place = card.placeId ?? defaultPlaceOf({ workload: { driver } });
     if (capabilitySetProblem([...held, "workload"], place)) return "Requires an app card";
     if (workloadPlaceProblem(driver, place))
@@ -126,15 +124,6 @@ export function CapabilityPicker({
       : github.kind === "deny"
         ? "Needs card and top Room control"
         : null,
-  );
-  offer(
-    "Connect",
-    "plug",
-    "API proxy",
-    "Call an HTTPS API with an optional stored key.",
-    () => launch("proxy"),
-    gate("proxy.configure"),
-    proxySetupProblem(card),
   );
   const actionGate = gate("actions.configure");
   offer(

@@ -43,7 +43,7 @@ import type { Call, RoomsSnapshot } from "./source.ts";
  * sign-ins); a token covers paired devices too.
  */
 export type WhoKind =
-  "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo" | "oauth" | "proxy_token" | "view";
+  "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo" | "oauth" | "view";
 
 export const whoKindOf = (member: Member): WhoKind =>
   member.kind === "leaf" ? member.verifier : member.kind;
@@ -64,7 +64,6 @@ export const WHO_KINDS: readonly {
   { kind: "token", label: "Devices & Tokens", section: "Devices & Tokens" },
   { kind: "place", label: "Machines", section: "Machines" },
   { kind: "oauth", label: "Apps", section: "Connected apps" },
-  { kind: "proxy_token", label: "Proxy tokens", section: "Proxy tokens" },
   { kind: "repo", label: "Repos", section: "Repos" },
 ];
 

@@ -19,7 +19,8 @@ import { patchSeen, patchTiles, EMPTY_TILES, tilesSeen } from "./tiles.ts";
 import { card, C, M, leaf, onCard, onRoom, RANDOM_NOW, randomGraph, wire, world } from "./testkit.ts";
 import { evaluateViewRule, viewHalf } from "./view-rule.ts";
 import { asksBefore, viewMay, viewRights } from "./view-rights.ts";
-import { SCREEN_LEVELS, VIEW_REQUESTS } from "./view-contract.ts";
+import { VIEW_REQUESTS } from "./view-asks.ts";
+import { SCREEN_LEVELS } from "./view-contract.ts";
 
 const NAMES = ["card.move", "card.delete", "room.create", "screen.arrange", "action.ring"];
 const PATTERNS = [
@@ -60,7 +61,7 @@ describe("property: the page and the kernel agree on what a view may do", () => 
   it("for each person, each view and each thing that they see", () => {
     const failures: string[] = [];
     const seen: Record<string, number> = { run: 0, page: 0, passkey: 0, ask: 0, no: 0 };
-    for (let seed = 1; seed <= 300; seed++) {
+    for (let seed = 1; seed <= 400; seed++) {
       const random = randomGraph(seed);
       const input = {
         ...random,

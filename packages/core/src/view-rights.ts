@@ -25,7 +25,8 @@ import { isOwnPage, type Requirement } from "./rule.ts";
 import { ONLY_LOOKS, OPERATION_LEVELS } from "./levels.generated.ts";
 import { atLeast } from "./levels.ts";
 import { coversScope } from "./rule-scope.ts";
-import { SCREEN_LEVELS, VIEW_LEFT_OUT, VIEW_REQUESTS } from "./view-contract.ts";
+import { VIEW_REQUESTS, type ViewAsk } from "./view-asks.ts";
+import { SCREEN_LEVELS, VIEW_LEFT_OUT } from "./view-contract.ts";
 
 /** One thing that a view may do. */
 export interface ViewRight {
@@ -49,7 +50,17 @@ const NAMES: readonly string[] = [
   ]),
 ];
 
-const LEVEL_OF: Readonly<Record<string, Level>> = { ...OPERATION_LEVELS, ...SCREEN_LEVELS };
+const LEVEL_OF: Readonly<Record<string, Level>> = {
+  ...OPERATION_LEVELS,
+  ...SCREEN_LEVELS,
+  "action.*": "use",
+};
+/** What the name of a request needs on its place: the Screen for one of the page. */
+export const viewNeed = (op: string, on: Target): Requirement => ({
+  ...on,
+  level: LEVEL_OF[op] ?? "control",
+  op,
+});
 
 /** The Actions of these cards, by the names that a Wire uses. */
 const actionsOf = (cards: readonly Card[]) => [
@@ -154,4 +165,28 @@ export function viewMay(rights: readonly ViewRight[], graph: Graph, needs: reado
       return MAY.find((each) => how.includes(each)) ?? "no";
     }),
   );
+}
+
+/**
+ * The requests that these rights let a view make somewhere (`may` of the contract). What stays on the page meets nobody who
+ * could ask, so there only an outright share counts.
+ */
+export function viewMayAsk(
+  rights: readonly ViewRight[],
+  graph: Graph,
+  screen: CardId,
+): readonly ViewAsk["ask"][] {
+  const may = (name: string) => {
+    const need = viewNeed(name, cardTarget(screen));
+    if (!Object.hasOwn(SCREEN_LEVELS, name))
+      return rights.some(
+        ({ level, ops }) =>
+          atLeast(level, need.level) &&
+          (ops ?? [name]).some((op) => opPatternCovers(op, name) || opPatternCovers(name, op)),
+      );
+    const says = viewMay(rights, graph, [need]);
+    return name === "screen.arrange" ? says !== "no" : says === "run";
+  };
+  const known = Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[];
+  return [...known.filter((ask) => VIEW_REQUESTS[ask].every(may)), "call"];
 }

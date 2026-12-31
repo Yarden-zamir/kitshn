@@ -3,8 +3,8 @@
 // exact entry of the owner-approved `hostAccess` of the card lets it through. New Compose keys are refused until they
 // are on the safe lists below, so they never become a way around the guard. Ported from kitshn 2 (`guard.ts`).
 //
-// Some settings are never allowed, whatever the approval: a service named `kitshn-mesh` (kitshn's own proxy sidecar)
-// and any mount at or under `/run/kitshn` (the card's own mesh folder). Both would let the app stand in for kitshn.
+// A mount at or under `/run/kitshn` (the card's own mesh folder) is never allowed, whatever the approval. It would let
+// the app stand in for kitshn.
 //
 // Pure, apart from `realpathOnDisk`, which reads the disk. The daemon runs the guard on deploy, bundle deploy and
 // rollback (compose-release.ts), and checks the bind and file sources again right before `up`.
@@ -14,8 +14,6 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Parser, parseAllDocuments, visit } from "yaml";
 
-/** The name of kitshn's own proxy sidecar (compose-release.ts). No app service, alias or container may take it. */
-export const MESH_SIDECAR = "kitshn-mesh";
 /** The mount of the card's own mesh folder in every container (`MESH_CONTAINER_DIR` of apphost.ts). */
 export const KITSHN_RUN_DIR = "/run/kitshn";
 
@@ -118,7 +116,7 @@ export const under = (path: string, root: string) => path === root || path.start
 /** The app's own folders: first its source, then data, logs and sockets. Build inputs and env files stay in the source. */
 export type Roots = readonly [source: string, ...others: Array<string>];
 
-/** A setting that no approval lets through (`kitshn-mesh`, `/run/kitshn`). */
+/** A setting that no approval lets through (`/run/kitshn`). */
 export class ComposeForbidden extends Error {}
 
 /** Whether a container path is `/run/kitshn` or below it, after `.` and `..` and repeated slashes. */
@@ -144,23 +142,14 @@ export function unescapeComposeConfig(value: unknown): unknown {
 }
 
 /**
- * The settings of a service that no approval lets through: the name `kitshn-mesh` (as service, container name, network
- * alias or link alias) and any mount, tmpfs, secret or config at or under `/run/kitshn`. Reads both raw YAML and
- * `docker compose config --format json`.
+ * The settings of a service that no approval lets through: any mount, tmpfs, secret or config at or under
+ * `/run/kitshn`. Reads both raw YAML and `docker compose config --format json`.
  */
 export function forbiddenSettings(rawConfig: unknown): Array<string> {
   const config = unescapeComposeConfig(rawConfig);
   const found = new Set<string>();
-  const taken = (name: unknown) => typeof name === "string" && name.toLowerCase() === MESH_SIDECAR;
-  for (const [name, service] of Object.entries(record(record(config)["services"]))) {
+  for (const service of Object.values(record(record(config)["services"]))) {
     const s = record(service);
-    if (taken(name)) found.add(`service ${name}`);
-    if (taken(s["container_name"])) found.add(`container_name ${MESH_SIDECAR}`);
-    for (const value of Object.values(record(s["networks"])))
-      if (list(record(value)["aliases"]).some(taken)) found.add(`network alias ${MESH_SIDECAR}`);
-    for (const value of list(s["networks"])) if (taken(value)) found.add(`network alias ${MESH_SIDECAR}`);
-    for (const link of [...list(s["links"]), ...list(s["external_links"])])
-      if (typeof link === "string" && link.split(":").some(taken)) found.add(`link alias ${MESH_SIDECAR}`);
     for (const volume of list(s["volumes"])) {
       const paths =
         typeof volume === "string"
@@ -188,7 +177,7 @@ export function assertNotForbidden(config: unknown): void {
   const found = forbiddenSettings(config);
   if (found.length > 0)
     throw new ComposeForbidden(
-      `the Compose settings take what is kitshn's own (${found.join(", ")}): the service name ${MESH_SIDECAR} and mounts at ${KITSHN_RUN_DIR} are never allowed (K-818).`,
+      `the Compose settings take what is kitshn's own (${found.join(", ")}): mounts at ${KITSHN_RUN_DIR} are never allowed (K-818).`,
     );
 }
 

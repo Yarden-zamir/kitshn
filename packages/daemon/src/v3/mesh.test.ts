@@ -18,7 +18,6 @@ import {
   serveMesh,
 } from "./mesh.ts";
 import { opening } from "./opening.ts";
-import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { Peer } from "./protocol.ts";
 import type { Passes } from "./session-health.ts";
 import { C, tempFolder, until } from "./testkit.ts";
@@ -104,58 +103,16 @@ describe("meshRoutes and resolveMeshHost", () => {
     expect(resolveMeshHost(reach, "kitshn.localhost:4783", 4783)).toEqual({ index: true });
   });
 
-  it("names a proxy card by its slug and keeps every path below its base path", () => {
-    const llm: Peer = {
-      cardId: C("llm"),
-      machineId: "edge",
-      address: "kit.example.com/proxy/llm",
-      capabilities: ["proxy"],
-      slug: "anthropic-api",
-    };
-    const reach = reachOf(llm, peer("grocer", "groceries.example.com"));
-    expect(meshRoutes(reach.list(), 1)[0]).toEqual({
-      slug: "anthropic-api",
-      cardId: "llm",
-      url: "http://anthropic-api.kitshn.localhost:1",
-      address: "kit.example.com/proxy/llm",
-      capabilities: ["proxy"],
-    });
-    expect(resolveMeshHost(reach, "anthropic-api.kitshn.localhost", 1)).toEqual({ peer: llm });
-    // An exposed hostname label always wins over a proxy free-text slug, so a slug cannot shadow or 409 a real peer.
-    const spoof: Peer = {
-      cardId: C("spoof"),
-      machineId: "edge",
-      address: "kit.example.com/proxy/spoof",
-      capabilities: ["proxy"],
-      slug: "groceries",
-    };
-    const withSpoof = reachOf(spoof, peer("grocer", "groceries.example.com"));
-    expect(resolveMeshHost(withSpoof, "groceries.kitshn.localhost", 1)).toEqual({
-      peer: withSpoof.get(C("grocer")),
-    });
-    expect(meshRoutes(withSpoof.list(), 1).find((route) => route.cardId === "spoof")).toMatchObject({
-      url: "http://spoof.kitshn.localhost:1",
-      ambiguous: true,
-    });
+  it("sends the machine token only to the bare hostname of a peer", () => {
+    const shop = peer("shop", "shop.example.com");
     const target = (path: string) => {
-      const found = peerTarget(llm, path, "https");
+      const found = peerTarget(shop, path, "https");
       return "error" in found ? found.status : found.target.href;
     };
-    expect(target("/v1/messages?beta=1")).toBe("https://kit.example.com/proxy/llm/v1/messages?beta=1");
-    expect(target("")).toBe("https://kit.example.com/proxy/llm");
-    expect(target("/../../op/state.export")).toBe(400);
-    expect(target("/%2e%2e/other")).toBe(400);
+    expect(target("/items?page=1")).toBe("https://shop.example.com/items?page=1");
     expect(target("@evil.com/x")).toBe(400);
-    // Only a plain base path counts: anything else is no address, so the machine token goes nowhere.
-    for (const address of [
-      "kit.example.com/proxy/other",
-      "kit.example.com/proxy/llm/",
-      "kit.example.com/../op",
-      "kit.example.com/a?b",
-      "evil/proxy/llm",
-    ])
-      expect(peerTarget({ ...llm, address }, "/x", "https"), address).toMatchObject({ status: 502 });
-    expect(peerTarget({ ...llm, capabilities: ["workload"] }, "/x", "https")).toMatchObject({ status: 502 });
+    for (const address of ["shop.example.com/", "shop.example.com/proxy/shop", "shop.example.com:1", "evil"])
+      expect(peerTarget({ ...shop, address }, "/x", "https"), address).toMatchObject({ status: 502 });
   });
 
   it("follows the reach list live", () => {
@@ -457,57 +414,6 @@ describe("serveMesh on loopback", () => {
     expect(seen).toHaveLength(2);
   });
 
-  it("streams an endpoint call to its kitshn route with the machine token", async () => {
-    const seen: Array<{ path: string; body: string; headers: Headers }> = [];
-    const upstream = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      async fetch(req) {
-        const url = new URL(req.url);
-        seen.push({ path: `${url.pathname}${url.search}`, body: await req.text(), headers: req.headers });
-        const events = ["event: a\ndata: 1\n\n", "event: b\ndata: 2\n\n"];
-        const stream = new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            const next = events.shift();
-            if (next === undefined) return controller.close();
-            controller.enqueue(new TextEncoder().encode(next));
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          },
-        });
-        return new Response(stream, { headers: { "content-type": "text/event-stream" } });
-      },
-    });
-    onTestFinished(() => void upstream.stop(true));
-    const reach = reachOf({
-      cardId: C("llm"),
-      machineId: "edge",
-      address: `127.0.0.1:${upstream.port}/proxy/llm`,
-      capabilities: ["proxy"],
-      slug: "anthropic-api",
-    });
-    const mesh = await serveMesh(0, {
-      reach,
-      token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
-      log: () => {},
-      scheme: "http",
-    });
-    onTestFinished(() => mesh.stop());
-    const port = mesh.port!;
-    const answer = await send(port, `anthropic-api.kitshn.localhost:${port}`, "/v1/messages?beta=true", {
-      method: "POST",
-      body: '{"stream":true}',
-      headers: { "x-api-key": "dummy", "content-type": "application/json" },
-    });
-    expect(answer).toMatchObject({ status: 200, body: "event: a\ndata: 1\n\nevent: b\ndata: 2\n\n" });
-    expect(answer.headers["content-type"]).toBe("text/event-stream");
-    expect(seen[0]).toMatchObject({ path: "/proxy/llm/v1/messages?beta=true", body: '{"stream":true}' });
-    expect(seen[0]!.headers.get("cf-access-client-id")).toBe("machine-id");
-    expect(seen[0]!.headers.get("cf-access-client-secret")).toBe("machine-secret");
-    // A dotted path stays below the endpoint route of kitshn.
-    await send(port, `anthropic-api.kitshn.localhost:${port}`, "/../../op/state.export");
-    expect(seen[1]?.path).toBe("/proxy/llm/op/state.export");
-  });
-
   it("keeps running with the mesh off when the port is in use", async () => {
     const holder = createServer();
     await new Promise<void>((done) => holder.listen(0, "127.0.0.1", done));
@@ -595,35 +501,18 @@ describe("the own mesh socket of a card", () => {
       call.end(init.body);
     });
 
-  const table = (cardId: string, meshProxies?: readonly MeshProxyTarget[]): PlacedGrants => ({
+  /** Only a Compose card has `hostAccess`. */
+  const table = (cardId: string, compose: boolean): PlacedGrants => ({
     cardId: C(cardId),
     public: false,
     rows: [],
-    ...(meshProxies === undefined ? {} : { meshProxies }),
+    ...(compose && { hostAccess: [] }),
   });
 
-  /**
-   * kitshn on loopback: it records each call. The card app names the proxy llm and nothing else.
-   */
-  async function world(appEvents?: AppEvents) {
-    const seen: Array<{ path: string; body: string; headers: Headers }> = [];
-    const upstream = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      async fetch(req) {
-        const url = new URL(req.url);
-        seen.push({ path: `${url.pathname}${url.search}`, body: await req.text(), headers: req.headers });
-        return new Response("from kitshn", { headers: { "content-type": "text/plain" } });
-      },
-    });
-    onTestFinished(() => void upstream.stop(true));
+  /** The Compose cards app and bare, and the Site web. */
+  async function world(appEvents = appEventsOf().appEvents, platform = process.platform) {
     const grants = new GrantTable();
-    const llm: MeshProxyTarget = {
-      cardId: C("llm"),
-      slug: "anthropic-api",
-      address: `127.0.0.1:${upstream.port}/proxy/llm`,
-    };
-    grants.replace([table("app", [llm]), table("web"), table("bare", [])], "h1");
+    grants.replace([table("app", true), table("web", false), table("bare", true)], "h1");
     const data = tempFolder();
     const sockets = new CardMeshSockets({
       data,
@@ -631,12 +520,12 @@ describe("the own mesh socket of a card", () => {
       reach: new ReachTable(() => true),
       token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
       log: () => {},
-      scheme: "http",
-      ...(appEvents === undefined ? {} : { appEvents }),
+      appEvents,
+      platform,
     });
     onTestFinished(() => sockets.stop());
     await sockets.sync();
-    return { seen, llm, grants, sockets, data, socket: meshSocketOf(data, C("app")) };
+    return { grants, sockets, data, socket: meshSocketOf(data, C("app")) };
   }
 
   it("makes its socket in one step, as the others are", async () => {
@@ -653,68 +542,21 @@ describe("the own mesh socket of a card", () => {
     expect(new Set(await Promise.all(later))).toEqual(new Set([own]));
   });
 
-  it("reaches a uses-linked proxy by path or by Host, with the machine token and no header of Cloudflare or kitshn", async () => {
-    const { seen, socket } = await world();
+  it("takes only the signals of its app, and reaches no card", async () => {
+    const { socket } = await world();
     expect(statSync(socket).mode & 0o777).toBe(0o666);
-    const answer = await sendUnix(socket, "unix", "/anthropic-api/v1/messages?beta=true", {
-      method: "POST",
-      body: '{"model":"x"}',
-      headers: {
-        "content-type": "application/json",
-        "cf-access-client-id": "stolen",
-        "cf-connecting-ip": "1.2.3.4",
-        "x-kitshn-v3-caller": "owner",
-        cookie: "CF_Authorization=stolen",
-      },
-    });
-    expect(answer).toEqual({ status: 200, body: "from kitshn" });
-    expect(seen[0]).toMatchObject({ path: "/proxy/llm/v1/messages?beta=true", body: '{"model":"x"}' });
-    const headers = seen[0]!.headers;
-    expect(headers.get("cf-access-client-id")).toBe("machine-id");
-    expect(headers.get("cf-access-client-secret")).toBe("machine-secret");
-    expect(headers.get("cf-connecting-ip")).toBeNull();
-    expect(headers.get("x-kitshn-v3-caller")).toBeNull();
-    expect(headers.get("cookie")).toBeNull();
-    expect(headers.get("content-type")).toBe("application/json");
-
-    expect(await sendUnix(socket, "anthropic-api.kitshn.localhost", "/v1/models")).toEqual({
-      status: 200,
-      body: "from kitshn",
-    });
-    expect(await sendUnix(socket, "localhost", "/llm/v1/models")).toMatchObject({ status: 200 });
-    // A dotted path names no proxy, and below a Host it stays below the route of the proxy.
-    expect((await sendUnix(socket, "unix", "/anthropic-api/../../op/state.export")).status).toBe(403);
-    await sendUnix(socket, "anthropic-api.kitshn.localhost", "/../../op/state.export");
-    expect(seen.slice(1).map((each) => each.path)).toEqual([
-      "/proxy/llm/v1/models",
-      "/proxy/llm/v1/models",
-      "/proxy/llm/op/state.export",
-    ]);
-    expect(JSON.parse((await sendUnix(socket, "unix", "/")).body)).toEqual({
-      cardId: "app",
-      proxies: [{ slug: "anthropic-api", cardId: "llm" }],
-    });
-  });
-
-  it("refuses everything that the card does not name", async () => {
-    const { seen, socket } = await world();
     for (const [host, path] of [
-      ["unix", "/openai-api/v1/models"],
-      ["openai-api.kitshn.localhost", "/v1/models"],
-      ["unix", "/other/v1/models"],
-      ["unix", "/grocer/"],
-      ["grocer.kitshn.localhost", "/"],
-      ["unix", "/db/"],
-      ["unix", "/ghost/"],
-      ["evil.example.com.kitshn.localhost", "/"],
+      ["unix", "/"],
+      ["unix", "/web/"],
+      ["web.kitshn.localhost", "/"],
+      ["unix", "/_kitshn/other"],
+      ["unix", "/_kitshn/../op/state.export"],
     ] as const)
-      expect((await sendUnix(socket, host, path)).status, `${host}${path}`).toBe(403);
-    expect((await sendUnix(socket, "unix", "/", { method: "POST" })).status).toBe(404);
-    expect(seen).toEqual([]);
+      expect((await sendUnix(socket, host, path)).status, `${host}${path}`).toBe(404);
   });
 
   it("keeps a mounted socket folder across policy expiry and renewal", async () => {
-    const { llm, grants, sockets, data, socket } = await world();
+    const { grants, sockets, data, socket } = await world();
     const folder = meshSocketFolder(data, C("app"));
     const inode = statSync(folder).ino;
     grants.authority = () => false;
@@ -723,33 +565,25 @@ describe("the own mesh socket of a card", () => {
     expect(sockets.cards()).toEqual([]);
     expect(statSync(folder).ino).toBe(inode);
     grants.authority = () => true;
-    grants.replace([table("app", [llm])], "fresh");
+    grants.replace([table("app", true)], "fresh");
     await sockets.sync();
     expect(statSync(folder).ino).toBe(inode);
-    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
-  });
-
-  it("blocks the next request on the open socket when the uses link goes", async () => {
-    const { llm, grants, socket } = await world();
-    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
-    grants.replace([table("app", []), table("web")], "h2");
-    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(403);
-    grants.replace([table("app", [llm]), table("web")], "h3");
-    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
+    expect((await signal(socket, { name: "a" })).status).toBe(202);
   });
 
   it("answers 400 on a malformed request target without crashing the daemon (B1)", async () => {
     const { socket } = await world();
     expect((await sendUnix(socket, "unix", "//[/x")).status).toBe(400);
     // The socket stays alive for the next good request.
-    expect((await sendUnix(socket, "unix", "/anthropic-api/ok")).status).toBe(200);
+    expect((await signal(socket, { name: "a" })).status).toBe(202);
   });
 
-  it("serves a socket only for a card with meshProxies, and deletes it when the card leaves the grant table", async () => {
+  it("serves a socket only for a Compose card, none on Windows, and deletes it when the card leaves the grant table", async () => {
     const { grants, sockets, data, socket } = await world();
     expect(sockets.cards()).toEqual([C("app"), C("bare")]);
     expect(existsSync(meshSocketOf(data, C("web")))).toBe(false);
-    grants.replace([table("web")], "h2");
+    expect((await world(undefined, "win32")).sockets.cards()).toEqual([]);
+    grants.replace([table("web", false)], "h2");
     await sockets.sync();
     expect(sockets.cards()).toEqual([]);
     expect(existsSync(socket)).toBe(false);
@@ -783,8 +617,7 @@ describe("the own mesh socket of a card", () => {
 
   it("sends a signal of the app as an app.event of the card that the socket names, never another card", async () => {
     const { appEvents, published } = appEventsOf();
-    const { seen, data } = await world(appEvents);
-    // A card with no proxy has its socket too: its proxy routes stay refused, and its signals go out.
+    const { data } = await world(appEvents);
     const bare = meshSocketOf(data, C("bare"));
     const answer = await signal(bare, { name: "inbox.ready", data: { items: 3 } });
     expect(answer.status).toBe(202);
@@ -802,10 +635,7 @@ describe("the own mesh socket of a card", () => {
     ]);
     // The app cannot name a card: the body takes only name and data.
     expect((await signal(bare, { name: "x", cardId: "app" })).status).toBe(400);
-    expect((await sendUnix(bare, "unix", "/anthropic-api/v1/models")).status).toBe(403);
-    expect((await sendUnix(bare, "anthropic-api.kitshn.localhost", "/_kitshn/event")).status).toBe(403);
     expect(published).toHaveLength(1);
-    expect(seen).toEqual([]);
   });
 
   it("refuses a bad signal before it costs a call", async () => {
@@ -923,9 +753,7 @@ describe("the own mesh socket of a card", () => {
     expect(published).toEqual([]);
   });
 
-  it("refuses /_kitshn/event without app events, and on the loopback mesh port", async () => {
-    const { socket } = await world();
-    expect((await signal(socket, { name: "a" })).status).toBe(404);
+  it("refuses /_kitshn/event on the loopback mesh port", async () => {
     const mesh = await serveMesh(0, {
       reach: reachOf(),
       token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),

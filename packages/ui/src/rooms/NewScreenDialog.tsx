@@ -2,13 +2,12 @@
 // make one. It starts with the places of the Screen that is open, if somebody wants that.
 import { type CardId, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type Graph, type RoomId } from "@kitshn/core/client";
 import { useState } from "react";
-import { linkForDisplay, screenName } from "../lib/screens.ts";
+import { linkForDisplay, onScreen, screenName } from "../lib/screens.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
-import type { Layout } from "./grid.ts";
 import { gateOptionsOf, kernelGate } from "./impact.ts";
 import { mapRooms } from "./model.ts";
 import { RoomSelect } from "./RoomDirectory.tsx";
@@ -24,17 +23,15 @@ export function NewScreenDialog({
   source,
   graph,
   snapshot,
-  layout,
   onShow,
   onSettings,
   onClose,
 }: {
   readonly store: Pick<RoomsStore, "run" | "setNotice"> & { readonly reload: () => Promise<unknown> };
-  readonly source: Pick<RoomsSource, "saveTiles">;
+  readonly source: Pick<RoomsSource, "load" | "saveTiles">;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   /** The tiles of the open Screen, as this page shows them. */
-  readonly layout: Layout;
   /** This device shows it from now on. */
   readonly onShow: (id: CardId) => void;
   /** Opens its card, with its views and its shares. */
@@ -70,7 +67,10 @@ export function NewScreenDialog({
     const { cardId } = answer.data;
     if (copies)
       try {
-        const { rooms: places, slots, windows, display } = layout;
+        // As they are now: somebody can have deleted a card since this page read them.
+        const now = await source.load();
+        const here = now.screens?.find(({ id }) => id === snapshot.screen?.id) ?? null;
+        const { rooms: places, slots, windows, display } = onScreen(now, here).layout;
         await source.saveTiles({ rooms: places, slots, windows, display }, cardId);
       } catch (error) {
         store.setNotice(

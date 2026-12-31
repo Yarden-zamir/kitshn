@@ -379,15 +379,11 @@ it("names what a deploy keeps when the call does not name it", async () => {
   };
   try {
     await inDb((sql) => {
-      const vault = getCard(sql, "vault-7" as CardId)!;
-      const proxy = { ...vault, id: "prices-api" as CardId, name: "Prices API" };
-      putCard(sql, withCapability(proxy, "proxy", { baseUrl: "https://api.example.org" }));
       const shop = getCard(sql, "shop")!;
       const workload = { ...shop.capabilities.workload!.config, hostAccess: ["devices", "bind:/data/media"] };
-      const linked = { ...shop, links: [{ relation: "uses" as const, toCardId: "prices-api", config: {} }] };
       putCard(
         sql,
-        withCapability(withCapability(linked, "workload", workload), "actions", {
+        withCapability(withCapability(shop, "workload", workload), "actions", {
           sync: { title: "Sync", level: "use", run: ["true"], service: "web" },
         }),
       );
@@ -407,14 +403,12 @@ it("names what a deploy keeps when the call does not name it", async () => {
     expect(kept).toContain(
       "Its containers keep what they may use of the machine: Direct access to a device of the machine (devices), Mounts a folder of the machine (bind:/data/media)",
     );
-    expect(kept).toContain('Keeps calling outside APIs through: "Prices API"');
     expect(kept).toContain("Stays as it is: the Actions sync");
     expect(kept).toContain("Variables: TOKEN");
-    const gone = await lines("deploy.start", { ...deploy, hostAccess: [], proxies: [], actions: {} });
+    const gone = await lines("deploy.start", { ...deploy, hostAccess: [], actions: {} });
     expect(gone.join("\n")).toContain(
       "Its containers may use of the machine: nothing more than usual (before: Direct access to a device",
     );
-    expect(gone).toContain('Calls outside APIs through: (none) (before: "Prices API")');
     expect(gone).toContain("Removes the Actions: sync");
     expect(gone.join("\n")).not.toMatch(/keep/i);
   } finally {

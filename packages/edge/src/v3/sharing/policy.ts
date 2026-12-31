@@ -15,7 +15,6 @@ import {
   describeRequirements,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
-  isRestrictedVerifier,
   isStandardVerifier,
   isView,
   isGuest,
@@ -37,6 +36,7 @@ import {
   type VerificationMethod,
   type WireRequirement,
   line,
+  machinePlace,
   type AskLine,
   type AskNames,
   utcTime,
@@ -123,12 +123,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     allow(
       member &&
         !isSelfReportedSet(member) &&
-        !(
-          member.kind === "leaf" &&
-          (reason === "cannot-approve"
-            ? !isStandardVerifier(member.verifier)
-            : isRestrictedVerifier(member.verifier))
-        ),
+        !(member.kind === "leaf" && reason === "cannot-approve" && !isStandardVerifier(member.verifier)),
       { reason, who: id },
     );
     return [...graph.leavesOf.get(id)!];
@@ -219,7 +214,7 @@ const list = (items: string[]) => items.sort().join(", ") || "nobody";
 const PUBLIC = "anyone on the internet";
 /** Who gets in by each way that checks a login outside the kernel. */
 function routes(
-  p: PolicyMap["projection"],
+  { projection: p, display }: ReviewGraphs,
   target: Target,
   now: number,
   name: (id: MemberId) => string,
@@ -232,6 +227,9 @@ function routes(
   const who = (e: { leafId: MemberId; needsPasskey?: boolean }) =>
     name(e.leafId) + (e.needsPasskey ? " with a passkey" : "");
   const allow = (entries: typeof access.allow) => list(entries.map(who));
+  const card = display.cards.get(id);
+  // A page at Cloudflare has neither a machine nor a port.
+  const onMachine = card !== undefined && machinePlace(card) !== null;
   const site = daemon.activeSite ? p.siteLogins(id, now, "off") : null;
   return {
     "open its address": access.bypass
@@ -239,11 +237,15 @@ function routes(
       : access.anyLogin
         ? "anyone who signs in"
         : allow(access.allow),
-    "reach it on its machine": list([
-      ...(daemon.public ? [PUBLIC] : []),
-      ...daemon.rows.map((r) => `${who(r)} (${r.level})`),
-    ]),
-    "open its port": doors.openToAll ? PUBLIC : list(doors.people.map((e) => name(e.leafId))),
+    ...(onMachine
+      ? {
+          "reach it on its machine": list([
+            ...(daemon.public ? [PUBLIC] : []),
+            ...daemon.rows.map((r) => `${who(r)} (${r.level})`),
+          ]),
+          "open its port": doors.openToAll ? PUBLIC : list(doors.people.map((e) => name(e.leafId))),
+        }
+      : {}),
     ...(site
       ? {
           "sign in to its Site": site.plain?.anyLogin
@@ -311,8 +313,8 @@ function effects(
       row.places.push(place);
       reach.set(text, row);
     }
-    const a = routes(before.projection, target, now, name),
-      b = routes(after.projection, target, now, name);
+    const a = routes(before, target, now, name),
+      b = routes(after, target, now, name);
     for (const [way, value] of Object.entries(b))
       if (a[way] !== value)
         ways.push(line.change(`Who can ${way} · ${place} · ${a[way] ?? "nobody"} → ${value}`));
@@ -431,12 +433,6 @@ export function prepare(
         { reason: "share-gone" },
       );
       add(old);
-      const holder = input.members.find((m) => m.id === old.who);
-      if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
-        allow(!wire, { reason: "removal-only", who: old.who });
-        if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
-          lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
-      }
       if (!wire) {
         say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
       }
