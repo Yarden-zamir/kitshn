@@ -1,7 +1,7 @@
 import { kernelOps } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { COMMANDS, EXIT, OPTIONS, SERVER_COMMANDS, runCli } from "./cli.ts";
-import { COMMAND_SPECS, flagsOf, specsOf, type FlagSpec } from "./commands.ts";
+import { COMMAND_SPECS, commandNames, flagsOf, specsOf, type FlagSpec } from "./commands.ts";
 import type { CliIo } from "./common.ts";
 import { commandHelp, overview, shellLine, shellQuote, suggest, unknownCommand } from "./help.ts";
 import { SSH_AGENT_OPTIONS } from "./ssh-agent.ts";
@@ -149,6 +149,16 @@ describe("errors that name the next command", () => {
     );
   });
 
+  it.each(["clip", "paste", "git-cred", "apply", "rekey", "rotate-key"])(
+    "says what to do in place of kitshn %s",
+    async (word) => {
+      expect(commandNames("app")).not.toContain(word);
+      const err: string[] = [];
+      expect(await runCli([word], io([], err))).toBe(EXIT.usage);
+      expect(err[0]).toMatch(new RegExp(`^kitshn: kitshn ${word} is gone\\. Use .+\\.$`));
+    },
+  );
+
   it.each([
     ["site.rows", "Did you mean:\n  kitshn op site.rows_list"],
     ["card.mov", "Did you mean:\n  kitshn op card.move"],
@@ -159,8 +169,19 @@ describe("errors that name the next command", () => {
     ["history.list", "Did you mean kitshn op diagnostics.read for recent changes (owners only)?"],
     ["release.list", "The ops of release: revise, activate."],
     ["nonsense.x", null],
+    // Two letters in each half make another word, and nobody is told to take something away.
+    ["devise.remote", null],
+    ["card.delet", "The ops of card: move, delete."],
   ])("says what to use for the op %s, which kitshn does not have", async (name, says) => {
-    const ops = ["ask.read", "card.move", "jobs.list", "release.revise", "release.activate"];
+    const ops = [
+      "device.revoke",
+      "ask.read",
+      "card.move",
+      "card.delete",
+      "jobs.list",
+      "release.revise",
+      "release.activate",
+    ];
     const tools = [...ops, "secrets.list", "site.rows_list", "site.rows_mutate"].map((op) => ({ name: op }));
     const server = await fakeKitshn(({ path }) =>
       path === "/mcp"

@@ -533,6 +533,14 @@ export async function fixture(
     });
     return { status: response.status, ...(await response.json<Answer>()) };
   };
+  /** A tool of MCP. `signed`: with the login of the command line, as in `own`. */
+  const mcp = async (who: string, name: string, input: unknown, signed = false) => {
+    if (signed) await identity(who, "inbox", {});
+    const params = { name, arguments: input };
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params });
+    const login = signed ? { ...logins.get(who), "Kitshn-Identity": "1" } : {};
+    return (await post(who, "/mcp", body, login)).json<{ error?: { message: string } }>();
+  };
   const share = (requirements: readonly WireRequirement[], more: object = {}) =>
     changeIdentity(
       state.storage,
@@ -862,6 +870,7 @@ export async function fixture(
     post,
     page,
     own,
+    mcp,
     unshare: () =>
       changeIdentity(
         state.storage,
