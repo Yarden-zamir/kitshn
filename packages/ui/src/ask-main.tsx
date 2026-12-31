@@ -9,6 +9,7 @@ import { httpSource, keptAsRequest, type AskSource } from "./ask/source.ts";
 import { OpenPrompt } from "./primitives/OpenPrompt.tsx";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
 import "./styles/tokens.css";
+import "./styles/lift.css";
 import "./styles/primitives.css";
 import "./ask/ask.css";
 

@@ -42,9 +42,6 @@ body,
   border-radius: var(--r-ctl);
   transition: transform 150ms var(--spring);
 }
-.brand:hover {
-  transform: translate(-1px, -1px);
-}
 .brand:active {
   transform: translate(2px, 2px);
 }
@@ -446,9 +443,6 @@ body,
 }
 .menu.app-menu [role^="menuitem"].danger {
   background: var(--coral);
-}
-.menu.app-menu .menu-footer [role^="menuitem"]:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
 }
 .menu.app-menu .menu-footer [role^="menuitem"]:active:not(:disabled) {
   transform: translate(2px, 2px);

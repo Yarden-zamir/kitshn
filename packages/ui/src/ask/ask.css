@@ -165,7 +165,6 @@ body {
     box-shadow 150ms var(--spring);
 }
 .ask-place:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow-sm);
 }
 .ask-place:active:not(:disabled) {
@@ -318,7 +317,6 @@ ul.ask-effects {
 }
 .ask-entity-link:hover {
   background: var(--tint);
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow);
 }
 .ask-entity-link:active {
