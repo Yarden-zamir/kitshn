@@ -165,7 +165,7 @@ import { BEAM_OP } from "kitshn/beam";
 import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
-import { retiredOp } from "../plugins/registry.ts";
+import { retiredOp } from "@kitshn/core/retired-ops";
 import {
   NEVER_CAME,
   OTHER_COMPUTER,
