@@ -5,17 +5,16 @@ import {
   cardTarget,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
-  OPERATION_LEVELS,
   PRIVATE_ROOM_ID,
   readViewRequest,
   roomTarget,
-  SCREEN_LEVELS,
   VIEW_CONTRACT,
-  VIEW_REQUESTS,
   VIEW_SCRIPT,
   VIEW_SCRIPT_PATH,
   viewMay,
+  viewMayAsk,
   viewNames,
+  viewNeed,
   viewNeeds,
   viewPolicy,
   type Card,
@@ -188,7 +187,6 @@ export const SAMPLE_STATE: ViewState = {
   tiles: { version: 1, rooms: {}, slots: {}, windows: {}, display: {} },
   selected: [],
   openCard: null,
-  spotlight: null,
   linked: false,
   searchText: null,
   found: null,
@@ -202,7 +200,7 @@ export const SAMPLE_STATE: ViewState = {
   made: null,
   dropRoom: null,
   dropMember: null,
-  may: [...(Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[]), "call"],
+  may: [],
   paused: null,
   look: {
     dark: false,
@@ -238,12 +236,8 @@ const rightsOf = ({ needs }: ViewWish): readonly ViewRight[] =>
       asks: asks ? ("page" as const) : false,
     }));
   });
-const levelOf = (name: string) =>
-  Object.hasOwn(SCREEN_LEVELS, name)
-    ? SCREEN_LEVELS[name as keyof typeof SCREEN_LEVELS]
-    : name === "action.*"
-      ? "use"
-      : (OPERATION_LEVELS[name] ?? "control");
+/** What this view may ask for, as kitshn tells it. */
+export const tryMay = (view: ViewWish) => viewMayAsk(rightsOf(view), SAMPLE_STATE.facts.graph, SCREEN);
 
 /** What kitshn would answer, and why, for whoever writes the page. */
 export function tryAnswer(
@@ -255,23 +249,15 @@ export function tryAnswer(
   if (request === "malformed")
     return { answer: "refused", says: "A field of this request is missing or wrong." };
   const names = viewNames(request);
-  const lacks = names.filter(
-    (op) =>
-      viewMay(rightsOf(view), SAMPLE_STATE.facts.graph, [
-        { ...cardTarget(SCREEN), level: levelOf(op), op },
-      ]) === "no",
-  );
+  const may = (op: string) =>
+    viewMay(rightsOf(view), SAMPLE_STATE.facts.graph, [viewNeed(op, cardTarget(SCREEN))]);
+  const lacks = names.filter((op) => may(op) === "no");
   if (lacks.length > 0)
     return {
       answer: request.ask === "call" ? { why: `This view may not run ${lacks.join(", ")}.` } : "refused",
       says: `This view may not do that. Add ${lacks.join(", ")} to its needs.`,
     };
-  const asks = names.some(
-    (op) =>
-      viewMay(rightsOf(view), SAMPLE_STATE.facts.graph, [
-        { ...cardTarget(SCREEN), level: levelOf(op), op },
-      ]) !== "run",
-  );
+  const asks = names.some((op) => may(op) !== "run");
   return {
     answer: request.ask === "call" ? { result: null } : request.ask === "menu" ? "refused" : "done",
     says: asks
@@ -282,9 +268,10 @@ export function tryAnswer(
 
 /** A \`Map\` goes to the page as a list of its entries under this name. */
 const MAP = "$map";
-const sample = JSON.stringify(SAMPLE_STATE, (_key, value: unknown) =>
-  value instanceof Map ? { [MAP]: [...value] } : value,
-).replaceAll("<", "\\u003c");
+const sampleFor = (view: ViewWish) =>
+  JSON.stringify({ ...SAMPLE_STATE, may: tryMay(view) }, (_key, value: unknown) =>
+    value instanceof Map ? { [MAP]: [...value] } : value,
+  ).replaceAll("<", "\\u003c");
 
 const page = (view: ViewWish) => `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>View with demo data</title>
@@ -297,7 +284,7 @@ iframe{flex:1;border:0;width:100%}output{flex:1;text-align:right}</style>
 <iframe id="view" sandbox="allow-scripts allow-same-origin" allow="" referrerpolicy="no-referrer"></iframe>
 <script type="module">
 const view = ${JSON.stringify({ name: view.name, path: view.path ?? "/" }).replaceAll("<", "\\u003c")};
-const sample = JSON.parse(${JSON.stringify(sample).replaceAll("<", "\\u003c")}, (key, value) => (value?.${MAP} ? new Map(value.${MAP}) : value));
+const sample = JSON.parse(${JSON.stringify(sampleFor(view)).replaceAll("<", "\\u003c")}, (key, value) => (value?.${MAP} ? new Map(value.${MAP}) : value));
 const [frame, says] = [document.querySelector("#view"), document.querySelector("output")];
 document.querySelector("#name").textContent = view.name;
 let port = null, turn = 0;

@@ -1,6 +1,7 @@
 // Files, a folder, links or text that somebody drags into a view from outside the page. The frame takes them in the same
 // way in every view: a view of kitshn only marks where its Rooms are (`data-into`, or `data-drop` and `data-folder` of
 // the Map).
+import { onLeave } from "../lib/visible.ts";
 import { PRIVATE_ROOM_ID, type Graph, type RoomId } from "@kitshn/core/client";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { cx } from "../primitives/cx.ts";
@@ -76,13 +77,13 @@ export function useOutsideDrop(facts: {
     document.addEventListener("dragstart", start);
     document.addEventListener("dragend", end);
     document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("blur", end);
+    const stay = onLeave(end);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("dragstart", start);
       document.removeEventListener("dragend", end);
       document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("blur", end);
+      stay();
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
