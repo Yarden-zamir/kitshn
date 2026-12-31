@@ -214,7 +214,8 @@ import {
   type ViewRoute,
 } from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
-import { ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
+import { askSignIn, ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
+import { ALSO_ENDS, signInOver, STUCK } from "../lib/sign-in-over.ts";
 import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { ChangedOver } from "./ChangedOver.tsx";
@@ -1760,10 +1761,11 @@ export function App({
           <main className="map dots map-message">
             {store.load.auth ? (
               <>
-                <p>{store.load.message}</p>
+                <p>{signInOver() === "stuck" ? STUCK : store.load.message}</p>
+                {signInOver() === "leave" && <p>{ALSO_ENDS}</p>}
                 <div className="map-actions">
-                  <Button variant="primary" onClick={reloadPage}>
-                    Sign in again
+                  <Button variant="primary" onClick={signInOver() === "leave" ? askSignIn : reloadPage}>
+                    {signInOver() === "stuck" ? "Reload" : "Sign in again"}
                   </Button>
                 </div>
               </>

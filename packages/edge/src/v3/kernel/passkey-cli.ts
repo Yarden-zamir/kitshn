@@ -2,7 +2,7 @@
 // app covers only `/op/passkey`, and the Access token transfer of the CLI runs at the host root. So `kitshn login
 // --passkey` starts a handoff with its plain login, the person approves it on `/op/passkey/cli` behind the passkey app,
 // and the CLI polls with its plain login until it gets the passkey token of that approval.
-import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
+import { ACCESS_LOGOUT_PATH, MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
 import { limitedRequest } from "../shared/read-limited.ts";
 import { base64url } from "@kitshn/core/client";
 import type { OpError, Verifier } from "@kitshn/core";
@@ -238,7 +238,7 @@ async function confirm(request: Request, url: URL, { storage, caller, now }: Pas
       if (typeof handoff !== "string") writeHandoff(storage.sql, key, { ...handoff, csrfHash });
       return handoff;
     });
-    if (typeof found === "string") return refusalPage(found);
+    if (typeof found === "string") return refusalPage(found, url);
     return page(
       200,
       "Approve the CLI login",
@@ -274,7 +274,7 @@ async function confirm(request: Request, url: URL, { storage, caller, now }: Pas
     });
     return null;
   });
-  if (outcome !== null) return refusalPage(outcome);
+  if (outcome !== null) return refusalPage(outcome, url);
   return page(200, "Passkey confirmed", paragraph("You can close this tab and return to your terminal."));
 }
 
@@ -291,11 +291,12 @@ const confirmBody = (email: string, userCode: string, createdAt: number, code: s
 <button type="submit">Approve CLI login</button>
 </form>`;
 
-const refusalPage = (refusal: Refusal) => {
+const refusalPage = (refusal: Refusal, { origin }: URL) => {
   const { status, title, text } = REFUSALS[refusal];
   const extra =
     refusal === "other-person"
-      ? `<p><a href="/cdn-cgi/access/logout">Sign out of Cloudflare Access</a> to switch accounts.</p>`
+      ? // Without its code: that belongs to the person who ran the command.
+        `<p><a href="${escapeHtml(`${ACCESS_LOGOUT_PATH}?returnTo=${encodeURIComponent(origin + "/")}`)}">Sign out of Cloudflare Access</a> to switch accounts, then open the link from the terminal again. This also signs you out of other apps behind Cloudflare Access.</p>`
       : "";
   return page(status, title, `${paragraph(text)}${extra}`);
 };

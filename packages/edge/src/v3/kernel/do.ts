@@ -142,6 +142,7 @@ import {
   CLIENT_HEADER,
   MEMBER_HEADER,
   REQUEST_HEADER,
+  SIGN_IN_HEADER,
   type OpError,
   type OpInput,
   type RouteOpName,
@@ -646,6 +647,7 @@ import {
   PASSKEY_CLI_PATH,
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
+  IDENTITY_PREFIX,
   identityPath,
   HELD_READ_PREFIX,
   PROOF_PREFIX,
@@ -6308,8 +6310,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // An open tab learns here that an owner turned identity on or off after its page loaded.
       if (response.status !== 101 && tellsIdentity(pathname))
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
+      if ([401, 403].includes(response.status) || pathname === IDENTITY_PREFIX + "logout")
+        this.tellsSignIn(request, response);
       return response;
     });
+  }
+
+  /** Whether Cloudflare signs people in here. A local kitshn does it alone, and has no sign-out to send anybody to. */
+  protected signsInAtCloudflare(): boolean {
+    return true;
+  }
+  private tellsSignIn(request: Request, response: Response): void {
+    const caller = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
+      request.headers.get(CALLER_HEADER) ?? "",
+    );
+    if (Option.isNone(caller) || !this.signsInAtCloudflare()) return;
+    const { verifier, passkey, login, issuedAt } = caller.value;
+    if (verifier !== "person" || passkey) return;
+    const everybody = (issuedAt ?? 0) * 1000 < signedOutAt(this.ctx.storage.sql);
+    if (everybody || this.loginEnded(login)) response.headers.set(SIGN_IN_HEADER, "ended");
   }
 
   /** The Worker read this request for its caller, and waits here for the next change. */

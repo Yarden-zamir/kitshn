@@ -52,8 +52,7 @@ export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
 export const LOGIN_PASSKEY_PATH = `${LOGIN_PATH}/passkey`;
 /** Drops the passkey cookie of a Site, then goes to the Access logout of the host (`ACCESS_LOGOUT_PATH`). */
 export const LOGOUT_PATH = `${ACTIVE_PREFIX}logout`;
-/** The Access logout URL of a host: it ends the Access session of the host's apps. */
-export const ACCESS_LOGOUT_PATH = "/cdn-cgi/access/logout";
+export { ACCESS_LOGOUT_PATH } from "./commands.ts";
 
 /** Who the login apps of a Site admit; null for no such app. */
 export interface SiteLogins {
