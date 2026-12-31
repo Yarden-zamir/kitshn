@@ -5350,7 +5350,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         : `site.${state === "undone" ? "undid_go_back" : "go_back_failed"} ${cardId}`;
     const sql = this.ctx.storage.sql;
     try {
-      commit(sql, new Writer(sql), record.by as MemberId, summary, Date.now(), null, UNDO_ON_PAGE);
+      const by = record.by as MemberId;
+      commit(sql, new Writer(sql), by, summary, Date.now(), null, UNDO_ON_PAGE, undefined, cardId);
     } catch (error) {
       // An app must not stay closed for a line in History.
       console.error(`v3 site ${cardId}: History has no result of the change of the time`, error);
@@ -5479,6 +5480,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               record.startedAt,
               null,
               UNDO_ON_PAGE,
+              undefined,
+              cardId,
             ),
           };
         });
@@ -5503,7 +5506,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             if (blocked) block(sql, cardId, visitorId, now);
             else unblock(sql, cardId, visitorId);
             const summary: ChangeSummary = `${op} ${cardId} ${visitorId}`;
-            return commit(sql, new Writer(sql), memberId, summary, now, null, BLOCK_ON_PAGE);
+            return commit(
+              sql,
+              new Writer(sql),
+              memberId,
+              summary,
+              now,
+              null,
+              BLOCK_ON_PAGE,
+              undefined,
+              cardId,
+            );
           });
           this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
         }
@@ -5565,12 +5578,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * A History change with an empty patch, for an op that writes no row but must leave a record, such as
-   * `github.delete_run_logs` (K-1836). Nothing to undo.
+   * `github.delete_run_logs` (K-1836). Nothing to undo. `about`: the card, for whoever controls it.
    */
-  protected recordChange(memberId: MemberId, summary: ChangeSummary): string {
+  protected recordChange(memberId: MemberId, summary: ChangeSummary, about?: CardId): string {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() =>
-      commit(sql, new Writer(sql), memberId, summary, Date.now(), null),
+      commit(sql, new Writer(sql), memberId, summary, Date.now(), null, null, undefined, about),
     );
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;

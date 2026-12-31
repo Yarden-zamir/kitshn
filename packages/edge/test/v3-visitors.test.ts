@@ -284,6 +284,15 @@ describe("who blocks", () => {
       `site.unblock_visitor ${cardId} ${eve}`,
       `site.block_visitor ${cardId} ${eve}`,
     ]);
+    // Whoever controls the Site reads both, and its visitors have an ID there and no address.
+    const places = await runInDurableObject(kernel(), (_, { storage }) =>
+      storage.sql
+        .exec<{ places: string }>("SELECT places FROM changes ORDER BY id DESC LIMIT 2")
+        .toArray()
+        .map((row) => (JSON.parse(row.places) as string[][]).map(([thing]) => thing)),
+    );
+    expect(places).toEqual([[`card:${cardId}`], [`card:${cardId}`]]);
+    expect(eve).not.toMatch(/@|eve/i);
   });
 
   it("can block in a Pause, and lets nobody back in then", async () => {

@@ -481,7 +481,8 @@ describe("github ops", () => {
         return "change-1";
       },
       verifierOf: (memberId) => (memberId === "repo:ann/site" ? "repo" : "person"),
-      recordChange: (memberId, summary) => {
+      recordChange: (memberId, summary, cardId) => {
+        expect(summary).toContain(cardId);
         changes.push(`${memberId}: ${summary}`);
         return "change-2";
       },

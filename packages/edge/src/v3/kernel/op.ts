@@ -1467,7 +1467,7 @@ const recordLook = (
   summary: ChangeSummary,
   now: number,
   stays = "Nothing takes back what somebody read.",
-) => recordChange(sql, new Writer(sql), by, summary, now, null, stays, cardTarget(cardId));
+) => recordChange(sql, new Writer(sql), by, summary, now, null, stays, cardId);
 /** Who paused kitshn, locked it down or resumed it, and who approved that. Nothing here may stop a Pause. */
 function recordPause(
   sql: SqlStorage,
@@ -7876,6 +7876,8 @@ export function commit(
   undoBlocked: string | null = null,
   /** The app whose connection this change makes (`checkOAuthChanges`). */
   connects?: MemberId,
+  /** The one card that a line without a changed row is about, for whoever controls it (`history/who`). */
+  about?: CardId,
 ): ChangeId {
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
@@ -7898,7 +7900,7 @@ export function commit(
   if (oauth === "invalid") throw invalid(oauthRefusal);
   if (oauth === "ended") undoBlocked ??= "The app is disconnected. Connect it again from the app.";
   if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= RECONNECT;
-  return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked);
+  return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked, about);
 }
 
 /**
@@ -7926,8 +7928,7 @@ export function recordChange(
   now: number,
   undoes: number | null,
   undoBlocked: string | null,
-  /** The one thing that a line without a changed row is about. */
-  about?: Target,
+  about?: CardId,
 ) {
   const id = store.addChange(sql, {
     at: now,
@@ -7939,7 +7940,7 @@ export function recordChange(
     places: writer.before
       ? placesOf(writer.patch, writer.before, wholeGraph(sql))
       : about
-        ? placesOn(wholeGraph(sql), about)
+        ? placesOn(wholeGraph(sql), cardTarget(about))
         : null,
   });
   return String(id) as ChangeId;

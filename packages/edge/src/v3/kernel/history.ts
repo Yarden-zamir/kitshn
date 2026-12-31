@@ -634,8 +634,9 @@ function changeItems(reading: Reading, scope: Scope, filter: Filter, need: numbe
         // One line for one request. This one stays for whoever may not open its page, and once kitshn forgot it.
         if (scope.request(id)) return null;
       }
-      // A look changes no row, so only its text names the card.
-      if (op === "card.look" || op === "card.look_end") cards.push(row.summary.split(" ")[1]!);
+      // These change no row, so only their text names the card.
+      if (/^(card\.look|site\.(\w*go_back|went_back|(un)?block_visitor)|github\.delete_run_logs)/.test(op))
+        cards.push(row.summary.split(" ")[1]!);
       if (op === "request.cancel") {
         const [kind, id] = (row.summary.split(" ")[2] ?? "").split(/:(.*)/s);
         if (id) (kind === "room" ? rooms : cards).push(id);

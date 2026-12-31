@@ -555,9 +555,17 @@ async function ended(cardId: string, state: string): Promise<Last> {
 const history = (count: number) =>
   runInDurableObject(kernel(), (_, state) =>
     state.storage.sql
-      .exec<{ summary: string }>("SELECT summary FROM changes ORDER BY id DESC LIMIT ?", count)
+      .exec<{ summary: string; places: string }>(
+        "SELECT summary, places FROM changes ORDER BY id DESC LIMIT ?",
+        count,
+      )
       .toArray()
-      .map((row) => row.summary.split(" ")[0]),
+      .map(({ summary, places }) => {
+        const [op, cardId] = summary.split(" ");
+        // Whoever controls the app reads it (`history/who`).
+        expect(places).toContain(`card:${cardId}`);
+        return op;
+      }),
   );
 /** Lets a test act before or instead of a step of the app. */
 function onStep(act: (this: SiteDO, input: GoBackStep) => Promise<void>) {

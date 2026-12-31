@@ -517,7 +517,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 const member = loadGraph(sql).members.get(memberId);
                 return member?.kind === "leaf" ? member.verifier : null;
               },
-              recordChange: (memberId, summary) => this.recordChange(memberId, summary),
+              recordChange: (memberId, summary, cardId) => this.recordChange(memberId, summary, cardId),
               mapUrl: env.KITSHN_HOST === "" ? null : `https://${env.KITSHN_HOST}/`,
             }),
       ...((stores) =>
