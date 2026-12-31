@@ -41,6 +41,31 @@ describe("the name and notes of a card", () => {
     });
   });
 
+  it("shows no error where kitshn asked for an approval, and one where it refused", async () => {
+    const card = graph.cards.get("docs" as CardId)!;
+    const answers: object[] = [
+      { ok: false, askId: "one", identityRequest: true },
+      { ok: false, error: { code: "refused", message: "Not today." } },
+    ];
+    render(
+      <CardAbout
+        card={card}
+        graph={graph}
+        viewer={"you" as MemberId}
+        now={NOW}
+        gateOptions={{ complete: true, pauseMode: "off" }}
+        store={{ run: vi.fn(async () => answers.shift()) as never }}
+      />,
+    );
+    const form = screen.getByRole("form", { name: "Name and notes" });
+    await userEvent.type(within(form).getByLabelText("Name"), "!");
+    const save = within(form).getByRole("button", { name: "Save" });
+    await userEvent.click(save);
+    expect(within(form).queryByRole("alert")).toBeNull();
+    await userEvent.click(save);
+    expect((await within(form).findByRole("alert")).textContent).toBe("Not today.");
+  });
+
   it("follows a change of somebody else until the person types, and holds the page only for a draft", async () => {
     const card = graph.cards.get("docs" as CardId)!;
     const about = (notes: string) => (

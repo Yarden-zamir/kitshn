@@ -97,7 +97,7 @@ export function useIdentity(
     const update = async () => {
       const token = ++version;
       try {
-        const { requests: all, moves } = await current.load();
+        const { requests: all, moves } = await current.load(...operations.waits());
         if (token !== version) return;
         operations.update(all);
         const requests = all.map((item): MovingRequest => {
