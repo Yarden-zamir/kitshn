@@ -2928,10 +2928,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     caller: typeof ForwardedCaller.Type,
     op: string,
     input: unknown,
+    host: string,
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     const enabled = store.identityEnabled(sql);
     if (pausesNow(sql, op, input)) return enabled ? "unchecked" : null;
+    // During a move kitshn looks only at the passkey login of the new address.
+    if (enabled && host === this.oldHost())
+      return error(403, "refused", "kitshn moves to another address. Use your passkey there.");
     // While the account let a sign-in provider stand in for the passkey, this login proved none.
     const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
     // No other code: a browser would ask for the passkey at once, and Cloudflare would hand out the same login.
@@ -6077,7 +6081,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
-  /** Only ordinary requests may bootstrap a fresh installation. */
+  /** Makes the owners of a new kitshn, whom only its settings name. */
+  private async fillsNew(request: Request): Promise<void> {
+    const seed = this.bootstrap(request);
+    if (!seed) return;
+    await seed;
+    this.startPages();
+  }
+  /** Only ordinary requests, the map and a login may bootstrap a fresh installation. */
   protected bootstrap(_request: Request): Promise<void> | undefined {
     return undefined;
   }
@@ -6334,6 +6345,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (older !== null) this.outdated.program(forwarded.value, older, Date.now());
     }
     if (identityCall) {
+      // A command line can be the first that an owner of a new kitshn opens.
+      await this.fillsNew(request);
       const runtime = this.identityRuntime();
       if (!runtime) return error(404, "not-found", "Identity is unavailable.");
       const proof = url.pathname.startsWith(PROOF_PREFIX);
@@ -6579,13 +6592,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passive ||
       incomplete ||
       (path === "/mcp" && tool === null);
-    if (!keepIdentity) {
-      const seed = this.bootstrap(request);
-      if (seed) {
-        await seed;
-        this.startPages();
-      }
-    }
+    // The page of a new kitshn reads the map as one with approvals, and nothing else comes before it.
+    if (!keepIdentity || mapRuntime) await this.fillsNew(request);
     // The CLI page only hands over the token, which is checked at each use.
     let unchecked = false;
     if (forwarded.value.passkey && !isPasskeyCliPath(path)) {
@@ -6593,6 +6601,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         forwarded.value,
         tool?.name ?? opName,
         tool?.arguments ?? Option.getOrNull(input),
+        url.hostname,
       );
       if (refusal instanceof Response) return refusal;
       unchecked = refusal === "unchecked";

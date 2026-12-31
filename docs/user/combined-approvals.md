@@ -14,7 +14,7 @@ A new kitshn has these approvals from its first start, and nobody turns them off
 
 If you already run kitshn 3.0 or later, only do steps 2 and 3.
 
-If you skip a step, the new version does not start and changes none of your data. The installer brings the version from before back, usually within a minute. Until then the map, commands, deploys and every page that needs a login stand still. Public pages and everything that runs on your machines go on. An app on a machine that lets people in by their kitshn login goes on for one to two minutes.
+If you skip a step, the new version does not start and changes none of your data. The installer brings the version from before back, usually within a minute. Until then the map, commands, deploys, webhooks, scheduled Actions and every page that needs a login stand still. An Active Site shows its page, but saves and loads nothing. Public pages and everything that runs on your machines go on. An app on a machine that lets people in by their kitshn login goes on for one to two minutes.
 
 [A copy](infrastructure.md#bring-kitshn-back-from-a-copy) from before that change comes back only into kitshn 3.0. The installer says so and prints the command.
 

@@ -135,12 +135,19 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
   putWire(sql, admin);
   const bindings = { ...settings, ...more, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   /** `age`: how many seconds ago the login was issued. */
-  const fetchAs = async (person: string, path: string, init: RequestInit = {}, age = 0, at = origin) => {
+  const fetchAs = async (
+    person: string,
+    path: string,
+    init: RequestInit = {},
+    age = 0,
+    at = origin,
+    proof = "step",
+  ) => {
     const claims = ["bot", "pad"].includes(person)
       ? { common_name: person + "-client" }
       : { email: person + "@example.com" };
     const passkey = path.startsWith("/op/passkey/");
-    const token = await accessToken(passkey ? "step" : "admin", claims, {
+    const token = await accessToken(passkey ? proof : "admin", claims, {
       issuedAt: Math.floor(Date.now() / 1000) - age,
       // An approval never outlives the login that gave it.
       expiresAt: Math.floor(Date.now() / 1000) + (passkey ? 600 : 3600),
@@ -1818,6 +1825,23 @@ describe("approvals without a passkey login that works", () => {
         needsPasskey: true,
       });
       expect(await rename(f, "sam", "Mine", true)).toMatchObject({ ok: true });
+      // Nobody looks at the passkey login of the old address, so none counts there.
+      const there = (name: string, input: object) =>
+        f
+          .fetchAs(
+            "sam",
+            "/op/passkey/" + name,
+            { method: "POST", body: JSON.stringify(input) },
+            0,
+            "https://kit.example.com",
+            "old-step",
+          )
+          .then((answer) => answer.json());
+      expect(await there("room.rename", { roomId: "garden", name: "Old" })).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: expect.stringContaining("moves to another address") },
+      });
+      expect(getRoom(f.sql, "garden")!.name).toBe("Mine");
       // The map of the old address cannot show every share, so it says where to go.
       const old = await f.fetchAs("owner", "/api/state", {}, 0, "https://kit.example.com");
       expect(await old.text()).toContain("kitshn moves to https://home.example.com. Use it there.");

@@ -765,6 +765,30 @@ describe.concurrent("a kitshn that has not changed over to the approvals of 3.0"
     expect(out).toContain("this update cannot go back by itself");
     expect([status, cloud.live()], err).toEqual([3, OLD]);
   });
+  const fails = (method: string, path: string) =>
+    method === "POST" && path === SCRIPT + "/subdomain"
+      ? { httpStatus: 500, success: false, errors: [{ code: 1, message: "away" }] }
+      : undefined;
+  it.each([true, false])("goes back also where a later step fails: a check before it: %s", async (known) => {
+    const cloud = over({ intercept: fails, old: (after) => (after < 0 && !known ? null : {}) });
+    const { err } = await update(cloud);
+    expect(cloud.live(), err).toBe(OLD);
+  });
+  it("where a later step fails and nothing else can go back, a version that starts stays", async () => {
+    const cloud = cloudflare({ intercept: fails, old: (after) => (after < 0 ? null : {}) });
+    const { status, err } = await update(cloud);
+    expect([status, cloud.live(), cloud.backs()], err).toEqual([1, uuid(1), []]);
+  });
+  it("changes nothing where such a version runs already, and names the way", async () => {
+    const cloud = over({ lag: -1 });
+    cloud.versions.set(uuid(1), cloud.bindings(OLD));
+    cloud.deployed = [uuid(1)];
+    const { status, err } = await update(cloud);
+    expect(status, err).toBe(1);
+    expect(cloud.uploads()).toEqual([]);
+    expect(err).toContain("does not start here");
+    expect(err.trimEnd().endsWith(steps())).toBe(true);
+  });
   it("says that nobody knows what runs where Cloudflare names no version to go back to", async () => {
     const cloud = over({ deployed: [OLD, OTHER] });
     const { status, err } = await update(cloud);

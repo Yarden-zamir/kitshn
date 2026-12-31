@@ -333,3 +333,33 @@ describe("over a kitshn that 3.0 has not changed over", () => {
     expect(text).not.toContain("installer");
   });
 });
+
+describe("the first call to a new kitshn", () => {
+  beforeEach(() => stubAccessCerts());
+  const first = async (path: string, init: RequestInit, email = "owner@example.com") => {
+    const map = settings.KITSHN.getByName(crypto.randomUUID());
+    const workerEnv = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+    const token = await accessToken("admin-aud", { email });
+    const headers = { ...(init.headers as Record<string, string>), "cf-access-jwt-assertion": token };
+    const answer = await worker.fetch(
+      new Request("https://kit.example.com" + path, { ...init, headers }),
+      workerEnv,
+    );
+    await answer.body?.cancel();
+    return answer.status;
+  };
+  const page = { headers: { "kitshn-identity": "1" } };
+  const login = {
+    method: "POST",
+    body: '{"version":1}',
+    headers: { "content-type": "application/json", origin: "https://kit.example.com" },
+  };
+  it("lets its owner in, from the page of the map and from a login", async () => {
+    expect(await first("/api/state", page)).toBe(200);
+    expect(await first("/api/identity/capabilities", login)).toBe(200);
+  });
+  it("lets nobody else in", async () => {
+    expect(await first("/api/state", page, "stranger@example.com")).toBe(403);
+    expect(await first("/api/identity/capabilities", login, "stranger@example.com")).toBe(403);
+  });
+});

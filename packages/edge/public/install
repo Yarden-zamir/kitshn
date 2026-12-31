@@ -575,9 +575,12 @@ ask() {
 }
 # Later, `set` gives other arguments to the script.
 argument=${1:-}
-# kitshn 3.1 says whether it still approves in the way from before 3.0. The new one would refuse then.
-if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ] && ask && jq -e '.changedOver == false' "$WORK/now" >/dev/null; then
-  die "this kitshn has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.
+# kitshn 3.1 says whether it still approves in the way from before 3.0. The new one would refuse then. A later one runs here
+# already where an earlier run stopped after its upload, or where somebody chose it at Cloudflare. It is no version to go back to.
+if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ] && ask; then
+  ! jq -e '.refused == "not-changed-over"' "$WORK/now" >/dev/null ||
+    die "$OLD_NAME runs, and it does not start here, because this kitshn still approves in the way from before 3.0. This run changed nothing. $(change_over_first "" "" "$@")"
+  ! jq -e '.changedOver == false' "$WORK/now" >/dev/null || die "this kitshn has not changed over to the approvals of 3.0 yet, and the new version needs that. Nothing changed.
 $changing_over
 Then run this setup again."
 fi
@@ -774,7 +777,10 @@ unfinished() {
   code=$?
   trap - EXIT
   trap '' HUP INT TERM
-  if [ -n "$NEW" ]; then
+  if [ -n "$NEW" ] && [ -n "$no_way" ]; then
+    # It goes back only from a version that does not start here.
+    [ "$NEW" = unnamed ] || settle "$NEW" || ! refused || stop_refused
+  elif [ -n "$NEW" ]; then
     printf 'kitshn: this run stopped before its end.\n' >&2
     ( go_back ) || code=4
   else
@@ -1838,7 +1844,7 @@ fi
 NEW=$(jq -r '.result.deployment_id | strings | gsub("-"; "") | select(test("^[0-9a-f]{32}$")) |
   [.[0:8], .[8:12], .[12:16], .[16:20], .[20:]] | join("-")' "$WORK/out") || NEW=""
 NEW=${NEW:-unnamed}
-if [ -n "$no_way" ]; then
+if [ "$settings" = "{}" ] || [ -z "$needs" ]; then
   trap 'rm -rf "$WORK"' EXIT
   trap - HUP INT TERM
 fi
@@ -1890,6 +1896,9 @@ if [ -n "$COPY" ]; then
     [ "$(date +%s)" -lt "$end" ] || break
     sleep 3
   done
+  # From here on nothing goes back.
+  trap 'rm -rf "$WORK"' EXIT
+  trap - HUP INT TERM
   again="Run the script again with the same settings."
   case "$status" in
   "done "* | "ready "*) why="" ;;

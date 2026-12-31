@@ -2129,7 +2129,7 @@ const updating = (request: Request) =>
 
 const notChangedOver = (error: unknown) => error instanceof Error && error.message === NOT_CHANGED_OVER;
 const UPDATE_FIRST =
-  "This version of kitshn does not start here, because this kitshn has not changed over to the approvals of 3.0. It changed none of your data. Run the kitshn installer: it brings the version before back, and says what to do first.";
+  "This version of kitshn does not start here, because this kitshn has not changed over to the approvals of 3.0. It changed none of your data. Run the kitshn installer: it says what to do first.";
 /** The answer of a version that does not start. The installer puts the one before back within a minute or two. */
 function neverStarts(request: Request, env: V3Env): Response {
   const { hostname, pathname } = new URL(request.url);
