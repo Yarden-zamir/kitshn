@@ -267,11 +267,12 @@ export function reviewGraph(graph: Graph): Graph {
 }
 
 /**
- * What a call needs. The end of a share needs control of its target, and the ordinary graph leaves out a share that it
+ * What a call needs. A change or the end of a share needs control of its target, and the ordinary graph leaves out one that it
  * cannot enforce. So only its target comes from the graph of all shares, and the ordinary graph still decides.
  */
 export const requirementsOf = (graph: Graph, call: KernelCall): Requirement[] =>
-  kernelRequirements(call.op === "wire.delete" ? reviewGraph(graph) : graph, call);
+  kernelRequirements(isShareEdit(call) ? reviewGraph(graph) : graph, call);
+const isShareEdit = ({ op }: KernelCall) => op === "wire.delete" || op === "wire.set";
 
 /** The same map with each Member as `shown` gives it, for a reader who may not see all of them (`shownGraph`). */
 export function withMembers(graph: Graph, shown: (member: Member) => Member): Graph {

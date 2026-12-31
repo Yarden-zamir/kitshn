@@ -10,15 +10,7 @@ import { browserRegistration, desktop, nativeResponse, registrationChallenge } f
 import { hasProof } from "./proof.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
-import {
-  CLIENT_HEADER,
-  distinctName,
-  refusalNames,
-  refusalText,
-  type MemberId,
-  type Refusal,
-  wentAhead,
-} from "@kitshn/core";
+import { CLIENT_HEADER, refusalText, type MemberId, type Refusal, wentAhead } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
@@ -27,7 +19,7 @@ import { howItEnded, movesTo, requestCommand } from "../kernel/operation-request
 import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
-import { policyMap } from "../sharing/map.ts";
+import { explainTo, policyMap } from "../sharing/map.ts";
 import { proveShares, provedTarget, waitsForPasskey } from "../sharing/proved.ts";
 import {
   decodeResponse,
@@ -398,13 +390,10 @@ async function answer(
 }
 
 /** The refusal in words, with only the names that this reader can see. */
-function explain(s: Sessions, reader: Session | undefined, refusal: Refusal) {
-  // Most reasons name nobody, and then nobody pays for the map.
-  if (reader === undefined || refusalNames(refusal).length === 0) return refusalText(refusal, () => null);
-  const { visible } = policyMap(identitySnapshot(s.sql), reader.member as MemberId, s.now());
-  const seen = { members: new Map(visible.members.map((member) => [member.id, member])) };
-  return refusalText(refusal, (id) => (seen.members.has(id) ? distinctName(seen, id) : null));
-}
+const explain = (s: Sessions, reader: Session | undefined, refusal: Refusal) =>
+  reader === undefined
+    ? refusalText(refusal, () => null)
+    : explainTo(s.sql, reader.member as MemberId, refusal, s.now());
 
 export async function identityHttp(
   ctx: DurableObjectState,

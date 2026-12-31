@@ -1,4 +1,8 @@
 import {
+  distinctName,
+  type Refusal,
+  refusalNames,
+  refusalText,
   buildGraph,
   callerLeaves,
   inheritanceChain,
@@ -19,7 +23,7 @@ import {
   type Wire,
   type WireRequirement,
 } from "@kitshn/core";
-import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
 import { graphEntities, opensReads } from "../kernel/graph.ts";
 import { shownMembers } from "../kernel/shown-members.ts";
@@ -144,3 +148,12 @@ export function policyMap(
   };
 }
 export type PolicyMap = ReturnType<typeof policyMap>;
+
+/** Why something is refused, with the names of those whom this Member sees. */
+export function explainTo(sql: SqlStorage, reader: MemberId, refusal: Refusal, now: number) {
+  // Most reasons name nobody, and then nobody pays for the map.
+  if (refusalNames(refusal).length === 0) return refusalText(refusal, () => null);
+  const { visible } = policyMap(identitySnapshot(sql), reader, now);
+  const seen = { members: new Map(visible.members.map((member) => [member.id, member])) };
+  return refusalText(refusal, (id) => (seen.members.has(id) ? distinctName(seen, id) : null));
+}

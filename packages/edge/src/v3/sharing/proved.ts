@@ -4,7 +4,6 @@ import {
   asTarget,
   callerLeaves,
   normalizeWireRequirements,
-  type WireConditions,
   type CardId,
   cardTarget,
   type RoomId,
@@ -124,14 +123,16 @@ function only(before: PolicyMap, after: PolicyMap, target: Target): PolicyMap {
       (above.has(targetKey(wire)) || chainOf(asTarget(wire)).includes(targetKey(target))),
   );
   const ids = new Set([...known, ...more.map(({ id }) => id)]);
+  // A share as it is kept: `visible` describes one with several conditions by its first approver.
+  const sources = after.sources.filter(({ id }) => ids.has(id));
   const people = new Set<string>([
     ...before.visible.members.map(({ id }) => id),
-    ...more.flatMap((wire) => [
-      wire.who,
-      ...normalizeWireRequirements({ ...wire, ...after.conditions(wire.id) } as WireConditions).flatMap(
-        (row) => (row.kind === "approval" ? [row.memberId] : []),
-      ),
-    ]),
+    ...sources
+      .filter(({ id }) => !known.has(id))
+      .flatMap((wire) => [
+        wire.who,
+        ...normalizeWireRequirements(wire).flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])),
+      ]),
   ]);
   return {
     ...after,
@@ -140,7 +141,7 @@ function only(before: PolicyMap, after: PolicyMap, target: Target): PolicyMap {
       wires: after.visible.wires.filter(({ id }) => ids.has(id)),
       members: after.visible.members.filter(({ id }) => people.has(id)),
     },
-    sources: after.sources.filter(({ id }) => ids.has(id)),
+    sources,
     conditions: (id) => (ids.has(id) ? after.conditions(id) : {}),
   };
 }
@@ -151,7 +152,8 @@ function only(before: PolicyMap, after: PolicyMap, target: Target): PolicyMap {
  */
 export function mapFor(
   s: Sessions,
-  session: string,
+  /** null: the call has no login that could have proved something. */
+  session: string | null,
   member: MemberId,
   target: Target | null,
   snapshot: Snapshot,
@@ -162,7 +164,7 @@ export function mapFor(
   const { trust } = snapshot;
   const shares = target ? waitsForPasskey(map, member, target, now, trust.defaultAgeMs) : [];
   if (!target || shares.length === 0) return { map, waits: false, before: map, until: null };
-  const until = provedUntil(s, session, target);
+  const until = session === null ? null : provedUntil(s, session, target);
   if (until === null) return { map, waits: s.canPlanPasskey(), before: map, until };
   const proved = new Set(shares.map(({ id }) => id));
   const opened = policyMap(snapshot, member, now, input, proved);

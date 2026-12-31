@@ -9,7 +9,11 @@ import { operationSet } from "@kitshn/core/client";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
-  type Asks,
+  approversIn,
+  CHANGED_SINCE_READ,
+  refusalLine,
+  isPlainWireSet,
+  describedConditions,
   isMachineCard,
   lastsAnHour,
   type NextStep,
@@ -464,12 +468,12 @@ import {
   titlesIn,
   withTitles,
 } from "./graph.ts";
-import { previewWire } from "./wire-preview.ts";
+import { previewWire, type WireCall } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
-import { policyMap } from "../sharing/map.ts";
+import { explainTo, policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   checkNewCard,
@@ -1693,13 +1697,15 @@ function mayKnow(
 ): boolean {
   const requirements = [
     {
-      ...asTarget(getWire(op === "wire.delete" ? reviewGraph(graph) : graph, wireId)),
+      ...asTarget(getWire(reviewGraph(graph), wireId)),
       level: "control",
       op,
     } as const,
   ];
   if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
-  if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
+  const rule = evaluateRule(graph, { caller: memberId, passkey, requirements }, now);
+  // With their passkey they see it, so the call asks for that.
+  if (rule.verdict !== "refuse" || (rule.reason === "missing" && rule.passkeyHelps)) return true;
   // Their own share covers it, and needs several approvals.
   if (limitedShare(sql, graph, memberId, requirements, now, op) !== null) return true;
   return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
@@ -1724,9 +1730,12 @@ function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string
     return null;
   const made = requests.made(caller, { op: call.op, hash, requirements: requirementsOf(ordinary, call) });
   if (call.op !== "wire.set" || made === null) return made;
-  const { wireId: _, ...asked } = call.input;
+  const { wireId: _, asks: __, needsPasskey: ___, requirements: ____, ...asked } = call.input;
   const wire = graph.wires.get((made as { wireId: WireId }).wireId);
+  // `asks` and `needsPasskey` of the map say only a part of the conditions.
   return wire &&
+    canonicalJson(combinedRequirements(graph, wire.id) ?? normalizeWireRequirements(wire)) ===
+      canonicalJson(normalizeWireRequirements(call.input)) &&
     Object.entries(asked).every(
       ([key, value]) => canonicalJson(wire[key as "level"]) === canonicalJson(value as never),
     )
@@ -1920,7 +1929,7 @@ async function run(
     const guard = reviewed["reviewedWire"];
     const id = call.input.wireId;
     // The end of a share holds for each one, also one that the ordinary graph leaves out (`requirementsOf`).
-    const known = call.op === "wire.delete" ? reviewGraph(graph) : graph;
+    const known = reviewGraph(graph);
     const current =
       id === null
         ? null
@@ -1932,11 +1941,23 @@ async function run(
       guard["viewerId"] !== caller.memberId ||
       current === undefined ||
       !Object.hasOwn(guard, "expectedWire") ||
-      canonicalJson(guard["expectedWire"]) !== canonicalJson(current)
+      canonicalJson(guard["expectedWire"]) !== canonicalJson(current) ||
+      // `asks` and `needsPasskey` say only a part of them.
+      (Object.hasOwn(guard, "expectedRequirements") &&
+        canonicalJson(guard["expectedRequirements"]) !==
+          canonicalJson(combinedRequirements(graph, id!) ?? null))
     )
       throw invalid("Access changed. Review the Wire again.");
+    if (
+      Object.hasOwn(guard, "review") &&
+      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey)
+    )
+      throw invalid(CHANGED_SINCE_READ);
     if (Object.hasOwn(guard, "impactId")) {
-      const review = previewWire(graph, call, { ...caller, now, pauseMode: pauseModeOf(sql) });
+      const review =
+        call.op === "wire.set" && !isPlainWireSet(call.input)
+          ? {}
+          : previewWire(graph, call as WireCall, { ...caller, now, pauseMode: pauseModeOf(sql) });
       if (!("impactId" in review) || review.impactId !== guard["impactId"])
         throw invalid("Access changed. Review the affected Cards and Members again.");
     }
@@ -1960,13 +1981,21 @@ async function run(
   // A replacement still needs the caller's authority over both the old and new access.
   let requestedWire: OpInput<"wire.set"> | undefined;
   if (call.op === "wire.set") {
-    selfReportedRefusal(graph, call.input.who, askedMember(call.input.asks));
+    selfReportedRefusal(graph, call.input.who, ...approversIn(call.input));
     // `access/signed-in`: says nothing of the target yet, because the caller may not see it (`checkSignedIn`).
     const signedIn = signedInGrantProblem(call.input);
     if (signedIn !== null) throw invalid(signedIn);
-    if (call.input.wireId !== null || caller.memberId === EVERYONE_MEMBER_ID)
-      capWire(graph, caller, call.input, now);
-    else if (!holdsGrant(graph, caller.memberId, caller.passkey, call.input, now)) requestedWire = call.input;
+    if (caller.memberId === EVERYONE_MEMBER_ID) capWire(graph, caller, call.input, now);
+    else if (call.input.wireId !== null) capChange(sql, graph, caller, call.input, now, plugins);
+    else if (!holdsGrant(graph, caller.memberId, caller.passkey, call.input, now)) {
+      const requirements = requirementsOf(graph, call);
+      const asker = { caller: caller.memberId, passkey: caller.passkey, requirements };
+      // Whoever shares freely passes on what they hold under conditions, as long as the share keeps all of them.
+      const keeps =
+        evaluateRule(graph, asker, now).verdict === "run" &&
+        plugins.combined?.()?.staysWithin(caller.memberId, call.input);
+      if (!keeps) requestedWire = call.input;
+    }
   }
 
   // Only the ops that write a capability config read the hostnames that cards hold.
@@ -2296,7 +2325,8 @@ async function run(
           wireChange: call.input,
           beforeAsk: () => {
             checkSignedIn(graph, call.input);
-            checkApprover(graph, call.input.asks);
+            checkApprovers(graph, call.input);
+            checkConditionsOf(sql, caller, call.input, now, plugins, hash);
           },
         }
       : {}),
@@ -2348,7 +2378,8 @@ async function run(
     if (moveError) throw invalid(moveError);
     if (call.op === "wire.set") {
       checkSignedIn(graph, call.input);
-      checkApprover(graph, call.input.asks);
+      checkApprovers(graph, call.input);
+      checkConditionsOf(sql, caller, call.input, now, plugins, hash, approved);
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
     if (share) checkShare(graph, share, now);
@@ -4092,6 +4123,53 @@ function capWire(
   throw refused({ reason: "more-than-you-hold" });
 }
 
+/**
+ * A change of a share that is there never gives more than its caller holds. Whoever holds it under conditions, such as
+ * two approvers, may change it as long as it keeps all of them.
+ */
+function capChange(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  wire: OpInput<"wire.set">,
+  now: number,
+  plugins: PluginRun,
+) {
+  if (holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) return;
+  // One that they do not see and one that is not there answer the same.
+  const known =
+    reviewGraph(graph).wires.has(wire.wireId!) && mayKnow(sql, graph, caller, wire.wireId!, "wire.set", now);
+  if (!known || !plugins.combined?.()?.staysWithin(caller.memberId, wire)) capWire(graph, caller, wire, now);
+}
+
+/** What only combined approvals can check: whether these people exist, may be named, and can meet the conditions. */
+function checkConditionsOf(
+  sql: SqlStorage,
+  caller: Caller,
+  wire: OpInput<"wire.set">,
+  now: number,
+  plugins: PluginRun,
+  hash: string,
+  /** People approved exactly this share. */
+  approved = false,
+) {
+  if (wire.requirements === undefined) return;
+  const combined = plugins.combined?.();
+  if (!combined?.checkConditions) throw refused({ reason: "switched-off" });
+  const { wireId, ...share } = wire;
+  try {
+    combined.checkConditions(
+      caller.memberId,
+      { ...share, id: wireId ?? (crypto.randomUUID() as WireId) },
+      // Whom it names was checked before anybody was asked. The passkey that showed them can be over since.
+      approved || combined.asked(caller, { op: "wire.set", hash }),
+    );
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    throw new OpFailure("refused", refusalLine(explainTo(sql, caller.memberId, error.refusal, now)));
+  }
+}
+
 // ── Plugin ops ──────────────────────────────────────────────────────────────
 
 async function runPlugin(
@@ -5137,9 +5215,11 @@ export function refusal(
 // ── Asks ────────────────────────────────────────────────────────────────────
 
 /** After the gate: before it, the answer would tell anyone which Members are guests. */
-function checkApprover(graph: Graph, asks: Asks) {
-  const problem = guestApproverProblem(graph, askedMember(asks));
-  if (problem !== null) throw invalid(problem);
+function checkApprovers(graph: Graph, wire: OpInput<"wire.set">) {
+  for (const id of approversIn(wire)) {
+    const problem = guestApproverProblem(graph, id);
+    if (problem !== null) throw invalid(problem);
+  }
 }
 
 export function checkShare(graph: Graph, share: Share, now: number) {
@@ -5161,8 +5241,8 @@ export function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set"
   checkSignedIn(graph, proposal);
 }
 
-const unknownMember = (graph: Graph, { who, asks }: OpInput<"wire.set">) =>
-  [who, askedMember(asks)].find((id) => id !== null && !graph.members.has(id));
+const unknownMember = (graph: Graph, wire: OpInput<"wire.set">) =>
+  [wire.who, ...approversIn(wire)].find((id) => !graph.members.has(id));
 
 /** `access/signed-in`: before an Ask, so that nobody approves a Wire that `wire.set` refuses. */
 function checkSignedIn(graph: Graph, wire: OpInput<"wire.set">) {
@@ -5335,7 +5415,8 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
     typeof share.who === "string"
       ? [share.who]
       : share.who.flatMap((each) => ("memberId" in each ? [each.memberId] : []));
-  const { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } = share;
+  const { targetKind, targetId, level, ops, endsAt } = share;
+  const { needsPasskey, asks } = describedConditions(share);
   const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
   if (!(targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId))) return undefined;
   const added = who
@@ -6194,7 +6275,7 @@ function applyShare(sql: SqlStorage, askId: AskId, now: number, plugins: PluginR
     : { op: "wire.set", input: spec.requestedWire! };
   if (call.op === "wire.set") {
     checkSignedIn(graph, call.input);
-    checkApprover(graph, call.input.asks);
+    checkApprovers(graph, call.input);
   }
   spendApproval(sql, askId, now);
   const installation = { host: plugins.host ?? null, key: plugins.askKey };
@@ -6502,12 +6583,14 @@ function keepsDeployer(capability: string, before: JsonObject | null, after: Jso
     throw new OpFailure("refused", "Only a deploy sets or changes repoId, appKey and claim.");
 }
 
-/** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
+/** An edit with `asks` and `needsPasskey` alone would drop the other conditions unseen. */
 function editableWire(sql: SqlStorage, wireId: WireId) {
   const recorded = store.isExtendedWire(sql, wireId) ? store.recordedWire(sql, wireId) : null;
   // The columns hold no yes at the page, so such a Wire has a row of requirements. `wire.set` can say all of it.
   if (recorded?.requirements && writtenConditions({ requirements: recorded.requirements }) === null)
-    throw invalid(`Wire ${wireId} has combined requirements. Change it under Share on the map.`);
+    throw invalid(
+      `Wire ${wireId} has conditions that asks and needsPasskey cannot say. Send all of them in requirements, or change it under Share on the map.`,
+    );
 }
 
 /** Call in the consuming transaction. A replacement of an existing Wire is never a new grant. */
@@ -8315,7 +8398,8 @@ function execute(
       if (input.wireId === null && stricterTwin(graph, input, input.who) !== null)
         throw invalid(refusalSentence({ reason: "already-shared" }));
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
-      editableWire(sql, wireId);
+      // With all conditions named, none can go away unseen.
+      if (input.requirements === undefined) editableWire(sql, wireId);
       writer.wire(wireId, {
         id: wireId,
         targetKind: input.targetKind,
@@ -8323,9 +8407,10 @@ function execute(
         who: input.who,
         level: input.level,
         ops: input.ops,
-        needsPasskey: input.needsPasskey,
-        asks: input.asks,
         endsAt: input.endsAt,
+        // The columns say what they can. An older kitshn reads those, too.
+        ...(writtenConditions({ requirements: normalizeWireRequirements(input) }) ??
+          describedConditions(input)),
       });
       return { wireId, changeId: done(`wire.set ${wireId} on ${targetKey(asTarget(input))}`) };
     }

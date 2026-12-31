@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { identityClient } from "./identity.ts";
-import { decodeOpInput } from "@kitshn/core";
+import { decodeOpInput, isPlainWireSet } from "@kitshn/core";
 import {
   canonicalJson,
   legacyConditions,
@@ -53,7 +53,9 @@ function wireRecord(view: Record<string, unknown>): Wire {
   if ("requirements" in view) return fail("Review this Wire’s requirements on the map before editing it.");
   // Decode only the Wire fields. Display names and future view fields never enter a reviewed write.
   try {
-    const { wireId, ...fields } = decodeOpInput("wire.set", { ...view, wireId: view["id"] });
+    const wire = decodeOpInput("wire.set", { ...view, wireId: view["id"] });
+    if (!isPlainWireSet(wire)) return fail("Review this Wire’s requirements on the map before editing it.");
+    const { wireId, ...fields } = wire;
     if (wireId) return { id: wireId, ...fields };
   } catch {
     /* No partial predecessor can be used for a replacement. */
@@ -275,12 +277,12 @@ async function personalAccess(
     }
     const mutation = resolveAccess(command, { ...state, wires });
     if (mutation.op !== "wire.set") return fail("Missing Wire proposal.");
-    const { wireId, asks, needsPasskey, ...scope } = mutation.input;
+    const { wireId, asks: _, needsPasskey: __, requirements: ___, ...scope } = mutation.input;
     return {
       ...scope,
       id: wireId ?? requestId,
       // A newly requested passkey must not silently allow another verification method.
-      requirements: normalizeWireRequirements({ asks, needsPasskey }).map((row) =>
+      requirements: normalizeWireRequirements(mutation.input).map((row) =>
         row.kind === "verification" && command.change.needsPasskey === true
           ? { ...row, methods: ["access-passkey"] }
           : row,

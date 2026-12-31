@@ -147,6 +147,25 @@ export const firstAsked = (rows: readonly WireRequirement[]): Asks =>
   rows.find((row) => row.kind === "approval")?.memberId ??
   (rows.some((row) => row.kind === "page") ? AT_PAGE : null);
 
+/** Somebody else changed access after the person read what their change does. The page reads it again by itself. */
+export const CHANGED_SINCE_READ = "Access changed meanwhile. Read again what this change does.";
+
+/** Each Member who has to approve. */
+export const approversIn = (wire: WireConditions): MemberId[] =>
+  normalizeWireRequirements(wire).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
+
+/** The share as a map shows it. With `requirements`, `asks` and `needsPasskey` only describe them. */
+export function describedConditions(wire: WireConditions): {
+  readonly asks: Asks;
+  readonly needsPasskey: boolean;
+  readonly requirements?: readonly WireRequirement[];
+} {
+  if (wire.requirements === undefined) return { asks: wire.asks, needsPasskey: wire.needsPasskey };
+  const requirements = normalizeWireRequirements(wire);
+  const needsPasskey = requirements.some((row) => row.kind === "verification");
+  return { asks: firstAsked(requirements), needsPasskey, requirements };
+}
+
 /** The conditions that the columns of a plain Wire can hold. The person at the page is no Member, so not that one. */
 export function legacyConditions(wire: WireConditions) {
   const rows = normalizeWireRequirements(wire);

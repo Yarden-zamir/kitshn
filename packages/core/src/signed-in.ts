@@ -18,6 +18,7 @@ import {
   type Wire,
 } from "./model.ts";
 import { quotaOf } from "./usage.ts";
+import { approversIn, normalizeWireRequirements, type WireConditions } from "./wire-requirements.ts";
 
 /** The level that each verified login holds on a Site on Cloudflare, from its Wires to `Anyone who signs in`. */
 export function signedInLevel(graph: Graph, cardId: CardId, now: number): Level | null {
@@ -42,12 +43,12 @@ const isEdgeSite = (card: Card | undefined): boolean =>
  * and for any other grant. The Worker knows nothing of such a login but its email, so it can ask it for no more.
  */
 export function signedInGrantProblem(
-  grant: Pick<Wire, "level" | "ops" | "asks" | "needsPasskey"> & { readonly who: MemberId | null },
+  grant: Pick<Wire, "level" | "ops"> & WireConditions & { readonly who: MemberId | null },
 ): string | null {
   const { id, name } = KERNEL_SETS.signedIn;
-  if (grant.asks === id) return `${name} cannot approve requests.`;
+  if (approversIn(grant).includes(id)) return `${name} cannot approve requests.`;
   if (grant.who !== id) return null;
-  return grant.level === "control" || grant.ops !== null || grant.asks !== null || grant.needsPasskey
+  return grant.level === "control" || grant.ops !== null || normalizeWireRequirements(grant).length > 0
     ? `${name} takes full view or full use, with no passkey and no approver.`
     : null;
 }
@@ -61,7 +62,7 @@ export const takesSignedIn = (
 /** `signedInGrantProblem`, and that such a Wire is on a Site on Cloudflare. Each way to make a Wire asks this. */
 export function signedInWireProblem(
   graph: Pick<Graph, "cards">,
-  wire: Omit<Wire, "id" | "endsAt">,
+  wire: Pick<Wire, "who" | "targetKind" | "targetId" | "level" | "ops"> & WireConditions,
 ): string | null {
   const problem = signedInGrantProblem(wire);
   if (problem !== null || wire.who !== KERNEL_SETS.signedIn.id) return problem;

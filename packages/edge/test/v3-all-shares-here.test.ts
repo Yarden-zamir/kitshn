@@ -1,10 +1,10 @@
 // "Show all shares here" (`access/shares-after-a-passkey`): whoever controls a Room or card through a share that waits for
 // their passkey reads who has access there after it, and never more than the same share without a passkey shows.
-import type { MemberId, WireRequirement } from "@kitshn/core";
+import { parseWireRequirements, type MemberId, type WireRequirement } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { putMember } from "../src/v3/db/store.ts";
 import { accessToken } from "./access.ts";
-import { approval, type Fixture, scenario } from "./two-approvals.ts";
+import { approval, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
 
 const passkey = (maxAgeMs: number | null = null) =>
   ({ kind: "verification", methods: ["access-passkey", "trusted-device"], maxAgeMs }) as WireRequirement;
@@ -188,6 +188,28 @@ describe("all shares here", () => {
     expect(JSON.stringify(descendants)).toContain('"nia"');
     expect(people.map(({ name }: { name: string }) => name).toSorted()).toEqual(["Mia", "Nia"]);
   });
+  scenario("hold a share with several approvers, as plain control reads it", async (f) => {
+    const both = { id: "both", targetId: "garden", who: "mia", level: "use" };
+    const give = (requirements: readonly WireRequirement[]) => {
+      f.shareAll([
+        { id: "jo", targetId: "garden", who: "jo", level: "control", requirements } as never,
+        { ...both, requirements: [approval("owner"), approval("kim")] } as never,
+      ]);
+      f.changed();
+    };
+    start(f, []);
+    give([]);
+    const plain = await (await login(f)).look(GARDEN);
+    give([passkey()]);
+    const jo = await login(f);
+    expect(await jo.prove(GARDEN)).toEqual({ accepted: true });
+    const { wires, people } = await jo.look(GARDEN);
+    const its = (read: typeof plain) => read.wires.find(({ id }: { id: string }) => id === "both");
+    expect(its({ wires }).requirements).toHaveLength(2);
+    expect(its({ wires })).toEqual(its(plain));
+    // Plain control names its first approver too, and nobody else of them.
+    expect(people.map(({ id }: { id: string }) => id).toSorted()).toEqual(["kim", "mia"]);
+  });
   scenario("say for how long the passkey counts", async (f) => {
     start(f, [passkey()]);
     const jo = await login(f);
@@ -198,5 +220,69 @@ describe("all shares here", () => {
     f.advance(100_000);
     expect((await jo.look(GARDEN)).peopleForMs).toBeLessThanOrEqual(first - 100_000);
     expect(await jo.look(GARDEN, false)).not.toHaveProperty("peopleForMs");
+  });
+
+  describe("in a call that makes a share", () => {
+    const share = {
+      who: "mia",
+      targetKind: "room",
+      targetId: "garden",
+      level: "use",
+      ops: null,
+      endsAt: null,
+      requirements: parseWireRequirements([approval("owner"), approval("kim")]),
+    };
+    /** kim controls the Garden with a passkey, and sees mia only after it. */
+    async function kim(f: Fixture) {
+      start(f, []);
+      f.shareAll([
+        { id: "jo", targetId: "garden", who: "kim", level: "control", requirements: [passkey()] } as never,
+      ]);
+      f.grant("garden", "owner", { id: "owners", level: "view" });
+      f.changed();
+      const by = await login(f, "kim");
+      const send = (more: object = {}) =>
+        by.post(
+          "/op/wire.set",
+          {
+            input: { ...share, wireId: null },
+            reviewedWire: { viewerId: "kim", expectedWire: null, ...more },
+          },
+          { "Kitshn-Identity": "1", "content-type": "application/json" },
+        );
+      return { ...by, send };
+    }
+    scenario("count for whom it names, with the review that the person read", async (f) => {
+      const by = await kim(f);
+      expect(await by.send()).toMatchObject({ ok: false, error: { code: "refused" } });
+      await by.prove(GARDEN);
+      const read = await by.share("review", {
+        viewer: "kim",
+        requestId: crypto.randomUUID(),
+        revision: (await by.share("snapshot", {})).revision,
+        wires: [{ ...share, id: crypto.randomUUID() }],
+      });
+      expect(read.error).toBeUndefined();
+      const { proposal, reviewKey } = read;
+      expect(await by.send({ review: { proposal, reviewKey } })).toMatchObject({ askId: expect.any(String) });
+    });
+    scenario(
+      "count when it was asked, also when the answer comes later than the passkey counts",
+      async (f) => {
+        const by = await kim(f);
+        await by.prove(GARDEN);
+        const { askId } = await by.send();
+        f.advance(600_001);
+        expect(who(await by.look(GARDEN))).not.toContain("mia");
+        await kimVerifies(f, askId);
+        await f.settle();
+        // The page sends it once more after the yes.
+        expect(await by.send()).toMatchObject({ ok: true });
+        const made = f.sql
+          .exec("SELECT level FROM wires WHERE who='mia' AND target_id='garden' ORDER BY level")
+          .toArray();
+        expect(made).toEqual([{ level: "use" }, { level: "view" }]);
+      },
+    );
   });
 });

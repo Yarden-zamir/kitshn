@@ -517,7 +517,7 @@ it("rechecks the deadline at click even while a background timer is suspended", 
   expect(onRespond).not.toHaveBeenCalled();
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(approve()).toBeNull();
-  expect(screen.getByText(/^Nobody answered in time/)).toBeTruthy();
+  expect(screen.getByText(/^Not everybody answered in time/)).toBeTruthy();
 });
 
 it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as const)(

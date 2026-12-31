@@ -847,6 +847,10 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
       kernel.enabled() === true ? authority.source().readers(...call) : null,
     givers: (...call: Parameters<ReturnType<typeof index>["givers"]>) =>
       kernel.enabled() === true ? authority.source().givers(...call) : [],
+    staysWithin: (...call: Parameters<ReturnType<typeof index>["staysWithin"]>) =>
+      kernel.enabled() === true && authority.source().staysWithin(...call),
+    asksLess: (...call: Parameters<ReturnType<typeof index>["asksLess"]>) =>
+      kernel.enabled() === true && authority.source().asksLess(...call),
     owners: (now: number) => (kernel.enabled() === true ? authority.source().owners(now) : []),
     verifies: (...call: Parameters<ReturnType<typeof index>["verifies"]>) =>
       kernel.enabled() === true && authority.source().verifies(...call),

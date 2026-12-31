@@ -506,9 +506,10 @@ export function readStateSummary(
 
 // ── state.access ────────────────────────────────────────────────────────────
 
-const WireSet = kernelOps["wire.set"].input;
+// The review of the map previews a share with conditions of its own.
+const [roomWire, cardWire] = kernelOps["wire.set"].input.members;
+const WireSet = Schema.Union([roomWire, cardWire]);
 const WireDelete = kernelOps["wire.delete"].input;
-const [roomWire, cardWire] = WireSet.members;
 // A Wire that is there can ask the person at the page, although `wire.set` writes none.
 const stored = {
   id: WireDelete.fields.wireId,

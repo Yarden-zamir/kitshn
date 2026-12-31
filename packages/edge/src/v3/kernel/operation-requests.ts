@@ -5,6 +5,11 @@ import { PREVIEW_OP } from "./preview-access.ts";
 import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
+  type AskLine,
+  approversIn,
+  line,
+  type PolicyWire,
+  type WireGrant,
   type ChangeId,
   type OpInput,
   EVERYONE_MEMBER_ID,
@@ -921,11 +926,17 @@ export function gateSeveral(
         readsOf(sql, graph, { op, readers, caller: caller.memberId }, s.now()),
       ),
       ...recipeLine(op, asks),
+      ...(gives && !instead
+        ? easierLine(
+            graph,
+            readers.filter((id) => id !== caller.memberId),
+            gives,
+            maintenance.asksLess(caller.memberId, call.requirements, s.now(), call.gaining, gives),
+          )
+        : []),
     ],
     ...(call.share ? { subjects: peopleOf(call.share) } : {}),
-    ...(call.wireChange
-      ? { subjects: peopleOf({ who: [{ memberId: call.wireChange.who }], asks: call.wireChange.asks }) }
-      : {}),
+    ...(call.wireChange ? { subjects: [call.wireChange.who, ...approversIn(call.wireChange)] } : {}),
     ...(call.joins ? { subjects: call.joins() } : {}),
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
@@ -1271,6 +1282,28 @@ function sharedIn(sql: SqlStorage, id: string, by: MemberId): Target | null {
     : ({ targetKind: place.targetKind, targetId: place.targetId } as Target);
 }
 
+/**
+ * Who says yes now and is not asked again: the new share is easier than the one that asks them. They have to see that
+ * before they say yes.
+ */
+function easierLine(
+  graph: Graph,
+  asked: readonly MemberId[],
+  gives: WireGrant,
+  asksLess: boolean,
+): AskLine[] {
+  const next = approversIn(gives);
+  // Whether each of them exists is checked with the change itself.
+  const later = new Set(next.flatMap((id) => [...(graph.leavesOf.get(id) ?? [])]));
+  if (asked.every((id) => later.has(id)))
+    return asksLess
+      ? [line.decides("What this share allows later needs less than the share that asks you now.")]
+      : [];
+  // Without names: whoever answers for a group learns nobody else in it.
+  const who = next.length === 0 ? "Nobody approves" : "Not everybody who approves this now approves";
+  return [line.decides(`${who} what this share allows later. It is easier than the one that asks you.`)];
+}
+
 /** The approvals of several people. `login`: the one of the call, if it brings one. Its gate takes that of the caller. */
 export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
@@ -1388,6 +1421,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         }
       return null;
     },
+    /** `staysWithin` of the rule, for a change of a share that is there. */
+    staysWithin: (caller: MemberId, gives: WireGrant) =>
+      requests().staysWithin(caller, gives, sessions.now()),
     verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().verifies(caller, requirements, sessions.now()),
     /**
@@ -1416,6 +1452,13 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const id = adapter.used({ op: call.op, argsHash: call.hash });
       const { made } = (id && operationReference(sql, id)) || {};
       return made && stillThere(reviewGraph(loadGraph(sql)), made) ? made : null;
+    },
+    /** Whether exactly this call has a request that still runs, also where the call does not need it any more. */
+    asked(caller: Asking, call: Pick<SeveralCall, "op" | "hash">): boolean {
+      const identity = projectIdentity(caller, call.op);
+      if (!hooks.enabled() || !currentIdentity(sessions.sql, identity)) return false;
+      const adapter = requestAdapter(sessions, operationKernel(hooks), { identity, login });
+      return adapter.open({ op: call.op, argsHash: call.hash }) !== null;
     },
     keepMade: (id: string, made: object) =>
       changeReference(sessions.sql, id, "json_set(projection,'$.made',json(?))", JSON.stringify(made)),
@@ -1554,7 +1597,12 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
 }
-export type DeployRequests = ReturnType<typeof deployRequests>;
+export type DeployRequests = ReturnType<typeof deployRequests> & {
+  /** `RequestTransport.checkConditions` */
+  checkConditions?(member: MemberId, wire: PolicyWire, asked: boolean): void;
+  /** `RequestTransport.readsSame` */
+  readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
+};
 
 /** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */
 const sameNames = (one: RecipePart, other: RecipePart) =>
