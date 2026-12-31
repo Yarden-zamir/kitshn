@@ -3213,6 +3213,13 @@ describe("alarm after an op that asks for the reconciler", () => {
    * `shop` and `dev`. Its daemon reports tunnel exposures of both and of the preview `shop-pr-42`, which the
    * reconciler leaves out while no such card runs on `box`.
    */
+  /** The machine reports these addresses, as its daemon does: a write alone wakes no reconciler. */
+  const reports = (object: string, ...hosts: Parameters<typeof exposures>) =>
+    runInDurableObject(stub(object), (instance, { storage }) => {
+      putPluginKv(storage.sql, DAEMON_EXPOSURES_KIND, "box/legacy", exposures(...hosts));
+      return instance["exposuresChanged"]();
+    });
+
   async function timedMap() {
     const object = await seed();
     await runInDurableObject(stub(object), (instance, state) => {
@@ -3346,15 +3353,45 @@ describe("alarm after an op that asks for the reconciler", () => {
       hostnames: ["new.example.com"],
     });
     expect(made.body).toMatchObject({ ok: true, data: { created: true, placeId: "box" } });
-    await inDb(object, (sql) => {
-      const reported = exposures(at("shop"), at("dev"), at("notes"), at("new"));
-      putPluginKv(sql, DAEMON_EXPOSURES_KIND, "box/legacy", reported);
-    });
-    await runInDurableObject(stub(object), (instance) => instance.alarm());
+    await reports(object, at("shop"), at("dev"), at("notes"), at("new"));
     await until(async () => (await ingressHosts(object)).includes("new.example.com"));
+    await stub(object).backgroundDone();
     expect(await ingressHosts(object)).toEqual(["new.example.com"]);
     expect(await objectsOf(object, ...at("new"))).toContain("dns");
     for (const old of ["shop", "dev", "notes"]) expect(await objectsOf(object, ...at(old))).toEqual([]);
+  });
+
+  it("gives an address that a machine reports in the middle of a run, which read the reports before", async () => {
+    const { object } = await timedMap();
+    const hosts = [
+      ["shop", "shop.example.com"],
+      ["dev", "dev.example.com"],
+      ["dev", "new.example.com"],
+    ] as const;
+    const next = await runInDurableObject(stub(object), async (instance, { storage }) => {
+      instance.alarmsByHand = true;
+      expect((await instance.op(ana, "wire.set", share("shop"))).result.ok).toBe(true);
+      const [asks, answer] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      const put = instance.cf.put.bind(instance.cf);
+      vi.spyOn(instance.cf, "put").mockImplementationOnce(async (...args) => {
+        asks.resolve();
+        await answer.promise;
+        return put(...args);
+      });
+      // As a wake does. Else the one of the share stands for the next one.
+      await storage.deleteAlarm();
+      const run = instance.ring();
+      await Promise.race([asks.promise, run.then(() => expect.unreachable("the run asks Cloudflare"))]);
+      putPluginKv(storage.sql, DAEMON_EXPOSURES_KIND, "box/legacy", exposures(...hosts));
+      await instance["exposuresChanged"]();
+      answer.resolve();
+      await run;
+      return storage.getAlarm();
+    });
+    expect(await ingressHosts(object)).not.toContain("new.example.com");
+    expect(next).toBeLessThanOrEqual(Date.now());
+    await runInDurableObject(stub(object), (instance) => instance.ring());
+    expect(await ingressHosts(object)).toContain("new.example.com");
   });
 
   it("removes the Cloudflare objects of a card that card.delete removes", async () => {
