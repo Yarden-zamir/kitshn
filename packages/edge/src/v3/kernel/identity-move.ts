@@ -4,7 +4,15 @@
 //   first alarm ──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //                     │
 //                     └── something is missing: the next hour again, and Health says what
-import { checkK105, isMachineCard, isRecord, type Graph, type MemberId, type WireId } from "@kitshn/core";
+import {
+  checkK105,
+  isMachineCard,
+  isRecord,
+  type Card,
+  type Graph,
+  type MemberId,
+  type WireId,
+} from "@kitshn/core";
 import { getMeta, putMeta } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { awaitsResume } from "./closed.ts";
@@ -32,10 +40,11 @@ export const MOVE_KEY = "identity-move";
  * 4. It forgets that it went back, and would move again at once.
  */
 export const BOOKMARK_KEY = "identity-move-bookmark";
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** What ends by itself is worth another look soon, because nobody can be asked for an approval until then. */
-const SOON = 5 * 60_000;
+const SOON = 5 * MINUTE;
 const waitFor = (code: Missing["code"]) => (code === "passkey-policy-unknown" ? SOON : HOUR);
 /** Cloudflare can be away for a moment, and so can anything else. Only after this time is it worth a word. */
 const SILENT_MS = HOUR;
@@ -189,9 +198,9 @@ export async function moveByItself(
   if (before === null || before > now) return;
   // Whatever goes wrong from here on, also what nobody expects, the next try is later and not at once.
   const due = now + HOUR;
-  const { missing: had, fresh: began, copied, from: first = now } = read(sql) ?? {};
+  const { missing: had, fresh: began, copied, from: tried } = read(sql) ?? {};
   // Until now, something was in the way that Health named.
-  const from = had ? now : first;
+  const from = had ? now : (tried ?? now);
   const fresh = began !== undefined && now - began < DAY;
   let next: Move = {
     due,
@@ -201,6 +210,15 @@ export async function moveByItself(
     ...(copied === undefined ? {} : { copied }),
   };
   write(sql, { ...next, ...(had && { missing: had }) });
+  // The update closed the connection of every machine. One that can have an old daemon gets a minute to come back, because
+  // only a connected one keeps kitshn waiting for its update.
+  const old = ({ id }: Card) => source.maybeOld(id);
+  if (
+    tried === undefined &&
+    !source.demo &&
+    [...loadGraph(sql).cards.values()].filter(isMachineCard).some(old)
+  )
+    return write(sql, { ...next, due: now + MINUTE, ...(had && { missing: had }) });
   const wait = (code: Missing["code"], message: string) =>
     write(
       sql,

@@ -317,6 +317,9 @@ const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) =
       test(await fixture(object, state)),
     ),
   );
+/** Its machines had their minute to come back after the update. */
+const afterMinute = ({ sql }: { sql: SqlStorage }) =>
+  putMeta(sql, MOVE_KEY, JSON.stringify({ due: 1, from: Date.now() }));
 const place = (id: string) => card(id, { capabilities: { place: {} } });
 const codes = (status: IdentityStatus) => status.blockers.map((each) => each.code);
 
@@ -1079,6 +1082,7 @@ scenario("an approver reads how long combined access lasts, and all of what Undo
 });
 
 scenario("an old daemon stops the start, and an offline machine does not", async (f) => {
+  afterMinute(f);
   putCard(f.sql, place("place-old"));
   putCard(f.sql, place("place-gone"));
   f.machines.set("place-old", false);
@@ -1092,6 +1096,7 @@ scenario("an old daemon stops the start, and an offline machine does not", async
 });
 
 scenario("an offline machine that may be old is named in the status, and only until the start", async (f) => {
+  afterMinute(f);
   expect((await f.status()).startNotes).toEqual([]);
   putCard(f.sql, place("place-gone"));
   putCard(f.sql, place("place-known"));
@@ -1758,6 +1763,7 @@ describe("kitshn moves over by itself", () => {
   const waits = (f: Awaited<ReturnType<typeof fixture>>) => moveWaits(f.sql, Date.now())?.text ?? null;
 
   scenario("at once after the update, with a copy first, and nobody is asked", async (f) => {
+    afterMinute(f);
     const kept = copies();
     f.machines.set("away", null);
     putCard(f.sql, place("away"));
@@ -1794,6 +1800,24 @@ describe("kitshn moves over by itself", () => {
       f.live.session = "10m";
       await alarm(f, HOUR);
       expect([await state(f), waits(f), kept.mock.calls.length]).toEqual(["starting", null, 2]);
+    },
+  );
+  scenario(
+    "an old machine that comes back a moment after the update still gets its own update first",
+    async (f) => {
+      copies();
+      f.machines.set("box", null);
+      putCard(f.sql, place("box"));
+      await alarm(f);
+      f.machines.set("box", false);
+      await alarm(f, MINUTE);
+      expect([await state(f), waits(f)]).toEqual([
+        "off",
+        expect.stringContaining("Update these machines first"),
+      ]);
+      f.machines.set("box", true);
+      await alarm(f, HOUR);
+      expect(await state(f)).toBe("starting");
     },
   );
   scenario("waits for an old machine, and names it", async (f) => {
@@ -2210,7 +2234,7 @@ describe("around the move", () => {
           if (push === "fails") throw new Error("The push service is away.");
         });
         const due = Date.now() + 60 * MINUTE;
-        putMeta(f.sql, MOVE_KEY, JSON.stringify({ due }));
+        putMeta(f.sql, MOVE_KEY, JSON.stringify({ due, from: Date.now() }));
         const rang = { at: due - 6 * 60 * MINUTE, times: 3, rank: 0 };
         const later = { ...rang, until: due + DAY };
         const quiet = () => JSON.parse(getMeta(f.sql, "notify_quiet")!) as { owner: Record<string, object> };
