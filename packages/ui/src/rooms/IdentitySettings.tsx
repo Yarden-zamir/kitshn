@@ -117,9 +117,12 @@ function ProviderEditor({
 export function IdentitySettings({
   identity,
   onCommitted,
+  onUnconfirmed,
 }: {
   identity: IdentitySharing;
   onCommitted?: () => void;
+  /** No answer came. A change ends this login, so only a new one can read which settings count now. */
+  onUnconfirmed?: () => void;
 }) {
   const [viewer] = useState(identity.viewer);
   /** What this person typed, and the settings that it began from. null: nothing, so the form follows kitshn. */
@@ -138,7 +141,12 @@ export function IdentitySettings({
     },
     (edit, read) => {
       if (!("trust" in edit) || !read) throw Error("Settings sends only what its person read.");
-      return sendReviewed("verification.set", trustCall(edit.trust, identity.trust), read);
+      return sendReviewed("verification.set", trustCall(edit.trust, identity.trust), read).catch(
+        (error: unknown) => {
+          onUnconfirmed?.();
+          throw error;
+        },
+      );
     },
   );
   const trust = draft?.trust ?? identity.trust;

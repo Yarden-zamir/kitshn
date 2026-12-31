@@ -1600,6 +1600,20 @@ describe("while the list of shares and the map of the page do not fit", () => {
     expect(saved.signInAgain).toHaveBeenCalledOnce();
   });
 
+  it("signs in again to read the settings when no answer came", async () => {
+    // The change ended the login, so the receipt of this call is out of reach too.
+    const call = vi.spyOn(op, "callOp").mockRejectedValue(new Error(op.NO_REPLY));
+    onTestFinished(() => call.mockRestore());
+    const page = sharing(() => <MapIdentitySettings />);
+    page.check.mockResolvedValue({ ...(await page.check()), review: identityFixture().review } as never);
+    await page.newMap();
+    await page.click("9 hours");
+    await page.click("Review settings");
+    await page.click("Confirm changes");
+    await screen.findByText("kitshn did not answer. These are the settings that count now.");
+    expect(page.signInAgain).toHaveBeenCalledOnce();
+  });
+
   it("keeps what stands in the settings for sharing, and lets a person save it after the next map", async () => {
     const { check, goesWrong, newMap } = sharing(() => <MapIdentitySettings />);
     const user = userEvent.setup();

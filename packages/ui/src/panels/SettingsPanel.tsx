@@ -122,19 +122,23 @@ export interface SettingsPanelProps {
 export function MapIdentitySettings() {
   const surface = useSharingSurface();
   const runtime = useContext(MapSharing);
-  const [saved, setSaved] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
   if (!surface) return null;
   if (!surface.identity) return surface.message;
   return (
     <>
-      {saved && <p role="status">Settings saved. Everybody else signs in again.</p>}
+      {said && <p role="status">{said}</p>}
       {surface.refreshing && (surface.message ?? <p role="status">Checking settings…</p>)}
       <Activity mode={surface.refreshing ? "hidden" : "visible"}>
         <IdentitySettings
           key={surface.key}
           identity={surface.identity}
           onCommitted={() => {
-            setSaved(true);
+            setSaid("Settings saved. Everybody else signs in again.");
+            runtime?.signInAgain();
+          }}
+          onUnconfirmed={() => {
+            setSaid("kitshn did not answer. These are the settings that count now.");
             runtime?.signInAgain();
           }}
         />

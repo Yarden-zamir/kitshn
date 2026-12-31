@@ -874,6 +874,7 @@ function sharingFixture() {
     key: "a".repeat(64),
     /** The last approval made the share. */
     made: false,
+    proof: "",
   };
   const io: CliIo = {
     ...f.io,
@@ -905,6 +906,7 @@ function sharingFixture() {
             proposal: mode.wrong ? { ...body, viewer: "other" } : body,
             reviewKey: mode.key,
             effects: [mode.effect],
+            ...(mode.proof && { revisionProof: mode.proof }),
           });
         case "wire.set":
         case "wire.delete": {
@@ -1011,6 +1013,49 @@ it("changes nothing after another review, another login or a wrong answer", asyn
   expect(await f.run([...f.grant, "--preview"])).toBe(1);
   // A confirmation names the review.
   expect(await f.run([...f.grant, "--confirm", crypto.randomUUID()])).toBe(2);
+  expect(f.commits).toHaveLength(0);
+});
+it("takes a confirmation only for the command that it was printed for", async () => {
+  const f = sharingFixture();
+  const grant = await f.preview();
+  const confirm = grant.slice(-2);
+  const others = [
+    ["grant", "book", "bob", "--level", "use", "--permanent"],
+    ["grant", "book", "sam", "--level", "control", "--permanent"],
+    ["revoke", "made"],
+  ];
+  const refuses = async () => {
+    const before = f.commits.length;
+    for (const other of others) {
+      expect(await f.run([...other, ...confirm]), other.join(" ")).toBe(1);
+      expect(f.err.at(-1)).toContain("This --confirm is of another command");
+    }
+    expect(f.commits).toHaveLength(before);
+  };
+  await refuses();
+  expect(await f.run(grant), f.err.join(" ")).toBe(0);
+  // It is made, and nothing says that about another command.
+  await refuses();
+  expect(await f.run(grant), f.err.join(" ")).toBe(0);
+});
+it("prints the exact end to repeat, because a span means another time later", async () => {
+  const f = sharingFixture();
+  const out: string[] = [];
+  const say = { ...f.io, out: (text: string) => void out.push(text) };
+  const words = ["access", "grant", "book", "sam", "--level", "use"];
+  expect(await runCli([...words, "--until", "1h", "--preview"], say)).toBe(0);
+  const [, until, confirm] = /with --until (\S+) instead of --until "1h", and add --confirm (\S+)/.exec(
+    out.join("\n"),
+  )!;
+  expect(await f.run([...words.slice(1), "--until", "2h", "--confirm", confirm!])).toBe(1);
+  expect(f.commits).toHaveLength(0);
+  expect(await f.run([...words.slice(1), "--until", until!, "--confirm", confirm!]), f.err.join(" ")).toBe(0);
+});
+it("says that kitshn is older than this command, before anything goes out", async () => {
+  const f = sharingFixture();
+  f.mode.proof = "from-3.0";
+  expect(await f.run([...f.grant, "--preview"])).toBe(1);
+  expect(f.err.join(" ")).toContain("This kitshn is older than your kitshn command. Nothing changed.");
   expect(f.commits).toHaveLength(0);
 });
 it("recovers a lost reply by the receipt of the command", async () => {

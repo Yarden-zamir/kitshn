@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { identityClient } from "./identity.ts";
 import { decodeOpInput, isPlainWireSet } from "@kitshn/core";
 import {
@@ -31,7 +32,7 @@ import {
 import type { OpClient } from "./client.ts";
 import { shareAccess } from "./access-share.ts";
 import { AskedError, EXIT, askedError, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
-import { againHint, repeatHint } from "./until.ts";
+import { againHint, repeatHint, exactUntil } from "./until.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
 
@@ -218,6 +219,10 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
   }
 }
 
+/** The command that a review was for. The server knows the review, and not which words somebody repeats it with. */
+const commandKey = ({ preview: _, ...command }: PersonalCommand) =>
+  createHash("sha256").update(canonicalJson(command)).digest("hex").slice(0, 16);
+
 /** Whether approvals made the change of this request already, so that nothing has to go out again. */
 async function isMade(client: OpClient, requestId: string): Promise<boolean> {
   const status = await client.call("command.status", { requestId });
@@ -229,12 +234,13 @@ async function isMade(client: OpClient, requestId: string): Promise<boolean> {
 
 type PersonalClient = ReturnType<typeof identityClient>;
 type AccessOptions = AccessFlags & { json?: boolean; intent?: string };
+type PersonalCommand = Exclude<AccessCommand, { kind: "lookup" | "share" }>;
 
 async function personalAccess(
   client: OpClient,
   identity: PersonalClient,
   person: NonNullable<Awaited<ReturnType<PersonalClient["person"]>>>,
-  command: Exclude<AccessCommand, { kind: "lookup" | "share" }>,
+  command: PersonalCommand,
   flags: AccessOptions,
   state: Awaited<ReturnType<typeof passiveState>>,
   selected: readonly Record<string, unknown>[],
@@ -262,7 +268,7 @@ async function personalAccess(
   if (!source.writable) return fail("Personal sharing is unavailable for this login. No change submitted.");
   // One UUID also gives a new Wire a stable ID in the review. The confirmation names the review that the person read, and
   // kitshn refuses the change if it would do something else by then.
-  const [requestId = crypto.randomUUID(), revision = source.revision, confirmed] =
+  const [requestId = crypto.randomUUID(), revision = source.revision, confirmed, confirms] =
     flags.confirm?.split(".") ?? [];
   const context = {
     server: person.origin,
@@ -270,6 +276,10 @@ async function personalAccess(
     viewerId: person.member,
     requestId,
   };
+  if (flags.confirm && confirms !== commandKey(command))
+    return fail(
+      "This --confirm is of another command, or --until means another time by now. Nothing was sent. Preview again before confirming.",
+    );
   // The same command again reads what the last approval made.
   if (flags.confirm && (await isMade(client, requestId))) {
     line("Wire change committed. Check the current access with kitshn access <card>.");
@@ -313,7 +323,10 @@ async function personalAccess(
   const wire = change();
   const proposal = { viewer: source.viewer, revision, requestId, wires: [wire] };
   if (!flags.confirm) {
-    const { effects, reviewKey, proposal: read } = await identity.sharing("review", proposal);
+    const { effects, reviewKey, revisionProof, proposal: read } = await identity.sharing("review", proposal);
+    // Until 3.1 a review came with a proof for the way of sharing that this command does not know any more.
+    if (typeof revisionProof === "string" && revisionProof !== "none")
+      return fail("This kitshn is older than your kitshn command. Nothing changed. Update kitshn first.");
     if (
       !same(read, proposal) ||
       typeof reviewKey !== "string" ||
@@ -323,12 +336,13 @@ async function personalAccess(
       effects.some((e) => typeof e !== "string" || !e.trim())
     )
       return fail("The server did not review this exact Wire change.");
-    const confirm = [requestId, revision, reviewKey].join(".");
+    const confirm = [requestId, revision, reviewKey, commandKey(command)].join(".");
+    // A span such as 1h means another time later, and so another share.
+    const exact = command.kind === "revoke" ? null : exactUntil(flags.until, command.change.endsAt ?? null);
     line(person.member + " on " + person.origin + " · " + person.installation);
     effects.forEach(line);
     line(
-      "Nothing submitted. To accept these effects, repeat the command without --preview and add --confirm " +
-        confirm,
+      `Nothing submitted. To accept these effects, repeat the command without --preview${exact ? `, ${exact},` : ""} and add --confirm ${confirm}`,
     );
     if (flags.json) io.out(JSON.stringify({ ...context, kind: "review", effects, confirm }));
     return command.preview ? EXIT.ok : EXIT.failed;
