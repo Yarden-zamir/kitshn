@@ -157,3 +157,47 @@ scenario("offers no Undo for an app with more access to its machine, and says so
   const undone = await f.op("owner", "change.undo", { changeId: gone.data.changeId });
   expect(undone.error?.message).toContain("Undo cannot bring this card back");
 });
+
+scenario("whoever approves reads the command of an Action that somebody starts by hand too", async (f) => {
+  await ready(f);
+  const wipe = { title: "Wipe", level: "control", run: ["rm", "-rf", "/srv/all"] };
+  fine(await f.op("owner", "actions.configure", { cardId: "nas", actions: { wipe, backup } }));
+  f.share([approval("owner")], { targetId: "kitshn" });
+  f.changed();
+  const asked = await f.op("bot", "change.undo", await deleted(f, "bot", ["owner"]));
+  const page = JSON.stringify(await f.view("owner", asked.askId!));
+  expect(page).toContain("rm -rf /srv/all");
+  expect(page).toContain("restic backup");
+});
+
+scenario("a button that starts an Action of its own card works again on approvals", async (f) => {
+  await ready(f);
+  const cardId = "site";
+  const lamp = { ...ping, title: "Lamp" };
+  fine(await f.op("owner", "actions.configure", { cardId, actions: { lamp } }));
+  const active = { ops: { lamp: { cardId, op: "action.lamp" } } };
+  fine(await f.op("owner", "site.configure", { cardId, active }));
+  f.share([approval("owner")], { targetId: "kitshn" });
+  f.changed();
+  const remove = () => f.op("bot", "card.delete", { cardId });
+  await f.approve("owner", (await remove()).askId!);
+  const { changeId } = (await remove()).data;
+  const undo = () => f.op("bot", "change.undo", { changeId });
+  await f.approve("owner", (await undo()).askId!);
+  fine(await undo());
+  const { data } = await f.op("owner", "site.approvals", { cardId });
+  expect(data.approvals).toMatchObject([{ name: "button:lamp", approval: { ended: null } }]);
+});
+
+scenario("settings of a Site that this version cannot read come back as they were", async (f) => {
+  await ready(f);
+  const config = { kv: "from another version", collections: { notes: {} } };
+  f.sql.exec(
+    "INSERT OR REPLACE INTO card_capabilities(card_id,capability,version,config) VALUES('site','data',1,?)",
+    JSON.stringify(config),
+  );
+  f.changed();
+  const { data } = await f.op("owner", "card.delete", { cardId: "site" });
+  fine(await f.op("owner", "change.undo", { changeId: data.changeId }));
+  expect(getCard(f.sql, "site")?.capabilities.data?.config).toEqual(config);
+});

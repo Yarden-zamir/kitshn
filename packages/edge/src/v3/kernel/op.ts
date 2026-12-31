@@ -2212,7 +2212,7 @@ async function run(
           : (...reads) => [
               ...changeInputs(call, { shows: shows ?? {}, ask })(...reads),
               ...viewSays(...reads),
-              ...returnLines(sql, graph, returning, publicName(graph, caller.memberId))(reads[0]),
+              ...returnLines(sql, graph, returning, publicName(graph, caller.memberId))(reads[0], reads[1]),
             ];
   // A new version of a view can need more than its author has. Whoever approves it lends that too, as for a new page.
   const forView = new Set(
@@ -7519,7 +7519,11 @@ function undo(
       ["data", back.active],
     ] as const)
       if (card.capabilities[key])
-        writer.capability(card.id, key, { ...card.capabilities[key], config: (config ?? {}) as JsonObject });
+        writer.capability(card.id, key, {
+          ...card.capabilities[key],
+          // Settings of a Site that this version cannot read come back as they were.
+          config: (config as JsonObject | null) ?? card.capabilities[key].config,
+        });
     return back.stands;
   });
   if (request !== null && stands.length > 0) standsFor(sql, request, stands);

@@ -1,5 +1,6 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { moveProblem } from "./workload-placement.ts";
 import {
   GONE,
@@ -755,7 +756,9 @@ function capabilityUndoProblem(
       (each.before === null || store.getCard(sql, each.id) === null),
   );
   if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
-  if (entry.before === null || key === "actions" || key === "data") return null;
+  if (entry.before === null || key === "actions") return null;
+  if (key === "data" && activeConfigOf({ capabilities: { data: entry.before } as never }) !== null)
+    return null;
   return entry.before.grantedBy !== null || namesGrant(entry.before.config)
     ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
     : null;

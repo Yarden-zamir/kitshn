@@ -141,7 +141,7 @@ kitshn op actions.configure '{
 
 An Action that runs by itself on the approvals of several people can stop, for example with **End**. The same set once more does not start it again, and neither does a deploy. Send `{"cardId":"nas","again":"backup"}` for that, or press **Ask again** on its card. A call that changes nothing asks nobody.
 
-kitshn records the change in History. Undo of a change of the Actions does not work: run `actions.configure` again. Undo of a deleted card brings its Actions back, set up by whoever presses it. So that person needs what `actions.configure` needs, or asks for it. A webhook then has a new token if somebody else set it up before. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
+kitshn records the change in History. Undo of a change of the Actions does not work: run `actions.configure` again. Undo of a deleted card brings its Actions back, set up by whoever presses it. So that person needs what `actions.configure` needs, or asks for it. A webhook then has a new token if somebody else set it up before, and the token of before if they did. So if a token got out, set the webhook up again after the Undo. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
 
 ## Run an Action
 

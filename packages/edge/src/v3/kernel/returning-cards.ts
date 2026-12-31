@@ -6,6 +6,7 @@ import {
   cardTarget,
   machinePlace,
   roomTarget,
+  TARGET,
   type AskLine,
   type AskNames,
   type Card,
@@ -15,8 +16,10 @@ import {
   type Requirement,
 } from "@kitshn/core";
 import { activeConfigOf, type ActiveConfig } from "@kitshn/core/active-site";
+import { allActions } from "../plugins/action-shows.ts";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import type { RowPatch } from "./changes.ts";
+import { inputsOf } from "./ask-names.ts";
 import { actionsOf } from "./exec.ts";
 import { isHttpAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { httpActionGrants } from "./http-action.ts";
@@ -40,6 +43,12 @@ export function returningCards(graph: Graph, patch: readonly RowPatch[]): readon
   });
 }
 
+/** The map with this card on it. A button can start an Action of its own card. */
+const withCard = (graph: Graph, card: Card): Graph => ({
+  ...graph,
+  cards: new Map([...graph.cards, [card.id, card]]),
+});
+
 /** What the Actions and the entries of a Site need from whoever sets them up again. A card that is gone stays in it. */
 function needsOf(graph: Graph, card: Card, onlyAlone = false): readonly Requirement[] {
   const actions = Object.fromEntries(
@@ -62,7 +71,7 @@ function needsOf(graph: Graph, card: Card, onlyAlone = false): readonly Requirem
           ...(onlyAlone ? [] : configureNeeds({ cardId: card.id, active }).slice(1)).map(
             ({ op = null, ...need }) => ({ ...need, op }) as Requirement,
           ),
-          ...entries.flatMap((entry) => entry.needs(graph) ?? []),
+          ...entries.flatMap((entry) => entry.needs(withCard(graph, card)) ?? []),
         ]
       : []),
   ];
@@ -122,13 +131,8 @@ export function setUpAgain(
   checkActions(graph, caller, card, before, now, { hosts: [], zones: [] }, lacks);
   const actions = stampActions(before, memberId, before, () => false, request ?? undefined);
   const was = activeConfigOf(card);
-  const bare: Graph = {
-    ...graph,
-    cards: new Map([
-      ...graph.cards,
-      [card.id, { ...card, capabilities: { ...card.capabilities, data: undefined } } as unknown as Card],
-    ]),
-  };
+  const { data: _, ...others } = card.capabilities;
+  const bare = withCard(graph, { ...card, capabilities: others });
   const grants = siteGrants({
     cards: { get: (id: CardId) => graph.cards.get(id) ?? null } as never,
     graph: () => bare,
@@ -142,22 +146,27 @@ export function setUpAgain(
       ? []
       : [
           ...standingActions(graph, card, actions, request),
-          ...(active ? standingEntries(graph, active, request) : []),
+          ...(active ? standingEntries(bare, active, request) : []),
         ].map((each) => ({ ...each, askedAs: inRoom(card) }));
   return { actions, active, stands };
 }
 
+const ACTIONS = { cardId: TARGET, actions: allActions };
 /** What a request says about them. */
 export const returnLines =
   (sql: SqlStorage, graph: Graph, cards: readonly Card[], who: string) =>
-  (names: AskNames): readonly AskLine[] =>
+  (names: AskNames, titled: boolean): readonly AskLine[] =>
     cards.flatMap((card) => {
       const actions = actionsOf(card);
       const active = capabilityConfig(card, "data") ? activeConfigOf(card) : null;
       const entries = active ? siteEntries(active) : new Map<string, never>();
       return [
         ...(Object.keys(actions).length > 0
-          ? standingLines(sql, card, machinePlace(card), actions, who)(names)
+          ? [
+              // Each of them with its command, as `actions.configure` says it. The lines below say only what runs by itself.
+              ...inputsOf({ shows: ACTIONS }, { cardId: card.id, actions })(names, titled),
+              ...standingLines(sql, card, machinePlace(card), actions, who)(names),
+            ]
           : []),
         ...(active && entries.size > 0 ? entriesPage(sql, graph, card, active, entries, who, names, []) : []),
       ];
