@@ -227,7 +227,7 @@ it.each([
       for (let step = 0; step < 10; step += 1) await act(() => new Promise((done) => real(done, 5)));
     };
     const connection = { state: identity, pending: [] } as unknown as IdentityState;
-    const { result, unmount } = renderHook(() => useMapSharing(connection, map, vi.fn(), vi.fn()));
+    const { result, unmount } = renderHook(() => useMapSharing(connection, map, vi.fn(), vi.fn(), vi.fn()));
     const client = result.current!.client!;
     says("pending");
     const ui = client.editor(await client.snapshot(map, signal), signal);

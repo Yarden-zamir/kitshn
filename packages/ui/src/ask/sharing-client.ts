@@ -14,7 +14,7 @@ import {
   type Proposal,
 } from "./identity-sharing.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import type { ReadAccess } from "../rooms/sharing.ts";
+import { AccessAnswer, type ReadAccess } from "../rooms/sharing.ts";
 
 type Snapshot = Pick<
   IdentitySharing,
@@ -176,7 +176,7 @@ export class SharingClient {
             return matchesSource(w as Wire, source) || (source === undefined && result.people !== undefined);
           }))
       )
-        throw Error("Access changed. Reopen sharing.");
+        throw new AccessAnswer("Access changed. Reopen sharing.");
       return result;
     };
   }

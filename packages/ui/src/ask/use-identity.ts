@@ -3,6 +3,7 @@ import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
 import { Identity, identityEnabled } from "./identity.ts";
+import { TryAgain } from "../lib/try-again.ts";
 import { whenVisible } from "../lib/visible.ts";
 import { askedBy } from "./RequestPrompt.tsx";
 
@@ -24,12 +25,6 @@ async function dismissResolved(live: Set<string>) {
 export type MovingRequest = RequestView & { readonly movesTo?: string };
 const NONE: MovingRequest[] = [];
 
-/**
- * How long a tab waits before it tries its login or its Inbox again. After the last one, somebody has to press Retry, or
- * the next event or look at the tab reads the Inbox.
- */
-export const TRY_AGAIN_MS = [2_000, 10_000, 60_000];
-
 export function useIdentity(
   enabled: boolean,
   viewer?: string,
@@ -42,14 +37,16 @@ export function useIdentity(
   const [state, setState] = useState<State>("loading");
   const pin = useRef<Identity["account"] | undefined>(undefined);
   const [attempt, retry] = useState(0);
-  const failed = useRef(0);
+  const [tries] = useState(() => new TryAgain());
+  const [trying, setTrying] = useState(false);
   useEffect(() => {
     if (!active) return;
     const pending = new AbortController();
     let client: Identity | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const again = whenVisible(() => retry((value) => value + 1));
-    const lost = () => setState("offline");
+    const lost = () => {
+      setState("offline");
+      setTrying(false);
+    };
     // StrictMode can dispose the first mount before it needs a login.
     void Promise.resolve()
       .then(async () => {
@@ -57,20 +54,19 @@ export function useIdentity(
         if (pending.signal.aborted) return;
         pin.current = result.account;
         client = result;
-        failed.current = 0;
+        tries.worked();
+        setTrying(false);
         result.start();
         setState(result);
       })
       .catch(() => {
         if (pending.signal.aborted) return;
         lost();
-        const wait = TRY_AGAIN_MS[failed.current++];
-        if (wait !== undefined) timer = setTimeout(again.run, wait);
+        setTrying(tries.failed(() => retry((value) => value + 1)));
       });
     return () => {
       pending.abort();
-      clearTimeout(timer);
-      again.cancel();
+      tries.stop();
       client?.close();
     };
   }, [active, viewer, attempt]);
@@ -91,11 +87,12 @@ export function useIdentity(
   useEffect(() => {
     if (!(current instanceof Identity) || !viewer) return;
     let version = 0;
-    let misses = 0;
+    const tries = new TryAgain();
     let timer: ReturnType<typeof setTimeout>;
     const clear = () => {
       version++;
       clearTimeout(timer);
+      tries.stop();
       setBadge(null);
     };
     const update = async () => {
@@ -103,7 +100,7 @@ export function useIdentity(
       try {
         const { requests: all, moves } = await current.load(...operations.waits());
         if (token !== version) return;
-        misses = 0;
+        tries.worked();
         operations.update(all);
         const requests = all.map((item): MovingRequest => {
           const movesTo = moves[item.id];
@@ -124,12 +121,7 @@ export function useIdentity(
         if (token !== version) return;
         clear();
         // The event that asked for this read never comes again, and it can be the last answer that a change waits for.
-        const wait = TRY_AGAIN_MS[misses];
-        if (wait === undefined) return;
-        timer = setTimeout(() => {
-          misses += 1;
-          unseen.run();
-        }, wait);
+        tries.failed(() => void update(), mapRequestsWait);
       }
     };
     const unseen = whenVisible(() => void update(), mapRequestsWait);
@@ -147,6 +139,7 @@ export function useIdentity(
     return () => {
       version++;
       clearTimeout(timer);
+      tries.stop();
       unseen.cancel();
       operations.close();
       stop();
@@ -164,6 +157,8 @@ export function useIdentity(
   if (!active) return null;
   return {
     state: current,
+    /** There is no login yet, and the page tries again by itself. */
+    trying,
     /** Those that this person can answer now. */
     requests,
     /** Those that this person made. */

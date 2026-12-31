@@ -3,7 +3,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import MobileInbox, { WebInbox } from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
-import { TRY_AGAIN_MS, useIdentity } from "./use-identity.ts";
+import { TRY_AGAIN_MS } from "../lib/try-again.ts";
+import { useIdentity } from "./use-identity.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { REQUEST_DENIED } from "../lib/waiting.ts";
@@ -164,6 +165,7 @@ it("tries the login of a tab again after it failed, and then follows its request
     });
     const { result } = renderHook(() => useIdentity(true, "sam"));
     await waitFor(() => expect(result.current?.state).toBe("offline"));
+    expect(result.current?.trying).toBe(true);
     // It does not hear of an answer, so it promises nothing.
     expect(mapRequestWatcher()).toBeUndefined();
     const asked = { ok: false, askId: "one" as AskId, identityRequest: true } as const;
