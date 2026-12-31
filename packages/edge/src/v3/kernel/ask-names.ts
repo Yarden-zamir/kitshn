@@ -68,6 +68,8 @@ import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { workflowOf } from "./recipes.ts";
 import { shownGraph } from "./shown-members.ts";
+import { type Looked, lookedAt } from "./request-impact.ts";
+import { trustSettings } from "../db/identity-store.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { overrideKey } from "../plugins/stores.ts";
 
@@ -85,6 +87,32 @@ export const inputsOf =
   (names: AskNames, titled: boolean): readonly InputLine[] =>
     inputLines(contract, input, names, titled);
 
+const LOOKED = "looked";
+type Readers = MemberId | readonly MemberId[];
+/** The shares that each of these readers sees on the map. undefined: all of them. */
+export function sharesSeen(graph: Graph, readers: Readers, now: number) {
+  const all = reviewGraph(graph);
+  const leaves = [readers].flat().flatMap((id) => [...leavesOf(all, id)]);
+  if (leaves.length > 0 && leaves.every((leaf) => holdsTopRoom(graph, leaf, READ_MAP, now))) return undefined;
+  const seen = leaves.map(
+    (leaf) => new Set<string>(visibleGraph(all, leaf, now, graph).wires.map(({ id }) => id)),
+  );
+  return (id: string) => seen.length > 0 && seen.every((wires) => wires.has(id));
+}
+const readAt = (sql: SqlStorage, graph: Graph, looked: Looked, readers: Readers, now: number) =>
+  lookedAt(graph, looked, trustSettings(sql).defaultAgeMs, now, sharesSeen(graph, readers, now));
+/** Keeps what the lines about people looked at with what the others read by name. */
+export function keepLook(
+  sql: SqlStorage,
+  graph: Graph,
+  looked: Looked,
+  readers: Readers,
+  now: number,
+  asked: Asked,
+) {
+  asked.set(JSON.stringify([LOOKED, JSON.stringify(looked)]), readAt(sql, graph, looked, readers, now));
+}
+
 /** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */
 export function heardNow(
   sql: SqlStorage,
@@ -97,7 +125,8 @@ export function heardNow(
   const again: Asked = new Map();
   const names = askNames(sql, graph, approver, now, caller, again);
   return asked.map((key) => {
-    const [name, ...ids] = JSON.parse(key) as [keyof AskNames, ...string[]];
+    const [name, ...ids] = JSON.parse(key) as [keyof AskNames | typeof LOOKED, ...string[]];
+    if (name === LOOKED) return readAt(sql, graph, JSON.parse(ids[0]!) as Looked, approver, now);
     // A newer version asked this. Nobody can tell whether the answer is still the same, so it is another one.
     if (!Object.hasOwn(names, name)) return { unknown: key };
     (names[name] as (...args: unknown[]) => unknown)(...ids, ...(name === "storedActions" ? [{}] : []));
@@ -247,12 +276,6 @@ export function askNames(
       },
     ]),
   ) as unknown as AskNames;
-}
-
-/** What a `targetKey` names, in a few words. Anything else stays as it is. */
-export function targetText(names: Pick<AskNames, "card" | "room">, key: string): string {
-  if (key.startsWith("card:")) return names.card(key.slice(5)).text;
-  return key.startsWith("room:") ? "Room " + names.room(key.slice(5)).text : key;
 }
 
 /** What strangers can start once `finished` is the map, as `starts` says it for one share. */
