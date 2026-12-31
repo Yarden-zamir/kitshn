@@ -1,5 +1,6 @@
 // The rules of a share with conditions of its own, such as two approvers. Each way to make one has to pass all of them.
 import {
+  CHANGED_SINCE_READ,
   KERNEL_SETS,
   KITSHN_ROOM_ID,
   normalizeWireRequirements,
@@ -68,6 +69,8 @@ const SAID: Readonly<Record<string, string>> = {
   "not-for-sign-in": "with no passkey and no approver",
   "share-gone": "No wire",
   "last-owner": "Nobody would keep full control of this kitshn.",
+  "last-plain-owner": "Nobody would keep full control while combined approvals are off.",
+  "already-shared": "This share already exists.",
   "not-a-person": "Only a person can verify, and bot is not one person.",
   "nobody-can-approve": "Not enough different people can approve. This share needs jo and solo.",
   "member-gone": "Somebody in this share is no longer in this kitshn.",
@@ -193,6 +196,28 @@ for (const [way, { review, why, reads }] of Object.entries(WAYS)) {
         level: "control",
       } as const;
       await refuses(f, "owner", { ...own, requirements: [approval("jo"), approval("kim")] }, "last-owner");
+    });
+    scenario("the same share is there only once", async (f) => {
+      expect(await give(f, "owner", {})).toEqual({ said: "made" });
+      await refuses(f, "owner", {}, "already-shared");
+    });
+    scenario("an owner stays whom the ordinary rules know, for a Pause", async (f) => {
+      // A device proves the owner each time. Only combined approvals can check that.
+      const device = crypto.randomUUID();
+      await f.identity("owner", "inbox", {});
+      f.sql.exec(
+        "INSERT INTO verification_keys SELECT DISTINCT ?,member,authority,'native','{}',0,0 FROM auth_sessions WHERE member='owner'",
+        device,
+      );
+      const own = {
+        id: "admin",
+        who: "owner",
+        targetKind: "room",
+        targetId: KITSHN_ROOM_ID,
+        level: "control",
+      } as const;
+      const each = { kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 } as const;
+      await refuses(f, "owner", { ...own, requirements: [each] }, "last-plain-owner");
     });
     scenario("only an owner asks for a signed check", async (f) => {
       f.trust([PROVIDER]);
@@ -363,6 +388,30 @@ describe("a share with conditions of its own, by a call", () => {
     expect(onApp(f)).toEqual([]);
   });
 
+  scenario("nobody is asked for a share that nobody could have", async (f) => {
+    kimAsksTwo(f);
+    putMember(f.sql, person("hidden"));
+    for (const more of [
+      { requirements: parseWireRequirements([approval("jo"), approval("hidden")]) },
+      { who: "hidden" },
+    ]) {
+      const answer = await f.own("kim", "wire.set", input(more));
+      expect(answer).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(answer.askId).toBeUndefined();
+    }
+  });
+
+  scenario("a change of a hidden share tells nothing to somebody who needs approvals", async (f) => {
+    kimAsksTwo(f);
+    const hidden = { targetKind: "card", targetId: "box", who: "owner", level: "view" } as const;
+    putWire(f.sql, { ...hidden, id: ID, ops: null, endsAt: null, asks: null, needsPasskey: false });
+    const change = () => f.own("kim", "wire.set", input({ wireId: ID }));
+    const there = await change();
+    f.sql.exec("DELETE FROM wires WHERE id=?", ID);
+    expect(there.ok).toBe(false);
+    expect(await change()).toEqual(there);
+  });
+
   scenario("an agent asks the same people, and gives as much as they hold", async (f) => {
     const own = { who: "bot", requirements: parseWireRequirements(TWO) };
     const { askId } = await f.op("bot", "wire.set", input(own));
@@ -428,6 +477,99 @@ describe("a share with conditions of its own, by a call", () => {
     // It asks for that passkey first, and only then the two people.
     expect(await kinds((await change(TWO)).askId)).toEqual(["verification"]);
     expect(await kinds((await change([...TWO, VERIFY])).askId)).toEqual(["approval", "approval"]);
+  });
+
+  describe("somebody who may share freely, and holds the rest under conditions", () => {
+    const hold = (f: Fixture, who: string, conditions: readonly WireRequirement[]) =>
+      f.shareAll([
+        { id: "shares", targetId: "garden", who, ops: ["wire.*"], requirements: [] },
+        { id: "holds", targetId: "garden", who, requirements: conditions },
+        { id: ID, targetKind: "card", targetId: "app", who, level: "view", requirements: conditions },
+      ]);
+    const PLAIN = normalizeWireRequirements({ asks: null, needsPasskey: true });
+    for (const [what, who, conditions, easier] of [
+      ["drops no passkey", "kim", [VERIFY], []],
+      ["drops no passkey with the plain fields", "kim", PLAIN, null],
+      ["drops no approver", "bot", TWO, []],
+      ["drops none of two approvers", "bot", TWO, [approval("jo")]],
+    ] as const)
+      scenario(what, async (f) => {
+        hold(f, who, conditions);
+        const before = onApp(f);
+        const { requirements: _, ...plain } = input({ asks: null, needsPasskey: false });
+        const more = { wireId: ID, who, level: "control" };
+        const sent = easier === null ? { ...plain, ...more } : input({ ...more, requirements: easier });
+        for (const answer of [await f.op(who, "wire.set", sent), await f.own(who, "wire.set", sent)])
+          expect(answer.ok, JSON.stringify(answer)).toBe(false);
+        expect(onApp(f)).toEqual(before);
+      });
+    scenario("keeps all of them, and asks nobody", async (f) => {
+      hold(f, "bot", TWO);
+      const answer = await f.op("bot", "wire.set", input({ wireId: ID, who: "bot", level: "control" }));
+      expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+      expect(onApp(f)).toEqual([{ who: "bot", conditions: parseWireRequirements(TWO) }]);
+    });
+    scenario("drops no passkey through a second share that asks for one", async (f) => {
+      f.shareAll([
+        { id: "shares", targetId: "garden", who: "kim", ops: ["wire.*"], requirements: TWO },
+        { id: "too", targetId: "garden", who: "kim", ops: ["wire.*"], requirements: [...TWO, VERIFY] },
+        { id: "uses", targetId: "garden", who: "kim", level: "use", requirements: [VERIFY] },
+        { id: ID, targetKind: "card", targetId: "app", who: "kim", level: "view", requirements: TWO },
+      ]);
+      const { askId } = await f.own("kim", "wire.set", input({ wireId: ID }));
+      expect((await f.view("kim", askId!))!.rows.map(({ kind }) => kind)).toEqual(["verification"]);
+    });
+  });
+
+  plainScenario(
+    "a request says that a share needs less, also where the same people approve it",
+    async (f) => {
+      const LESS = "What this share allows later needs less than the share that asks you now.";
+      const says = async (requirements: readonly WireRequirement[]) => {
+        const { askId } = await f.own("kim", "wire.set", input({ requirements }));
+        return (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
+      };
+      kimAsksTwo(f, [...TWO, VERIFY]);
+      expect(await says(TWO)).toContain(LESS);
+      expect(await says([...TWO, VERIFY])).not.toContain(LESS);
+      f.shareAll([
+        {
+          id: "kims",
+          targetId: "garden",
+          who: "kim",
+          requirements: TWO.map((row) => ({ ...row, self: false })),
+        },
+      ]);
+      expect(await says(TWO)).toContain(LESS);
+    },
+  );
+
+  scenario("a group that grew after the person read the review ends the call", async (f) => {
+    putMember(f.sql, { kind: "set", id: "team", body: { name: "team" } });
+    addMemberEdge(f.sql, "team", "kim");
+    const { viewer, revision } = await f.identity<Record<string, string>>("owner", "sharing/snapshot", {});
+    const wire = filled({ who: "team" });
+    const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
+    const read = await f.identity<{ proposal: object; reviewKey: string }>(
+      "owner",
+      "sharing/review",
+      proposal,
+    );
+    const { id: _, ...share } = wire;
+    const review = { proposal: read.proposal, reviewKey: read.reviewKey };
+    const send = () =>
+      f.own("owner", "wire.set", {
+        input: { ...share, wireId: null },
+        reviewedWire: { viewerId: "owner", expectedWire: null, review },
+      });
+    addMemberEdge(f.sql, "team", "bot");
+    expect(await send()).toMatchObject({ ok: false, error: { message: CHANGED_SINCE_READ } });
+    expect(made(f, "team")).toBe(0);
+    // Something else on the map is no reason to read it again.
+    f.sql.exec("DELETE FROM member_edges WHERE set_id='team' AND member_id='bot'");
+    f.sql.exec("UPDATE cards SET notes='other' WHERE id='box'");
+    expect(await send()).toMatchObject({ ok: true });
+    expect(made(f, "team")).toBe(1);
   });
 
   scenario("asks and needsPasskey stand beside no requirements", async (f) => {

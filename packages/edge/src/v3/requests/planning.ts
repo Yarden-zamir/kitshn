@@ -16,6 +16,8 @@ import {
   leavesOf,
   methodLabel,
   normalizeWireRequirements,
+  distinctAssignment,
+  preservesRequirements,
   principalOf,
   requirementKey,
   supportsVerification,
@@ -516,30 +518,24 @@ export function index(source: Source, trustVersion: string) {
     return whoReads(decision, caller);
   }
   /**
-   * Whether a share that this caller may change only with approvals or a proof stays within what they hold. So it never
-   * gets easier than their own conditions: `gives` has to keep each of them that the request itself does not meet.
+   * Whether a change of a share stays within what this caller holds under conditions: `gives` has to keep each of them,
+   * also a proof. What the call itself asks for does not count, because it can run on another share of theirs.
    */
-  function staysWithin(
-    caller: MemberId,
-    requirements: readonly PolicyRequirement[],
-    now: number,
-    gives: PolicyGrant,
-  ) {
-    const no = () => false;
-    const signedCheck = () => "pending" as const;
-    const asked = {
-      caller,
-      requirements,
-      requestedWire: gives,
-      verified: no,
-      answerVerified: no,
-      signedCheck,
-    };
-    const decision = policy.evaluate(asked, now);
-    if (decision.verdict === "refuse") return false;
-    // Without this, a proof that only this look asks for would count.
-    const own = new Set(decision.selected.flatMap(({ rows }) => rows.map((row) => canonicalJson(row))));
-    return decision.rows.every((row) => own.has(canonicalJson(row)));
+  const staysWithin = (caller: MemberId, gives: PolicyGrant, now: number) =>
+    policy.holds(caller, gives, now, () => false);
+  /** Whether a share asks for less later than what asks its approvers now. */
+  function asksLess(...[caller, needs, now, gains, gives]: Parameters<typeof readers>) {
+    const decision = gives && probed(caller, needs, now, gains, gives);
+    if (!decision || decision.verdict === "refuse") return false;
+    const next = normalizeWireRequirements(gives);
+    // Whether each of them exists is checked with the change itself.
+    const leaves = (id: MemberId) => [...(graph.leavesOf.get(id) ?? [])];
+    const keeps = (row: RequestRow, later: WireRequirement) =>
+      row.kind === "approval" && later.kind === "approval"
+        ? // Somebody of a group instead of the group is no less.
+          (row.self || !later.self) && leaves(later.memberId).every((id) => leaves(row.memberId).includes(id))
+        : preservesRequirements({ requirements: [row] }, { requirements: [later] });
+    return !distinctAssignment(decision.rows.map((row) => next.filter((later) => keeps(row, later))));
   }
   /** Whether the caller has to verify for it too. Only a login of a person can. */
   function verifies(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
@@ -607,7 +603,7 @@ export function index(source: Source, trustVersion: string) {
     readers,
     givers,
   };
-  return { actor, origin, plan, readers, owners, givers, staysWithin, verifies, scope };
+  return { actor, origin, plan, readers, owners, givers, staysWithin, asksLess, verifies, scope };
 }
 export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
 export function reservations(plan: Plan, review: Review) {

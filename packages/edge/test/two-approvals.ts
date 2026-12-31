@@ -3,6 +3,7 @@
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
   CLIENT_HEADER,
+  REQUEST_HEADER,
   VIEW_HEADER,
   CLIENT_VERSION,
   type JsonObject,
@@ -518,6 +519,8 @@ export async function fixture(
       parent?: string;
       noAsk?: boolean;
       view?: string;
+      /** Names the command, as the page and the command line do each time that they send it. */
+      command?: string;
     } = {},
   ) => {
     await identity(who, "inbox", {});
@@ -527,6 +530,7 @@ export async function fixture(
       ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : {}),
       ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
       ...(more.view ? { [VIEW_HEADER]: more.view } : {}),
+      ...(more.command ? { [REQUEST_HEADER]: more.command } : {}),
       ...(more.body === undefined
         ? {}
         : { "x-kitshn-input": JSON.stringify(input), "content-length": String(more.body.length) }),

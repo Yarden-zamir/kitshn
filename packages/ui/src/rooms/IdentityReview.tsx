@@ -1,6 +1,6 @@
 import { MapSharing } from "./MapSharing.tsx";
 import { RecoveryUnavailable } from "../ask/sharing-client.ts";
-import { canonicalJson } from "@kitshn/core/client";
+import { canonicalJson, CHANGED_SINCE_READ } from "@kitshn/core/client";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -37,7 +37,7 @@ export function useIdentityReview(
    * Sends the change as an ordinary call, which asks for a passkey or an approval by itself. null: it cannot say this
    * one. It runs on the stack of the click, so that the window of the passkey can open.
    */
-  ordinary: (edit: IdentityEdit) => Promise<OpResult<OpName>> | null = () => null,
+  ordinary: (edit: IdentityEdit, review?: IdentityReview) => Promise<OpResult<OpName>> | null = () => null,
 ) {
   const runtime = useContext(MapSharing);
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
@@ -96,9 +96,9 @@ export function useIdentityReview(
     if (!active && !(atOnce && (await send(edit)))) await check(edit, null, atOnce);
   };
   /** false: the ordinary call cannot say this change, and nothing is sent. */
-  const send = async (edit: IdentityEdit) => {
+  const send = async (edit: IdentityEdit, review?: IdentityReview) => {
     if (lock.current) return true;
-    const sent = ordinary(edit);
+    const sent = ordinary(edit, review);
     if (sent === null) return false;
     lock.current = true;
     setStage({ kind: "saving" });
@@ -107,6 +107,9 @@ export function useIdentityReview(
       if (result.ok || "askId" in result) {
         setStage({ kind: "editing" });
         onCommitted(edit, result.ok ? undefined : result.askId);
+      } else if (review && result.error.message === CHANGED_SINCE_READ) {
+        lock.current = false;
+        await check(review.proposal, review.effects);
       } else failed(result.error.message);
     } finally {
       lock.current = false;
@@ -115,7 +118,8 @@ export function useIdentityReview(
   };
   const finish = async (proposal: Proposal, review?: IdentityReview) => {
     if (!identity || lock.current || identity.viewer !== proposal.viewer) return;
-    if (review && (!allowed(proposal) || review.blocked !== undefined || (await send(proposal)))) return;
+    if (review && (!allowed(proposal) || review.blocked !== undefined || (await send(proposal, review))))
+      return;
     lock.current = true;
     setStage(review ? { kind: "saving" } : { kind: "checking receipt", proposal });
     try {

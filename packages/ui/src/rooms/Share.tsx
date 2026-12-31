@@ -337,7 +337,7 @@ export function useSharing(props: Props) {
         (next.endsAt === null || next.endsAt > Date.now())
       );
     },
-    (edit) => {
+    (edit, review) => {
       const source = "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined;
       const call = ordinaryCall(edit, source);
       if (call === null) return null;
@@ -360,6 +360,7 @@ export function useSharing(props: Props) {
             viewerId: snapshot.viewer,
             expectedWire: before ? comparedWire(before as Wire) : null,
             ...(source && !writtenConditions(source) && { expectedRequirements: source.requirements }),
+            ...(review && { review: { proposal: review.proposal, reviewKey: review.reviewKey } }),
           },
         },
       });

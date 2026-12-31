@@ -10,6 +10,7 @@ import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
   approversIn,
+  CHANGED_SINCE_READ,
   refusalLine,
   isPlainWireSet,
   describedConditions,
@@ -1702,7 +1703,9 @@ function mayKnow(
     } as const,
   ];
   if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
-  if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
+  const rule = evaluateRule(graph, { caller: memberId, passkey, requirements }, now);
+  // With their passkey they see it, so the call asks for that.
+  if (rule.verdict !== "refuse" || (rule.reason === "missing" && rule.passkeyHelps)) return true;
   // Their own share covers it, and needs several approvals.
   if (limitedShare(sql, graph, memberId, requirements, now, op) !== null) return true;
   return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
@@ -1727,9 +1730,12 @@ function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string
     return null;
   const made = requests.made(caller, { op: call.op, hash, requirements: requirementsOf(ordinary, call) });
   if (call.op !== "wire.set" || made === null) return made;
-  const { wireId: _, ...asked } = call.input;
+  const { wireId: _, asks: __, needsPasskey: ___, requirements: ____, ...asked } = call.input;
   const wire = graph.wires.get((made as { wireId: WireId }).wireId);
+  // `asks` and `needsPasskey` of the map say only a part of the conditions.
   return wire &&
+    canonicalJson(combinedRequirements(graph, wire.id) ?? normalizeWireRequirements(wire)) ===
+      canonicalJson(normalizeWireRequirements(call.input)) &&
     Object.entries(asked).every(
       ([key, value]) => canonicalJson(wire[key as "level"]) === canonicalJson(value as never),
     )
@@ -1942,6 +1948,11 @@ async function run(
           canonicalJson(combinedRequirements(graph, id!) ?? null))
     )
       throw invalid("Access changed. Review the Wire again.");
+    if (
+      Object.hasOwn(guard, "review") &&
+      !plugins.combined?.()?.readsSame?.(caller.memberId, guard["review"], plugins.askKey)
+    )
+      throw invalid(CHANGED_SINCE_READ);
     if (Object.hasOwn(guard, "impactId")) {
       const review =
         call.op === "wire.set" && !isPlainWireSet(call.input)
@@ -1976,7 +1987,15 @@ async function run(
     if (signedIn !== null) throw invalid(signedIn);
     if (caller.memberId === EVERYONE_MEMBER_ID) capWire(graph, caller, call.input, now);
     else if (call.input.wireId !== null) capChange(sql, graph, caller, call.input, now, plugins);
-    else if (!holdsGrant(graph, caller.memberId, caller.passkey, call.input, now)) requestedWire = call.input;
+    else if (!holdsGrant(graph, caller.memberId, caller.passkey, call.input, now)) {
+      const requirements = requirementsOf(graph, call);
+      const asker = { caller: caller.memberId, passkey: caller.passkey, requirements };
+      // Whoever shares freely passes on what they hold under conditions, as long as the share keeps all of them.
+      const keeps =
+        evaluateRule(graph, asker, now).verdict === "run" &&
+        plugins.combined?.()?.staysWithin(caller.memberId, call.input);
+      if (!keeps) requestedWire = call.input;
+    }
   }
 
   // Only the ops that write a capability config read the hostnames that cards hold.
@@ -4120,9 +4139,7 @@ function capChange(
   // One that they do not see and one that is not there answer the same.
   const known =
     reviewGraph(graph).wires.has(wire.wireId!) && mayKnow(sql, graph, caller, wire.wireId!, "wire.set", now);
-  const needs = () => requirementsOf(graph, { op: "wire.set", input: wire });
-  if (!known || !plugins.combined?.()?.staysWithin(caller.memberId, needs(), wire))
-    capWire(graph, caller, wire, now);
+  if (!known || !plugins.combined?.()?.staysWithin(caller.memberId, wire)) capWire(graph, caller, wire, now);
 }
 
 /** What only combined approvals can check: whether these people exist, may be named, and can meet the conditions. */

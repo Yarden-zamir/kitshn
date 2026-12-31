@@ -68,6 +68,8 @@ export interface RequestTransport {
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   /** Refuses a share whose conditions nobody could meet, or that names what this Member does not see. */
   checkConditions?(member: MemberId, wire: PolicyWire): void;
+  /** Whether this Member would get the same review of a share now. A part of what it binds, they do not see. */
+  readsSame?(member: MemberId, review: unknown, askKey: Uint8Array): boolean;
   /** `opened`: these too, when they are over. `needs` hears what each answer that this person can give has to prove. */
   list(
     actor: Session,

@@ -6,6 +6,7 @@ import {
   type OpOutput,
   type PolicyWire,
   type WireId,
+  CHANGED_SINCE_READ,
 } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { mapRequestWatcher, watchMapRequests } from "../lib/map-requests.ts";
@@ -737,9 +738,13 @@ it.each(["invite", "edit", "remove"] as const)(
           },
       expect.objectContaining({
         click: true,
-        // So the Worker refuses it if somebody else changed this share meanwhile.
+        // So the Worker refuses it if somebody else changed this share meanwhile, or what the review says of it.
         sharing: expect.objectContaining({
-          reviewedWire: { viewerId: "alice", expectedWire: kind === "invite" ? null : direct },
+          reviewedWire: {
+            viewerId: "alice",
+            expectedWire: kind === "invite" ? null : direct,
+            review: { proposal: vi.mocked(identity.review).mock.calls[0]![0], reviewKey: "exact" },
+          },
         }),
       }),
     );
@@ -747,6 +752,25 @@ it.each(["invite", "edit", "remove"] as const)(
     expect(identity.commit).not.toHaveBeenCalled();
   },
 );
+it("reads a change again by itself when the Worker says that it does something else now", async () => {
+  const identity = identityFixture();
+  const { open, click, runCall } = fixture();
+  runCall.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: CHANGED_SINCE_READ } });
+  open(graph, identity);
+  await click("Share");
+  await click("bob", "Who");
+  await click("Review access");
+  await screen.findByText("The external site will lose this grant.");
+  vi.mocked(identity.review).mockImplementationOnce(async (proposal) => ({
+    proposal,
+    reviewKey: "next",
+    effects: ["The external site will lose this grant.", "carol gains view on app."],
+  }));
+  await click("Confirm changes");
+  expect(await screen.findByText("carol gains view on app.")).toBeTruthy();
+  expect(screen.getByText("New")).toBeTruthy();
+  expect(runCall).toHaveBeenCalledOnce();
+});
 /** One press sends the share, and kitshn answers this. */
 async function answered(answer: object) {
   const identity = identityFixture();
