@@ -119,7 +119,7 @@
   align-items: flex-start;
   gap: 12px;
   overflow: auto hidden;
-  overscroll-behavior-x: contain;
+  overscroll-behavior: contain;
   padding: 2px calc(16px + var(--covered-right)) 14px 16px;
   scroll-padding-inline: 16px;
 }
@@ -302,8 +302,9 @@
 .columns .list-body {
   flex: 1;
   min-height: 0;
+  /* No `overscroll-behavior`: a swipe sideways goes a little up or down too, and a Room that keeps that keeps all of it from
+     the board. The board holds the page still. */
   overflow: hidden auto;
-  overscroll-behavior: contain;
   padding: 2px 9px 10px;
 }
 
