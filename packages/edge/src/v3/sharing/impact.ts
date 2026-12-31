@@ -228,23 +228,28 @@ export function impactOf(
       const row = at.get(id) ?? new Map<string, Does>();
       row.set(key, { was, is, stays: less && was === is });
       at.set(id, row);
-      const [then, next_] = [limitsOf(had, was), limitsOf(has, is)];
+      const next_ = limitsOf(has, is);
       limited.set(
         canonicalJson([id, key]),
         limitText(next_, (end) => `until ${utcTime(end)}`),
       );
       // Of the share that somebody edits, the line about it says this.
-      if (was !== null && was === is && held === null && then && next_) {
-        const limit = limitText(
-          {
-            asks: then.asks && !next_.asks,
-            passkey: then.passkey && !next_.passkey && !next_.asks,
-            endsAt: then.endsAt < next_.endsAt ? then.endsAt : Infinity,
-          },
-          () => "for a time",
-        );
-        if (limit !== "") freed.set(id, (freed.get(id) ?? new Map()).set(key, { has: is, limit }));
-      }
+      if (was !== null && was === is && held === null)
+        // A lower level can get easier while the highest one keeps its limit.
+        for (const level of RANKS.slice(1, RANKS.indexOf(is) + 1).reverse()) {
+          const [then, after] = [limitsOf(had, level)!, limitsOf(has, level)!];
+          const limit = limitText(
+            {
+              asks: then.asks && !after.asks,
+              passkey: then.passkey && !after.passkey && !after.asks,
+              endsAt: then.endsAt < after.endsAt ? then.endsAt : Infinity,
+            },
+            () => "for a time",
+          );
+          if (limit === "") continue;
+          freed.set(id, (freed.get(id) ?? new Map()).set(key, { has: level, limit }));
+          break;
+        }
     }
     const old = new Map(waysIn(before, place, now).map((way) => [way.does, way]));
     for (const way of waysIn(after, place, now)) {
