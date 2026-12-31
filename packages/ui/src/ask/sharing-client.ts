@@ -30,6 +30,9 @@ type Snapshot = Pick<
 >;
 const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 
+/** kitshn answered well, but the page has an older map, or a newer one. The next map settles it. */
+export class OtherMap extends Error {}
+
 function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
   const { viewer, revision, wires, methods, trust, extendedWrites, manageTrust } = data;
   check(
@@ -68,10 +71,11 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
     normalizeWireRequirements(wire);
     sources.set(wire.id, wire);
   }
-  check(
-    sources.size === map.graph.wires.length &&
-      map.graph.wires.every((w) => matchesSource(w, sources.get(w.id))),
-  );
+  if (
+    sources.size !== map.graph.wires.length ||
+    !map.graph.wires.every((w) => matchesSource(w, sources.get(w.id)))
+  )
+    throw new OtherMap("The map of this page has other shares");
   return {
     viewer: map.viewer,
     revision,

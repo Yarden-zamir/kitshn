@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { Identity } from "../ask/identity.ts";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { Button } from "../primitives/Button.tsx";
-import { SharingClient, type Receipt } from "../ask/sharing-client.ts";
+import { OtherMap, SharingClient, type Receipt } from "../ask/sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
 import { whenVisible } from "../lib/visible.ts";
@@ -86,6 +86,8 @@ export function useMapSharing(
   return connection && map ? { count, client, login, map, receipts, openInbox, refresh, version } : null;
 }
 
+/** If no map that fits comes within this time, something is wrong, and the person can load it again. */
+export const OTHER_MAP_MS = 5_000;
 export function useSharingSurface(read?: ReadAccess) {
   const runtime = useContext(MapSharing);
   const client = runtime?.client;
@@ -98,8 +100,8 @@ export function useSharingSurface(read?: ReadAccess) {
         map: RoomsSnapshot;
         snapshot: Awaited<ReturnType<SharingClient["snapshot"]>>;
         signal: AbortSignal;
-        /** A later check failed. The view over it stays as it is, out of sight, so nothing in it is lost. */
-        failed?: true;
+        /** How a later check went wrong. The view over it stays as it is, out of sight, so nothing in it is lost. */
+        wrong?: "other-map" | "failed";
       }
     | "failed"
   >();
@@ -108,19 +110,29 @@ export function useSharingSurface(read?: ReadAccess) {
     const controller = new AbortController();
     const { signal } = controller;
     let sequence = 0;
+    let waits: ReturnType<typeof setTimeout> | undefined;
+    const fails = () => {
+      setLoaded((last) =>
+        last && last !== "failed" && last.client === client ? { ...last, wrong: "failed" } : "failed",
+      );
+    };
     const load = async () => {
       sequence += 1;
       const token = sequence;
-      const snapshot = await client.snapshot(map, signal).catch(() => null);
-      if (!signal.aborted && sequence === token)
-        setLoaded((last) =>
-          snapshot
-            ? { client, map, snapshot, signal }
-            : // It also fails for a moment whenever kitshn has a new share and the map of this page does not have it yet.
-              last && last !== "failed" && last.client === client
-              ? { ...last, failed: true }
-              : "failed",
-        );
+      const snapshot = await client
+        .snapshot(map, signal)
+        .catch((error: unknown) => (error instanceof OtherMap ? "other-map" : null));
+      if (signal.aborted || sequence !== token) return;
+      if (snapshot === "other-map") {
+        // Right after a change of access kitshn has the new shares, and the map of this page comes a moment later.
+        waits ??= setTimeout(fails, OTHER_MAP_MS);
+        setLoaded((last) => (last && last !== "failed" && !last.wrong ? { ...last, wrong: snapshot } : last));
+        return;
+      }
+      clearTimeout(waits);
+      waits = undefined;
+      if (snapshot) setLoaded({ client, map, snapshot, signal });
+      else fails();
     };
     const unseen = whenVisible(() => void load());
     const stop = login.subscribe(unseen.run);
@@ -128,6 +140,7 @@ export function useSharingSurface(read?: ReadAccess) {
     unseen.run();
     return () => {
       controller.abort();
+      clearTimeout(waits);
       unseen.cancel();
       stop();
       window.removeEventListener("focus", load);
@@ -142,7 +155,7 @@ export function useSharingSurface(read?: ReadAccess) {
     [source, read],
   );
   if (!runtime) return null;
-  const failed = loaded === "failed" || source?.failed || (login !== "loading" && !client);
+  const failed = loaded === "failed" || source?.wrong === "failed" || (login !== "loading" && !client);
   const message = failed ? (
     <div className="identity-stack">
       <p role="alert">Could not check sharing for this account.</p>
@@ -165,7 +178,8 @@ export function useSharingSurface(read?: ReadAccess) {
   if (!source || !map || !(login instanceof Identity)) return { message, identity: null };
   return {
     message: failed ? message : null,
-    refreshing: failed || source.map.graph !== map.graph || source.signal.aborted,
+    refreshing:
+      source.wrong !== undefined || failed || source.map.graph !== map.graph || source.signal.aborted,
     key: JSON.stringify([login.account.installation, map.viewer]),
     identity: source.client.editor(source.snapshot, source.signal),
     access,

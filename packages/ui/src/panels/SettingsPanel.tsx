@@ -14,7 +14,7 @@ import {
   type ViewEntry,
   unbase64url,
 } from "@kitshn/core/client";
-import { useState } from "react";
+import { Activity, useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
   DISPLAY_DEFAULTS,
@@ -119,12 +119,18 @@ export interface SettingsPanelProps {
   readonly onClose: () => void;
 }
 
-function MapIdentitySettings() {
+export function MapIdentitySettings() {
   const surface = useSharingSurface();
   if (!surface) return null;
-  if (surface.message || !surface.identity) return surface.message;
-  if (surface.refreshing) return <p role="status">Checking settings…</p>;
-  return <IdentitySettings key={surface.key} identity={surface.identity} />;
+  if (!surface.identity) return surface.message;
+  return (
+    <>
+      {surface.refreshing && (surface.message ?? <p role="status">Checking settings…</p>)}
+      <Activity mode={surface.refreshing ? "hidden" : "visible"}>
+        <IdentitySettings key={surface.key} identity={surface.identity} />
+      </Activity>
+    </>
+  );
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
