@@ -96,6 +96,9 @@ import {
   type PluginCaller,
 } from "./contract.ts";
 
+/** The ops that a rule of the Site limits further. */
+type SiteOp = "site.rows_list" | "site.rows_mutate" | "site.uploads_stats";
+
 export interface SiteConfig {
   readonly cards: CardReader;
   readonly backend: (cardId: CardId) => EdgeSiteBackend;
@@ -107,8 +110,8 @@ export interface SiteConfig {
   readonly bucket: UploadBucket | null;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
   readonly principalOf: (memberId: MemberId) => string | null;
-  /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
-  readonly levelOf: (cardId: CardId, memberId: MemberId, passkey: boolean) => Level | null;
+  /** The highest level that a caller leaf holds on a card for this op, without asking anybody, or null with none. */
+  readonly levelOf: (cardId: CardId, memberId: MemberId, passkey: boolean, op: SiteOp) => Level | null;
   /** Read current membership and unattended hook permissions before committing. */
   readonly graph: () => Graph;
   /** Going back to an earlier time (`kernel/site-go-back.ts`). */
@@ -300,8 +303,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
 
   /**
    * The caller of a row or upload rule. The one rule already proved `proven` on the card for this op, so the level is
-   * at least that, even through a Wire with an op list. With several approvals, it is the approved one. Through a view,
-   * it is no more than the view holds.
+   * at least that. A Wire that names the op counts with its level. With several approvals, it is the approved one.
+   * Through a view, it is no more than the view holds.
    */
   function ruleCaller(
     context: {
@@ -309,11 +312,12 @@ export function sitePlugin(config: SiteConfig): Plugin {
       readonly viewHolds?: (level: Level) => boolean;
     },
     cardId: CardId,
+    op: SiteOp,
     needs: Level,
   ): RuleCaller {
     const { memberId, basis } = context.caller;
     const proven = basis?.kind === "request" && basis.level ? higherLevel(basis.level, needs) : needs;
-    const level = config.levelOf(cardId, memberId, context.caller.passkey === true);
+    const level = config.levelOf(cardId, memberId, context.caller.passkey === true, op);
     const own = level === null ? proven : higherLevel(level, proven);
     const { viewHolds = () => true } = context;
     return {
@@ -691,7 +695,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         after: READS,
         async run(context, input) {
           const { rules, indexes, compoundIndexes } = collectionOf(input.cardId, input.collection);
-          const caller = ruleCaller(context, input.cardId, "view");
+          const caller = ruleCaller(context, input.cardId, "site.rows_list", "view");
           const scope = readScope(rules.read, caller);
           if (scope === "none")
             throw new PluginError(
@@ -769,8 +773,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const { cardId, collection, action } = input;
           const allow = rowRule(input);
           // Through a view the gate looks at both, so it can ask for what only the view lacks.
-          if (actingView() === null && config.levelOf(cardId, memberId, passkey === true) === "control")
-            return null;
+          const own = config.levelOf(cardId, memberId, passkey === true, "site.rows_mutate");
+          if (actingView() === null && own === "control") return null;
           const row =
             action === "create" || !allow.startsWith("author")
               ? undefined
@@ -808,7 +812,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
               change,
               ifMatch: ifMatchOf(ifVersion),
               guard: {
-                caller: ruleCaller(context, input.cardId, context.level ?? "use"),
+                caller: ruleCaller(context, input.cardId, "site.rows_mutate", context.level ?? "use"),
                 allow: rowRule(input),
                 read: rules.read,
               },
@@ -919,7 +923,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const active = activeOf(input.cardId);
           if (active.uploads === undefined) return { count: 0, totalBytes: 0 };
           const need = uploadRulesOf(active.uploads).read;
-          const { level } = ruleCaller(context, input.cardId, "view");
+          const { level } = ruleCaller(context, input.cardId, "site.uploads_stats", "view");
           if (level === null || !atLeast(level, need))
             throw new PluginError("refused", `The uploads of ${input.cardId} need ${need}.`);
           return dataOf(input.cardId, context.caller.memberId).uploadStats();
