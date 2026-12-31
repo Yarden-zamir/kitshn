@@ -144,10 +144,17 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
       send: (event) => sockets.forEach((socket) => socket.send(JSON.stringify(event))),
       pass,
       async show(visible) {
-        await page.evaluate((next) => {
-          sessionStorage.setItem("test:hidden", next ? "0" : "1");
-          document.dispatchEvent(new Event("visibilitychange"));
-        }, visible);
+        const set = () =>
+          page.evaluate((next) => {
+            sessionStorage.setItem("test:hidden", next ? "0" : "1");
+            document.dispatchEvent(new Event("visibilitychange"));
+          }, visible);
+        await set().catch(async (error) => {
+          // The tab may reload itself in this moment. The page after that gets the same.
+          if (!String(error).includes("Execution context was destroyed")) throw error;
+          await ready();
+          await set();
+        });
         await settle();
       },
       prompt: page.getByRole("button", { name: /New version|Sign in again|Access rules changed/ }),
