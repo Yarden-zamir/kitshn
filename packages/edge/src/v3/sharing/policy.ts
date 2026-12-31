@@ -236,13 +236,12 @@ function checkNames(
   allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
   if (!map.admin) {
     // A gated owner may address a known leaf by exact ID without a passive directory.
-    const visibleLeaf = (id: MemberId) =>
-      map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
+    const visible = (id: MemberId) =>
+      map.visible.members.some((m) => m.id === id) ||
       (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
-    allow(asked || visibleLeaf(wire.who), { reason: "recipient-not-visible" });
+    allow(asked || visible(wire.who), { reason: "recipient-not-visible" });
     for (const row of normalizeWireRequirements(wire)) {
-      if (row.kind === "approval")
-        allow(asked || visibleLeaf(row.memberId), { reason: "approver-not-visible" });
+      if (row.kind === "approval") allow(asked || visible(row.memberId), { reason: "approver-not-visible" });
       if (row.kind === "signed-check") allow(owner, { reason: "owners-only" });
     }
   }
@@ -450,6 +449,10 @@ export function prepare(
       ...(map.admin && { impact: impact.lines }),
     }),
   );
+  // Their map shows a group without its people, so no line can count or name them.
+  const group = wire && input.members.find(({ id }) => id === wire.who)?.kind === "set";
+  if (!map.admin && group && wire.who !== KERNEL_SETS.signedIn.id && old?.who !== wire.who)
+    say(`You do not see who is in ${name(wire.who)}. All of them get it.`);
   // Only the person who sends this reads it, by what they may see themselves. An approver reads the page of the request.
   if (wire && normalizeWireRequirements(wire).length === 0 && wire.ops === null) {
     const names = askNames(s.sql, map.authority, p.viewer, now, p.viewer);
