@@ -29,7 +29,7 @@ import {
 import { STORED_REQUEST } from "../requests/lifecycle.ts";
 import { pastPage, withoutLines } from "../requests/past.ts";
 import { policyMap } from "../sharing/map.ts";
-import { readsSame, sharingRoute } from "../sharing/adapter.ts";
+import { asksSame, readsSame, sharingRoute } from "../sharing/adapter.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
 import { checkConditions, checkTrust, type SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
@@ -336,7 +336,12 @@ export function runtimeRequests(
       askKey ??= key;
       return readsSame(s, sharing, member, review, session, call);
     },
-    sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
+    asksSame(member, review, key, asked) {
+      askKey ??= key;
+      return asksSame(sharing, member, review, asked);
+    },
+    sharing: (actor, path, body, looks) =>
+      sharingRoute(s, sharing, authenticated(s, actor), path, body, looks),
     nextDue() {
       if (!kernel.enabled()) return null;
       const next = maintenance.nextDue();

@@ -45,6 +45,7 @@ import {
   inTime,
   type OperationRequest,
   type DeployRequests,
+  type Whom,
   newRequestFor,
   startsLater,
 } from "./operation-requests.ts";
@@ -1190,7 +1191,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...bindings,
       runtime: policy,
       requests: (s) => runtimeRequests(s, policy, () => this.askKey()),
-      dispatch: async (s, actor, caller, name, input, body, requestId, parentId) => {
+      dispatch: async (s, actor, caller, name, input, body, requestId, parentId, looks) => {
         const identity = operationRequest(s, policy, actor, parentId);
         if (
           !identity.enabled() ||
@@ -1239,7 +1240,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
         // It reads what is there and asks nobody.
         if (requestsPassive(input, name)) return this.op(caller, name, input, body, requestId);
-        return this.runOperation(caller, name, input, body, requestId, identity);
+        return this.runOperation(caller, name, input, body, requestId, identity, looks);
       },
     });
   }
@@ -7825,6 +7826,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     body: ReadableStream<Uint8Array> | null,
     requestId?: string,
     identityRequest?: OperationRequest,
+    looks?: (whom: Whom) => void,
   ): Promise<OpOutcome> {
     if (this.returned !== null) {
       const refusal = this.named(caller.memberId)
@@ -7854,6 +7856,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...limits,
       requestId,
       ...(identityRequest ? { identityRequest } : {}),
+      ...(looks ? { looks } : {}),
       requestStatus: async (viewer, id) => {
         const combined = this.combined();
         return combined && requestStatus(combined.hooks, viewer, id, this.deployment()?.host ?? null);

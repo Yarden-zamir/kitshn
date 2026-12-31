@@ -60,6 +60,8 @@ import {
   severalWaits,
   saysOnPage,
   tryOut,
+  ASKS_NOBODY,
+  type Whom,
   type OperationRequest,
   type SeveralCall,
   codeText,
@@ -1005,6 +1007,8 @@ export interface PluginRun {
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
   /** Only `refusalOf`: the change runs and is taken back. `approved`: somebody said yes to it, or would have to. */
   readonly trial?: { readonly approved: boolean };
+  /** Only a look: the call goes as far as its decision, `looks` hears whom it would ask, and nothing is written. */
+  readonly looks?: ((whom: Whom) => void) | undefined;
 }
 
 /** What of the installation can refuse a change of the map. A look and the change itself get the same. */
@@ -1913,6 +1917,8 @@ async function run(
       plugins.askKey,
       text,
       reviewed ??
+        // A look finds no request and no result of the same call.
+        (plugins.looks ? { looks: true, input: call.input } : undefined) ??
         // The request ID in the input of a new Room belongs to the command, so another one is the same change.
         (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding }),
     ),
@@ -2615,6 +2621,35 @@ async function run(
     if (wireId !== null && !mayKnow(sql, graph, caller, wireId, call.op, now))
       throw new OpFailure("not-found", `No wire ${wireId}`);
   }
+  /** Whom this call asks now, by the same decision that it then runs on. It writes nothing. */
+  const asksNow = (): Whom => {
+    let found = ASKS_NOBODY;
+    const looker = { ...caller, ask: { ...caller.ask, noAsk: true } };
+    const { command: _command, ...without } = plugins;
+    const several = severalOf(sql, call.op, graph, looker, without);
+    const looks = (now: Whom) => void (found = now);
+    try {
+      gate(storage, graph, looker, { ...asked, tryOut: attempt, looks }, paused, now, undefined, several);
+    } catch (error) {
+      // Nobody else is asked then. The call itself asks for the passkey.
+      if (!(error instanceof OpFailure && error.code === "passkey")) throw error;
+      found = { ...ASKS_NOBODY, rows: [{ kind: "verification", label: "your passkey" }] };
+    }
+    return found;
+  };
+  if (plugins.looks) {
+    plugins.looks(asksNow());
+    return { result: { ok: true, data: null }, events: [] } satisfies OpOutcome;
+  }
+  const read = isRecord(reviewed?.["reviewedWire"]) ? reviewed["reviewedWire"]["review"] : undefined;
+  // A stored call goes on for the people who approved it, and a passkey answers what the look asked for.
+  if (
+    read !== undefined &&
+    !caller.passkey &&
+    caller.onlyOn === undefined &&
+    !plugins.combined?.()?.asksSame?.(caller.memberId, read, plugins.askKey, asksNow())
+  )
+    throw invalid(CHANGED_SINCE_READ);
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -3558,6 +3593,7 @@ function decideCall(
     run?: ApprovedRun;
     /** The call that several people start with their last approval. */
     sends?: SeveralCall["starts"];
+    looks?: SeveralCall["looks"];
     computer?: AskSpec["computer"];
     command?: Describing["command"];
     found?: Found | undefined;

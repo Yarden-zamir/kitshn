@@ -8,14 +8,23 @@ import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
 import { hasProof } from "./proof.ts";
-import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
+import {
+  allow,
+  CallRefused,
+  decoded,
+  digest,
+  Refused,
+  wellFormed,
+  type Session,
+  type Sessions,
+} from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import { CLIENT_HEADER, refusalText, type MemberId, type Refusal, wentAhead } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
-import { howItEnded, movesTo, requestCommand } from "../kernel/operation-requests.ts";
+import { ASKS_NOBODY, howItEnded, movesTo, requestCommand, type Whom } from "../kernel/operation-requests.ts";
 import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
@@ -508,7 +517,28 @@ export async function identityHttp(
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
       // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
       allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
-      return json(await requests.sharing(actor, path, body));
+      return json(
+        await requests.sharing(actor, path, body, async (name, input) => {
+          let whom = ASKS_NOBODY;
+          const ask = { intent: null, labels: null, noAsk: true };
+          const memberId = actor.member as MemberId;
+          const caller = { memberId, preview: false, passkey: false, plugin: null, ask };
+          const looks = (now: Whom) => void (whom = now);
+          const { result } = await runtime.bindings.dispatch!(
+            s,
+            actor,
+            caller,
+            name,
+            input,
+            null,
+            undefined,
+            undefined,
+            looks,
+          );
+          if (!result.ok && "error" in result) throw new CallRefused(result.error);
+          return whom;
+        }),
+      );
     }
     // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.
     if (access && path === "shares") {
@@ -604,6 +634,7 @@ export async function identityHttp(
     return reply;
   } catch (error) {
     if (dailyLimit(error)) throw error;
+    if (error instanceof CallRefused) return json({ error: error.error }, status);
     if (error instanceof Refused)
       return json({ error: { code: "refused", ...explain(s, reader, error.refusal) } }, status);
     // Nobody knows how far it came, so this is no refusal and clients keep the change for a later check.

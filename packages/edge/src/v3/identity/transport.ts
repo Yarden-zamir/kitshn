@@ -6,7 +6,8 @@ import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { MemberId, OpInput, PolicyWire } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
-import type { Reviewed } from "../sharing/adapter.ts";
+import type { Looks, Reviewed } from "../sharing/adapter.ts";
+import type { Whom } from "../kernel/operation-requests.ts";
 import type { PastPage } from "../requests/past.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
@@ -66,7 +67,7 @@ export interface RequestTransport {
   /** `ahead`: starts the look at the passkey login, and does not wait for it. */
   prepare?(ahead?: boolean): Promise<void>;
   deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
-  sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
+  sharing?(actor: Session, path: string, body: unknown, looks?: Looks): Promise<unknown>;
   /** Refuses a share whose conditions nobody could meet, or that names what this Member does not see. */
   checkConditions?(
     member: MemberId,
@@ -84,6 +85,8 @@ export interface RequestTransport {
     call: Reviewed,
     session: string | null,
   ): boolean;
+  /** Whether a call asks the people whom its review named. */
+  asksSame?(member: MemberId, review: unknown, askKey: Uint8Array, asked: Whom): boolean;
   /** `opened`: these too, when they are over. `needs` hears what each answer that this person can give has to prove. */
   list(
     actor: Session,
@@ -117,6 +120,7 @@ export interface IdentityBindings extends Omit<Authority, "person" | "trustVersi
     body: ReadableStream<Uint8Array> | null,
     requestId: string | undefined,
     parentId?: string,
+    looks?: (asked: Whom) => void,
   ): Promise<OpOutcome>;
 }
 

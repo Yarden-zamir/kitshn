@@ -330,7 +330,6 @@ export function prepare(
   before: State,
   p: Proposal,
   now: number,
-  reviewOwner: string,
   session: string | null,
 ) {
   const {
@@ -344,7 +343,6 @@ export function prepare(
   // Whom their passkey showed them here, they can share with here.
   const about = wire ?? old;
   const { map } = mapFor(s, session, p.viewer, about ? asTarget(about) : null, snapshot, now, input);
-  const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
   const affected = new Set<string>();
   const lines: AskLine[] = [];
@@ -366,15 +364,15 @@ export function prepare(
   const exactly = (w: PolicyWire) => line.detail(`${name(w.who)}: ${terms(w)}`);
   const exact = (w: PolicyWire) => canonicalJson(normalizeWireRequirements(w));
   if (p.trust) {
-    allow(mayChangeTrust(before, p.viewer, now), { reason: "needs-control" });
     const { revision: _, ...prior } = snapshot.trust;
     // A redacted Settings form edits only the default. Neither echo nor replace
     // hidden pins. The write must consume this prepared trust, never the form.
-    if (map.admin)
+    const sees = map.admin && viewer(before, p.viewer, now);
+    if (sees)
       for (const pin of p.trust.providers)
         allow(h.allowed(pin) === true, { reason: "no-issuer", predicate: pin.predicate });
     else allow(p.trust.providers.length === 0, { reason: "hidden" });
-    const providers = map.admin ? p.trust.providers : prior.providers;
+    const providers = sees ? p.trust.providers : prior.providers;
     trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
     allow(!sameTrust(prior, trust), { reason: "nothing-changed" });
     lines.push(
@@ -528,31 +526,10 @@ export function prepare(
       lines.push(line.change(`Owners of this kitshn afterwards: ${owners.owners.map(name).join(", ")}.`));
   } else if (old && (!wire || (atLeast(old.level, wire.level) && old.level !== wire.level)))
     say(`${name(old.who)} may still have more access in a way that you cannot see.`);
-  const requirements = p.trust
-    ? [onTopRoom("verification.set")]
-    : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
-  const target = p.trust ? "Installation trust" : requirements.map(targetKey).join(", ");
-  const operation: Operation = {
-    spec: {
-      op,
-      text: op + " · " + target,
-      // Settings holds no Undo for these. Another change sets them back.
-      ...classified(lines, {
-        undo: "call",
-        access: !wire ? "none" : wire.endsAt === null ? "forever" : { until: wire.endsAt },
-      }),
-      requirements,
-      pending: [],
-      usedAt: null,
-      answer: null,
-      intent: null,
-      requestedDuration: "once",
-      oneUse: true,
-    },
-    target,
-    completion: "retry",
-    ...(wire ? { requestedWire: wire } : {}),
-    revision: fingerprint(reviewOwner, [
+  return {
+    ...classified(lines, { undo: "call", access: "none" }),
+    /** What this rests on, also where no line says it. */
+    bound: fingerprint(p.viewer, [
       snapshot.trust.revision,
       s.auth.trustVersion(),
       lines.map((each) => each.text),
@@ -561,8 +538,8 @@ export function prepare(
       owners.owners,
       leaves.map((id) => [id, after.source.settings.methods(id)]),
     ]),
+    after,
   };
-  return { operation, after };
 }
 /** What a share gives, without the limits that it does not have, and without what it needs. `end`: also says when it ends, or that it never does. */
 function describe(w: PolicyWire, place: string, end: boolean, defaultAgeMs: number) {

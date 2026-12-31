@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { isPrivateOrigin, type Refusal } from "@kitshn/core";
+import { isPrivateOrigin, type OpError, type Refusal } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
 import type { StartedBy } from "../requests/authority.ts";
 import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
@@ -11,6 +11,12 @@ export const digest = (text: string) => createHash("sha256").update(text).digest
 export class Refused extends Error {
   constructor(readonly refusal: Refusal) {
     super(refusal.reason);
+  }
+}
+/** What the call itself says, where a review of it asked. */
+export class CallRefused extends Error {
+  constructor(readonly error: OpError) {
+    super(error.message);
   }
 }
 /** Goes on only if `condition` holds. Otherwise the person reads `refusal`. */

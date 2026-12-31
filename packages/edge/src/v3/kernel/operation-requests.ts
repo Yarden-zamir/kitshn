@@ -548,6 +548,16 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 }
 
 /** A call that several people can be asked for. */
+/** Whom a call asks at this moment. */
+export interface Whom {
+  readonly rows: readonly { readonly kind: string; readonly label: string }[];
+  /** The caller does not hold it themselves under the conditions of their share, so these people give it. */
+  readonly proposes: boolean;
+  /** Who can answer each row now. Not for the caller. */
+  readonly who: unknown;
+}
+export const ASKS_NOBODY: Whom = { rows: [], proposes: false, who: [] };
+
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
@@ -587,6 +597,8 @@ export type SeveralCall = Describing & {
         readonly tell: (spec: ReturnType<typeof describeAsk>, open: string | null) => void;
       }
     | undefined;
+  /** Nobody is asked and nothing is written: `looks` hears whom this call would ask. */
+  readonly looks?: ((whom: Whom) => void) | undefined;
   /** In place of an owner: whom the share of a view asks (`Projection.forView`). */
   readonly forView?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
@@ -1029,6 +1041,16 @@ export function gateSeveral(
     login: hooks.login,
     sentBy: caller.login,
   });
+  if (call.looks) {
+    const plan = adapter.would({ op, argsHash: call.hash });
+    if (!plan.decision) throw refused({ reason: decisionReasons[plan.refused] });
+    call.looks({
+      rows: plan.requirements,
+      proposes: !!instead || (!!gives && !maintenance.staysWithin(caller.memberId, gives, s.now())),
+      who: [...plan.decision.eligible],
+    });
+    return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+  }
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);
@@ -1599,6 +1621,8 @@ export type DeployRequests = ReturnType<typeof deployRequests> & {
     askKey: Uint8Array,
     call: { readonly op: string; readonly input: unknown },
   ): boolean;
+  /** `RequestTransport.asksSame` */
+  asksSame?(member: MemberId, review: unknown, askKey: Uint8Array, asked: Whom): boolean;
 };
 
 /** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */

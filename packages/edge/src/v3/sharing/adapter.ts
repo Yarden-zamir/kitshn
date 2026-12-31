@@ -18,13 +18,10 @@ import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
 import type { Authenticated } from "../requests/adapter.ts";
 import { live } from "../requests/evidence.ts";
-import { decisionReasons, index, type Instead } from "../requests/planning.ts";
-import { loadGraph } from "../kernel/graph.ts";
-import { holdsKitshn } from "../kernel/gives.ts";
-import { oneDecides } from "../kernel/operation-requests.ts";
+import type { Whom } from "../kernel/operation-requests.ts";
 import { policyMap } from "./map.ts";
 import { current, mayChangeTrust, prepare, viewer, type SharingHooks } from "./policy.ts";
-import { easesTrust, sameTrust, trustAfter } from "./trust.ts";
+import { sameTrust, trustAfter } from "./trust.ts";
 import { checkKeys, decodeProposal, type Proposal } from "./proposal.ts";
 
 const names = new Intl.ListFormat("en", { type: "conjunction" });
@@ -65,6 +62,36 @@ function sameChange({ proposal, before, after }: ReturnType<typeof plan>, { op, 
   return wireId === there && terms(toPolicyWire(wire)) === terms({ ...sent, id: wire.id } as PolicyWire);
 }
 
+/** The ordinary call for what somebody reviews. */
+function callFor({ proposal, before, after }: ReturnType<typeof plan>): Reviewed {
+  if (proposal.trust) {
+    const now = after.trust.providers;
+    const had = new Set(before.trust.providers.map((each) => canonicalJson(each)));
+    const input = {
+      defaultAgeMs: after.trust.defaultAgeMs,
+      trust: now.filter((each) => !had.has(canonicalJson(each))),
+      remove: before.trust.providers.flatMap(({ id }) => (now.some((each) => each.id === id) ? [] : [id])),
+    };
+    return { op: "verification.set", input };
+  }
+  const wire = proposal.wires![0]!;
+  if ("delete" in wire) return { op: "wire.delete", input: { wireId: wire.id } };
+  const { id, ...terms } = toPolicyWire(wire);
+  return {
+    op: "wire.set",
+    input: { ...terms, wireId: before.wires.some((each) => each.id === id) ? id : null },
+  };
+}
+
+/** Whom the call asks, as `dispatch` runs it up to its decision. */
+export type Looks = (op: string, input: unknown) => Promise<Whom>;
+/** The key of a review has two parts: what the change does, and whom the call asks for it. */
+const HALF = 32;
+const digestOf = ({ askKey }: SharingHooks, ...parts: unknown[]) =>
+  createHmac("sha256", askKey).update(canonicalJson(parts)).digest("hex").slice(0, HALF);
+const askedKey = (h: SharingHooks, member: MemberId, { rows, who }: Whom) =>
+  digestOf(h, "asked", member, rows, who);
+
 /** What `proposal` changes, for the person who reads it. `session`: their login, whose passkey can show them more. */
 function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string | null) {
   const now = s.now();
@@ -74,74 +101,10 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
   // Includes the current person mapping, membership generation and Access authority.
   const authority = s.keyAuthority(proposal.viewer);
   allow(authority, { reason: "signed-out" });
-  const digest = (...parts: unknown[]) =>
-    createHmac("sha256", h.askKey).update(canonicalJson(parts)).digest("hex");
-  const { installation, origin: address } = s.auth;
-  const subject = digest("sharing", installation, address, proposal.viewer, authority);
-  const { operation, after } = prepare(s, h, before, proposal, now, subject, session);
-  // K-1714. The global revision is a separate precondition.
-  const { revision: _, ...input } = proposal;
-  const { op, text } = operation.spec;
-  const old = before.snapshot.wires.find((wire) => wire.id === proposal.wires?.[0]?.id) ?? null;
-  const source = index(before.source, s.auth.trustVersion());
-  const who = { memberId: proposal.viewer, plugin: null, preview: false };
-  const origin = source.origin(who, installation, { op, argsHash: digest(text, subject, input, old) });
-  const look = (as: typeof operation) => source.plan({ origin, op, id: proposal.requestId }, as, now);
-  const whoGives = () => {
-    const { requirements } = operation.spec;
-    const readers = (gives?: typeof operation.requestedWire, instead?: Instead) =>
-      source.readers(proposal.viewer, requirements, now, undefined, gives, instead);
-    const named = look({ ...operation, approversGive: true });
-    const all = readers();
-    if (named?.decision || !all || !oneDecides(all, loadGraph(s.sql), proposal.viewer, requirements, now))
-      return named;
-    const owner = source
-      .owners(now)
-      .find((id) => readers(operation.requestedWire, { who: id })?.length === 1);
-    return owner ? look({ ...operation, approversGive: true, instead: { who: owner } }) : named;
-  };
-  let decision = look(operation);
-  // As in `wire.set`: a new share can give more than its sender holds, or more easily. Then whoever approves it gives it,
-  // and an owner in the place of one person who holds too little for that.
-  const ofShare =
-    !old && operation.requestedWire && decision?.refused && decision.refused !== "missing"
-      ? whoGives()
-      : null;
-  // As in `verification.set`: who makes conditions easier holds all of kitshn, or an owner decides.
-  const ofTrust = () => {
-    const how = proposal.trust && decision?.decision;
-    if (!how || !easesTrust(before.snapshot.trust, after.snapshot.trust)) return null;
-    const approvers = how.rows.flatMap((row) =>
-      row.kind === "approval" ? [...(how.eligible.get(row.memberId) ?? [])] : [],
-    );
-    const behind = [proposal.viewer, ...approvers].map((memberId) => ({
-      memberId,
-      passkey: true,
-      said: true,
-    }));
-    if (holdsKitshn(loadGraph(s.sql), behind, now)) return null;
-    const asked = source.owners(now).map((who) => look({ ...operation, instead: { who, only: true } }));
-    return asked.find((each) => each?.decision) ?? null;
-  };
-  const asks = ofShare ?? ofTrust();
-  const deciders = asks ? (asks.requirements ?? []).filter(({ kind }) => kind === "approval") : [];
-  if (asks && deciders.length > 0) decision = asks;
-  allow(decision, { reason: "changed" });
-  allow(decision.decision, {
-    reason: decision.refused === "missing" ? "needs-control" : decisionReasons[decision.refused!],
-  });
-  const { kinds, effects: said } = operation.spec;
+  const { effects: said, kinds, bound, after } = prepare(s, h, before, proposal, now, session);
   const shown = said.filter((_, at) => kinds[at] !== "detail");
-  const lead =
-    deciders.length > 0
-      ? [
-          `You do not hold all of this yourself, or you hold it only under more conditions. So you propose it, and ${names.format(deciders.map(({ label }) => label))} ${deciders.length > 1 ? "decide" : "decides"}.`,
-        ]
-      : [];
-  const required = decision.requirements.map((r) => "Required " + r.kind + " · " + r.label);
-  const effects = [...lead, ...shown, ...required];
   // What stands behind each line: the names that it only counts, or its exact terms.
-  const details: Record<string, string> = {};
+  const details: string[] = [];
   let last = -1;
   for (const [at, text] of said.entries()) {
     if (kinds[at] !== "detail") last += 1;
@@ -149,19 +112,23 @@ function plan(s: Sessions, h: SharingHooks, proposal: Proposal, session: string 
     // Names stand below their sentence here, so it is not said a second time.
     const sentence = shown[last]!.replace(/\.$/, "") + ": ";
     const behind = text.startsWith(sentence) ? text.slice(sentence.length) : text;
-    const line = lead.length + last;
-    details[line] = details[line] === undefined ? behind : details[line] + "\n" + behind;
+    details[last] = details[last] === undefined ? behind : details[last] + "\n" + behind;
   }
+  // The revision of the map is a separate precondition.
+  const { revision: _, ...input } = proposal;
+  const { installation, origin } = s.auth;
+  const old = before.snapshot.wires.find((wire) => wire.id === proposal.wires?.[0]?.id) ?? null;
   return {
     proposal,
-    reviewKey: decision.ask.scopeDigest,
-    effects,
-    ...(Object.keys(details).length === 0 ? {} : { details }),
+    does: digestOf(h, "sharing", installation, origin, authority, input, old, bound),
+    shown,
+    details,
     before: before.snapshot,
     after: after.snapshot,
   };
 }
 
+const keyOf = (read: Record<string, unknown>) => String(read["reviewKey"]);
 /**
  * Whether a review still says what its reader saw, with all that it binds: who is in a group, who can open something and
  * who approves. The ordinary call for a share names the review, and the map can change until it arrives.
@@ -178,12 +145,16 @@ export function readsSame(
   try {
     const { revision } = identitySnapshot(s.sql);
     const now = plan(s, h, { ...decodeProposal(read["proposal"]), revision }, session);
-    return now.proposal.viewer === member && now.reviewKey === read["reviewKey"] && sameChange(now, call);
+    return now.proposal.viewer === member && keyOf(read).startsWith(now.does) && sameChange(now, call);
   } catch (error) {
     if (error instanceof Refused) return false;
     throw error;
   }
 }
+
+/** Whether the call asks whom its review named. */
+export const asksSame = (h: SharingHooks, member: MemberId, read: unknown, asked: Whom): boolean =>
+  isRecord(read) && keyOf(read).slice(HALF) === askedKey(h, member, asked);
 
 /** Called after identity transport authenticates the exact origin and login. */
 export async function sharingRoute(
@@ -192,6 +163,7 @@ export async function sharingRoute(
   { identity, login }: Authenticated,
   path: string,
   body: unknown,
+  looks?: Looks,
 ) {
   const member = identity.memberId;
   const authenticate = () => {
@@ -208,9 +180,27 @@ export async function sharingRoute(
   allow(proposal.viewer === member, { reason: "another-account" });
   await checkKeys(proposal.trust?.providers);
   authenticate();
-  const { reviewKey, effects, details } = plan(s, h, proposal, login!.sessionRef);
-  // Only a page or a command line from before 3.1 looks at `revisionProof`. It needs one to get to its clear refusal.
-  return { proposal, reviewKey, effects, ...(details && { details }), revisionProof: "none" };
+  wellFormed(looks);
+  const planned = plan(s, h, proposal, login!.sessionRef);
+  const { op, input } = callFor(planned);
+  const asked = await looks(op, input);
+  const givers = asked.rows.flatMap(({ kind, label }) => (kind === "approval" ? [label] : []));
+  const lead =
+    asked.proposes && givers.length > 0
+      ? [
+          `You do not hold all of this yourself, or you hold it only under more conditions. So you propose it, and ${names.format(givers)} ${givers.length > 1 ? "decide" : "decides"}.`,
+        ]
+      : [];
+  const required = asked.rows.map(({ kind, label }) => `Required ${kind} · ${label}`);
+  const details = planned.details.flatMap((text, at) => (text ? [[lead.length + at, text]] : []));
+  return {
+    proposal,
+    reviewKey: planned.does + askedKey(h, member, asked),
+    effects: [...lead, ...planned.shown, ...required],
+    ...(details.length > 0 && { details: Object.fromEntries(details) as Record<string, string> }),
+    // Only a page or a command line from before 3.1 looks at it. It needs one to get to its clear refusal.
+    revisionProof: "none",
+  };
 }
 export function snapshot(s: Sessions, h: SharingHooks, member: MemberId) {
   const now = s.now();
