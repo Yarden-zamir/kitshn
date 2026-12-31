@@ -134,18 +134,26 @@ describe("a card that moves", () => {
 });
 
 describe("another time for a passkey", () => {
-  const onlyPasskey = { ...verification, methods: ["access-passkey"] };
+  /** A share that needs a passkey of Cloudflare, and follows the setting. */
+  const given = async (f: Fixture, who: string, card: string) => {
+    const { revision } = await f.snapshot();
+    const requirements = [{ ...verification, methods: ["access-passkey"] }];
+    const wires = [{ ...at(crypto.randomUUID(), who, card), requirements }];
+    const asked = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires };
+    const review = await (await f.admin.post("sharing/review", asked)).json();
+    expect(await f.admin.confirm(review)).toMatchObject({ state: "committed" });
+  };
   scenario("says who can open a website now, and each only what they get", async (f) => {
     start(f);
-    await f.grant([onlyPasskey], "ann", "one");
-    await f.grant([onlyPasskey], "ben", "two");
+    await given(f, "ann", "one");
+    await given(f, "ben", "two");
     const page = await says(f, "verification.set", { defaultAgeMs: 24 * HOUR });
     expect(page).toContain('ann can now open the website of "Site one".');
     expect(page).toContain('ben can now open the website of "Site two".');
   });
   scenario("says who cannot any more", async (f) => {
     start(f);
-    await f.grant([onlyPasskey], "ann", "one");
+    await given(f, "ann", "one");
     f.sql.exec("UPDATE trust_settings SET default_age_ms=?", 24 * HOUR);
     const page = await says(f, "verification.set", { defaultAgeMs: HOUR });
     expect(page.join()).toMatch(

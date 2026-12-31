@@ -33,10 +33,12 @@ interface NewWire {
   readonly wire: Wire;
   readonly requirements?: readonly WireRequirement[] | undefined;
 }
-const requirementsIn = (graph: Graph, { id }: Wire) => {
-  const requirements = combinedRequirements(graph, id);
-  return requirements ? { requirements } : {};
-};
+/** A share as the policy reads it: with its rows, or in its plain form. */
+function policyWire(wire: Wire, rows: readonly WireRequirement[] | undefined): PolicyWire {
+  if (rows === undefined) return wire;
+  const { asks: _, needsPasskey: __, ...scope } = wire;
+  return { ...scope, requirements: rows } as PolicyWire;
+}
 /** A map as the review of shares takes it. `without`: a share that goes. `more`: one that comes. */
 function side(real: Graph, shown: Graph, ageMs: number, without?: string, more?: NewWire): ReviewGraphs {
   const add = (wires: readonly Wire[]) => [
@@ -45,12 +47,9 @@ function side(real: Graph, shown: Graph, ageMs: number, without?: string, more?:
   ];
   const review = reviewGraph(real);
   const entities = { rooms: [...review.rooms.values()], cards: [...review.cards.values()] };
-  const wires = add([...review.wires.values()]).map((wire): PolicyWire => {
-    const rows = wire.id === more?.wire.id ? more.requirements : combinedRequirements(real, wire.id);
-    if (rows === undefined) return wire;
-    const { asks: _, needsPasskey: __, ...scope } = wire;
-    return { ...scope, requirements: rows } as PolicyWire;
-  });
+  const wires = add([...review.wires.values()]).map((wire) =>
+    policyWire(wire, wire.id === more?.wire.id ? more.requirements : combinedRequirements(real, wire.id)),
+  );
   const { projection } = reviewGraphs({ ...entities, members: [...review.members.values()], wires }, ageMs);
   const map = reviewGraph(shown);
   const display =
@@ -113,7 +112,7 @@ export function ageImpact(
   names: Names,
 ) {
   const follow = [...reviewGraph(before).wires.values()].filter((wire) =>
-    normalizeWireRequirements({ ...wire, ...requirementsIn(before, wire) } as PolicyWire).some(
+    normalizeWireRequirements(policyWire(wire, combinedRequirements(before, wire.id))).some(
       (row) => row.kind === "verification" && row.maxAgeMs === null,
     ),
   );
