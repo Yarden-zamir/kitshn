@@ -1,6 +1,8 @@
 import { jsonBody } from "../lib/kernel-fixture.ts";
 import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { watchMapRequests } from "../lib/map-requests.ts";
+import { REQUEST_DENIED } from "../lib/waiting.ts";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
@@ -1389,8 +1391,80 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
     "ask.read",
     "wire.share",
   ]);
-  expect(runCall.mock.calls[3]).toEqual(runCall.mock.calls[0]);
+  // The same request, so nothing is made twice. It only reads, so no press and no passkey stands behind it.
+  const [[call, sent], [, last]] = [runCall.mock.calls[0]!, runCall.mock.calls[3]!];
+  expect(runCall.mock.calls[3]![0]).toEqual(call);
+  expect(last).toEqual({ click: false, quiet: true, sharing: sent!.sharing });
   expect(screen.queryByText("Resume approval")).toBeNull();
+});
+
+describe("a page that hears of its requests", () => {
+  const asked = async () => {
+    const page = fixture();
+    const said: string[] = [];
+    const requests = watchMapRequests(
+      "sam",
+      () => {},
+      (text) => said.push(text),
+    );
+    const tell = (state: string, more: object = {}) =>
+      act(async () =>
+        requests.update([
+          {
+            id: "guest-ask",
+            op: "wire.share",
+            caller: "sam",
+            state,
+            expiresAt: Date.now() + 60_000,
+            rows: [{ id: "row", kind: "approval", label: "Robin", answered: state !== "pending" }],
+            ...more,
+          } as never,
+        ]),
+      );
+    const view = page.open();
+    await page.click("Share");
+    await typeAddress("dana@example.com{Enter}");
+    await page.click("Review access");
+    page.runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+    await page.click(/^(Share|Request approval)$/);
+    await screen.findByText("Open approval");
+    await tell("pending");
+    return { ...page, view, requests, tell, said };
+  };
+  const answer = (state: string, kind: string) => ({
+    ok: true as const,
+    data: { state, next: "Denied.", nextAction: { kind } } as OpOutput<"ask.read">,
+  });
+
+  it("shows the text to send as soon as the approval made the share, without a press", async () => {
+    const { runCall, requests, tell } = await asked();
+    expect(screen.getByText(/^Waiting for Robin to approve\. The access then starts by itself/)).toBeTruthy();
+    expect(screen.queryByText("Finish sharing")).toBeNull();
+    runCall.mockResolvedValueOnce(answer("approved", "done")).mockResolvedValueOnce(guestAnswer("Hello"));
+    await tell("consumed");
+    expect(await screen.findByText("Hello")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    requests.close();
+  });
+
+  it("says a no by itself, and leaves the rest to the map once the person goes", async () => {
+    const { runCall, requests, tell, said, view } = await asked();
+    view.unmount();
+    await tell("denied");
+    expect(said.at(-1)).toBe(REQUEST_DENIED);
+    expect(runCall).toHaveBeenCalledOnce();
+    requests.close();
+  });
+
+  it("says that somebody changed the share since", async () => {
+    const { runCall, requests, tell } = await asked();
+    runCall
+      .mockResolvedValueOnce(answer("approved", "done"))
+      .mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "No." } } as never);
+    await tell("consumed");
+    expect(await screen.findByText(/somebody changed it since/)).toBeTruthy();
+    requests.close();
+  });
 });
 
 it("does not ask again after a refusal, unless the person sends it", async () => {

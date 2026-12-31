@@ -1029,7 +1029,15 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         const room = { id: roomId as string, name };
         const [first, tile] = [await card(`${name} notes`), await card(`${name} trip`)];
         const box = { id: placeId, name: machine.name as string };
-        return { room, card: first, tile, machine: box, page: `${name.toLowerCase()}-menu`, ...more };
+        return {
+          room,
+          card: first,
+          tile,
+          machine: box,
+          page: `${name.toLowerCase()}-menu`,
+          stranger: `${name.toLowerCase()}@example.net`,
+          ...more,
+        };
       };
       const garden = await things("Garden", { guest: "Kim", approvers: [] });
       // Bob sees no address of the others.

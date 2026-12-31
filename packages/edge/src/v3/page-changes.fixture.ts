@@ -19,6 +19,8 @@ export interface Things {
   readonly machine: Named;
   /** The name of the page that somebody drops on the Room. */
   readonly page: string;
+  /** The address of somebody who is not here yet. */
+  readonly stranger: string;
   /** Who gets the share, and who has to approve each change of theirs. */
   readonly guest: string;
   readonly approvers: readonly string[];
@@ -29,6 +31,8 @@ interface Change {
   readonly afterYes?: (page: Page) => Promise<unknown>;
   /** Whether the page shows it: no before, yes after, and yes after a reload. */
   readonly there: (page: Page, things: Things) => Promise<boolean>;
+  /** The page shows it once, so nobody looks for it after a reload. */
+  readonly once?: true;
   /** The share of one Room is not enough for it. */
   readonly owner?: true;
 }
@@ -141,6 +145,26 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       );
     },
   },
+  "share with a new address": {
+    once: true,
+    async press(page, { tile, stranger }) {
+      await open(page, tile);
+      await page.getByRole("button", { name: "Share", exact: true }).last().click();
+      const who = page.getByRole("group", { name: "Who", exact: true });
+      await who.getByRole("searchbox").fill(stranger);
+      await who.getByRole("button").filter({ hasText: stranger }).first().click();
+      await page.getByRole("button", { name: /^VIEW/ }).last().click();
+      await page.getByRole("button", { name: /Review access/ }).click();
+      await page
+        .getByRole("button", { name: /^(Share|Request approval)$/ })
+        .last()
+        .click();
+    },
+    // The text to send to them, without another press.
+    there: async (page, { stranger }) =>
+      (await page.getByRole("button", { name: "Copy message" }).isVisible()) &&
+      (await texts(page, ".share-message")).some((text) => text.includes(stranger)),
+  },
   "drop a page": {
     async press(page, things) {
       const files = await page.evaluateHandle((name) => {
@@ -249,7 +273,7 @@ export async function lost(
     await page.goto(url);
     await gridOf(page, things).waitFor();
   };
-  for (const [name, { press, afterYes, there, owner }] of Object.entries(CHANGES)) {
+  for (const [name, { press, afterYes, there, once, owner }] of Object.entries(CHANGES)) {
     if ((approve && owner) || (only && !name.includes(only))) continue;
     const shows = async () => {
       for (const end = Date.now() + 10_000; Date.now() < end; await page.waitForTimeout(100))
@@ -272,9 +296,11 @@ export async function lost(
         await afterYes?.(page);
       }
       if (!(await shows())) throw new Error("the page does not show it");
-      await page.waitForTimeout(700);
-      await load();
-      if (!(await shows())) throw new Error("it is gone after a reload");
+      if (!once) {
+        await page.waitForTimeout(700);
+        await load();
+        if (!(await shows())) throw new Error("it is gone after a reload");
+      }
       console.log(`${name}: ${Date.now() - at} ms`);
     } catch (error) {
       said = [...new Set([...said, ...(await says())])];
