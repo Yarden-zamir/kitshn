@@ -132,6 +132,8 @@ If you do not know the login, somebody else may be able to sign in as you. Chang
 
 The page says "This browser has another account now." Select **Sign in** to go on as that person. This signs the first person out of this browser, and their other browsers stay signed in. As after each sign-out, kitshn no longer makes a share that they sent from this browser and that still waits for a yes. They share it again.
 
+Cloudflare keeps a passkey login for ten minutes, whoever uses the browser next. In that time kitshn refuses it for the second person and says so. After it, they confirm with their own passkey.
+
 ## Remove a person or device
 
 kitshn refuses to remove a person or device while a share needs their approval, or when too few people would remain to give every approval. Change the approvers of that share first. You can always remove someone who only receives the share.
