@@ -5030,7 +5030,7 @@ describe("parity routes", () => {
     });
   });
 
-  it("GET /api/history: a viewer without change.read sees reachable jobs, own Asks, own changes and those of a card they control", async () => {
+  it("GET /api/history: a viewer without change.read sees reachable jobs, own Asks and own changes, and no change of others", async () => {
     const { object, c1, askId } = await seedHistory();
     const bob = await historyOf(object, "bob");
     expect([bob.includeChanges, bob.items.map((item) => item.key)]).toEqual([false, ["job:j-site"]]);
@@ -5048,8 +5048,8 @@ describe("parity routes", () => {
     const own = `change:${String(changeId)}`;
     const read = async () => (await keysOf(object, "bob")).filter((key) => key.startsWith("change:"));
     // The older one is of the owner, on the same card.
-    expect(await read()).toEqual([own, `change:${c1}`]);
-    expect(await keysOf(object, "bob", "?status=undoable")).toContain(own);
+    expect(await read()).toEqual([own]);
+    expect(await keysOf(object, "bob", "?status=undoable")).toEqual([own]);
     const detail = async () =>
       (
         await getJson<{ undoable: boolean; entries: unknown[] }>(
@@ -5063,61 +5063,6 @@ describe("parity routes", () => {
     await inDb(object, (sql) => deleteWire(sql, "w-bob-own"));
     expect((await detail()).entries).toEqual([]);
     expect(await read()).toEqual([own]);
-  });
-
-  it("GET /api/history: whoever controls each card and Room of a change in full reads it, and nobody else", async () => {
-    const object = await seed();
-    await inDb(object, (sql) => {
-      putRoom(sql, { id: "yard", name: "Yard", parentRoomId: null });
-      putRoom(sql, { id: "cellar", name: "Cellar", parentRoomId: null });
-      for (const id of ["kim", "lee", "max"])
-        putMember(sql, {
-          id,
-          kind: "leaf",
-          verifier: "person",
-          externalId: `${id}@example.com`,
-          body: { name: id },
-        });
-      putCard(sql, fixture("bench", { roomId: "yard", capabilities: { values_meta: {} } }));
-      putCard(sql, fixture("tools", { roomId: "yard" }));
-      const yard = { targetKind: "room", targetId: "yard" } as const;
-      putWire(sql, wire("w-kim", { ...yard, who: "kim" }));
-      putWire(sql, wire("w-lee", { ...yard, who: "lee", asks: "ana" }));
-      putWire(sql, wire("w-max", { ...yard, who: "max", ops: ["card.*", "change.*"] }));
-    });
-    const as = (who: string): Who =>
-      who === "ana" ? who : { verifier: "person", externalId: `${who}@example.com` };
-    const did = async (name: string, input: object, who = "ana") =>
-      `change:${String((await op(object, as(who), name, input)).body.data?.["changeId"])}`;
-    const edited = await did("card.set_data", { cardId: "bench", notes: "oak" });
-    const deleted = await did("card.delete", { cardId: "bench" });
-    const made = await did("card.create", { name: "Gate", roomId: "yard", placeId: null, capabilities: {} });
-    // They would name a Room that kim does not see.
-    await did("card.move", { cardId: "tools", toRoomId: "cellar" });
-    await did("room.rename", { roomId: "cellar", name: "Vault" });
-    await did("member.set", { memberId: "max", kind: "leaf", name: "Maxim", verifier: "person" });
-    const own = await did(
-      "card.create",
-      { name: "Bin", roomId: "yard", placeId: null, capabilities: {} },
-      "max",
-    );
-    const changes = async (who: string, query?: string) =>
-      (await keysOf(object, as(who), query)).filter((key) => key.startsWith("change:"));
-    // A card that is gone stands for the Room that it was in.
-    expect((await changes("kim")).toSorted()).toEqual([edited, deleted, made, own].toSorted());
-    expect(await changes("kim", "?roomId=yard")).toEqual(expect.arrayContaining([deleted, made]));
-    // A share that asks, and one for some operations, shows no share of others either.
-    expect(await changes("lee")).toEqual([]);
-    expect(await changes("max")).toEqual([own]);
-    const status = async (who: string, key: string) =>
-      (await request(object, as(who), "/api/changes/" + key.slice("change:".length))).status;
-    expect([
-      await status("kim", deleted),
-      await status("lee", deleted),
-      await status("max", deleted),
-    ]).toEqual([200, 404, 404]);
-    expect(await status("kim", edited)).toBe(200);
-    expect(JSON.stringify(await historyOf(object, as("kim")))).not.toMatch(/Cellar|Vault|cellar/);
   });
 
   it("GET /api/changes/<id>: the rows before and after a change, and why it cannot be undone", async () => {
