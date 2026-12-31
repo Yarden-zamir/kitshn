@@ -794,6 +794,31 @@ it("rotates an unexpired login only through authenticated refresh", async () => 
   expect(f.calls[0]?.headers.get("Kitshn-Login")).toBe(identity.handle);
   expect(f.saved()).toEqual(tokens);
 });
+it("signs in anew when the saved login ended before its time, and only as the same person", async () => {
+  const ended = () =>
+    Response.json({ error: { reason: "signed-out", message: "Your login ended." } }, { status: 403 });
+  const handle = "n".repeat(43);
+  const f = fixture(
+    ended,
+    () => Response.json({ person, expiresAt, handle }),
+    () => Response.json({ ok: true, data: { viewer: { memberId: person.member } } }),
+  );
+  f.save({ ...tokens, kitshn: kitshn + "old" });
+  expect(await f.run(["login"]), f.err.join()).toBe(0);
+  expect(f.calls.slice(0, 2).map(({ path }) => path)).toEqual([
+    "/api/identity/refresh",
+    "/api/identity/capabilities",
+  ]);
+  expect(f.calls[1]?.headers.has("Kitshn-Login")).toBe(false);
+  expect(f.saved()).toEqual({ ...tokens, identity: { ...identity, handle } });
+  const other = fixture(ended, () =>
+    Response.json({ person: { ...person, member: "other" }, expiresAt, handle }),
+  );
+  const previous = { ...tokens, kitshn: kitshn + "old" };
+  other.save(previous);
+  expect(await other.run(["login"])).toBe(1);
+  expect(other.saved()).toEqual(previous);
+});
 it("refuses another Member on refresh without replacing the login", async () => {
   const f = fixture(() => Response.json({ person: { ...person, member: "other" }, expiresAt }));
   const previous = { ...tokens, kitshn: kitshn + "old" };

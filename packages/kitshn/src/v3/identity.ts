@@ -61,6 +61,8 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
 
 /** kitshn said no and why, and changed nothing. */
 class IdentityRefusal extends RefusedError {}
+/** The saved login ended before its time, such as by a change of the settings for verification. */
+class LoginEnded extends IdentityRefusal {}
 /** An owner turned combined approvals off, so a login of theirs means nothing any more. */
 class IdentityOff extends RefusedError {}
 
@@ -87,7 +89,10 @@ async function post(
   if (response.status === 403 || response.status === 409) {
     const data: unknown = await response.json().catch(() => null);
     const refused = refusalIn(data);
-    if (refused !== null) throw new IdentityRefusal(safeText(refused));
+    if (refused !== null) {
+      const ended = isRecord(data) && isRecord(data["error"]) && data["error"]["reason"] === "signed-out";
+      throw new (ended ? LoginEnded : IdentityRefusal)(safeText(refused));
+    }
   }
   if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
     return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
@@ -101,18 +106,26 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
   const previous = saved?.identity && checkedLogin(origin, saved.identity);
   // Only the authority can rotate a still-live handle onto a new Access assertion.
   const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
+  const fresh = () =>
+    post(fetcher, origin, loginHeaders(token), "capabilities", {
+      version: 1,
+      device: ("kitshn on " + hostname()).slice(0, 80),
+    });
   const asked = rotate
-    ? post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
-    : post(fetcher, origin, loginHeaders(token), "capabilities", {
-        version: 1,
-        device: ("kitshn on " + hostname()).slice(0, 80),
-      });
+    ? post(fetcher, origin, loginHeaders(token, previous), "refresh", {}).then(
+        (data) => ({ ...data, handle: previous.handle }),
+        (error: unknown) => {
+          if (error instanceof LoginEnded) return fresh();
+          throw error;
+        },
+      )
+    : fresh();
   const data = await asked.catch((error: unknown) => {
     if (error instanceof IdentityOff) return undefined;
     throw error;
   });
   if (data === undefined || (data === null && !previous)) return undefined;
-  const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
+  const login = checkedLogin(origin, data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
   return login;
 }
