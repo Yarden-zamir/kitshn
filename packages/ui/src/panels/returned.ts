@@ -69,8 +69,7 @@ export const leftToDo = (copy: ReturnedCopy): number =>
   copy.webhooks.length +
   copy.secrets.reduce((sum, { keys }) => sum + keys.length, 0) +
   copy.sites.length +
-  (copy.keySeen ? 0 : 1) +
-  (copy.combinedApprovals === "on" ? 1 : 0);
+  (copy.keySeen ? 0 : 1);
 
 /** The three changes that take somebody out before Resume. */
 export type TakeOutCall =

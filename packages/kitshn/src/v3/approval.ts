@@ -8,12 +8,13 @@ import {
   hasCommandReceipt,
   isLook,
   isRecord,
+  refusalSentence,
 } from "@kitshn/core/client";
 import { NotApproved } from "../cli-error.ts";
 import { withoutStdin, type CallOptions, type OpAnswer, type OpClient } from "./client.ts";
 import { APPROVAL_MAX_S, WAIT_ENV, WAIT_FLAG } from "./commands.ts";
-import { NO_INPUT, askLine, askStaysOpen, askUrlOf, safeText, usage } from "./common.ts";
-import { pollAsk, type Remote } from "./remote.ts";
+import { NO_INPUT, askLine, askStaysOpen, askUrlOf, safeText, usage, type CliIo } from "./common.ts";
+import { pollAsk, wait, type Remote } from "./remote.ts";
 
 /** Why a call that waits for its approval does not go out. `problem`: why the CLI could not read the request any more. */
 export interface Stopped {
@@ -46,6 +47,31 @@ export function approvalWait(flag: string | undefined, env: Readonly<Record<stri
   return ms > 0 && ms <= APPROVAL_MAX_S * 1000
     ? ms
     : usage(`${name} takes positive seconds up to ${APPROVAL_MAX_S}.`);
+}
+
+const CHANGES_OVER = refusalSentence({ reason: "not-changed-over", starting: true });
+const LOOK_AGAIN_MS = 5_000;
+/**
+ * Right after its update, kitshn cannot ask anybody for about two minutes. A command that waits for its approval waits for
+ * that too. Nothing happened, so the same call goes out again. A file goes out once, so its call does not wait.
+ */
+export function afterChangeOver(
+  client: OpClient,
+  { sleep = wait, err }: Pick<CliIo, "sleep" | "err">,
+  ms: number | null,
+): OpClient {
+  if (ms === null) return client;
+  const call = async (name: string, input: unknown, options?: CallOptions): Promise<OpAnswer> => {
+    for (let left = ms; ; left -= LOOK_AGAIN_MS) {
+      const answer = await client.call(name, input, options);
+      const early = !answer.ok && "error" in answer && answer.error.message === CHANGES_OVER;
+      if (!early || options?.body !== undefined || left <= 0) return answer;
+      if (left === ms) err("kitshn: kitshn changes over to its new approvals. The call goes out after that.");
+      await sleep(LOOK_AGAIN_MS);
+      options?.signal?.throwIfAborted();
+    }
+  };
+  return { ...client, call: call as OpClient["call"] };
 }
 
 /** What `ask.read` says of an approval for a time: it gave a share, and the call itself did not run yet. */

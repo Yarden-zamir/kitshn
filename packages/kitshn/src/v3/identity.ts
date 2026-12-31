@@ -159,7 +159,7 @@ export class AnotherPerson extends RefusedError {}
 export function lastingLogin(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo): Credentials {
   let first: string | undefined;
   return async (options) => {
-    const headers = await identityClient(origin, store, fetcher, io, true).credentials(options);
+    const headers = await identityClient(origin, store, fetcher, io, true).renewed(options);
     const token = headers[ACCESS_TOKEN_HEADER] ?? invalid();
     const person = jwtClaims(token).email?.toLowerCase() ?? token;
     first ??= person;
@@ -529,6 +529,11 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     sharingStatus: status,
     commitSharing,
     renew,
+    /** The credentials of a tool call. A login from before combined approvals renews itself first. */
+    renewed: async (options?: Parameters<Credentials>[0]) => {
+      await personalLogin();
+      return credentials(options);
+    },
     person: async () => (await personalLogin())?.login.person,
   };
 }

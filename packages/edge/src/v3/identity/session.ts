@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { Refusal } from "@kitshn/core";
+import { isPrivateOrigin, type Refusal } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
 import type { StartedBy } from "../requests/authority.ts";
 import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
@@ -119,7 +119,7 @@ export class Sessions {
   ) {
     const url = new URL(auth.origin);
     allow(
-      url.protocol === "https:" &&
+      isPrivateOrigin(url) &&
         url.origin === auth.origin &&
         auth.installation &&
         auth.adminAudience &&

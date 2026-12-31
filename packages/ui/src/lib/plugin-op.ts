@@ -15,6 +15,7 @@ import {
   type PluginOpName,
   type PluginOpResult,
 } from "./op.ts";
+import { mapRequestWatcher } from "./map-requests.ts";
 import { holdWhile } from "./reload.ts";
 
 /** The JSON input of an op with a raw body, such as `release.upload` (`INPUT_HEADER` of the Worker). */
@@ -203,7 +204,11 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 }
 
 const refusalText = (result: PluginOpRefusal) =>
-  "askId" in result && "identityRequest" in result && result.identityRequest === true
+  "askId" in result &&
+  "identityRequest" in result &&
+  result.identityRequest === true &&
+  // A tab without its login for approvals does not hear of the answer.
+  mapRequestWatcher() !== undefined
     ? `${ASKED} After it, this happens by itself while this tab stays open.`
     : "askId" in result
       ? `${ASKED} Once somebody approved it, do the same again here.` +

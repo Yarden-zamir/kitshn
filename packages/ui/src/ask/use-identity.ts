@@ -24,6 +24,9 @@ async function dismissResolved(live: Set<string>) {
 export type MovingRequest = RequestView & { readonly movesTo?: string };
 const NONE: MovingRequest[] = [];
 
+/** How long a tab waits before it tries its login again. After the last one, somebody has to press Retry. */
+export const TRY_AGAIN_MS = [2_000, 10_000, 60_000];
+
 export function useIdentity(
   enabled: boolean,
   viewer?: string,
@@ -36,10 +39,13 @@ export function useIdentity(
   const [state, setState] = useState<State>("loading");
   const pin = useRef<Identity["account"] | undefined>(undefined);
   const [attempt, retry] = useState(0);
+  const failed = useRef(0);
   useEffect(() => {
     if (!active) return;
     const pending = new AbortController();
     let client: Identity | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const again = whenVisible(() => retry((value) => value + 1));
     const lost = () => setState("offline");
     // StrictMode can dispose the first mount before it needs a login.
     void Promise.resolve()
@@ -48,14 +54,20 @@ export function useIdentity(
         if (pending.signal.aborted) return;
         pin.current = result.account;
         client = result;
+        failed.current = 0;
         result.start();
         setState(result);
       })
       .catch(() => {
-        if (!pending.signal.aborted) lost();
+        if (pending.signal.aborted) return;
+        lost();
+        const wait = TRY_AGAIN_MS[failed.current++];
+        if (wait !== undefined) timer = setTimeout(again.run, wait);
       });
     return () => {
       pending.abort();
+      clearTimeout(timer);
+      again.cancel();
       client?.close();
     };
   }, [active, viewer, attempt]);

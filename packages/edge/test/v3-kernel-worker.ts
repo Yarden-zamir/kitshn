@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { forgetPublished } from "../src/v3/kernel/site-file.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, CALLER_VERIFIERS, type CardId } from "@kitshn/core";
@@ -228,7 +229,7 @@ export class FakeSites {
   };
 }
 
-/** Whether a new kitshn has combined approvals, as it does for people. `old-approvals.ts` turns them off for a file. */
+/** Whether a new kitshn has combined approvals, as it does for people. `v3-return.test.ts` starts without them. */
 export const testApprovals = { combined: true };
 const turnedOn = new Set<string>();
 /** The release that the test Worker runs. A test changes it before it wakes an object, as a deploy does. */
@@ -667,6 +668,8 @@ export default {
       (await routeKernel(each, stub, verify)) ??
       new Response("Not found", { status: 404 });
     if (!testApprovals.combined) return forward(request);
-    return (await answersNew(request, loginOf(request), stub, forward)) ?? forward(request);
+    const read = <T>(look: (sql: SqlStorage) => T): Promise<T> =>
+      runInDurableObject(stub, (_: KitshnV3, { storage }: DurableObjectState) => look(storage.sql));
+    return (await answersNew(request, loginOf(request), read, forward)) ?? forward(request);
   },
 };

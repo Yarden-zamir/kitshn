@@ -39,6 +39,7 @@ import {
   type RoomId,
   type Target,
   isRecord,
+  type Wire,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import {
@@ -136,6 +137,8 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   client_old: "Old command line",
   approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
+  passkey_only: "One way in",
+  share_counts: "Share counts again",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -262,6 +265,9 @@ export interface HealthInput extends Pick<
   readonly version?: string | null;
   readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
+  readonly passkeyOnly?: boolean;
+  /** The shares that count only since kitshn changed over, for an owner. */
+  readonly sharesSinceMove?: readonly string[];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -776,8 +782,8 @@ function permissionIssues(input: HealthInput): Issue[] {
         : []),
     ];
   });
-  const wires = [...graph.wires.values()].flatMap((wire): Issue[] => {
-    if (!isActive(wire, now)) return [];
+  const active = [...graph.wires.values()].filter((wire) => isActive(wire, now));
+  const about = (wire: Wire) => {
     const cardId = wire.targetKind === "card" ? (wire.targetId as CardId) : null;
     const base = {
       name:
@@ -795,6 +801,30 @@ function permissionIssues(input: HealthInput): Issue[] {
       steps,
       command: cardId === null ? null : command(["access", cardId], null),
     });
+    return { base, access };
+  };
+  const since = active
+    .filter(({ id }) => input.sharesSinceMove?.includes(id))
+    .map((wire) => {
+      const { base, access } = about(wire);
+      return issue({
+        ...base,
+        id: `counts:${wire.id}`,
+        kind: "share_counts",
+        when: "later",
+        icon: "key",
+        text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it again.`,
+        detail:
+          "This share gave nothing until kitshn changed over to its new approvals. Now it gives what it says, on its conditions.",
+        advice: access(
+          "Decide whether this share may stay. Nothing is broken.",
+          "If not, change or remove it under Access.",
+          "If it may stay, ignore this. It goes away by itself after four weeks.",
+        ),
+      });
+    });
+  const wires = active.flatMap((wire): Issue[] => {
+    const { base, access } = about(wire);
     // An owner may have made it for visitors, who could ask without a login until 27 Dec 2026.
     if (wire.who === EVERYONE_MEMBER_ID && wire.asks !== null)
       return [
@@ -845,7 +875,7 @@ function permissionIssues(input: HealthInput): Issue[] {
       ];
     return [];
   });
-  return [...keys, ...wires];
+  return [...keys, ...since, ...wires];
 }
 
 /**
@@ -1605,25 +1635,46 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
     }),
   ];
 };
-/** What to do before kitshn changes over by itself. */
+/** Advice before the trouble starts: a passkey login that breaks at Cloudflare locks every owner out of each change. */
+const passkeyOnlyIssues = ({ passkeyOnly }: HealthInput): Issue[] =>
+  passkeyOnly
+    ? [
+        issue({
+          id: "passkey:only",
+          kind: "passkey_only",
+          when: "later",
+          icon: "key",
+          name: "One way in",
+          text: "Every full control of kitshn asks for a passkey.",
+          detail:
+            "If the passkey login in Cloudflare breaks, nobody can change anything here until it works again. Then run the kitshn installer again. It repairs that login.",
+          advice: look(
+            "Give one person you trust control of kitshn without a passkey. Or keep it as it is, and ignore this.",
+            "The entry goes away once somebody has that control.",
+          ),
+          cardId: null,
+          fix: { kind: "room", roomId: KITSHN_ROOM_ID },
+        }),
+      ]
+    : [];
+/** What keeps kitshn from changing over to combined approvals. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
     ? [
         issue({
           id: "approvals:wait",
           kind: "approvals_wait",
-          when: "later",
+          when: "now",
           icon: "key",
           name: "New approvals",
-          text: `${approvalsWait.stops ? "kitshn waits with a change." : "kitshn changes over soon."} ${approvalsWait.text}`,
-          detail: approvalsWait.stops
-            ? "Everything works as before until then. kitshn tries again each day."
-            : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
+          text: `kitshn cannot ask anybody for an approval until this is done. ${approvalsWait.text}`,
+          detail:
+            "Whatever needs no approval works as before. kitshn tries again every few minutes, and changes over by itself then.",
           facts: [],
-          advice: look(
-            "Do what the text above says.",
-            "Look under Settings, Combined approvals & trusted devices, how it stands.",
-          ),
+          advice: {
+            steps: ["Do what the text above says.", "A few minutes later this entry goes away by itself."],
+            command: approvalsWait.command ? { text: approvalsWait.command, needs: null } : null,
+          },
           cardId: null,
           fix: { kind: "settings" },
         }),
@@ -1765,6 +1816,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...programIssues(input),
     ...moveIssues(input),
     ...passkeyIssues(input),
+    ...passkeyOnlyIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

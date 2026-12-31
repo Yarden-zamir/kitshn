@@ -2,7 +2,6 @@ import { runInDurableObject } from "cloudflare:test";
 import { createHash } from "node:crypto";
 import { shownFilename, uploadsPrefix } from "@kitshn/core/active-site";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ASK_DURATION_HEADER } from "../src/v3/kernel/do.ts";
 import { UPLOAD_PART_BYTES } from "../src/v3/plugins/site-files.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import worker from "../src/v3/worker.ts";
@@ -149,20 +148,21 @@ describe("site.upload_add", () => {
       "The file has no author.",
     ]);
 
-    const approve = (askId: string, duration: string) =>
-      op("ask.answer", { askId, answer: "approve", duration, targetScope: "card", opScope: "op" });
-    expect((await approve(asked.askId!, "once")).ok).toBe(true);
+    const approve = (askId: string) =>
+      op("ask.answer", { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" });
+    expect((await approve(asked.askId!)).ok).toBe(true);
     // Another digest is another call, and other bytes do not match the digest that was approved.
     const changed = await add({ ...input, sha256: shaOf(bytesOf("evil")) }, "evil", email);
     expect(changed.askId).not.toBe(asked.askId);
-    expect(problem(await add(input, "evil", email))).toContain("SHA-256");
     await nothingIn(cardId);
-
-    // One approval for an hour covers a whole move.
-    const hour = await add(input, "good", email, { [ASK_DURATION_HEADER]: "1h" });
-    expect((await approve(hour.askId!, "1h")).ok).toBe(true);
-    expect((await add(input, "good", email)).ok).toBe(true);
-    expect((await add(file(cardId, "next", { id: "two" }), "next", email)).ok).toBe(true);
+    const done = await add(input, "good", email);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    // Each file asks for itself, and a yes that met other bytes is gone.
+    const two = file(cardId, "next", { id: "two" });
+    const { askId } = await add(two, "next", email);
+    expect((await approve(askId!)).ok).toBe(true);
+    expect(problem(await add(two, "evil", email))).toContain("SHA-256");
+    expect((await add(two, "next", email)).askId).not.toBe(askId);
   });
 
   it("changes nothing for an ID that is there: the same upload answers, and another one is refused", async () => {

@@ -49,8 +49,6 @@ export interface ScreenInfo extends ScreenSettings {
 
 export interface KernelState {
   readonly siteStorageBound?: boolean;
-  /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
-  readonly canSwitchIdentity?: boolean;
   /** When kitshn changed over to combined approvals by itself, for a viewer who was here before. */
   readonly changedOver?: number;
   readonly emptySites?: readonly string[];

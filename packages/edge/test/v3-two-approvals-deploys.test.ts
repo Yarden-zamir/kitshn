@@ -60,7 +60,6 @@ import {
   scenario,
   send,
   settings,
-  origin,
 } from "./two-approvals.ts";
 
 const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
@@ -3934,16 +3933,6 @@ describe("settings and Site data under a share that needs two approvals", () => 
     "a Pause that is over": async (f, { read }) => {
       for (const paused of [true, false])
         expect(await f.op("owner", "pause.set", { paused })).toMatchObject({ ok: true });
-      return read("one");
-    },
-    "combined approvals that went off and on": async (f, { read }) => {
-      const headers = { origin };
-      const status = await f.post("owner", "/op/identity.status", "{}", headers);
-      const { data } = await status.json<{ data: { offConfirm: string } }>();
-      const input = { enabled: false, confirm: data.offConfirm };
-      const off = await f.post("owner", "/op/identity.set", JSON.stringify(input), headers);
-      expect(await off.json()).toMatchObject({ ok: true });
-      f.flags.enabled = true;
       return read("one");
     },
     "a request that nobody approved yet": async (f, { files, read, take }) => {

@@ -19,7 +19,6 @@ import {
 } from "@kitshn/core/history";
 import type { CloudflarePlan, UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, InstallationRead, LibraryItem, PluginsList } from "@kitshn/edge/reads";
-import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { dialogSends } from "../lib/map-requests.ts";
 // oxlint-disable-next-line no-restricted-imports -- `ownerAct` tells the dialog by itself.
@@ -203,12 +202,6 @@ export interface PanelsSource {
   readonly subscribePush: (device: NewPushDevice) => Promise<void>;
   readonly removePush: (id: string) => Promise<void>;
   readonly signOutAll: () => Promise<SignOutResult>;
-  readonly identity: {
-    /** null: the viewer must confirm a passkey first. */
-    readonly status: (read: IdentityRead) => Promise<IdentityStatus | null>;
-    /** `offConfirm`: what the status says to send when it is on and goes off. */
-    readonly set: (enabled: boolean, offConfirm: string | null) => Promise<void>;
-  };
   /** The apps that connected with OAuth. */
   readonly apps: {
     readonly list: () => Promise<ConnectedApps>;
@@ -221,30 +214,6 @@ export interface PanelsSource {
   readonly backups: BackupActions;
   /** The CPU, memory and disk of a machine or a Compose app, from its daemon. */
   readonly stats: StatsSource;
-}
-
-/** `confirm` follows a click and may ask for the passkey. `confirmed` reuses that login and never asks again. */
-export type IdentityRead = "plain" | "confirm" | "confirmed";
-
-/** The switch of combined approvals and trusted devices (`identity.status`). */
-export interface IdentityStatus {
-  readonly state: "off" | "starting" | "on";
-  readonly readyAt: number | null;
-  readonly blockers: readonly {
-    readonly code: string;
-    readonly message: string;
-  }[];
-  readonly suspendedWires: number;
-  /** It is off, and kitshn turns it on by itself. */
-  readonly moves: boolean;
-  /** The next try of that, or null. */
-  readonly movesAt: number | null;
-  /** What to know before a start. */
-  readonly startNotes: readonly string[];
-  /** What turning it off ends, one sentence each. */
-  readonly offEnds: readonly string[];
-  /** What to send along to turn it off. null unless it is on. */
-  readonly offConfirm: string | null;
 }
 
 /**
@@ -649,44 +618,6 @@ export const httpPanelsSource: PanelsSource = {
     if (!isRecord(data) || !names(data.revoked) || !names(data.left))
       throw new Error("/api/sessions/sign-out-all: bad answer");
     return data as unknown as SignOutResult;
-  },
-  identity: {
-    async status(read) {
-      // Only `confirm` may open the passkey prompt.
-      const result = await callPluginOp("identity.status", {}, null, {
-        passkey: read !== "plain",
-        interactive: read === "confirm",
-      });
-      if (read !== "confirm" && !result.ok && "error" in result && result.error.code === "passkey")
-        return null;
-      const data = pluginData(result);
-      if (
-        !isRecord(data) ||
-        !["off", "starting", "on"].includes(String(data.state)) ||
-        !(data.state === "starting" ? num : orNull(num))(data.readyAt) ||
-        !num(data.suspendedWires) ||
-        typeof data.moves !== "boolean" ||
-        !orNull(num)(data.movesAt) ||
-        !(Array.isArray(data.offEnds) && data.offEnds.every(str)) ||
-        !(Array.isArray(data.startNotes) && data.startNotes.every(str)) ||
-        !orNull(str)(data.offConfirm)
-      )
-        throw new Error("identity.status: bad answer");
-      listOf(data, "blockers", "identity.status", {
-        code: str,
-        message: str,
-      });
-      noteServerIdentity(data.state === "on" ? "on" : "off");
-      return data as unknown as IdentityStatus;
-    },
-    async set(enabled, offConfirm) {
-      pluginData(
-        await callPluginOp(
-          "identity.set",
-          !enabled && offConfirm !== null ? { enabled, confirm: offConfirm } : { enabled },
-        ),
-      );
-    },
   },
   apps: {
     async list() {

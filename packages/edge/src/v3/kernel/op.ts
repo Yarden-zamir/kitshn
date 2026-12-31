@@ -32,8 +32,8 @@ import {
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
-import { switchedOnAt } from "./identity-switch.ts";
-import { nameOldRequest } from "./old-requests.ts";
+import { changesOver } from "./identity-move.ts";
+import { identitySwitchState, switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import {
@@ -2292,6 +2292,7 @@ async function run(
       ? { oneUse: true }
       : {}),
     ...(requestedWire ? { requestedWire } : {}),
+    givesTooMuch: () => capShares({ ...caller, passkey: true }),
     ...(share
       ? {
           share,
@@ -2320,6 +2321,13 @@ async function run(
         }
       : {}),
   };
+  /** The shares that it makes give no more than `giver` holds. */
+  const capShares = (giver: Caller) => {
+    if (requestedWire) capWire(graph, giver, requestedWire, now);
+    if (call.op === "organize.createRoomAndMove")
+      for (const wire of organizeGrants(call.input)) capWire(graph, giver, wire, now, call.op);
+    if (share) capWire(graph, giver, shareGrant(share), now, "wire.share");
+  };
   /** What no approval can grant. Before the write, and before several people are asked. */
   const check = (approved: boolean) => {
     if (call.op === "card.look") checkLook(graph, caller, call.input, now, plugins);
@@ -2330,13 +2338,8 @@ async function run(
       checkApprover(graph, call.input.asks);
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
-    if (requestedWire && !approved) capWire(graph, caller, requestedWire, now);
-    if (call.op === "organize.createRoomAndMove" && !approved)
-      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
-    if (share) {
-      checkShare(graph, share, now);
-      if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
-    }
+    if (share) checkShare(graph, share, now);
+    if (!approved) capShares(caller);
     // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
     if (call.op === "card.delete") {
       zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
@@ -3196,8 +3199,8 @@ const pageOfSeveral = (
     : several;
 
 /**
- * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more, except what
- * `old-requests.ts` names. A request from before is still answered there.
+ * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more. A request from
+ * before is still answered there.
  */
 function asksNoOne(
   sql: SqlStorage,
@@ -3414,6 +3417,8 @@ function decideCall(
     brings?: AskSpec["brings"];
     gained?: Proposal["gained"] | null;
     wire?: string;
+    /** Throws where the shares of this call give more than its caller holds, once they give their passkey. */
+    givesTooMuch?: () => void;
     requestedWire?: OpInput<"wire.set">;
     share?: Share;
     wireChange?: OpInput<"wire.set">;
@@ -3627,7 +3632,13 @@ function decideCall(
   const ruled = owner ?? rule;
   if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
+    if (ruled.reason === "missing" && ruled.passkeyHelps) {
+      call.beforeAsk?.(false);
+      // Nobody gives their passkey just to hear that they give too much. Whoever can ask somebody else did so above.
+      const proved = { ...asker, passkey: true };
+      if (askableVerdict(graph, proved, call.requirements, call.askable ?? [], now, gives).verdict === "run")
+        call.givesTooMuch?.();
+    }
     const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share, call.typed);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
@@ -5555,6 +5566,8 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
   ];
 }
 
+/** Only for tests: a request as a kitshn from before the update left it. What somebody approved there still counts. */
+export const olderKitshn = { asks: false };
 export function createAsk(
   storage: Storage,
   graph: Graph,
@@ -5572,6 +5585,9 @@ export function createAsk(
   // A deploy and a connected app come here without `gate`.
   const noOne = asksNoOne(storage.sql, graph, caller, ask, now);
   if (noOne) throw noOne;
+  // Nothing asks in the way from before any more.
+  if (identitySwitchState(storage.sql) !== "on" && !olderKitshn.asks)
+    throw refused({ reason: "not-changed-over", starting: changesOver(storage.sql, now) });
   const op = ask.op;
   const argsHash = ask.hash;
   const openRequest = () =>
@@ -5733,7 +5749,7 @@ export function createAsk(
       // Also a call that comes again with the ID of a request that ended.
       if (older.length > 0 || command?.legacyAsk()) return new AsksAnew(asks, [...new Set(audience)]);
       // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
-      if (op !== "identity.set") throw refused({ reason: "approvals-missing" });
+      throw refused({ reason: "approvals-missing" });
     }
     const id = same ?? crypto.randomUUID();
     if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
@@ -5783,7 +5799,6 @@ export function createAsk(
       endOver();
       result = store.createAsk(storage.sql, row, now);
     }
-    if (result.kind === "created" && identitySwitchedOn(storage.sql)) nameOldRequest(ask, caller);
     // Inside the transaction, so that no older request ends without a newer one.
     if (result.kind === "capped")
       throw new OpFailure(

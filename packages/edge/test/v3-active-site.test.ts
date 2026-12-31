@@ -144,7 +144,8 @@ async function visit(host: string, path: string, who: Who, init: RequestInit = {
   if (who !== null)
     headers.set(
       "cookie",
-      `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email: who })}`,
+      // Some tests move the clock by an hour.
+      `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email: who }, { expiresAt: Math.floor(Date.now() / 1000) + 7200 })}`,
     );
   return worker.fetch(new Request(`https://${host}${path}`, { ...init, headers }), v3Env);
 }
@@ -1605,7 +1606,6 @@ describe("an Active Site hook", () => {
     const input = { cardId: siteId, active: { hooks: { ping: toApp("app-config") } } };
     const denied = await asBob("site.configure", input);
     expect(denied.error?.message).toContain("site.hook");
-    // An Ask could only lend `use` on the target for this call, never to the unattended hook: refuse before asking.
     await appCard("app-asked");
     await made(
       "wire.set",
@@ -1626,11 +1626,8 @@ describe("an Active Site hook", () => {
       cardId: siteId,
       active: { hooks: { ping: toApp("app-asked") } },
     });
-    expect([asked.error?.code, asked.error?.message]).toEqual([
-      "refused",
-      expect.stringContaining("without an Ask or passkey"),
-    ]);
-    expect(asked).not.toHaveProperty("askId");
+    // An approval can stand behind a hook, and the hook ends with it (`v3-two-approvals-by-itself.test.ts`).
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
     // Nor does a passkey step-up lend it: refuse instead of sending the caller to /op/passkey.
     await appCard("app-passkey");
     await made(
@@ -1654,7 +1651,7 @@ describe("an Active Site hook", () => {
     });
     expect([stepUp.error?.code, stepUp.error?.message]).toEqual([
       "refused",
-      expect.stringContaining("Nothing was changed: this would run by itself"),
+      expect.stringContaining("This browser has no login of kitshn yet"),
     ]);
     await wire("app-config", leaves.bob, "use");
     expect((await asBob("site.configure", input)).ok).toBe(true);
@@ -2947,9 +2944,10 @@ describe("an Active Site op button", () => {
       (await write(host, "/_kitshn/recovery/check", who, "POST", handle)).json();
     const pending = await (await submit()).json();
     expect(pending).toMatchObject({ status: "pending", url: expect.any(String) });
-    expect(await check(emails.bob)).toEqual(pending);
+    const { status: waits, url } = pending as { status: string; url: string };
+    expect(await check(emails.bob)).toMatchObject({ status: waits, url });
     expect(await check(emails.ana)).toEqual({ status: "unknown" });
-    expect(await (await submit()).json()).toEqual(pending);
+    expect(await (await submit()).json()).toMatchObject({ status: waits, url });
     expect((await submit("blue")).status).toBe(409);
     const asked = await json(await press(host, "status", emails.bob, { value: "amber" }));
     expect(asked).toMatchObject({ status: 202, body: { status: "ask" } });
@@ -2986,14 +2984,17 @@ describe("an Active Site op button", () => {
       if (decision === "denied") expect((await op("ask.answer", { askId, answer: "deny" })).ok).toBe(true);
       else
         await runInDurableObject(kernel(), (_, state) => {
-          state.storage.sql.exec("UPDATE asks SET expires_at=1 WHERE id=?", askId);
+          state.storage.sql.exec(
+            "UPDATE request_parents SET expires_at=1, frozen=json_set(frozen,'$.expiresAt',1) WHERE id=?",
+            askId,
+          );
         });
       const expected = { askId, status: decision };
       expect(await check(emails.bob)).toEqual(expected);
       expect(await (await submit("blue")).json()).toEqual(expected);
       expect(await targetKey(target, "status")).toBe("amber");
     }
-    // A longer approval installs a Wire. The first press goes on exactly once.
+    // Two presses of the same button wait for one request. The first one goes on exactly once.
     handle = await prepare();
     const grant = (await (await submit("green")).json()) as { askId: string };
     const original = handle;
@@ -3006,7 +3007,7 @@ describe("an Active Site op button", () => {
         await op("ask.answer", {
           askId: grant.askId,
           answer: "approve",
-          duration: "1h",
+          duration: "once",
           targetScope: "card",
           opScope: "op",
         })
@@ -3017,11 +3018,7 @@ describe("an Active Site op button", () => {
       expect(await check(emails.bob)).toEqual({ status: "completed", approved: true, askId: grant.askId }),
     );
     handle = duplicate;
-    expect(await (await submit("green")).json()).toEqual({
-      status: "unknown",
-      approved: true,
-      askId: grant.askId,
-    });
+    expect(await (await submit("green")).json()).toEqual({ status: "unknown" });
     expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 2 });
   });
 
@@ -3702,6 +3699,18 @@ describe("the passkey login of an Active Site (K-415)", () => {
       state.storage.sql.exec("UPDATE wires SET needs_passkey = ? WHERE id = 'w-owner-kitshn'", on ? 1 : 0);
     });
   };
+  beforeEach(() =>
+    runInDurableObject(kernel(), (instance) => {
+      // Cloudflare says that this login asks for a passkey (`v3-external-projection.test.ts` has what it checks).
+      const machineAccess = {
+        interval: () => ({ after: 0, before: Infinity, emails: null }),
+        recheck: () => {},
+        refresh: () => {},
+        pending: null,
+      };
+      Object.assign((instance as unknown as { bridge(): object }).bridge(), { machineAccess });
+    }),
+  );
   afterEach(() => ownerPasskey(false));
 
   const passkeyWire = (cardId: string, who: string) =>
@@ -3753,9 +3762,21 @@ describe("the passkey login of an Active Site (K-415)", () => {
     const aud = { passkey: `passkey-aud-${name}`, stray: `stray-aud-${name}`, forged: `forged-aud-${name}` };
     await runInDurableObject(kernel(), (_, state) => {
       const row = "INSERT INTO cf_objects (kind, key, desired, applied) VALUES (?, ?, NULL, ?)";
-      const key = `${cardId}:${host}/_kitshn/login/passkey`;
+      const domain = `${host}/_kitshn/login/passkey`;
+      const key = `${cardId}:${domain}`;
       const applied = (id: string, value: string) => JSON.stringify({ id, aud: value });
-      state.storage.sql.exec(row, "access_app", key, applied(`app-${name}`, aud.passkey));
+      const policies = [{ id: `policy-${name}` }];
+      state.storage.sql.exec(
+        "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, ?, ?)",
+        key,
+        JSON.stringify({ domain, policyKeys: ["people-passkey"] }),
+        JSON.stringify({
+          id: `app-${name}`,
+          aud: aud.passkey,
+          revoke: false,
+          body: { domain, policies },
+        }),
+      );
       state.storage.sql.exec(row, "access_policy", key, applied(`policy-${name}`, aud.stray));
       state.storage.sql.exec(
         row,

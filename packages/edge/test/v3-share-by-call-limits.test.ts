@@ -345,3 +345,61 @@ for (const [who, name] of [
     expect(f.sql.exec("SELECT id FROM wires WHERE who='kim'").toArray()).toHaveLength(1);
     expect(await send("wire.share", last)).toMatchObject({ ok: true });
   });
+
+describe("a share that needs a passkey", () => {
+  const ops = ["room.*", "card.*", "wire.*"];
+  const grant = { ops: null, needsPasskey: false, asks: null, endsAt: null, who: "jo" };
+  const target = { targetKind: "card", targetId: "site" };
+  const calls = (level: string): Record<string, object> => ({
+    "wire.set": { ...grant, ...target, level, wireId: null },
+    "wire.share": { ...grant, ...target, level, who: [{ memberId: "jo" }] },
+    "organize.createRoomAndMove": {
+      requestId: "lab",
+      name: "Lab",
+      parentRoomId: null,
+      promoteWireIds: [],
+      cards: [],
+      wires: [{ ...grant, level }],
+    },
+  });
+  for (const name of Object.keys(calls("view")))
+    scenario(`${name}: nobody gives a passkey just to hear that they give too much`, async (f) => {
+      f.unshare();
+      f.grant("kitshn", "kim", { id: "kims", level: "control", ops, needsPasskey: true });
+      f.grant("kitshn", "kim", { id: "sees", level: "view" });
+      f.changed();
+      const send = (level: string, passkey: boolean) =>
+        f.onPage("kim", null, "/op/" + name, calls(level)[name], { passkey });
+      const tooMuch = { ok: false, error: { message: expect.stringContaining("more access than you have") } };
+      expect(await send("control", false)).toMatchObject(tooMuch);
+      expect(await send("control", true)).toMatchObject(tooMuch);
+      // What they hold still asks for the passkey, and works with it.
+      expect(await send("view", false)).toMatchObject({ ok: false, error: { code: "passkey" } });
+      expect(await send("view", true)).toMatchObject({ ok: true });
+    });
+  for (const [what, more] of [
+    ["one person", { asks: "owner" }],
+    ["several people", { requirements: [approval("owner")] }],
+  ] as const)
+    for (const name of Object.keys(calls("view")))
+      scenario(`${name}: whoever may ask ${what} for more still asks, without a passkey`, async (f) => {
+        f.unshare();
+        f.grant("kitshn", "kim", { id: "kims", level: "control", ops, needsPasskey: true });
+        f.grant("kitshn", "kim", { id: "sees", level: "view" });
+        const whole = { id: "whole", level: "control", who: "kim", targetId: "kitshn", targetKind: "room" };
+        if ("asks" in more) f.grant("kitshn", "kim", { ...whole, ...more });
+        else f.shareAll([{ ...whole, ...more }]);
+        f.changed();
+        expect(await f.onPage("kim", null, "/op/" + name, calls("control")[name])).toMatchObject({
+          ok: false,
+          askId: expect.any(String),
+        });
+      });
+  scenario("somebody without a right to share reads only that", async (f) => {
+    f.unshare();
+    f.grant("garden", "kim", { id: "sees", level: "view" });
+    f.changed();
+    const { error } = await f.onPage("kim", null, "/op/wire.set", calls("control")["wire.set"]);
+    expect(error?.message).not.toContain("more access than you have");
+  });
+});

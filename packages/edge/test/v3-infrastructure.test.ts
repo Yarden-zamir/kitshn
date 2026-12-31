@@ -22,6 +22,8 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { DomainList, StorageCheck } from "../src/v3/shared/reads.ts";
+import { turnOn } from "./changed-over.ts";
+import { answersNew } from "./new-answers.ts";
 import { ProductionKitshnV3, v3Verifier, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { ACCOUNT, GARDEN, fakeAccount } from "./cloudflare-account.ts";
@@ -76,28 +78,29 @@ const fixture = (scenario: (ctx: Awaited<ReturnType<typeof setup>>) => Promise<v
   });
 async function setup(state: DurableObjectState) {
   const { sql } = state.storage;
+  turnOn(state.storage);
   sql.exec("DELETE FROM cards WHERE id='zone-example_com'");
   const { BUCKET, ...noBucket } = settings;
   let map = new MapObject(state, noBucket);
   stubAccessCerts();
   const { status, deployed } = fakeAccount(host, settings.KITSHN_VERSION);
-  const send = async (who: Who, path: string, body?: unknown, aud = "admin-aud", headers = {}) =>
-    (await routeKernel(
-      new Request("https://" + host + path, {
-        headers: {
-          "cf-access-jwt-assertion": await accessToken(aud, CLAIMS[who], {
-            issuedAt: Math.floor(Date.now() / 1000),
-            expiresAt: Math.floor(Date.now() / 1000) + 300,
-          }),
-          "content-type": "application/json",
-          "x-kitshn-request-id": crypto.randomUUID(),
-          ...headers,
-        },
-        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-      }),
-      map,
-      v3Verifier(settings),
-    ))!;
+  const send = async (who: Who, path: string, body?: unknown, aud = "admin-aud", headers = {}) => {
+    const request = new Request("https://" + host + path, {
+      headers: {
+        "cf-access-jwt-assertion": await accessToken(aud, CLAIMS[who], {
+          issuedAt: Math.floor(Date.now() / 1000),
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        }),
+        "content-type": "application/json",
+        "x-kitshn-request-id": crypto.randomUUID(),
+        ...headers,
+      },
+      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+    });
+    const forward = async (each: Request) => (await routeKernel(each, map, v3Verifier(settings)))!;
+    const answered = await answersNew(request, CLAIMS[who], (look) => look(sql), forward);
+    return answered ?? forward(request);
+  };
   const op = async (who: Who, name: string, input: object = {}, headers = {}) =>
     (await send(who, "/op/" + name, input, "admin-aud", headers)).json<Answer>();
   await send("owner", "/api/state");
@@ -151,7 +154,7 @@ async function setup(state: DurableObjectState) {
         ...(review ? { review } : {}),
       });
     },
-    asks: () => sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks").one().n,
+    asks: () => sql.exec<{ n: number }>("SELECT count(*) AS n FROM request_parents").one().n,
     restart(overrides: Partial<V3Env> = {}) {
       map = new MapObject(state, { ...(status.bound ? settings : noBucket), ...overrides });
     },
@@ -206,7 +209,7 @@ it("asks the owners by the default share, and whoever asked then has the address
     const { op, sql, asks } = ctx;
     const input = { hostname: "app.garden.example" };
     const asked = await op("bot", "domains.add", input);
-    expect(asked).toEqual({ ok: false, askId: expect.any(String) });
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(runtimeZones(sql)).toEqual([]);
     // The same call again is the same request.
     expect((await op("bot", "domains.add", input)).askId).toBe(asked.askId);
@@ -754,14 +757,13 @@ it("lends the domain no longer than the share of its caller", () =>
     expect(lent).toMatchObject([{ who: "bot", endsAt }]);
   }));
 
-it("lets an agent say yes that is one of the owners, as for any other request", () =>
+it("counts no yes of an agent that is one of the owners", () =>
   fixture(async (ctx) => {
     addMemberEdge(ctx.sql, "owners", "bot");
     const { askId } = await ctx.op("jo", "domains.add", { name: NAME });
-    const { review } = (await ctx.op("bot", "ask.read", { askId })).data;
     const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await ctx.op("bot", "ask.answer", { ...answer, ...(review ? { review } : {}) })).toMatchObject({
-      ok: true,
-    });
+    expect(await ctx.op("bot", "ask.answer", answer)).toMatchObject({ ok: false });
+    expect((await ctx.op("jo", "domains.add", { name: NAME })).askId).toBe(askId);
+    expect((await ctx.approve(askId!)).ok).toBe(true);
     expect((await ctx.op("jo", "domains.add", { name: NAME })).data).toMatchObject({ state: "added" });
   }));

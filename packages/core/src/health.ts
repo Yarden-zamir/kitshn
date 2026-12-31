@@ -89,6 +89,8 @@ export const BUILT_IN_ISSUE_KINDS = [
   "client_old",
   "approvals_wait",
   "passkey_login",
+  "passkey_only",
+  "share_counts",
   "usage_quota",
   "usage_anomaly",
 ] as const;

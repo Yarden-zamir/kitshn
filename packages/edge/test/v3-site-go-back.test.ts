@@ -1201,12 +1201,10 @@ describe("an app goes back in time", () => {
     expect((await time(cardId)).last).toBeNull();
     const askId = asked["askId"];
     const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await op("ask.answer", answer)).toMatchObject({ ok: false, error: { code: "passkey" } });
-    // An owner can answer, also when someone else holds control of the app.
-    expect(await op("passkey/ask.answer", answer)).toMatchObject({ ok: true });
-    expect(await asAgent()).toMatchObject({ ok: true });
-    await ended(cardId, "open");
-    expect(await (await visit(host, "kv/note", email)).json()).toMatchObject({ value: "then" });
+    // Their login alone is not enough: the page asks for the passkey first.
+    expect(await op("ask.answer", answer)).toMatchObject({ ok: false, error: { message: "verify-first" } });
+    expect(await asAgent()).toMatchObject({ askId });
+    expect((await time(cardId)).last).toBeNull();
   });
 
   it("refuses a time that Cloudflare has no data of, and the app stays as it is", async () => {

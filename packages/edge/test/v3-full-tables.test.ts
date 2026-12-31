@@ -2,14 +2,16 @@ import type { HistoryResponse } from "@kitshn/core/history";
 import { reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
 import { storageKey } from "../src/v3/db/cost.ts";
-import { putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { putMeta, putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { olderKitshn } from "../src/v3/kernel/op.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
 import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
-import { dev, kernel, op } from "./worker.ts";
+import { approvals, dev, kernel, op } from "./worker.ts";
 
 /**
  * What a read costs once the tables are as full as they get: a small map in a test has no old Jobs, changes, requests
@@ -87,8 +89,24 @@ async function fill<T>(before?: (box: Awaited<ReturnType<typeof machine>>) => Pr
     expect(answer.askId, JSON.stringify(answer)).toBeTypeOf("string");
     return answer.askId!;
   };
+  // Those of an older kitshn stay for their 90 days beside the new ones.
+  const older = (asks: boolean) =>
+    inKernel((_, sql) => {
+      Object.assign(approvals, { on: !asks });
+      olderKitshn.asks = asks;
+      putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: asks ? "off" : "on" }));
+    });
+  await older(true);
   const rename = await asked("room.rename", { roomId: "garden", name: "Asked" });
   const quiet = await asked("card.set_data", { cardId: QUIET, notes: "Asked" });
+  await older(false);
+  const newer = await asked("room.rename", { roomId: "garden", name: "Asked again" });
+  expect(await op("ask.cancel", { askId: newer }, SAM)).toMatchObject({ ok: true });
+  await inKernel((_, sql) => {
+    sql.exec("UPDATE request_parents SET closed_at = closed_at - ?", 10 * 24 * 60 * MINUTE);
+    sql.exec("DELETE FROM meta WHERE key = 'history_retention_due'");
+  });
+  await runAlarm(kernel());
   const subscribed = await op("subscriptions.create", {
     on: "github.tagged",
     where: { subject: "shop" },
@@ -136,6 +154,16 @@ async function fill<T>(before?: (box: Awaited<ReturnType<typeof machine>>) => Pr
       created_at: `created_at - i * ${MINUTE}`,
     });
     sql.exec("UPDATE asks SET created_at = ? WHERE id = ?", old - MINUTE, quiet);
+    for (const [table, times] of [
+      ["past_requests", ["expires_at", "closed_at"]],
+      ["request_history", ["expires_at"]],
+    ] as const) {
+      copies(sql, table, newer, ASKS, {
+        id: "id || '-' || i",
+        ...Object.fromEntries(times.map((time) => [time, `${time} - i * ${MINUTE}`])),
+      });
+      expect(sql.exec(`SELECT count(*) AS n FROM ${table}`).one()["n"]).toBeGreaterThan(ASKS);
+    }
     const [{ id: delivery }] = sql.exec<{ id: string }>("SELECT id FROM deliveries").toArray() as [
       { id: string },
     ];
@@ -230,9 +258,11 @@ it("reads little of full tables, and says when older entries can follow", { time
   }
   expect(found.map((key) => key.split(":")[0])).toEqual(["job", "change", "ask"]);
   expect(found[0]).toBe("job:job1");
-  expect(pages[0]).toBeLessThan(4_000);
+  // A page looks at no more than 1,000 requests, and each one of the new kind reads about eight rows.
+  const requests = 8_000;
+  expect(pages[0]).toBeLessThan(4_000 + requests);
   // Whether Undo is possible needs the later changes, once a person looked back as far as an old one.
-  expect(Math.max(...pages)).toBeLessThan(2_000 + CHANGES);
+  expect(Math.max(...pages)).toBeLessThan(2_000 + CHANGES + requests);
 
   // The changes of one card, in the same way.
   type Changes = { readonly changes: readonly { readonly id: string }[]; readonly next: string | null };

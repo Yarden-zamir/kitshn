@@ -21,7 +21,7 @@ import { contracts } from "../scripts/operations.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { NO_ASK_HINT, type PluginRun } from "../src/v3/kernel/op.ts";
+import { olderKitshn, NO_ASK_HINT, type PluginRun } from "../src/v3/kernel/op.ts";
 import { deployRequests } from "../src/v3/kernel/operation-requests.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { policyAccess } from "../src/v3/kernel/introspect.ts";
@@ -409,7 +409,7 @@ inside("each request that the login of a person starts names that login", async 
 });
 
 inside(
-  "tells a viewer of each approver, and of one whom they do not see only that there is one",
+  "names each approver of a viewer's own share, and counts those of another share whom they do not see",
   async (storage) => {
     const { sql } = storage;
     const { share, unshare } = setup(storage);
@@ -424,6 +424,17 @@ inside(
       };
     };
     share(TWO, { targetId: "r1" });
+    const own = all();
+    expect(own.approvers).toEqual({ share: ["jo", "owner"] });
+    // Only their name: neither their address nor any share of theirs.
+    const { visible } = policyMap(identitySnapshot(sql), sam, now);
+    expect(visible.members.find(({ id }) => id === "owner")).toMatchObject({ externalId: "" });
+    expect(visible.wires.filter(({ who }) => who === "owner")).toEqual([]);
+    unshare();
+    // The share of somebody else, on what this person controls.
+    const control = { id: "sams", who: "sam", targetKind: "room", targetId: "r1", level: "control" } as const;
+    putWire(sql, { ...control, ops: null, endsAt: null, asks: null, needsPasskey: false } as never);
+    share(TWO, { targetId: "r1", who: "alice" });
     const seen = all();
     expect(seen.approvers).toEqual({ share: ["jo", unseenApprover(1)] });
     // The page and the command line read each of these.
@@ -440,6 +451,31 @@ inside(
     expect(all().approvers).toEqual({ share: ["jo", "owner"] });
   },
 );
+
+inside("names them to an agent as to a person, and for no share that ended", async (storage) => {
+  const { sql } = storage;
+  const { share } = setup(storage);
+  putMember(sql, {
+    kind: "leaf",
+    id: "robot",
+    verifier: "token",
+    externalId: "robot-id",
+    body: { name: "Robot" },
+  });
+  for (const who of ["sam", "robot"]) {
+    const reader = who as MemberId;
+    const names = (at: number) => {
+      const map = policyMap(identitySnapshot(sql), reader, at);
+      return readState(sql, loadGraph(sql), reader, at, undefined, map).approvers?.["share"];
+    };
+    const plain = { id: "sees", who, targetKind: "room", targetId: "r1", level: "view" } as const;
+    putWire(sql, { ...plain, ops: null, endsAt: null, asks: null, needsPasskey: false } as never);
+    share(TWO, { targetId: "r1", who, endsAt: now + 1000 });
+    expect(names(now), who).toEqual(["jo", "owner"]);
+    // The next wake deletes it.
+    expect(names(now + 2000), who).not.toContain("owner");
+  }
+});
 
 inside("a page that only looks asks nobody, whatever it calls", async (storage) => {
   const { share } = setup(storage);
@@ -517,16 +553,12 @@ inside("a refused share says what works instead, and only when it works for this
   const refused = async (input: object) => reason(await call(storage, "wire.share", input));
   const MAP = "In the map you can share it with somebody whom you see there.";
 
-  // The holder does not see the second approver, so the map cannot keep both approvals for them.
-  share(TWO, card);
-  expect(await refused(add)).toMatch(/Ask an owner to share this\.$/);
-  expect(await refused(known)).toMatch(
-    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to share this\.$/,
-  );
-  // With requirements that name nobody hidden, the map works.
-  share([verification(60_000, "access-passkey")], card);
-  expect(await refused(add)).toContain(`${ASK_OWNER} ${MAP}`);
-  expect(await refused(known)).toContain(ASKS);
+  // The holder sees both approvers, so the map can keep both approvals.
+  for (const requirements of [TWO, [verification(60_000, "access-passkey")]]) {
+    share(requirements, card);
+    expect(await refused(add)).toContain(`${ASK_OWNER} ${MAP}`);
+    expect(await refused(known)).toContain(ASKS);
+  }
   // This share never covered sharing.
   share(TWO, { ...card, ops: ["card.set_tags"] });
   expect(await refused(add)).not.toContain(HOLDS);
@@ -720,9 +752,7 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
 }
 
 /** What still asks one approver in the old way. It has to be empty before the old way goes. */
-const OLD_WAY: Record<string, string> = {
-  "identity.set": "it turns the new way on or off",
-};
+const OLD_WAY: Record<string, string> = {};
 /** With a card, they ask for a look at it. Before, they answered with less, or that there is no such Job. */
 const LOOKS = ["card.look", "jobs.output", "subscriptions.list", "deliveries.list"];
 /** What this test never gets to ask for. Another test does, with the real thing. */
@@ -771,7 +801,9 @@ const NOT_REACHED = [
 
 for (const by of ["an agent", "a person"] as const)
   it(`one approver: ${by} asks the same person in the new way as in the old one, for every operation`, async () => {
-    const [off, on] = await Promise.all([whomEachAsks(by, false), whomEachAsks(by, true)]);
+    olderKitshn.asks = true;
+    const off = await whomEachAsks(by, false).finally(() => void (olderKitshn.asks = false));
+    const on = await whomEachAsks(by, true);
     const [before, after] = [Object.fromEntries(off.asked), Object.fromEntries(on.asked)];
     expect(Object.keys(before).filter((name) => before[name] !== "old: owner")).toEqual([]);
     expect(Object.keys(after).filter((name) => after[name] !== "new: owner")).toEqual(

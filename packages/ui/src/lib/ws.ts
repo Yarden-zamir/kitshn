@@ -23,8 +23,8 @@ export interface LiveConnection {
   readonly close: () => void;
 }
 
-export const liveUrl = (location: Pick<Location, "protocol" | "host">) =>
-  `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+export const liveUrl = (location: Pick<Location, "protocol" | "host">, path = "/ws") =>
+  `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`;
 
 export const backoffMs = (attempt: number, minMs: number, maxMs: number) =>
   Math.min(maxMs, minMs * 2 ** attempt);

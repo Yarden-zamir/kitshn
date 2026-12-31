@@ -2,7 +2,7 @@ import { isRecord, refusalIn } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { mapRequestsWait } from "../lib/map-requests.ts";
 import { checkPlan, identityLogin, isRedirectResponse } from "../lib/op.ts";
-import { connectLive } from "../lib/ws.ts";
+import { connectLive, liveUrl } from "../lib/ws.ts";
 
 import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
 import { holdWhile } from "../lib/reload.ts";
@@ -273,7 +273,7 @@ export class Identity {
     }, mapRequestsWait);
     this.lifetime.signal.addEventListener("abort", unseen.cancel);
     this.socket = connectLive({
-      url: "wss://" + location.host + api + "events",
+      url: liveUrl(location, api + "events"),
       onMessage: unseen.run,
       onStatus: (status) => {
         if (status !== "connecting") unseen.run();

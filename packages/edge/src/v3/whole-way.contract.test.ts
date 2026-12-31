@@ -112,6 +112,19 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
 
   /** The logins that the command line keeps for a person. */
   const signedIn = new Map<string, LoginTokens>();
+  /** The first command of each then gets the login of kitshn by itself. */
+  async function signIn(...emails: string[]) {
+    for (const email of emails)
+      signedIn.set(email, {
+        kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
+        sessions: await cloudflare.login({ email }, "sessions"),
+        passkey: null,
+      });
+    // `login` signs one second ahead.
+    await sleep(1100);
+  }
+  /** Whether each command of somebody with a login waits here. Else it starts again after the approval. */
+  let waits = false;
   /** The address of kitshn as a person knows it, with Access in front of it. */
   const visit = (async (address: string | URL, { signal: _signal, ...init }: RequestInit = {}) => {
     const { pathname, search } = new URL(address);
@@ -150,8 +163,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
         GITHUB_REPOSITORY: "ana/shop",
         XDG_CONFIG_HOME: join(home, "cli"),
-        // Whoever has a login of kitshn lets each command wait here. The others start it again after the approval.
-        ...(signedIn.has(email) ? { KITSHN_WAIT_FOR_APPROVAL: "60" } : {}),
+        ...(waits && signedIn.has(email) ? { KITSHN_WAIT_FOR_APPROVAL: "60" } : {}),
       },
       sshCommand: ["bun", SSH_PROXY],
       cwd: app,
@@ -235,17 +247,40 @@ export default defineApps({
     expect(code, said).toBe(1);
     expect(await read("config/version")).toBe(before);
   }
+  const logins = new Map<string, Record<string, string>>();
+  /** What the page of kitshn sends for a person, with one login for all of it. */
+  async function send(email: string, route: string, body: object): Promise<any> {
+    const post = async (headers: Record<string, string>, route: string, body: object) => {
+      const init = { method: "POST", headers, body: JSON.stringify(body) };
+      const answer = await cloudflare.visit(`/api/identity/${route}`, init);
+      const data = (await answer.json()) as any;
+      expect(answer.status, `${route}: ${JSON.stringify(data)}`).toBe(200);
+      return data;
+    };
+    if (!logins.has(email)) {
+      const token = await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+      const headers = { "cf-access-jwt-assertion": token, "content-type": "application/json" };
+      // `login` signs one second ahead.
+      await sleep(1100);
+      const { handle } = await post(headers, "capabilities", { version: 1 });
+      logins.set(email, {
+        ...headers,
+        "kitshn-login": handle,
+        [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
+      });
+    }
+    return post(logins.get(email)!, route, body);
+  }
   async function approve(command: ReturnType<typeof cli>) {
     const { code, said } = await command;
     expect(code, said).toBe(3);
     const askId = /\/ask\/([\w-]+)/.exec(said)![1];
-    await op("ask.answer", {
-      askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    });
+    const { requests } = await send(ANA, "inbox", { opened: askId });
+    const row = requests
+      .find(({ id }: any) => id === askId)
+      .rows.find(({ actions }: any) => actions.includes("approve"));
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    await send(ANA, "respond", { response });
   }
 
   const envOf = (home: string) => ({
@@ -295,21 +330,6 @@ export default defineApps({
     cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST, PAGES).start();
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
-    // A new kitshn starts with combined approvals. The first tests here are for one without them.
-    const token = await cloudflare.login({ email: ANA }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-    const ask = async (op: string, input: object) => {
-      const answer = await cloudflare.visit("/op/" + op, {
-        method: "POST",
-        headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      return (await answer.json()) as { data: { offConfirm: string } };
-    };
-    const { offConfirm: confirm } = (await ask("identity.status", {})).data;
-    expect(await ask("identity.set", { enabled: false, confirm })).toMatchObject({
-      ok: true,
-      data: { state: "off", moves: false },
-    });
     map = door(
       // Nothing listens on port 1.
       async () => (away ? 1 : Number((await cloudflare.address()).port)),
@@ -408,6 +428,7 @@ globalThis.fetch = Object.assign(
     // It only finds the app, so the one request is the one of the deploy.
     const found = await cloudflare.as(BOB, "/op/deploy.ensure_card", first);
     expect(await found.json()).toMatchObject({ ok: true, data: { cardId, created: false } });
+    await signIn(BOB);
     writeSlow("three");
     step.fails = true;
     await approve(deploy(BOB));
@@ -617,30 +638,6 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
   describe("a terminal that two people approve", () => {
     /** Who approves together, and who asks. */
     const people = { ana: "", kim: "", bob: "", box: "" };
-    const logins = new Map<string, Record<string, string>>();
-    /** What the page of kitshn sends for a person, with one login for all of it. */
-    async function send(email: string, route: string, body: object): Promise<any> {
-      const post = async (headers: Record<string, string>, route: string, body: object) => {
-        const init = { method: "POST", headers, body: JSON.stringify(body) };
-        const answer = await cloudflare.visit(`/api/identity/${route}`, init);
-        const data = (await answer.json()) as any;
-        expect(answer.status, `${route}: ${JSON.stringify(data)}`).toBe(200);
-        return data;
-      };
-      if (!logins.has(email)) {
-        const token = await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-        const headers = { "cf-access-jwt-assertion": token, "content-type": "application/json" };
-        // `login` signs one second ahead.
-        await sleep(1100);
-        const { handle } = await post(headers, "capabilities", { version: 1 });
-        logins.set(email, {
-          ...headers,
-          "kitshn-login": handle,
-          [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
-        });
-      }
-      return post(logins.get(email)!, route, body);
-    }
     const change = async (wire: object) => {
       const { viewer, revision } = await send(ANA, "sharing/snapshot", {});
       const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
@@ -746,21 +743,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       people.ana = viewer;
       people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
       people.box = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
-      expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({ blockers: [] });
-      for (
-        const end = Date.now() + 20_000;
-        (await op("identity.status", {})).state !== "on";
-        await sleep(500)
-      )
-        expect(Date.now(), "combined approvals are on").toBeLessThan(end);
-      // As from before combined approvals: the first command of each gets the new login by itself.
-      for (const email of [ANA, BOB])
-        signedIn.set(email, {
-          kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
-          sessions: await cloudflare.login({ email }, "sessions"),
-          passkey: null,
-        });
-      await sleep(1100);
+      await signIn(ANA, BOB);
+      waits = true;
       const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
       await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
     });
