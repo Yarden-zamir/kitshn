@@ -115,12 +115,6 @@ it("sends a change as its person read it, and once more with a passkey when kits
   // The same request, so nothing changes twice.
   expect(second).toEqual([...first!.slice(0, 2), { ...first![2], passkey: true }]);
 });
-it("forgets what an older page kept of its shares", () => {
-  localStorage.setItem("kitshn.sharing.v1.x", "{}");
-  localStorage.setItem("other", "1");
-  setup();
-  expect([localStorage.getItem("kitshn.sharing.v1.x"), localStorage.getItem("other")]).toEqual([null, "1"]);
-});
 it("names in the call for the settings only what is another than before", () => {
   const key = { kty: "OKP" };
   const pin = (id: string, more = {}) =>

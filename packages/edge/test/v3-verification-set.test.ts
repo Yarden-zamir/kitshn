@@ -4,7 +4,7 @@ import { expect } from "vitest";
 import { trustSettings } from "../src/v3/db/identity-store.ts";
 import { accessToken } from "./access.ts";
 import { scenario as withLogins, verification } from "./identity-login.ts";
-import { type Fixture, both, plainScenario, scenario, TWO } from "./two-approvals.ts";
+import { type Fixture, approval, both, plainScenario, scenario, TWO } from "./two-approvals.ts";
 
 const HOUR = 3_600_000;
 const CI = {
@@ -68,6 +68,26 @@ plainScenario("a request says first what gets easier", async (f) => {
   const shorter = await ask({ defaultAgeMs: 60_000 });
   expect(shorter).toContainEqual(["change", expect.stringMatching(/counts for 1 minute, and until now for/)]);
   expect(shorter.some(([kind]) => kind === "decides")).toBe(false);
+});
+scenario("an open request goes on, unless a verification counts for it", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo", { id: "jos" });
+  f.shareAll([
+    { id: "kims", targetId: KITSHN_ROOM_ID, who: "kim", requirements: TWO },
+    {
+      id: "bots",
+      targetId: "garden",
+      who: "bot",
+      requirements: [approval("jo"), { ...verification, maxAgeMs: null }] as never,
+    },
+  ]);
+  const ask = (who: string) => f.op(who, "room.rename", { roomId: "garden", name: "Orchard" });
+  const [kim, bot] = [await ask("kim"), await ask("bot")];
+  for (const { askId } of [kim, bot]) expect((await f.view("jo", askId!))?.state).toBe("pending");
+  expect(await set(f, "owner", { defaultAgeMs: HOUR })).toMatchObject({ ok: true });
+  for (const who of ["jo", "owner"]) f.newLogin(who);
+  expect((await f.view("jo", bot.askId!))?.state ?? "stale").toBe("stale");
+  await both(f, kim.askId!);
+  expect(await ask("kim")).toMatchObject({ ok: true });
 });
 scenario("no change keeps out the last owner", async (f) => {
   f.sql.exec("UPDATE wires SET needs_passkey=1 WHERE who='owner'");

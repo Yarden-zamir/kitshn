@@ -108,16 +108,6 @@ export class SharingClient {
   private readonly client: Identity;
   constructor(client: Identity) {
     this.client = client;
-    this.forgetOld();
-  }
-  /** Until 3.1 the browser kept each share that it had sent. Nothing asks for them any more. */
-  private forgetOld() {
-    try {
-      for (const key of Object.keys(localStorage))
-        if (key.startsWith("kitshn.sharing.v1.")) localStorage.removeItem(key);
-    } catch {
-      // This browser stores nothing, so there is nothing to forget.
-    }
   }
   private async send(route: string, body: unknown, signal = new AbortController().signal) {
     // Sharing replies omit person. Recheck the pinned installation and leaf before each call.

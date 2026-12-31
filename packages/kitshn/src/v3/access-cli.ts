@@ -220,7 +220,7 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
 }
 
 /** The command that a review was for. The server knows the review, and not which words somebody repeats it with. */
-const commandKey = ({ preview: _, ...command }: PersonalCommand) =>
+const commandKey = ({ preview: _preview, ...command }: PersonalCommand) =>
   createHash("sha256").update(canonicalJson(command)).digest("hex").slice(0, 16);
 
 /** Whether approvals made the change of this request already, so that nothing has to go out again. */

@@ -33,9 +33,8 @@ export const IMMUTABLE_REQUIREMENTS = `CREATE TRIGGER immutable_requirements BEF
     BEGIN SELECT RAISE(ABORT, 'Extended Wire requires revision'); END`;
 export const IDENTITY_TABLES = ["wire_requirements", "trust_settings"] as const;
 
-/** What somebody reads whose share waited in the way that ended with 3.1. */
-export const UPDATED_WHILE_IT_WAITED =
-  "kitshn was updated while this waited, so nothing changed. Share it again.";
+/** What somebody reads whose share, or whose change of the settings for verification, waited in the way that ended with 3.1. */
+const UPDATED = "kitshn was updated while this waited, so nothing changed.";
 /**
  * Nothing carries out these requests any more, so each closes at the next look. The empty table stays for one more
  * version, because an update can go back, and the kitshn before it looks for the table.
@@ -43,7 +42,8 @@ export const UPDATED_WHILE_IT_WAITED =
 export const END_OLD_SHARING = {
   when: `SELECT 1 WHERE ${there("sharing_receipts")}`,
   run: [
-    `UPDATE request_parents SET frozen=json_set(frozen,'$.why','${UPDATED_WHILE_IT_WAITED}')
+    `UPDATE request_parents SET frozen=json_set(frozen,'$.why','${UPDATED} ' ||
+        iif(json_extract(frozen,'$.op')='identity.trust','Change the settings again.','Share it again.'))
       WHERE closed IS NULL AND id IN (SELECT parent FROM sharing_receipts)`,
     "DELETE FROM sharing_receipts",
     "DELETE FROM meta WHERE key='identity-sharing-sync'",

@@ -79,7 +79,7 @@ export function trustSettings(sql: SqlStorage): TrustSettings & { revision: stri
   return value;
 }
 
-/** Each write is a new version, which ends every login, every open request and every verification that still counts. */
+/** Each write is a new version, which ends every login, and each open request and each verification of a login that rests on them. */
 export function putTrust(sql: SqlStorage, trust: TrustSettings) {
   validate(trust);
   sql.exec(

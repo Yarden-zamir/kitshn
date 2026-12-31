@@ -247,10 +247,9 @@ const REASONS = {
     "Combined approvals are off, so there are no settings for verification.",
     "An owner can turn combined approvals on.",
   ),
-  "older-page": says("This page is older than kitshn. Nothing changed.", "Reload it, then share again."),
-  "older-command": says(
-    "This kitshn command is older than your kitshn. Nothing changed.",
-    "Update it, then run it again.",
+  "older-program": says(
+    "This command or page is older than your kitshn. Nothing changed.",
+    "Update the command and run it again, or reload the page.",
   ),
   "signed-out-meanwhile": says(
     "Your login ended while this ran, so it may have happened.",

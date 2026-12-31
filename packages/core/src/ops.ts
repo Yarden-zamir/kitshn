@@ -1196,7 +1196,7 @@ export const kernelOps = {
     }),
     output: Changed,
     description:
-      "Change how people verify in this kitshn. defaultAgeMs is how long a verification counts for each share that names no time of its own; 0 asks every time. trust adds the issuer of a signed check, or replaces the one with that id, and remove takes issuers away by id. What you leave out stays. Each change ends every login, every open request and every verification that still counts.",
+      "Change how people verify in this kitshn. defaultAgeMs is how long a verification counts for each share that names no time of its own; 0 asks every time. trust adds the issuer of a signed check, or replaces the one with that id, and remove takes issuers away by id. What you leave out stays. Each change ends every login of kitshn and each open request that needs a verification.",
     ask: { text: "change how people verify" },
     shows: {
       defaultAgeMs: leftOut(IN_EFFECTS),

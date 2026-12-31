@@ -499,8 +499,7 @@ export async function identityHttp(
     if (!passkey && path.startsWith("sharing/")) {
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
       // Until 3.1 the page and the command line saved a share here. Now each share is an ordinary call.
-      allow(path !== "sharing/commit", { reason: client.native ? "older-command" : "older-page" });
-      if (path === "sharing/status") return json({ state: "stale" });
+      allow(path === "sharing/snapshot" || path === "sharing/review", { reason: "older-program" });
       return json(await requests.sharing(actor, path, body));
     }
     // "Show all shares here". It changes nothing for anybody else, so no open page hears of it.

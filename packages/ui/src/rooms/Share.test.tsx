@@ -1614,6 +1614,20 @@ describe("while the list of shares and the map of the page do not fit", () => {
     expect(page.signInAgain).toHaveBeenCalledOnce();
   });
 
+  it("keeps the review when the passkey was cancelled, because nothing went out", async () => {
+    const call = vi.spyOn(op, "callOp").mockRejectedValue(new op.OpTransportError(401, "Cancelled."));
+    onTestFinished(() => call.mockRestore());
+    const page = sharing(() => <MapIdentitySettings />);
+    page.check.mockResolvedValue({ ...(await page.check()), review: identityFixture().review } as never);
+    await page.newMap();
+    await page.click("9 hours");
+    await page.click("Review settings");
+    await page.click("Confirm changes");
+    await screen.findByText(/^Change unconfirmed\./);
+    expect(screen.queryByText(/did not answer/)).toBeNull();
+    expect(page.signInAgain).not.toHaveBeenCalled();
+  });
+
   it("keeps what stands in the settings for sharing, and lets a person save it after the next map", async () => {
     const { check, goesWrong, newMap } = sharing(() => <MapIdentitySettings />);
     const user = userEvent.setup();

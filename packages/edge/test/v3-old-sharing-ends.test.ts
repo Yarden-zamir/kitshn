@@ -50,6 +50,20 @@ for (const approved of [false, true])
     },
   );
 
+scenario("a change of the settings that waited at the update says so", async (f) => {
+  kimAsksTwo(f);
+  const { askId } = await f.own("kim", "wire.set", { wireId: null, ...share, requirements: TWO });
+  f.sql.exec("DELETE FROM request_operation_refs WHERE parent=?", askId!);
+  f.sql.exec("UPDATE request_parents SET frozen=json_set(frozen,'$.op','identity.trust') WHERE id=?", askId!);
+  const receipt = [crypto.randomUUID(), askId!, Date.now() + 86_400_000];
+  f.sql.exec("INSERT INTO sharing_receipts VALUES('kim',?,'b',?,'s','{}',?)", ...receipt);
+  f.update();
+  const row = f.sql.exec("SELECT closed, frozen FROM request_parents WHERE id=?", askId!).one();
+  expect(JSON.parse(row["frozen"] as string)).toMatchObject({
+    why: "kitshn was updated while this waited, so nothing changed. Change the settings again.",
+  });
+});
+
 scenario(
   "an older page and an older command line read that they are older, and nothing changes",
   async (f) => {
@@ -68,8 +82,8 @@ scenario(
     expect(await f.identity("kim", "sharing/commit", review)).toMatchObject({
       error: {
         code: "refused",
-        message: "This kitshn command is older than your kitshn. Nothing changed.",
-        next: "Update it, then run it again.",
+        message: "This command or page is older than your kitshn. Nothing changed.",
+        next: "Update the command and run it again, or reload the page.",
       },
     });
     const page = await (
@@ -81,12 +95,10 @@ scenario(
     });
     expect(await page.json()).toMatchObject({
       error: {
-        message: "This page is older than kitshn. Nothing changed.",
-        next: "Reload it, then share again.",
+        message: "This command or page is older than your kitshn. Nothing changed.",
+        next: "Update the command and run it again, or reload the page.",
       },
     });
-    // So that it forgets what it kept.
-    expect(await f.identity("kim", "sharing/status", { requestId })).toEqual({ state: "stale" });
     expect(f.sql.exec("SELECT count(*) AS n FROM request_parents").one()).toEqual(before);
   },
 );

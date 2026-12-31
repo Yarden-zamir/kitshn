@@ -44,7 +44,7 @@ export function trustLines(before: TrustSettings, after: TrustSettings): AskLine
       lines.push(line.change(`Signed checks of ${showValue(id)} count no more.`));
   lines.push(
     line.change(
-      "Each login ends, also yours, and so does each open request. Everybody signs in and verifies again.",
+      "Each login ends, also yours, so everybody signs in again. Each open request that needs a verification ends too. A passkey at Cloudflare from before can still count until it is ten minutes old.",
     ),
   );
   return lines;
