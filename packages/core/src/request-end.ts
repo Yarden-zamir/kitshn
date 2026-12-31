@@ -75,21 +75,26 @@ export function requestEnd(request: Ended, now: number): string | null {
   return end !== null && request.disowned && !end.includes(NOT_THEIRS) ? `${end} ${NOT_THEIRS}.` : end;
 }
 
+/** Starts the page about a preview whose address alone needs a yes. That yes stays, also one for once. */
+export const CHOSE_ADDRESS = "The pull request chose this address.";
 /** Somebody approved it once. The rest of the page leaves out what only a yes for good would give. */
 export function saidOnce(
-  { rows, state, op }: Pick<RequestView, "rows" | "state" | "op">,
+  { rows, state, op, effects }: Pick<RequestView, "rows" | "state" | "op" | "effects">,
   ended: boolean,
 ): string | null {
   const bare = rows.find((row) => row.without === "shares");
   if (!bare) return null;
-  // A preview gets the shares of its recipe also then, and its page still names them.
-  const [what, none, nothing] =
-    op === "deploy.preview_ensure"
-      ? ["push", "", ""]
-      : ["deploy", " and no share comes from it", ", and no share came from it"];
-  if (!ended || state === "ready") return `${bare.label} approved this once: one ${what} goes live${none}.`;
+  const preview = op === "deploy.preview_ensure";
+  // Whoever decides nothing here reads no effects, so nobody can say which of the two this preview is.
+  if (preview && (effects.length === 0 || effects.some((text) => text.startsWith(CHOSE_ADDRESS))))
+    return `${bare.label} approved this once${ended && state !== "ready" && state !== "consumed" ? "" : ", and no share comes from it"}.`;
+  const what = preview ? "push" : "deploy";
+  if (!ended || state === "ready")
+    return `${bare.label} approved this once: one ${what} goes live and no share comes from it.`;
   return (
     `${bare.label} approved this once.` +
-    (state === "consumed" ? ` So it was for one ${what}${nothing}. The next one asks again.` : "")
+    (state === "consumed"
+      ? ` So it was for one ${what}, and no share came from it. The next one asks again.`
+      : "")
   );
 }

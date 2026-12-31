@@ -394,7 +394,8 @@ describe("the preview of a pull request whose app needs an approval", () => {
       const asked = await op(object, push("1"), "deploy.preview_ensure", input);
       const page = await op(object, ana, "ask.read", { askId: asked.askId });
       expect(JSON.stringify(page)).toContain("because it would outlive this run");
-      await approve(object, asked.askId);
+      const yes = { askId: asked.askId, answer: "approve" };
+      expect(await op(object, ana, "ask.answer", yes)).toMatchObject({ ok: true });
       const made = await op(object, push("1"), "deploy.preview_ensure", input);
       expect(JSON.stringify(made)).toContain("the preview is for one run, and this lasts longer");
       const shared = (await wiresOf(object)).filter(({ id: wireId }) => !wireId.startsWith("w:"));
