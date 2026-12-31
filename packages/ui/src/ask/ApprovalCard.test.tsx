@@ -834,7 +834,7 @@ it.each([
       },
     }),
   );
-  const shown = within(screen.getByRole("list", { name: "What changes" })).getAllByRole("listitem");
+  const shown = within(screen.getAllByRole("list", { name: "What changes" })[0]!).getAllByRole("listitem");
   expect(shown.map((each) => each.textContent)).toEqual([
     ...says.slice(0, open),
     ...(folds ? ["1 more in Details"] : []),
