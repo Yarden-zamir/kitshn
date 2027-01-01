@@ -1,6 +1,7 @@
 // What a request says about the inputs of its call (`shows` of the op). The places live in the contract; this file adds
 // what only the Worker knows: names, who may open an app, and which release or backup the call means.
 import {
+  UNSEEN,
   CardDeployStateSchema,
   HIDDEN_RUN,
   capabilityConfig,
@@ -228,8 +229,9 @@ export function chosenRelease(
 }
 
 /**
- * Names for the lines of a request. A name shows only when everybody who can answer for the approver may see it, and
- * else the id stays. Two cards or Rooms with one name show their ids too.
+ * Names for the lines of a request. The name of a card or Room shows only when everybody who can answer for the approver
+ * may see it, and else the id stays. Two with one name show their ids too. Whoever decides reads the name of each Member.
+ * If whoever asks reads the lines too, because they have to confirm it, `UNSEEN` stands for whom one of them does not see.
  */
 export function askNames(
   sql: SqlStorage,
@@ -238,8 +240,9 @@ export function askNames(
   now: number,
   caller: MemberId,
   asked?: Asked,
+  unseen?: (id: string) => Said,
 ): AskNames {
-  const names = plainNames(sql, graph, approver, now, caller);
+  const names = plainNames(sql, graph, approver, now, caller, unseen);
   if (asked === undefined) return names;
   const card = (id: string) => graph.cards.get(id);
   /** What an answer depends on, where the answer holds more or takes a part of the call. */
@@ -248,6 +251,8 @@ export function askNames(
       const found = card(id);
       return found && [actionsOf(found), definerHolds(graph, found, now)];
     },
+    // Whoever is unseen counts by their ID.
+    member: (id) => plainNames(sql, graph, approver, now, caller, (id) => said`${id}`).member(id),
     // The page may not say it to everybody, and the call still depends on it.
     // A removal and a stop leave the same words behind as no version at all.
     versionAt: (id) => {
@@ -317,8 +322,11 @@ function plainNames(
   approver: MemberId | readonly MemberId[],
   now: number,
   caller: MemberId,
+  /** For somebody whom one of the readers does not see. Whoever decides alone reads each name. */
+  unseen?: (id: string) => Said,
 ): AskNames & { starts(change: string | Graph): readonly Said[] } {
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
+  const hidden = unseen ?? (readers.length === 0 || readers.includes(caller) ? () => UNSEEN : null);
   /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
   const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
   /** undefined: not everybody who reads the page may know. */
@@ -382,8 +390,9 @@ function plainNames(
     },
     member(id) {
       const member = graph.members.get(id);
-      return member === undefined || !seesMember(id)
-        ? said`${id}`
+      if (member === undefined) return said`${id}`;
+      return hidden && !seesMember(id)
+        ? hidden(id)
         : named(people().get(member.id)!.name, id, people().values());
     },
     starts(json) {
