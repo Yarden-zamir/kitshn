@@ -45,6 +45,7 @@ import {
   type Wire,
   type WireId,
   evaluateRule,
+  holdsGrant,
   askedMember,
   type CallRequest,
 } from "@kitshn/core";
@@ -227,6 +228,10 @@ export function shareEffects(
 export const isEnrollment = (requirement: Requirement) =>
   canonicalJson(requirement) === canonicalJson(ENROLL_REQUIREMENT);
 
+/** Whether the caller holds what the share gives, or would with their passkey. */
+const mayGive = (graph: Graph, caller: MemberId, passkey: boolean, gives: WireGrant, now: number) =>
+  holdsGrant(graph, caller, passkey || isPerson(graph, caller), gives, now);
+
 /**
  * The rule for a share. Two things differ from the plain rule. Who may share the target but not create a person asks
  * somebody who may do both. And the Ask goes only to somebody who can say yes to exactly this share, by the rule that
@@ -239,7 +244,12 @@ export function shareVerdict(
   gives: WireGrant,
   now: number,
 ): Run | AskVerdict | Refuse {
-  const verdict = evaluateRule(graph, { caller, passkey, page, requirements }, now);
+  const plain = evaluateRule(graph, { caller, passkey, page, requirements }, now);
+  // Whoever may share without asking, but does not hold this much, asks the people of their other share.
+  const verdict =
+    plain.verdict === "run" && !mayGive(graph, caller, passkey, gives, now)
+      ? evaluateRule(graph, { caller, passkey, page, requirements, asks: true }, now)
+      : plain;
   if (verdict.verdict === "run") return verdict;
   if (verdict.verdict === "refuse") {
     if (verdict.reason !== "missing" || verdict.passkeyHelps || caller === EVERYONE_MEMBER_ID) return verdict;
@@ -272,6 +282,7 @@ export function shareVerdict(
   const [first] = [named, owners].map((group) => group.filter(answers)).filter(({ length }) => length > 0);
   const missing = verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : [];
   const open = [...asking.map(({ requirement }) => requirement), ...missing];
+  if (first === undefined && plain.verdict === "run") return plain;
   if (first === undefined)
     return {
       verdict: "refuse",

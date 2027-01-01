@@ -66,6 +66,8 @@ function authenticated(s: Sessions, actor: Session): Authenticated {
 export function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
   return {
     sessions: s,
+    // No login stands behind it. Each call checks its caller by their shares (`operationRequest` has the login).
+    stillValid: () => true,
     stage: (change) => {
       stagePrompts(s.sql, change, s.now());
       return policy.stage(change);

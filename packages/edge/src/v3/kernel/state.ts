@@ -285,7 +285,9 @@ function forReading(graph: Graph, asking: readonly Wire[]): Graph {
     wires.set(wire.id, quiet);
     wiresOn.set(key, [...(wiresOn.get(key) ?? []).filter(({ id }) => id !== wire.id), quiet]);
   }
-  return { ...graph, wires, wiresOn };
+  // What the shares are stored with still says that they ask.
+  const { stored: _, ...map } = graph;
+  return { ...map, wires, wiresOn };
 }
 
 /**

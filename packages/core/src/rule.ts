@@ -66,6 +66,8 @@ export interface CallRequest {
   readonly gains?: readonly MemberId[] | undefined;
   /** Without it nobody is at a page, so a Wire that asks the person there gives nothing. */
   readonly page?: PageOfCall | undefined;
+  /** Where a share of the caller asks somebody, that one counts, also beside a share that asks nobody. */
+  readonly asks?: true | undefined;
 }
 
 /** The page that a call runs on, or the one that a call from outside reaches. */
@@ -244,7 +246,8 @@ export function evaluateRule(graph: RuleGraph, request: CallRequest, now: number
         : found.alternatives[0]!.filter(
             ({ pending }) => pending.length < 2 && pending.every((row) => row.kind === "approval"),
           );
-    if (paths.some((path) => path.pending.length === 0)) continue;
+    const asks = paths.some((path) => path.pending.length > 0);
+    if (paths.some((path) => path.pending.length === 0) && !(request.asks && asks)) continue;
     // The person at the page comes first: they are there, and nobody has to wait.
     const asksPage = policy.pageAsks(caller, requirement, now, verified);
     const theirs = asksPage && page ? confirms(graph, request, page, requirement, now) : null;

@@ -72,12 +72,12 @@ function expected(shares: readonly Share[], who: string, call: Call): readonly s
   const may = (person: string) =>
     near(shares, person, op, on).some((all) => all.some(free)) && has(shares, person, call);
   if (may(who)) return ["runs"];
-  // Known, and to be repaired (#1300): whoever may do it alone and gives too much is refused, also where another share of
-  // theirs asks somebody who can give it. One more share should never make an answer worse.
-  if (mine.flat().some(free)) return ["no"];
+  // Whoever may do it alone, and holds too little of what it gives, asks by another share of theirs. One that waits for
+  // two people does not help them yet.
+  const alone = mine.flat().some(free);
   const able = (self: boolean) => (person: string) =>
     (self || !(ONE.includes(person) && ONE.includes(who))) && may(person);
-  for (const many of [1, 2])
+  for (const many of alone ? [1] : [1, 2])
     for (const here of mine) {
       const answers = here
         .filter(({ asks }) => asks.length === many)
@@ -92,7 +92,7 @@ function expected(shares: readonly Share[], who: string, call: Call): readonly s
       if (answers.length > 0) return answers.map(asksText);
     }
   // Only for giving access, and never past a share that asks two people.
-  if (call.gives === undefined || !mine.flat().some(({ asks }) => asks.length < 2)) return ["no"];
+  if (call.gives === undefined || !mine.flat().some(({ asks }) => asks.length === 1)) return ["no"];
   return shares
     .filter(
       (share) =>

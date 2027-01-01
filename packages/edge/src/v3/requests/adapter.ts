@@ -50,8 +50,8 @@ export type Authenticated = {
   sentBy?: StartedBy | undefined;
 };
 export interface Kernel {
-  /** false: who calls is not the one any more who was let in (`operationRequest`). */
-  stillValid?: (() => boolean) | undefined;
+  /** Whoever calls is still the one who was let in. */
+  stillValid(): boolean;
   paused?(): boolean;
   browser?: BrowserVerifier;
   source(): Source;
@@ -487,7 +487,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   const requests = new Requests(s.store, authority, still);
   const { identity, login } = auth;
   function context() {
-    allow(kernel.stillValid?.() !== false, { reason: "no-approvals" });
+    allow(kernel.stillValid(), { reason: "no-approvals" });
     const source = authority.source();
     const actor = source.actor(identity.memberId);
     allow(actor && (!login || live(s, login.sessionRef, actor.leaf)), { reason: "signed-out" });
