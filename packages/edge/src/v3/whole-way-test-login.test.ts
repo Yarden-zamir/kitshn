@@ -1,6 +1,6 @@
 import { readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { chromium } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
@@ -70,7 +70,10 @@ function access(
   asksPasskey = true,
   /** Whether it asks for the first passkey before it takes another one. */
   guards = true,
+  blank = false,
 ) {
+  /** A new kitshn starts without the approvals of 3.0, and the first look at its data changes it over. */
+  let combined = false;
   const tokens = new Set<string>();
   /** Who has a passkey. */
   const passkeys = new Set<string>();
@@ -87,7 +90,14 @@ function access(
         return go("/", `CF_Authorization=${url.searchParams.get("token")}; Path=/; Secure; HttpOnly`);
       const token = /CF_Authorization=([^;]+)/.exec(request.headers.get("cookie") ?? "")?.[1] ?? "";
       if (!tokens.has(token)) return go(`https://${TEAM}/cdn-cgi/access/login/${HOST}?meta=a`);
-      if (url.pathname !== "/api/state") return html("<title>kitshn</title>The map");
+      if (url.pathname === "/lost") return html("", 500);
+      if (url.pathname !== "/api/state")
+        return html(`${combined ? '<meta name="kitshn-identity" content="1">' : ""}<title>kitshn</title><div id="root"></div>
+          <script>fetch("/lost?secret=1");
+          if (!${blank}) setTimeout(() => (root.innerHTML = "<h2>Private</h2><p>Cloudflare edge</p>"), 300);</script>`);
+      if (request.headers.has("kitshn-identity") !== combined)
+        return Response.json({ error: "Combined approvals changed. Reload the page." }, { status: 403 });
+      combined = true;
       const headers = { "cf-access-jwt-assertion": token, "kitshn-identity": "1" };
       return cloudflare.visit(url.pathname, { headers });
     }
@@ -151,7 +161,9 @@ function access(
         };</script>`);
     if (url.pathname === "/devices") {
       passkeys.add(who);
-      return html("<body>MFA devices<button>Add an MFA device</button>");
+      return html(
+        '<body>MFA setup complete!<button>Add another MFA method</button><button onclick="this.remove()">Save</button>',
+      );
     }
     if (url.pathname === "/verified") return enters();
     if (url.pathname !== "/cdn-cgi/access/callback") return html("", 404);
@@ -234,14 +246,20 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   await provesLogin(HOST, login, people, browser, (line) => said.push(line), late(2, good.get), 3_000);
   expect(said).toContain("  /api/state answered 404 2 times before 302.");
   expect(said).toContain("  A changed token: refused by Cloudflare with 302.");
-  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(5);
+  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(6);
+  expect(said.join("\n")).toMatch(/page of kitshn: GET \/lost 500\n/);
+  expect(said.join("\n")).not.toContain("secret");
+  expect(said).toContain("  kitshn asks for a reload, as its page does.");
+  const picture = /A picture: (.+)/.exec(said.join("\n"))![1]!;
+  expect(readFileSync(picture).length).toBeGreaterThan(100);
+  rmSync(dirname(picture), { recursive: true });
   expect(said.join("\n")).toMatch(
     /page: Verify with your existing MFA device ?Verify\nok: Cloudflare asks for the first/,
   );
   expect(said.join("\n")).toMatch(
-    /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics/,
+    /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics[^]*pressed: Save/,
   );
-  expect(said.join("\n")).not.toMatch(/pressed: (Add an MFA device|Account|Cancel)/);
+  expect(said.join("\n")).not.toMatch(/pressed: (Add another|Account|Cancel)/);
   // Nobody else ever gets it.
   expect(good.withKey.length).toBeGreaterThan(2);
   expect(new Set(good.withKey)).toEqual(new Set([login.host]));
@@ -256,6 +274,10 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   ).rejects.toThrow(
     "A FINDING: a browser without the first passkey registers another one, and that opens the map",
   );
+  const white = access(all, undefined, true, true, true);
+  await expect(
+    provesLogin(HOST, login, people, await browserFor(white.answer), quiet, white.get, 3_000),
+  ).rejects.toThrow("A FAULT of kitshn: the owner is at the map, and it stays blank");
   const without = access(all, undefined, false);
   await expect(
     provesLogin(HOST, login, people, await browserFor(without.answer), quiet, without.get, 3_000),

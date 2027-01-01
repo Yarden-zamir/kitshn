@@ -149,27 +149,12 @@ const atLogin = ({ status, to }: Answer) => status === 302 && to !== null && new
 /** kitshn answers /api/state in JSON, also a refusal. Access never does. */
 const fromKitshn = ({ text }: Answer) => text.trimStart().startsWith("{");
 
-/**
- * What a person presses on the way to a passkey, as seen on 1 January 2027 or named in Cloudflare's guide. `REGISTERS`
- * never fits the card "kitshn passkey", which the App Launcher can show too.
- */
-const REGISTERS = [
-  /^set up mfa/i,
-  /^register biometrics/i,
-  /^add .*(touch id|hello|biometrics|passkey|mfa)/i,
-  /^(biometrics|passkey)/i,
-];
-/** Some of these are only text in a box that reacts, neither a button nor a link. */
-const TEXTS = [
-  /^biometrics$/i,
-  /^register biometrics$/i,
-  /^add (macos |windows |apple )?(touch id|hello|biometrics|passkey)$/i,
-];
-const GOES_ON = [/^(continue|next|verify|authenticate|use |save|done|finish|submit|confirm)/i];
-/** Only on a page that stands still and offers nothing else. */
-const MENU = [/^mfa devices$/i, /^account$/i];
-const CHOICE = /choose how to verify/i;
-const STILL_MS = 5_000;
+/** What a person presses on the way to a first passkey, as Cloudflare's pages were on 1 January 2027. */
+const REGISTERS = [/^set up mfa$/i, /^biometrics$/i, /^register biometrics$/i];
+/** What they press once it is there. Nobody has seen the pages that ask for a passkey that exists. */
+const GOES_ON = [/^save$/i, /^(verify|continue|use )/i];
+/** What the install guide promises on a new map. */
+const ON_A_NEW_MAP = ["Private", "Cloudflare edge"];
 
 /** One person in a browser of their own. */
 async function visitor(
@@ -187,6 +172,19 @@ async function visitor(
     if (!answer.request().isNavigationRequest() || answer.frame() !== page.mainFrame()) return;
     const url = new URL(answer.url());
     way.push(`${answer.status()} ${url.host}${url.pathname}`);
+  });
+  /** What went wrong on the page of kitshn itself. */
+  const wrong = new Set<string>();
+  const notes = (each: string) => {
+    if (new URL(page.url()).host === host && wrong.size < 20)
+      wrong.add(each.replaceAll(/\?\S*/g, "").slice(0, 300));
+  };
+  page.on("console", (each) => each.type() === "error" && notes(`console: ${short(each.text())}`));
+  page.on("pageerror", (each) => notes(`error: ${each.message}`));
+  page.on("requestfailed", (each) => notes(`${each.method()} ${new URL(each.url()).pathname} failed`));
+  page.on("response", (each) => {
+    if (each.status() >= 400)
+      notes(`${each.request().method()} ${new URL(each.url()).pathname} ${each.status()}`);
   });
   const fails = async (why: string) =>
     new Error([why, ...way.map((each) => `  ${each}`), await shows(page)].join("\n"));
@@ -234,10 +232,9 @@ async function visitor(
       };
     }`);
   };
-  /** Presses what a person would press, until `done`. It tells each page, because nobody has seen them all. */
+  /** Presses what a person would press, until `done`. It tells each page, because Cloudflare can change them. */
   const walks = async (say: (line: string) => void, start: () => Promise<unknown>, done: () => boolean) => {
     const pressed = new Set<string>();
-    let before = { text: "", since: Date.now() };
     let again = false;
     await start();
     let since = Date.now();
@@ -252,20 +249,12 @@ async function visitor(
         const text = short(await textOf(page));
         // Its button can read "Verify" too. Nobody presses that here.
         if (ROBOTS.test(text)) return false;
-        if (text !== before.text) before = { text, since: Date.now() };
-        const still = Date.now() - before.since > Math.min(STILL_MS, waitMs / 4);
-        const shown = (found: Locator) => found.filter({ visible: true }).first();
-        const named = (name: string | RegExp) =>
-          shown(page.getByRole("button", { name }).or(page.getByRole("link", { name })));
         // Never one passkey more than needed.
-        for (const thing of [
-          named(LOGIN_NAME),
-          ...(registered
-            ? []
-            : [...REGISTERS.map(named), ...TEXTS.map((each) => shown(page.getByText(each)))]),
-          ...GOES_ON.map(named),
-          ...(registered || !still || CHOICE.test(text) ? [] : MENU.map(named)),
-        ]) {
+        for (const name of [LOGIN_NAME, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
+          const shown = (found: Locator) => found.filter({ visible: true }).first();
+          const button = shown(page.getByRole("button", { name }).or(page.getByRole("link", { name })));
+          // "Biometrics" is only text in a box that reacts.
+          const thing = (await button.count()) > 0 ? button : shown(page.getByText(name));
           if ((await thing.count()) === 0 || !(await thing.isEnabled())) continue;
           const label = short(await thing.innerText());
           const key = `${way.length} ${text} ${label}`;
@@ -335,6 +324,28 @@ async function visitor(
         `${email} did not get to the map, ${registered ? "in spite of" : "because there is no"} passkey.`,
       );
     },
+    /** Waits for what the install guide promises, and keeps a picture of it. */
+    async seesMap(say: (line: string) => void): Promise<void> {
+      const all = ON_A_NEW_MAP.map((each) =>
+        page.getByText(each, { exact: true }).filter({ visible: true }).first(),
+      );
+      const there = await Promise.all(all.map((each) => each.waitFor()))
+        .then(() => true)
+        .catch(() => false);
+      for (const each of wrong) say(`  page of kitshn: ${each}`);
+      if (!there) {
+        const blank = short(await textOf(page)) === "";
+        throw await fails(
+          `A FAULT of kitshn: the owner is at the map, and ${blank ? "it stays blank" : `it does not show ${ON_A_NEW_MAP.join(" and ")}`}.`,
+        );
+      }
+      const picture = join(mkdtempSync(join(tmpdir(), "kitshn-map-")), "map.png");
+      await page.screenshot({ path: picture });
+      say(`ok: the map shows ${ON_A_NEW_MAP.join(" and ")}. A picture: ${picture}`);
+    },
+    /** Whether the page runs with the approvals of 3.0. Only then its requests may say so, and a new kitshn starts without. */
+    combined: async () => (await page.locator('meta[name="kitshn-identity"][content="1"]').count()) > 0,
+    reload: () => page.reload(),
     /** In a browser without the first passkey: whether Cloudflare asks for it before it takes another one. */
     async addsAnother(team: string, say: (line: string) => void): Promise<void> {
       await hasPasskeys(say);
@@ -376,9 +387,10 @@ export async function provesLogin(
   get: Get = fetch,
   waitMs = 30_000,
 ): Promise<void> {
+  let combined = false;
   const map = async (token?: string): Promise<Answer> => {
     const cookie = token === undefined ? {} : { cookie: `${TOKEN}=${token}` };
-    const headers = { "kitshn-identity": "1", ...cookie };
+    const headers = { ...(combined && { "kitshn-identity": "1" }), ...cookie };
     const { answer, times } = await past404(
       () => get(`https://${host}/api/state`, { redirect: "manual", headers }),
       (each) => each.status,
@@ -419,9 +431,20 @@ export async function provesLogin(
   say("ok: Cloudflare takes the login of the owner, and gives no map without a passkey.");
 
   await owner.registersPasskey(say);
+  await owner.seesMap(say);
   const token = await owner.token();
   if (token === undefined) throw await owner.fails("The owner is at the map, without a token.");
-  const seen = await map(token);
+  /** As the page does it: when kitshn changed over meanwhile, it says so, and a reload brings the new form. */
+  const ownMap = async () => {
+    combined = await owner.combined();
+    const answer = await map(token);
+    if (answer.status !== 403 || !/reload the page/i.test(answer.text)) return answer;
+    say("  kitshn asks for a reload, as its page does.");
+    await owner.reload();
+    combined = await owner.combined();
+    return map(token);
+  };
+  const seen = await ownMap();
   let rooms: unknown;
   try {
     ({ rooms } = JSON.parse(seen.text) as { rooms?: unknown });
@@ -448,7 +471,7 @@ export async function provesLogin(
 
   await refused("A changed token", longer(token));
   // The same request with the token as it was, so the change alone was the reason.
-  const still = await map(token);
+  const still = await ownMap();
   if (still.status !== 200) throw new Error(`The owner lost the map in between: ${describes(still, token)}`);
   say("ok: a token with a later end is refused, and the one of Cloudflare still works.");
 }
