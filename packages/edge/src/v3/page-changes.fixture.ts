@@ -580,25 +580,22 @@ const settingOf = (page: Page, { name }: Named, setting: (typeof SETTINGS)[numbe
 const PAGES = join(import.meta.dirname, "../../../ui/src");
 /** Why no row makes a change that the pages name. Each operation stands under one reason. */
 const NO_ROW: Readonly<Record<string, string>> = {
-  "It needs an app that runs on the machine or at Cloudflare, and no row has one.":
+  "needs a running app":
     "backup.restore backup.run card.set_place cf-app.deploy cf-app.teardown compose.remove compose.restart compose.rollback deploy.redeploy deploy.start jobs.attach jobs.stop place.update stores.set_bindings",
-  "It opens a way to a machine, or looks into an app, and ends with the page.":
-    "card.look card.look_end exec.forward exec.ssh exec.ssh_key ports.connect",
-  "It needs the real Cloudflare account or the real GitHub.":
+  "ends with the page": "card.look card.look_end exec.forward exec.ssh exec.ssh_key ports.connect",
+  "needs the real Cloudflare or GitHub":
     "deploy.ask_again domains.add domains.remove github.link_repo github.rerun_on_allow localhost.share ports.set storage.create_bucket storage.test",
-  "It needs an Active Site with data and visitors.":
+  "needs an Active Site with data":
     "site.block_visitor site.configure site.go_back site.import site.kv_set site.remove site.replay site.rows_mutate site.unblock_visitor site.undo_go_back",
-  "Another program has to ask or to connect first.":
+  "another program asks first":
     "client.disconnect client.grant client.propose client.revoke machine.join oauth.deny oauth.disconnect oauth.grant",
-  "kitshn makes a copy each day by itself, and only a machine can keep more.":
+  "copies of kitshn, which it also makes by itself":
     "copies.keep_on copies.list copies.make copies.read copies.recovery_key",
-  "The page shows a secret or a code once, and keeps nothing to compare.":
-    "actions.webhook_token device.invite secrets.inject",
-  "It needs something that went wrong or waits first.":
+  "shows something once": "actions.webhook_token device.invite secrets.inject",
+  "needs something that waits or failed":
     "ask.cancel deliveries.cancel deliveries.replay device.revoke release.cancel release.revise subscriptions.delete subscriptions.end subscriptions.update",
-  "The pages only name it. They send another one, or nobody does.":
+  "only a name in a text":
     "card.set_tags deploy.ensure_card deploy.preview_ensure exec.run subscriptions.create",
-  "Only a few files from before releases have it.": "files.delete",
 };
 /** What the pages can send and no row sent, and each reason of `NO_ROW` that is not true any more. */
 export function unpressed(sent: ReadonlySet<string>): string[] {
