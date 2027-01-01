@@ -1521,7 +1521,7 @@ describe("the push of a build that ended", () => {
     );
     expect(run!.state).toBe("failed");
     const id = `delivery:${run!.id}`;
-    const message = { id, tag: id, title: "release of shop failed", body: "", path: "/" };
+    const message = { id, tag: id, title: "release of shop failed", body: "", path: `/#run/${run!.id}` };
     expect((await pushes(object)).toSorted((a, b) => (a.endpoint < b.endpoint ? -1 : 1))).toEqual([
       { endpoint: "ana", message },
       { endpoint: "carl", message },

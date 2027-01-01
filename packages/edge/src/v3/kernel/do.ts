@@ -598,6 +598,8 @@ import {
   machinePushes,
   reminders,
   type PushBatch,
+  type PushMessage,
+  type SitePushMessage,
 } from "./parity.ts";
 import { Quiet, nextQuietEnd, quietHours, ringing } from "./quiet.ts";
 import {
@@ -3427,7 +3429,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private async deliverPush(
     targets: readonly PushDeviceTarget[],
-    message: object,
+    message: PushMessage | SitePushMessage,
     { urgency, event }: { readonly urgency: PushOptions["urgency"]; readonly event: string },
   ): Promise<readonly MemberId[]> {
     if (targets.length === 0) return [];

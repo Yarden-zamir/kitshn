@@ -420,6 +420,9 @@ export class TestKitshnV3 extends KitshnV3 {
     _subject?: string,
     options?: { readonly urgency?: string },
   ): Promise<PushResult> {
+    // A tap opens what the push is about. Only a Site says so with an address of its own.
+    const { path, url } = message as { readonly path?: string; readonly url?: string };
+    if (path === "/" && url === undefined) throw new Error("This push leads only to the map.");
     this.pushes.push({ endpoint: target.endpoint, message });
     this.pushUrgencies.push(options?.urgency ?? "normal");
     if (target.endpoint.includes("down")) return Promise.reject(new Error("The push service is down."));

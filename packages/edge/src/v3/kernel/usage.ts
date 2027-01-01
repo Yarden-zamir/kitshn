@@ -30,6 +30,7 @@ import {
   type UsageTotals,
 } from "@kitshn/core/usage";
 import { sqlScope, type SqlScope } from "../db/cost.ts";
+import type { PushMessage } from "./parity.ts";
 
 export { USAGE_META_KEY } from "../db/store.ts";
 /** The counters reach the row, and the analytics are polled, at most this often. */
@@ -1220,16 +1221,7 @@ export const alertKind = (alert: UsageAlert) => (alert.kind === "quota" ? "usage
  * The lock-screen text of an alert: the quota, the numbers and the culprit by card title or operation name (never an
  * input, a URL or a secret). The tag of a quota names its metric, so a higher tier replaces a lower one on a device.
  */
-export function alertMessage(
-  alert: UsageAlert,
-  titleOf: (cardId: string) => string | null,
-): {
-  readonly id: string;
-  readonly tag: string;
-  readonly title: string;
-  readonly body: string;
-  readonly path: string;
-} {
+export function alertMessage(alert: UsageAlert, titleOf: (cardId: string) => string | null): PushMessage {
   const who = (culprit: UsageCulprit | null) => {
     if (culprit === null) return null;
     if (culprit.kind === "op") return `the operation ${culprit.id}`;
