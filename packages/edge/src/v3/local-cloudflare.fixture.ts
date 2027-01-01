@@ -589,6 +589,8 @@ export class LocalCloudflare {
       }),
       ...(name === "custom_pages" && { uid: known?.id ?? `custom_pages-${this.made}` }),
       ...body,
+      // As the real one answered on 1 January 2027, whatever name it got.
+      ...(body["type"] === "app_launcher" && { name: "App Launcher" }),
     };
     if (name === "apps" && list.some((app) => app.id !== next.id && app["domain"] === next["domain"]))
       return refuse(409, 11010, "access.api.error.application_already_exists");

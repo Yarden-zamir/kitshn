@@ -1111,6 +1111,42 @@ describe("the arguments of the programs that the installer starts", { timeout: 1
   });
 });
 
+describe("a team whose own App Launcher takes every login method", { timeout: 30_000 }, () => {
+  const IDPS = "GET /accounts/acc/access/identity_providers";
+  const launcher = {
+    id: "l",
+    name: "App Launcher",
+    type: "app_launcher",
+    domain: "team.cloudflareaccess.com",
+  };
+  const more = { ...existingApp("wiki.example.com", "Team\u001b wiki", []), allowed_idps: [] };
+  const listed = { ...existingApp("crm.example.com", "CRM", []), allowed_idps: ["cf"] };
+  const routes = { ...freshRoutes, "GET /accounts/acc/access/apps": ok([launcher, more, listed]) };
+  const cloudflares = { id: "cf", name: "", type: "cloudflare" };
+
+  it("reads the one thing to press, and which applications it is about, before anything changes", () => {
+    const { run, calls } = bootstrap({ ...routes, [IDPS]: ok([cloudflares]) }, {});
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('so it would count there too: "App Launcher", "Team wiki".\n');
+    expect(run.stderr).toContain("Identity providers, Add new identity provider, One-time PIN.\n");
+    expect(run.stderr).not.toContain("CRM");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
+  it("goes on once the owner added it", () => {
+    const pin = { id: "pin", name: "", type: "onetimepin" };
+    const { run, bodies } = bootstrap({ ...routes, [IDPS]: ok([cloudflares, pin]) }, {});
+    expect(run.status, run.stderr).toBe(0);
+    expect(bodies("POST", "/accounts/acc/access/identity_providers")).toEqual([]);
+  });
+  it("has to choose the methods itself before the GitHub login comes", () => {
+    const github = { KITSHN_GITHUB_CLIENT_ID: "client", KITSHN_GITHUB_CLIENT_SECRET: "secret-github-0003" };
+    const { run, bodies } = bootstrap(routes, github);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('"App Launcher", "Team wiki". Choose the methods of each one in Cloudflare');
+    expect(bodies("POST", "/accounts/acc/access/identity_providers")).toEqual([]);
+  });
+});
+
 describe("where the owner registers the first passkey", { timeout: 30_000 }, () => {
   const end = (routes: object, answer: object) => {
     const { run, bodies } = bootstrap({ ...routes, [`POST https://${HOST}/deploy/passkeys`]: answer }, {});

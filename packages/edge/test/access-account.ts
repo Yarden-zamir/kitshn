@@ -54,6 +54,8 @@ export function accessAccount(host: string) {
       );
       return ok({ id });
     }
+    // Cloudflare gives the App Launcher its own name.
+    if (body.type === "app_launcher") body.name = "App Launcher";
     const row = { ...body, id: id ?? `new-${++next}`, ...(kind === "apps" && { aud: `aud-${next}` }) } as Row;
     const found = list.findIndex((each) => each.id === id);
     if (found < 0) list.push(row);

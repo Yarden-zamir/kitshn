@@ -231,7 +231,7 @@ scenario(
     deleteMeta(f.sql, "v3_cf_enrollment");
     putMeta(f.sql, ALARM_SETTINGS_KEY, "older:::0:");
     f.at.answer = (write) =>
-      write === "POST apps kitshn App Launcher"
+      write === "POST apps App Launcher"
         ? Response.json({ success: false, errors: [{ code: 1, message: "no" }] }, { status: 403 })
         : null;
     f.take();
@@ -243,7 +243,7 @@ scenario(
     f.passes(2 * 60_000);
     expect(await f.hears()).toEqual({ launcher: "opens", error: null, refused: false });
     // One of each: the policy from before the refusal is used again.
-    expect(f.take()).toEqual([`POST policies ${POLICY}`, "POST apps kitshn App Launcher"]);
+    expect(f.take()).toEqual([`POST policies ${POLICY}`, "POST apps App Launcher"]);
   },
 );
 
@@ -285,7 +285,7 @@ scenario("the installer never repeats what was true before", async (f) => {
   expect(await f.hears()).toEqual({ launcher: "opens", error: expect.stringContaining("no"), refused: true });
   expect(f.people()).toEqual([ANA]);
   // Somebody took it away, and Cloudflare takes no new one.
-  refuse("POST apps kitshn App Launcher");
+  refuse("POST apps App Launcher");
   f.rows.apps = f.rows.apps.filter(({ type }) => type !== "app_launcher");
   f.passes(2 * 60_000);
   expect(await f.hears()).toEqual({ launcher: "ours", error: expect.stringContaining("no"), refused: true });

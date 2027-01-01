@@ -1254,17 +1254,25 @@ say "3. One-time PIN login (K-102) and GitHub login"
 NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
 IDPS=$(providers)
 provider_added=false
+# safe_to_add METHOD: an application without a list of login methods takes each one of the account, so a new one would count
+# there without anybody deciding it. Then the owner adds the email code, and with that decides. Any other method can wait.
 safe_to_add() {
   NEED='"Account > Access: Apps and Policies > Read"'
   impact=$(list_all "/accounts/$ACCOUNT/access/apps" complete)
   NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
-  printf '%s' "$impact" | jq -e 'all(.[]; (.allowed_idps | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))' >/dev/null ||
-    die "An Access application inherits all providers. Pin its current methods before adding a new account login."
+  open=$(printf '%s' "$impact" | jq -r 'map(select(.allowed_idps | (type == "array" and length > 0 and all(.[]; type == "string" and length > 0)) | not)
+    | "\"" + ((.name // .domain // "without a name") | tostring | gsub("[[:cntrl:]]"; "")) + "\"") | join(", ")') ||
+    die "Cannot read the login methods of the Access applications. Run setup again."
+  [ -n "$open" ] || return 0
+  [ "$1" = pin ] || die "These Access applications take every login method of your team: $open. Choose the methods of each one in Cloudflare before you add $1, or it counts there too."
+  die "your team has no email code to sign in with yet, and kitshn needs it. It does not add it by itself, because these Access applications take every login method of your team, so it would count there too: $open.
+Add it yourself: Cloudflare dashboard, Zero Trust, Integrations, Identity providers, Add new identity provider, One-time PIN.
+Then run this again."
 }
 if printf '%s' "$IDPS" | jq -e 'any(.[]; .type == "onetimepin")' >/dev/null; then
   kept "One-time PIN login"
 else
-  safe_to_add
+  safe_to_add pin
   provider_added=true
   api POST "/accounts/$ACCOUNT/access/identity_providers" '{"name":"kitshn Email one-time code","type":"onetimepin","config":{}}' >/dev/null
   changed "added the One-time PIN login"
@@ -1273,7 +1281,7 @@ if [ -n "${KITSHN_GITHUB_CLIENT_ID:-}" ] && [ -n "${KITSHN_GITHUB_CLIENT_SECRET:
   if printf '%s' "$IDPS" | jq -e 'any(.[]; .type == "github")' >/dev/null; then
     kept "GitHub login"
   else
-    safe_to_add
+    safe_to_add "the GitHub login"
     provider_added=true
     body=$(printf '%s' "$KITSHN_GITHUB_CLIENT_SECRET" | jq -Rsc --arg id "$KITSHN_GITHUB_CLIENT_ID" \
       '{name:"kitshn GitHub",type:"github",config:{client_id:$id,client_secret:.}}')
