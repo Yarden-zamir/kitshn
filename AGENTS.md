@@ -1,6 +1,6 @@
-# kitshn v3
+# kitshn
 
-kitshn is a personal cloud. The control plane decides who can act. Targets apply changes. Clients show the observed outcome.
+kitshn puts your websites, apps and files online from your own Cloudflare account, and one map shows who can open each. The control plane decides who can act. Targets apply changes. Clients show the observed outcome.
 
 Read [the pillars](docs/v3/pillars.md). Use [the index](docs/README.md) to find the relevant decisions and task guides. Read the contracts, callers and tests for the area you change.
 

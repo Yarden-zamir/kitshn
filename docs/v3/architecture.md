@@ -1,4 +1,4 @@
-# kitshn v3 architecture
+# kitshn architecture
 
 The control plane decides who can act. Targets apply changes. Clients show what the targets report.
 

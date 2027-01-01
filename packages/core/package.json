@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "description": "The pure core of kitshn v3: the four nouns, the one audience engine and rule, the Access compiler, K-105 and the OpRegistry.",
+  "description": "The core of kitshn, with no input or output: Cards, Rooms, Wires and Members, who can open what, and the list of operations.",
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",

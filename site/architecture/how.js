@@ -30,7 +30,7 @@ const PARTS = {
   do: {
     name: "Durable Object",
     where: "Cloudflare, one instance",
-    does: "One SQLite database holds the map, decisions, Jobs, command receipts and encrypted values. Each edge Active Site has its own database. One function, effectiveAudience, reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, with retries after a failure.",
+    does: "One SQLite database holds the map, decisions, Jobs, command receipts and encrypted values. Each edge Active Site has its own database. One function reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, with retries after a failure.",
   },
   apps: {
     name: "App Workers",
@@ -160,7 +160,7 @@ const JOURNEYS = {
       },
       {
         t: "The reconciler updates Access",
-        d: "The card now inherits the Wires of the Friends Room. The reconciler compiles them with effectiveAudience and writes the card's people and tokens policies through the Cloudflare API.",
+        d: "The card now inherits the Wires of the Friends Room. The reconciler works out who that reaches, and writes the card's people and tokens policies through the Cloudflare API.",
         go: [["do", "access"]],
         say: { access: "kitshn trip people" },
       },
