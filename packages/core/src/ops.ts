@@ -114,7 +114,10 @@ const Time = Schema.Int.check(Schema.isGreaterThan(0));
 /** The reads of a card's keys need a key in a Wire (`secrets.read.<KEY>`, `secrets.read.*`): the bare op covers none. */
 const KEYED_OPS = operationSet("secrets.read", "values.read");
 const OpPattern = Schema.String.check(
-  Schema.isPattern(OP_PATTERN),
+  Schema.isPattern(OP_PATTERN, {
+    expected:
+      "the name of an operation, such as compose.logs. compose.* names every one of compose, and * every operation",
+  }),
   Schema.makeFilter((op: string) => (KEYED_OPS.has(op) ? `name a key: ${op}.<KEY> or ${op}.*` : undefined)),
 );
 const Ops = Schema.Array(OpPattern).check(Schema.isMinLength(1), Schema.isMaxLength(50), Schema.isUnique());
