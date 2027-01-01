@@ -3,7 +3,6 @@
 import type { BuiltinName } from "./builtin-client.ts";
 import type {
   AskDuration,
-  OpOutput,
   AskState,
   Card,
   CardCapability,
