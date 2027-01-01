@@ -57,7 +57,9 @@ function launcherOf(apps: readonly AccessAppListing[], policyId: string, known: 
   if (app?.id === undefined) return null;
   const ids = (app.policies ?? []).map(({ id }) => id);
   const opens = ids.includes(policyId);
-  const made = known === null ? opens : known.launcher.kind === "ours" && known.launcher.id === app.id;
+  const noted = known?.launcher.kind === "ours" && known.launcher.id === app.id;
+  // The name also finds one whose answer got lost, so that the note names another one or none.
+  const made = noted || (opens && (known === null || app.name === LAUNCHER_NAME));
   // Without any policy, somebody deleted that of kitshn.
   const ours = made && ids.every((id) => id === policyId);
   return {

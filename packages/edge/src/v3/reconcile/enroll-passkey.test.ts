@@ -169,6 +169,16 @@ describe("the App Launcher, where people register a passkey", () => {
     expect(await run([ANA])).toMatchObject({ writes: [], error: null });
     expect(launcher()).toBeDefined();
   });
+  it("is still of kitshn when Cloudflare made it again and the answer got lost", async () => {
+    const { cf, run, known } = account();
+    await run([ANA]);
+    cf.accessApps = [
+      cf.accessApps[0]!,
+      { ...foreign(cf.accessPolicies[0]!.id), name: LAUNCHER_NAME, allowed_idps: ["pin"] },
+    ];
+    expect(await run([ANA], T0 + ENROLLMENT_LOOK_MS)).toMatchObject({ writes: [LAUNCHER_NAME] });
+    expect(known()!.launcher).toMatchObject({ id: "theirs", kind: "ours", opens: true });
+  });
   it("is made again after somebody took it away, or its policy, and says so", async () => {
     const { cf, run, known } = account();
     await run([ANA]);

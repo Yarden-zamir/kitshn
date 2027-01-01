@@ -57,6 +57,7 @@ import {
   PUBLIC_OP_KEY,
   PUBLIC_OP_POLICY_KEY,
   freshPasskeyPolicy,
+  type AccessPolicyBody,
   planDesired,
   unknownHostnames,
   type AccessAppListing,
@@ -607,11 +608,10 @@ async function unlessItWaits(
 /** K-1723: `syncFreshPasskey` on the stored state. Returns when it runs again, or null. */
 async function reconcileFreshPasskey(
   sql: SqlStorage,
-  graph: Graph,
+  desired: AccessPolicyBody | null,
   client: CfApiClient,
   now: number,
 ): Promise<number | null> {
-  const desired = freshPasskeyPolicy(graph, now, currentProjection(sql));
   return unlessItWaits(sql, "passkey", desired?.include ?? null, now, async () => {
     const text = store.getMeta(sql, FRESH_PASSKEY_KEY);
     const { known, error } = await syncFreshPasskey({
@@ -686,14 +686,14 @@ export function enrollmentRead(sql: SqlStorage, now: number): InstallationRead["
     ? { state: "again", policy }
     : null;
 }
-/** The same people as `kitshn fresh passkey`. Returns when it looks again. */
+/** `fresh`: the policy `kitshn fresh passkey`, whose people these are too. Returns when it looks again. */
 async function reconcileEnrollment(
   sql: SqlStorage,
-  graph: Graph,
+  fresh: AccessPolicyBody | null,
   { client, team, adminHost: host }: CloudflareConfig,
   now: number,
 ): Promise<number | null> {
-  const people = emailsOf(freshPasskeyPolicy(graph, now, currentProjection(sql))?.include);
+  const people = emailsOf(fresh?.include);
   if (!team || !host || !people || people.length === 0) return null;
   const before = enrollmentKnown(sql);
   let known = before;
@@ -1122,11 +1122,12 @@ export async function reconcileCloudflare(input: {
   checkSnapshot();
   // Neither of the first two guards a Site: one says who may sign in on the admin host, the other who reaches
   // `/op/passkey`, and each Site has policies of its own. Only their own next try waits.
-  const freshPasskey = await reconcileFreshPasskey(sql, graph, config.client, now);
+  const fresh = freshPasskeyPolicy(graph, now, projection);
+  const freshPasskey = await reconcileFreshPasskey(sql, fresh, config.client, now);
   checkSnapshot();
   const admin = await reconcileAdmin(sql, graph, config, now);
   checkSnapshot();
-  const enrollment = await reconcileEnrollment(sql, graph, config, now);
+  const enrollment = await reconcileEnrollment(sql, fresh, config, now);
   checkSnapshot();
   const leftovers = await reconcileLeftovers(sql, config, plan.objects, reads + result.calls, now);
   // An old application can let people of before in on the address of a card, so that card waits for it.
