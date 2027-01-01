@@ -4,16 +4,22 @@
 //
 // `install`: empties the account, installs that build (else the supported version) from nothing, looks at it and empties
 // the account again. `update edge-<from> edge-<to> <file>`: the same with a used kitshn, which `file` holds
-// (test/copies/used), and an update of it. `clean`: only empties it. `list`: shows what is there. Nothing runs before `open` is sure that this
+// (test/copies/used), and an update of it. `login [edge-<build>]`: the same as `install`, with a login that needs no
+// person. `clean`: only empties it. `list`: shows what is there. Nothing runs before `open` is sure that this
 // is the test account, and nothing goes that this script did not begin itself.
 import { spawn } from "node:child_process";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { provesLogin, type Login } from "./test-sign-in.ts";
 
 export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
 export const MARKER = "kitshn test account";
+const LOGIN_WORKER = "kitshn-test-login";
+/** They exist only here and in the copies. */
+const PEOPLE = { owner: "ana@example.com", stranger: "bob@example.com" };
 type Row = Readonly<Record<string, unknown>>;
 interface Answer {
   readonly success?: boolean;
@@ -111,9 +117,9 @@ export class TestAccount {
           method,
           headers: {
             authorization: `Bearer ${this.#token}`,
-            ...(body && { "content-type": "application/json" }),
+            ...(body && !(body instanceof FormData) && { "content-type": "application/json" }),
           },
-          ...(body && { body: JSON.stringify(body) }),
+          ...(body && { body: body instanceof FormData ? body : JSON.stringify(body) }),
           signal: AbortSignal.timeout(60_000),
         });
         const { ok, status } = response;
@@ -318,11 +324,56 @@ export class TestAccount {
     return { errors: [...new Set(errors)] };
   }
 
-  async address(): Promise<string> {
+  async address(worker = "kitshn"): Promise<string> {
     const { subdomain } = (await this.#call("GET", `/accounts/${this.id}/workers/subdomain`)) as {
       subdomain: string;
     };
-    return `kitshn.${subdomain}.workers.dev`;
+    return `${worker}.${subdomain}.workers.dev`;
+  }
+
+  /**
+   * A login provider for this run alone (test-login.js), with new keys that only the memory of this run and its Worker
+   * know. It comes before the installation, which gives each application the login methods of the account, and it goes
+   * with the clean-up.
+   */
+  async addLogin(): Promise<Login> {
+    if (!(await this.list()).some(isMarker))
+      throw new Error("This account has no marker, so it gets no login.");
+    const base = `/accounts/${this.id}`;
+    const { auth_domain: team } = (await this.#call("GET", `${base}/access/organizations`)) as {
+      auth_domain: string;
+    };
+    const [runKey, clientSecret] = [randomBytes(32).toString("hex"), randomBytes(32).toString("hex")];
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const secrets = {
+      RUN_KEY: runKey,
+      CLIENT_SECRET: clientSecret,
+      SIGNING_KEY: JSON.stringify(privateKey.export({ format: "jwk" })),
+      CALLBACK: `https://${team}/cdn-cgi/access/callback`,
+    };
+    const form = new FormData();
+    const bindings = Object.entries(secrets).map(([name, text]) => ({ type: "secret_text", name, text }));
+    const metadata = { main_module: "worker.js", compatibility_date: "2026-10-20", bindings };
+    form.set("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+    const code = readFileSync(join(import.meta.dirname, "test-login.js"), "utf8");
+    form.set("worker.js", new Blob([code], { type: "application/javascript+module" }), "worker.js");
+    await this.#call("PUT", `${base}/workers/scripts/${LOGIN_WORKER}`, form);
+    await this.#call("POST", `${base}/workers/scripts/${LOGIN_WORKER}/subdomain`, { enabled: true });
+    const host = await this.address(LOGIN_WORKER);
+    const { id } = (await this.#call("POST", `${base}/access/identity_providers`, {
+      name: "kitshn test login",
+      type: "oidc",
+      config: {
+        client_id: "kitshn-test",
+        client_secret: clientSecret,
+        auth_url: `https://${host}/authorize`,
+        token_url: `https://${host}/token`,
+        certs_url: `https://${host}/certs`,
+        scopes: ["openid", "email"],
+        email_claim_name: "email",
+      },
+    })) as { id: string };
+    return { runKey, host, id };
   }
 
   /** What the installer gets: its own settings and nothing of this computer, such as the login of somebody's kitshn. */
@@ -333,7 +384,7 @@ export class TestAccount {
       CLOUDFLARE_API_TOKEN: this.#token,
       KITSHN_ACCOUNT_ID: this.id,
       KITSHN_HOST: await this.address(),
-      KITSHN_OWNER_EMAILS: "ana@example.com",
+      KITSHN_OWNER_EMAILS: PEOPLE.owner,
       ...(release && { KITSHN_BUNDLE: `${release}/kitshn-edge.tar.gz` }),
     };
   }
@@ -510,9 +561,11 @@ async function main([what, ...args]: string[]) {
   if (
     what === "update"
       ? !isBuild(from) || !isBuild(to) || !file
-      : what !== "install" || (from && !isBuild(from))
+      : (what !== "install" && what !== "login") || (from && !isBuild(from))
   )
-    throw new Error("Say list, clean, install [edge-<build>] or update edge-<from> edge-<to> <file>.");
+    throw new Error(
+      "Say list, clean, install [edge-<build>], login [edge-<build>] or update edge-<from> edge-<to> <file>.",
+    );
   if (file) readFileSync(file);
   const missing = await account.missing();
   if (missing.length > 0) throw new Error(`${missing.join(" ")} Nothing changed.`);
@@ -544,11 +597,19 @@ async function main([what, ...args]: string[]) {
         look: (version) => look(host, fetch, 300_000, version),
       });
     else {
+      const login = what === "login" ? await account.addLogin() : null;
       await install(from);
       const start = Date.now();
       const version = await look(host);
       const seconds = Math.round((Date.now() - start) / 1000);
       result = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
+      if (login !== null) {
+        await provesLogin(host, login, PEOPLE).catch((error: unknown) => {
+          result = `${result} But the login FAILED.`;
+          throw error;
+        });
+        result = `${result} Cloudflare takes the login of the run.`;
+      }
     }
   } catch (error) {
     console.error(error);
@@ -557,6 +618,10 @@ async function main([what, ...args]: string[]) {
     rmSync(home, { recursive: true, force: true });
     if (!(await finish(account, result))) process.exitCode = 1;
     if (what === "update") console.log(NOT_SHOWN);
+    if (what === "login")
+      console.log(
+        "Not shown: a token that ran out by itself, because one lives for a day, and anything with a passkey.",
+      );
   }
 }
 if (import.meta.main) await main(process.argv.slice(2));

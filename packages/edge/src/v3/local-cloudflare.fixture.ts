@@ -467,6 +467,12 @@ export class LocalCloudflare {
       await this.release();
       return answer({ deployment_id: version.replaceAll("-", "") });
     }
+    // Another Worker of the account. Nothing here runs it.
+    const other = /\/workers\/scripts\/([^/]+)$/.exec(path)?.[1];
+    if (other !== undefined && method === "PUT") {
+      this.lists["scripts"]!.push({ id: other });
+      return answer({ id: other });
+    }
     // The installers from before 22 December 2026 write each secret on its own.
     if (path === `${script}/kitshn/secrets` && method === "PUT") {
       const { name, text } = (await request.json()) as { name: string; text: string };
