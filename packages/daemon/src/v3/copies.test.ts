@@ -99,7 +99,9 @@ describe("the files of the copies", () => {
       (_, i) => `2026-12-14T09-00-${String(i * 3).padStart(2, "0")}-000Z-asked.json`,
     );
     // Also while they only are on offer: none of the nights comes again, and none of the first six by hand comes at all.
-    const offered = [...Array.from({ length: 14 }, (_, i) => nameOf(i + 1)), ...byHand].map((name) => offer(name));
+    const offered = [...Array.from({ length: 14 }, (_, i) => nameOf(i + 1)), ...byHand].map((name) =>
+      offer(name),
+    );
     const newest = byHand.slice(6).toReversed();
     expect((await missingCopies(folder, offered)).map(({ name }) => name)).toEqual(newest);
     for (const name of byHand) await put(folder, offer(name));
