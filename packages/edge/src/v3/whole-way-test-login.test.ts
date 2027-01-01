@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { chromium } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { ACCOUNT_NAME, TestAccount } from "../../scripts/test-account.ts";
-import { LOGIN_NAME, longer, PLAYWRIGHT, provesLogin } from "../../scripts/test-sign-in.ts";
+import { ACCOUNT_NAME, TEST_KEY, TestAccount } from "../../scripts/test-account.ts";
+import { LOGIN_NAME, longer, PLAYWRIGHT, provesLogin, resumes } from "../../scripts/test-sign-in.ts";
 import { listen, secureServer } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
@@ -72,9 +72,13 @@ function access(
     /** Whether it asks for the first passkey before it takes another one. */
     guards = true,
     blank = false,
+    /** The page of kitshn itself, behind the two applications of its installer. */
+    real = false,
   } = {},
 ) {
   const tokens = new Set<string>();
+  /** The logins of the application that asks for a passkey each time. */
+  const passes = new Set<string>();
   /** Who has a passkey. */
   const passkeys = new Set<string>();
   /** Each request that holds the key of the run. */
@@ -86,10 +90,29 @@ function access(
       withKey.push(url.host);
     if (url.host === login.host) return ask(request);
     if (url.host === HOST) {
+      const passkey = url.pathname.startsWith("/op/passkey/");
+      if (url.pathname === "/cdn-cgi/access/authorized" && url.searchParams.has("to"))
+        return go(
+          url.searchParams.get("to")!,
+          `CF_Authorization=${url.searchParams.get("token")}; Path=/op/passkey; Secure`,
+        );
       if (url.pathname === "/cdn-cgi/access/authorized")
         return go("/", `CF_Authorization=${url.searchParams.get("token")}; Path=/; Secure; HttpOnly`);
       const token = /CF_Authorization=([^;]+)/.exec(request.headers.get("cookie") ?? "")?.[1] ?? "";
-      if (!tokens.has(token)) return go(`https://${TEAM}/cdn-cgi/access/login/${HOST}?meta=a`);
+      if (real && passkey && !passes.has(token))
+        return go(
+          `https://${TEAM}/cdn-cgi/access/2fa?who=${people.owner}&to=${encodeURIComponent(url.pathname + url.search)}`,
+        );
+      if (!tokens.has(token) && !passes.has(token))
+        return go(`https://${TEAM}/cdn-cgi/access/login/${HOST}?meta=a`);
+      if (real) {
+        const headers = { ...Object.fromEntries(request.headers), "cf-access-jwt-assertion": token };
+        return cloudflare.visit(url.pathname + url.search, {
+          method: request.method,
+          headers,
+          ...(body && { body }),
+        });
+      }
       if (url.pathname === "/lost") return html("", 500);
       if (url.pathname !== "/api/state")
         return html(`<title>kitshn</title><div id="root"></div><script>fetch("/lost?secret=1");
@@ -110,7 +133,13 @@ function access(
       return go(`${config["auth_url"]}?${String(new URLSearchParams(query))}`);
     }
     const who = url.searchParams.get("who") ?? "";
+    const to = url.searchParams.get("to");
     const enters = async () => {
+      if (to !== null) {
+        const pass = await cloudflare.login({ email: who }, cloudflare.variable("ACCESS_PASSKEY_AUD")!);
+        passes.add(pass);
+        return go(`https://${HOST}/cdn-cgi/access/authorized?token=${pass}&to=${encodeURIComponent(to)}`);
+      }
       const token = await cloudflare.login({ email: who }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
       tokens.add(token);
       return go(`https://${HOST}/cdn-cgi/access/authorized?token=${token}`);
@@ -121,7 +150,7 @@ function access(
         ? html(`<body>Verify with biometrics<button onclick="verify()">Verify with biometrics</button><script>
             const verify = async () => {
               await navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), userVerification: "required" } });
-              location.href = "/verified?who=${who}";
+              location.href = "/verified?who=${who}${to === null ? "" : `&to=${encodeURIComponent(to)}`}";
             }</script>`)
         : html(`<title>MFA</title>No authentication methods set up
             <a href="https://example.com/">Learn more about MFA</a><a href="/?who=${who}">Set up MFA</a>`);
@@ -195,6 +224,7 @@ function access(
     answer,
     withKey,
     passkeys,
+    passes,
     get: (url: string, init: RequestInit) => answer(new Request(url, init)),
   };
 }
@@ -226,11 +256,11 @@ async function browserFor(answer: (request: Request) => Promise<Response>) {
 }
 
 /** The account with the login of the run, and kitshn. */
-async function installed() {
+async function installed(more: Record<string, string> = {}) {
   const all = await added();
   const { account, login } = all;
   const { PATH: _, KITSHN_BUNDLE: _bundle, ...settings } = await account.settings(release.dir);
-  const { status, text } = await cloudflare.install(settings);
+  const { status, text } = await cloudflare.install({ ...settings, ...more });
   expect(status, text).toBe(0);
   expect(text).not.toContain(login.runKey);
   return all;
@@ -330,6 +360,25 @@ it("says where it stopped when the map is blank, the address goes, or a passkey 
   const before = access(all);
   before.passkeys.add(people.owner);
   await expect(proves(all, before)).rejects.toThrow("has a passkey of an earlier run");
+}, 240_000);
+
+it("resumes a kitshn that came back from a copy, and makes a Room that lasts", async () => {
+  await cloudflare.stop();
+  const pages = join(import.meta.dirname, "../../../ui/dist");
+  cloudflare = (await new LocalCloudflare(release.tarball, "acc", HOST, pages).start()).becomeNew(
+    ACCOUNT_NAME,
+  );
+  const used = join(import.meta.dirname, "../../test/copies/used/3.0.txt");
+  const all = await installed({ KITSHN_IMPORT: used, KITSHN_IMPORT_KEY: TEST_KEY });
+  await all.account.addLauncher();
+  const said: string[] = [];
+  const real = access(all, { real: true });
+  const browser = await browserFor(real.answer);
+  await resumes(HOST, all.login, people.owner, browser, (line) => said.push(line), 8_000);
+  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(2);
+  // Cloudflare asked for the passkey in the second window, and got it.
+  expect(real.passes.size).toBe(1);
+  expect(said.join()).not.toContain("stays open");
 }, 240_000);
 
 it("stops at a check for robots, and leaves the text and a picture of the page", async () => {

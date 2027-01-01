@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser, Locator } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 
 /** What `addLogin` of test-account.ts made. It lives in memory, for one run. */
 export interface Login {
@@ -85,11 +85,39 @@ async function visitor(
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(waitMs);
-  const tools = await context.newCDPSession(page);
-  await tools.send("WebAuthn.enable");
-  const options = { hasResidentKey: true, hasUserVerification: true, isUserVerified: true };
-  await tools.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", transport: "internal", ...options },
+  /** Chromium keeps a virtual passkey for one window only. A person has theirs in each. */
+  let passkey:
+    | {
+        readonly credentialId: string;
+        readonly isResidentCredential: boolean;
+        readonly privateKey: string;
+        readonly signCount: number;
+      }
+    | undefined;
+  const keepsPasskeys = async (window: Page) => {
+    const tools = await context.newCDPSession(window);
+    await tools.send("WebAuthn.enable");
+    const options = { hasResidentKey: true, hasUserVerification: true, isUserVerified: true };
+    const { authenticatorId } = await tools.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "internal", ...options },
+    });
+    if (passkey) await tools.send("WebAuthn.addCredential", { authenticatorId, credential: passkey });
+    for (const event of ["WebAuthn.credentialAdded", "WebAuthn.credentialAsserted"] as const)
+      tools.on(event, ({ credential }) => void (passkey = credential));
+  };
+  await keepsPasskeys(page);
+  // The small window in which Cloudflare asks for the passkey before a change. It closes itself.
+  context.on("page", async (window) => {
+    try {
+      await keepsPasskeys(window);
+      await window.getByRole("button", { name: /^verify with biometrics$/i }).click();
+      await window.waitForEvent("close");
+    } catch (error) {
+      if (!window.isClosed())
+        say(
+          `  The window for the passkey stays open: ${short(await window.innerText("body").catch(() => String(error)))}`,
+        );
+    }
   });
   /** Each page on the way and everything that failed there, without queries, which hold states and codes. */
   const way: string[] = [];
@@ -277,4 +305,41 @@ export async function provesLogin(
   if (then === "a new passkey")
     throw await second.fails("A FINDING: a browser without the first passkey registers another one.");
   say("ok: Cloudflare asks for the first passkey before the owner can add another one.");
+}
+
+/** Signs the owner in to a kitshn that came back from a copy, resumes it and makes one change that has to last. */
+export async function resumes(
+  host: string,
+  login: Login,
+  email: string,
+  browser: Pick<Browser, "newContext">,
+  say: (line: string) => void = console.log,
+  waitMs = 30_000,
+) {
+  const owner = await visitor(browser, host, login, email, waitMs, say);
+  const { page } = owner;
+  await owner.goes(`https://${host}/`, "the map");
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).first().click();
+  const room = "The first Room after Resume";
+  const shows = () => page.getByLabel(`Room ${room}`, { exact: true }).first().waitFor();
+  let step = "Resume kitshn";
+  try {
+    await press(step);
+    await page.getByText(/kitshn runs again/).waitFor();
+    say("ok: the owner resumed kitshn with their passkey.");
+    step = "a new Room";
+    await press("Close");
+    await press("New");
+    await page.getByText("New Room", { exact: true }).click();
+    await page.getByLabel("Name", { exact: true }).fill(room);
+    await press("Create Room");
+    await shows();
+    step = "the new Room after a reload";
+    await page.reload();
+    await shows();
+    say("ok: a Room that the owner made is still there after a reload.");
+  } catch (error) {
+    throw await owner.fails(`stopped at ${step}: ${String(error).split("\n")[0]}`);
+  }
+  return owner;
 }

@@ -5,10 +5,11 @@
 //   node test-account.ts clean                         a minute    empties the account
 //   node test-account.ts install [edge-<build>]        2 minutes   installs it from nothing, and looks as a stranger
 //   node test-account.ts login [edge-<build>]          3 minutes   the same, and signs in with a passkey in a browser
+//   node test-account.ts resume edge-<build> <file>    5 minutes   the owner of a used kitshn (test/copies/used) resumes it
 //   node test-account.ts update edge-<from> edge-<to> <file>
 //                                                      9 minutes   updates a used kitshn, a file of test/copies/used
 //
-// The last three empty the account before and after. test-sign-in.ts has to be beside this file, and for `login` also
+// The last four empty the account before and after. test-sign-in.ts has to be beside this file, and for `login` and `resume` also
 // test-login.js.
 // Nothing runs before `open` is sure that this is the test account, and nothing goes that this script did not begin.
 import { spawn } from "node:child_process";
@@ -16,7 +17,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getBrowser, LOGIN_NAME, provesLogin, Unstable, type Login } from "./test-sign-in.ts";
+import { getBrowser, LOGIN_NAME, provesLogin, resumes, Unstable, type Login } from "./test-sign-in.ts";
 
 export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
@@ -633,15 +634,18 @@ async function main([what, ...args]: string[]) {
     return show("There now");
   }
   if (what === "clean") return account.clean();
-  const [from, to, file] = args;
+  const signsIn = what === "login" || what === "resume";
+  const [from, to, file] = what === "resume" ? [args[0], undefined, args[1]] : args;
   const isBuild = (build?: string) => build !== undefined && /^edge-[0-9a-f]{12}$/.test(build);
   if (
     what === "update"
       ? !isBuild(from) || !isBuild(to) || !file
-      : (what !== "install" && what !== "login") || (from && !isBuild(from))
+      : what === "resume"
+        ? !isBuild(from) || !file
+        : (what !== "install" && what !== "login") || (from && !isBuild(from))
   )
     throw new Error(
-      "Say list, clean, install [edge-<build>], login [edge-<build>] or update edge-<from> edge-<to> <file>.",
+      "Say list, clean, install [edge-<build>], login [edge-<build>], resume edge-<build> <file> or update edge-<from> edge-<to> <file>.",
     );
   if (file) readFileSync(file);
   const missing = await account.missing();
@@ -665,7 +669,7 @@ async function main([what, ...args]: string[]) {
   let browser: Awaited<ReturnType<typeof getBrowser>> | undefined;
   try {
     // Before anything in the account changes, because this can fail for a reason of its own.
-    if (what === "login") browser = await getBrowser(home);
+    if (signsIn) browser = await getBrowser(home);
     await account.clean();
     await account.mark();
     const host = await account.address();
@@ -677,8 +681,8 @@ async function main([what, ...args]: string[]) {
         look: (version) => look(host, fetch, 300_000, version),
       });
     else {
-      const login = what === "login" ? await account.addLogin() : null;
-      await install(from);
+      const login = signsIn ? await account.addLogin() : null;
+      await install(from, file ? { KITSHN_IMPORT: file, KITSHN_IMPORT_KEY: TEST_KEY } : {});
       const start = Date.now();
       const version = await look(host);
       const seconds = Math.round((Date.now() - start) / 1000);
@@ -692,8 +696,9 @@ async function main([what, ...args]: string[]) {
         console.log(
           `  The App Launcher is on, ${isOn ? "and the run did nothing for it" : "because the run did it"}.`,
         );
-        await provesLogin(host, login, PEOPLE, browser!);
-        result = `${runs} The owner gets in with a passkey, and nobody else does.`;
+        if (file) await resumes(host, login, PEOPLE.owner, browser!);
+        else await provesLogin(host, login, PEOPLE, browser!);
+        result = `${runs} ${file ? "The owner resumed it." : "The owner gets in with a passkey, and nobody else does."}`;
       } else result = runs;
     }
   } catch (error) {
