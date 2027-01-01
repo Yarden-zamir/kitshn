@@ -215,6 +215,31 @@ describe("what a handler checks inside", () => {
     expect(await set()).toMatchObject({ ok: true });
   });
 
+  scenario("asks at the page for a hook only where the view may use its target too", async (f) => {
+    const active = { kv: true, hooks: { mail: { target: { kind: "card", cardId: "app", path: "/in" } } } };
+    const set = async () => {
+      const more = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+      return f.onPage("jo", MAP, "/op/site.configure", { cardId: "site", active }, { more });
+    };
+    const map = {
+      targetId: KITSHN_ROOM_ID,
+      who: MAP,
+      ops: ["site.configure"],
+      requirements: [{ kind: "page" }],
+    };
+    const shares = [
+      { id: MAP, ...map },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+    ] as const;
+    f.shareAll(shares);
+    const refused = await set();
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toMatch(/^Hook mail needs use for site\.hook on app/);
+    expect(refused.error!.message).toMatch(OF_THE_VIEW);
+    f.shareAll([...shares, { id: "app", targetId: "app", targetKind: "card", who: MAP, requirements: [] }]);
+    expect(await set()).toMatchObject({ error: { code: "confirm", question: { op: "site.configure" } } });
+  });
+
   scenario("starts no button again through a view that may not press it", async (f) => {
     const lamp = { cardId: "api", op: "cf-app.teardown" };
     const set = () => f.op("bot", "site.configure", { cardId: "site", active: { ops: { lamp } } });
@@ -365,5 +390,79 @@ describe("what a handler checks inside", () => {
       });
     expect(await f.onPage("owner", MAP, "/mcp", { method: "tools/list" })).toMatchObject({ status: 403 });
     expect(await f.onPage("owner", null, "/api/plugins", undefined, get)).toMatchObject({ status: 200 });
+  });
+});
+
+describe("what runs later, with nobody at the page", () => {
+  const ENTRIES = {
+    "a hook": [
+      { hooks: { mail: { target: { kind: "card", cardId: "app", path: "/in" } } } },
+      /^Hook mail needs use for site\.hook on app/,
+    ],
+    "a hook with a key": [
+      {
+        hooks: {
+          mail: { target: { kind: "external", urlStore: { storeId: "app", key: "K" } }, delivery: "queue" },
+        },
+      },
+      /^Hook mail needs permission to read K of app/,
+    ],
+    "a webhook": [
+      {
+        kv: true,
+        inbound: {
+          ci: { auth: { secretStore: { storeId: "app", key: "K" } }, target: { kind: "kv", key: "x" } },
+        },
+      },
+      /^Webhook ci needs permission to read K of app/,
+    ],
+    "a button": [
+      { ops: { lamp: { cardId: "app", op: "cf-app.teardown" } } },
+      /^Button lamp needs cf-app\.teardown on app/,
+    ],
+  } as const;
+  for (const [what, [active, says]] of Object.entries(ENTRIES))
+    scenario(`${what} does not rest on a share of its person that asks at the page`, async (f) => {
+      f.sql.exec("DELETE FROM wires WHERE who='kim'");
+      const share = (id: string, requirements: readonly object[]) =>
+        ({ id, targetId: id, targetKind: "card", who: "kim", requirements }) as never;
+      const set = () => {
+        const more = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+        return f.onPage("kim", null, "/op/site.configure", { cardId: "site", active }, { more });
+      };
+      f.shareAll([share("site", []), share("app", [{ kind: "page" }])]);
+      f.changed();
+      // A yes would save something that never works.
+      expect(await set()).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: expect.stringMatching(says) },
+      });
+      f.shareAll([share("site", []), share("app", [])]);
+      f.changed();
+      expect(await set()).toMatchObject({ ok: true });
+    });
+
+  scenario("a button that is there and stopped keeps nobody from another change of the Site", async (f) => {
+    f.sql.exec("DELETE FROM wires WHERE who='kim'");
+    const share = (id: string, requirements: readonly object[]) =>
+      ({ id, targetId: id, targetKind: "card", who: "kim", requirements }) as never;
+    const [active] = ENTRIES["a button"];
+    let page = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+    const set = (more: object = {}, yes?: string) => {
+      const headers = { ...page, ...(yes && { [YES_HEADER]: yes }) };
+      const input = { cardId: "site", active: { ...active, ...more } };
+      return f.onPage("kim", null, "/op/site.configure", input, { more: headers });
+    };
+    f.shareAll([share("site", []), share("app", [])]);
+    f.changed();
+    expect(await set()).toMatchObject({ ok: true });
+    f.shareAll([share("site", []), share("app", [{ kind: "page" }])]);
+    f.changed();
+    page = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+    // The change names the card of the button, so it needs the yes of its person, and that is all.
+    const { error } = await set({ kv: true });
+    expect(error).toMatchObject({ code: "confirm" });
+    const { change } = (error as unknown as { question: { change: string } }).question;
+    expect(await set({ kv: true }, change)).toMatchObject({ ok: true });
   });
 });

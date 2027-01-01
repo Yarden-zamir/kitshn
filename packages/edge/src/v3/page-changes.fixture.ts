@@ -299,6 +299,14 @@ export async function lost(
 ): Promise<string[]> {
   const problems: string[] = [];
   page.setDefaultTimeout(8000);
+  /** What kitshn said no to, because a page does not show each no. */
+  let noes: Promise<string>[] = [];
+  page.on("response", (answer) => {
+    const { pathname } = new URL(answer.url());
+    if (!pathname.startsWith("/op/") || answer.ok()) return;
+    const text = answer.text().catch(() => "");
+    noes.push(text.then((body) => `${pathname} ${answer.status()} ${body.slice(0, 300)}`));
+  });
   const load = async () => {
     await page.goto(url);
     await gridOf(page, things).waitFor();
@@ -312,6 +320,7 @@ export async function lost(
     };
     const says = () => page.locator("[role=status]:visible, [role=alert]:visible").allInnerTexts();
     let said: string[] = [];
+    noes = [];
     const at = Date.now();
     try {
       await load();
@@ -334,7 +343,7 @@ export async function lost(
     } catch (error) {
       said = [...new Set([...said, ...(await says())])];
       problems.push(
-        `${name}: ${String(error).split("\n").slice(0, 4).join(" ")} The page says: ${said.join(" / ")}`,
+        `${name}: ${String(error).split("\n").slice(0, 4).join(" ")} The page says: ${said.join(" / ")} kitshn says: ${(await Promise.all(noes)).join(" / ")}`,
       );
     }
   }

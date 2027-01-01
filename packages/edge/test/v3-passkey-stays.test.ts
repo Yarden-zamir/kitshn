@@ -2,10 +2,20 @@
 // passkey that the share of the caller needs is in the request. The judge knows nothing of how kitshn chooses: without the
 // shares that need a passkey, the same call has to get a request too, or the passkey was needed for it.
 import { describe, expect, it } from "vitest";
-import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { actionsOf } from "../src/v3/kernel/exec.ts";
 import { accessToken } from "./access.ts";
-import { type Answer, type Fixture, FILES, approval, origin, scenario } from "./two-approvals.ts";
+import {
+  type Answer,
+  type Fixture,
+  FILES,
+  approval,
+  kimVerifies,
+  machineOf,
+  origin,
+  scenario,
+} from "./two-approvals.ts";
 import { manifestOf } from "./site.ts";
 
 const rng = (seed: number) => () => {
@@ -194,5 +204,41 @@ describe.each(RUNS)("%s, by %s", (what, way) => {
       [both, all - both].every((times) => times > 0),
       `${both} of ${all} ${JSON.stringify(refused.splice(0))}`,
     ).toBe(true);
+  });
+});
+
+describe("an Action on a machine that its person holds only with a passkey, and the card without one", () => {
+  const nightly = { title: "Nightly", level: "use", run: ["true"] };
+  const on = (id: string, requirements: readonly unknown[]) =>
+    ({ id, targetId: id, targetKind: "card", who: "kim", requirements }) as never;
+  const start = (f: Fixture, machine: readonly unknown[] | null) => {
+    machineOf(f);
+    const workload = { driver: "compose", status: "online" };
+    putCard(f.sql, card("tool", { roomId: "garden", placeId: "box", capabilities: { workload } } as never));
+    f.shareAll([on("tool", []), ...(machine ? [on("box", machine)] : [])]);
+    f.changed();
+  };
+  for (const [how, more] of Object.entries({ "by itself": { schedule: "0 3 * * *" }, "by hand": {} }))
+    scenario(`is set up after the passkey: it starts ${how}`, async (f) => {
+      start(f, [VERIFY]);
+      const actions = { nightly: { ...nightly, ...more } };
+      const set = () => f.own("kim", "actions.configure", { cardId: "tool", actions });
+      const asked = await set();
+      // Nobody else has to say yes to it.
+      expect(asked, JSON.stringify(asked)).toMatchObject({ askId: expect.any(String), onlyCaller: true });
+      expect(actionsOf(getCard(f.sql, "tool")!)).toEqual({});
+      await kimVerifies(f, asked.askId!);
+      expect(await set()).toMatchObject({ ok: true });
+      expect(actionsOf(getCard(f.sql, "tool")!)).toMatchObject({ nightly: { grantedBy: "kim" } });
+    });
+  scenario("asks nobody for a passkey that would not help", async (f) => {
+    start(f, null);
+    const actions = { nightly };
+    const refused = await f.own("kim", "actions.configure", { cardId: "tool", actions });
+    expect(refused.askId).toBeUndefined();
+    expect(refused.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("need exec.run on the machine"),
+    });
   });
 });

@@ -253,12 +253,11 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           const actions = input.append ?? input.actions ?? {};
           const caller = { memberId, passkey: context.caller.passkey ?? false, preview };
           // The gate compared what the caller lacks with what everybody approved, in this turn.
-          const { graph, card, all } = checked(
-            input,
-            caller,
-            context.now,
-            request === undefined ? undefined : [],
-          );
+          const lacks: Requirement[] = [];
+          const { graph, card, all } = checked(input, caller, context.now, lacks);
+          // `beforeAsk` refused already what the caller does not hold with their passkey either.
+          if (request === undefined && lacks.length > 0)
+            throw new PluginError("passkey", "Confirm with your passkey.", lacks);
           if (input.again !== undefined) {
             if (stillRuns(config.sql, graph, card, input.again, context.now)) return { changeId: NO_CHANGE };
             const next = againAction(card, input.again, memberId, request);
