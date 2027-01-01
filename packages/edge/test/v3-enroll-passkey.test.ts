@@ -196,7 +196,9 @@ scenario(
     expect(f.people()).toEqual([ANA, "bob@example.com"]);
     const { id } = f.rows.policies.find(({ name }) => name === POLICY)!;
     theirs.policies.push({ id, decision: "allow", precedence: 2 });
-    f.passes(25 * HOUR);
+    // Whoever runs the installer again right after that does not wait for the look of the day.
+    f.passes(2 * 60_000);
+    expect(await f.says()).toEqual({ launcher: null, error: null, refused: false });
     await f.settle();
     expect(await f.says()).toEqual({ launcher: "opens", error: null, refused: false });
     expect(enrollmentRead(f.sql, Date.now())).toBeNull();

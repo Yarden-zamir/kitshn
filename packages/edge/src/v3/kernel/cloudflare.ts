@@ -649,6 +649,14 @@ export function enrollmentKnown(sql: SqlStorage): EnrollmentKnown | null {
   const text = store.getMeta(sql, ENROLLMENT_KEY);
   return text === null ? null : Option.getOrNull(decodeEnrollment(text));
 }
+/** As `enrollmentKnown`, for the installer: null while a new look is due. Somebody may just have added the policy. */
+export function enrollmentNow(sql: SqlStorage, now: number): EnrollmentKnown | null {
+  const known = enrollmentKnown(sql);
+  if (known === null || known.at === 0) return null;
+  if (known.launcher.opens || known.at + BACKOFF_BASE_MS > now) return known;
+  store.putMeta(sql, ENROLLMENT_KEY, JSON.stringify({ ...known, at: 0 }));
+  return null;
+}
 /** What Health says of it. */
 export function enrollmentRead(sql: SqlStorage, now: number): InstallationRead["enrollment"] {
   const known = enrollmentKnown(sql);

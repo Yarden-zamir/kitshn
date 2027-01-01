@@ -376,6 +376,7 @@ import {
   type CloudflareConfig,
   cfWaits,
   enrollmentKnown,
+  enrollmentNow,
   enrollmentRead,
   endCfWaits,
 } from "./cloudflare.ts";
@@ -8470,7 +8471,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           error: "kitshn may not change Cloudflare. Set KITSHN_V3_RECONCILE=1.",
           refused: true,
         };
-      const known = enrollmentKnown(sql);
+      const known = enrollmentNow(sql, Date.now());
       const wait = cfWaits(sql).enrollment;
       if (known === null && !wait) await this.reconcileSoon();
       return {
