@@ -158,12 +158,10 @@ export async function fixture(
   /** Whom a message about a request goes to. */
   const told: string[] = [];
   const runtime: RuntimePolicy = {
-    enabled: () => true,
     stage: ({ prompts }) => {
       for (const { leaves } of prompts) told.push(...leaves);
       return undefined;
     },
-    sharing: { extendedWrites: () => true },
     allowed: () => flags.issuers,
     // A provider that is there for the first look at the shares, and gone for the request itself.
     providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),

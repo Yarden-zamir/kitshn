@@ -16,6 +16,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type PersonGraph,
   type RuleGraph,
   PRIVATE_ROOM_ID,
   type Level,
@@ -347,7 +348,7 @@ export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | 
  * - ends no earlier than `grant`.
  */
 export function holdsGrant(
-  graph: RuleGraph,
+  graph: PersonGraph,
   holder: MemberId,
   passkey: boolean,
   grant: WireGrant,

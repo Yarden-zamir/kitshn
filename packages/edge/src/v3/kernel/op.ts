@@ -256,7 +256,7 @@ import {
   afterOf,
   leavesNothing,
   rebuild,
-  type RuleGraph,
+  type PersonGraph,
   line,
   isPlaceCard,
   defaultPlaceOf,
@@ -890,7 +890,7 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for a call without a login. null while they are off. */
+  /** Combined approvals for a call without a login. */
   readonly combined?: () => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
@@ -1189,7 +1189,7 @@ async function runUnshown(
     if (identity) {
       if (
         identity.sessions.sql !== storage.sql ||
-        !identity.enabled() ||
+        !identity.stillValid() ||
         (identity.parentId !== undefined && !identity.parentId) ||
         caller.plugin ||
         caller.siteButton ||
@@ -5377,7 +5377,7 @@ export function requireDeploy(
  * stays refused, as for a missing Room.
  */
 export function askableVerdict(
-  graph: RuleGraph,
+  graph: PersonGraph,
   { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   askable: readonly Requirement[],

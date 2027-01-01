@@ -183,7 +183,7 @@ const combinedFor = (storage: DurableObjectStorage) => {
     trustVersion: () => "1",
     passkeyPolicyConfirmed: () => true,
   } as never);
-  return deployRequests({ sessions, enabled: () => true, stage: () => undefined });
+  return deployRequests({ sessions, stage: () => undefined });
 };
 
 /** One map after the other in one database. Answers what somebody got that nobody involved could give. */

@@ -695,7 +695,7 @@ async function runOnce(
       plan.session === null ? command : undefined,
       several &&
         ((call, rule) => {
-          const combined = plugins.identityRequest?.enabled() || plugins.combined?.();
+          const combined = plugins.identityRequest || plugins.combined?.();
           if (offered && combined) throw new WithoutInput();
           return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check(true) }, rule);
         }),

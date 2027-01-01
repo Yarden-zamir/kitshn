@@ -50,8 +50,8 @@ export type Authenticated = {
   sentBy?: StartedBy | undefined;
 };
 export interface Kernel {
-  /** Enforce the storage and rollout gate before reading private state. */
-  enabled(): boolean;
+  /** false: who calls is not the one any more who was let in (`operationRequest`). */
+  stillValid?: (() => boolean) | undefined;
   paused?(): boolean;
   browser?: BrowserVerifier;
   source(): Source;
@@ -487,7 +487,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   const requests = new Requests(s.store, authority, still);
   const { identity, login } = auth;
   function context() {
-    allow(kernel.enabled() === true, { reason: "no-approvals" });
+    allow(kernel.stillValid?.() !== false, { reason: "no-approvals" });
     const source = authority.source();
     const actor = source.actor(identity.memberId);
     allow(actor && (!login || live(s, login.sessionRef, actor.leaf)), { reason: "signed-out" });
@@ -765,7 +765,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     attest,
     signedChallenge: (response: RequestResponse, providerId: string) => signed(response, providerId).c,
     promptView(id: string) {
-      steady(kernel.enabled() === true);
       const actor = authority.source().actor(identity.memberId);
       return actor ? requests.read(id, actor, s.now()) : null;
     },
@@ -856,32 +855,25 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
   const requests = new Requests(s.store, authority);
   return {
     readers: (...call: Parameters<ReturnType<typeof index>["readers"]>) =>
-      kernel.enabled() === true ? authority.source().readers(...call) : null,
-    givers: (...call: Parameters<ReturnType<typeof index>["givers"]>) =>
-      kernel.enabled() === true ? authority.source().givers(...call) : [],
+      authority.source().readers(...call),
+    givers: (...call: Parameters<ReturnType<typeof index>["givers"]>) => authority.source().givers(...call),
     staysWithin: (...call: Parameters<ReturnType<typeof index>["staysWithin"]>) =>
-      kernel.enabled() === true && authority.source().staysWithin(...call),
+      authority.source().staysWithin(...call),
     asksLess: (...call: Parameters<ReturnType<typeof index>["asksLess"]>) =>
-      kernel.enabled() === true && authority.source().asksLess(...call),
-    owners: (now: number) => (kernel.enabled() === true ? authority.source().owners(now) : []),
+      authority.source().asksLess(...call),
+    owners: (now: number) => authority.source().owners(now),
     verifies: (...call: Parameters<ReturnType<typeof index>["verifies"]>) =>
-      kernel.enabled() === true && authority.source().verifies(...call),
-    nextDue: () => (kernel.enabled() === true ? requests.nextDue() : null),
-    sweep: () => {
-      if (kernel.enabled() === true) requests.sweep(s.now());
-    },
+      authority.source().verifies(...call),
+    nextDue: () => requests.nextDue(),
+    sweep: () => requests.sweep(s.now()),
     stale: (id: string) => requests.stale(id, s.now()),
-    holds: (id: string, at = s.now()) => kernel.enabled() === true && requests.holds(id, at),
-    couldStill: (id: string, needs: Needs, at: number) =>
-      kernel.enabled() === true && requests.couldStill(id, needs, at),
+    holds: (id: string, at = s.now()) => requests.holds(id, at),
+    couldStill: (id: string, needs: Needs, at: number) => requests.couldStill(id, needs, at),
     parts: <T extends { readonly needs: Needs; readonly part?: Part }>(
       id: string,
       all: readonly T[],
       at: number,
     ) => requests.parts(id, all, at),
-    confirm: (id: string) => {
-      steady(kernel.enabled() === true);
-      return requests.confirm(id);
-    },
+    confirm: (id: string) => requests.confirm(id),
   };
 }

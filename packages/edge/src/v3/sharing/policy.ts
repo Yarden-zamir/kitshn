@@ -54,9 +54,8 @@ import { uuid, type Proposal, type Pin } from "./proposal.ts";
 import { sameTrust, trustAfter, trustLines, whatEnds } from "./trust.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
-export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stage"> {
+export interface SharingHooks extends Pick<Kernel, "browser" | "stage"> {
   askKey: Uint8Array;
-  extendedWrites(): boolean;
   /** Live enrollment and route capability, including identity generation and device revocations. */
   methods(leaf: MemberId): readonly VerificationMethod[];
   /** Check issuer, key, predicate, subject, maximum lifetime and revocation against installed adapters. */

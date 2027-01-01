@@ -29,7 +29,7 @@ async function fixture(storage: DurableObjectStorage) {
   migrateV3(storage);
   migrateV3(storage, "activate-identity");
 
-  const state = { now: 1800000000000, writes: true, allowed: false, capable: true };
+  const state = { now: 1800000000000, allowed: false, capable: true };
   for (const id of ["ana", "bob", "carol"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.org", body: {} });
   putCard(sql, card("app"));
@@ -76,8 +76,6 @@ async function fixture(storage: DurableObjectStorage) {
   });
   const hooks: SharingHooks = {
     askKey: crypto.getRandomValues(new Uint8Array(32)),
-    enabled: () => true,
-    extendedWrites: () => state.writes,
     methods: (id) =>
       state.capable || id !== "bob"
         ? [{ id: "access-passkey", assurance: "access-session", boundsConfirmed: true }]
@@ -157,7 +155,6 @@ test("blocks unauthorized, disabled, tampered, paused and outdated edits", async
   hooks,
   edit,
   login,
-  state,
 }) => {
   const bob = apiOf(s, hooks, await login("bob"));
   expect(bob.snapshot()).toMatchObject({ wires: [], manageTrust: false, extendedWrites: false });
@@ -166,10 +163,6 @@ test("blocks unauthorized, disabled, tampered, paused and outdated edits", async
   const review = await api.review(edit());
   expect(api.same(review)).toBe(true);
   expect(api.same({ ...review, reviewKey: "different" })).toBe(false);
-  state.writes = false;
-  expect(api.snapshot().extendedWrites).toBe(false);
-  expect(api.same(review)).toBe(false);
-  state.writes = true;
   putMeta(sql, "pause_mode", "pause");
   expect(api.same(review)).toBe(false);
   putMeta(sql, "pause_mode", "off");
@@ -353,9 +346,6 @@ test("each refused review says why", async ({ api, sql, state, base, wire }) => 
   ).rejects.toMatchObject(because("nothing-changed"));
   putMeta(sql, "pause_mode", "pause");
   await at(wire).toMatchObject(because("paused"));
-  putMeta(sql, "pause_mode", "off");
-  state.writes = false;
-  await at(wire).toMatchObject(because("no-approvals"));
 });
 for (const drift of ["target", "old Wire", "generation"] as const)
   test("a review says something else after a change of the " + drift, async (f) => {

@@ -23,12 +23,10 @@ import { trustAfter } from "./trust.ts";
 import { checkKeys, type Pin, type Proposal } from "./proposal.ts";
 
 const names = new Intl.ListFormat("en", { type: "conjunction" });
-function enabled(h: SharingHooks) {
-  return h.enabled() === true && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
-}
+const hasKey = (h: SharingHooks) => h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 /** Why this kitshn takes no change of sharing now, or null. During a Pause it still takes a share away. */
 function blocked(s: Sessions, h: SharingHooks): "no-approvals" | "paused" | null {
-  if (!enabled(h) || h.extendedWrites() !== true) return "no-approvals";
+  if (!hasKey(h)) return "no-approvals";
   return pauseModeOf(s.sql) === "off" ? null : "paused";
 }
 
@@ -127,7 +125,7 @@ export async function sharingRoute(
 ) {
   const member = identity.memberId;
   const authenticate = () => {
-    allow(enabled(h), { reason: "no-approvals" });
+    allow(hasKey(h), { reason: "no-approvals" });
     allow(login && live(s, login.sessionRef, member), { reason: "signed-out" });
   };
   authenticate();

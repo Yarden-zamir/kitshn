@@ -333,7 +333,7 @@ async function signedIn(storage: DurableObjectStorage) {
     .sign(privateKey);
   const { session } = await sessions.authenticate(token);
   const login = { sessionRef: session.id, device: "CLI" };
-  const hooks = { sessions, enabled: () => true, stage: () => undefined };
+  const hooks = { sessions, stillValid: () => true, stage: () => undefined };
   return {
     login: sessions.starter(session.id),
     plugins: { identityRequest: { ...hooks, login }, combined: () => deployRequests(hooks, login) },

@@ -12,9 +12,8 @@ Object.assign(ProductionKitshnV3.prototype, {
     possible: () => true,
     takesProvider: () => false,
   }),
-  identityBindings(this: { env: V3Env; installationPolicy(): { enabled(): boolean } }) {
+  identityBindings(this: { env: V3Env; installationPolicy(): object }) {
     const runtime = this.installationPolicy();
-    if (!runtime.enabled()) return null;
     const { KITSHN_HOST: host, ACCESS_ADMIN_AUD: admin, ACCESS_PASSKEY_AUD: step } = this.env;
     const bindings = testBindings(publishedKeys());
     return {

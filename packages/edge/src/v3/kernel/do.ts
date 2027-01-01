@@ -1002,12 +1002,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Made with the plugins, before any machine connects. */
   private release: ReturnType<typeof releasePlugin> | undefined;
 
-  /** null while combined approvals are off. */
+  /** null: this kitshn has no settings for logins. */
   private combined(): { runtime: Transport; hooks: ReturnType<typeof operations> } | null {
     // Where they never ran, nothing else is read.
     const runtime = this.identityRuntime();
     const policy = runtime?.bindings.runtime;
-    return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
+    return runtime && policy ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
   private deployRequests(
@@ -1171,7 +1171,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       dispatch: async (s, actor, caller, name, input, body, requestId, parentId) => {
         const identity = operationRequest(s, policy, actor, parentId);
         if (
-          !identity.enabled() ||
+          !identity.stillValid() ||
           actor.member !== caller.memberId ||
           (parentId !== undefined && IN_ITS_STATE.has(name))
         )
@@ -6398,7 +6398,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const beside =
         forwarded.value.passkey &&
         forwarded.value.login !== undefined &&
-        this.identityBindings()?.runtime?.enabled() === true;
+        this.identityBindings()?.runtime !== undefined;
       const handle = beside ? namedLogin(request.headers) : undefined;
       const has = handle === undefined ? null : (this.identityRuntime()?.sessions.memberOf(handle) ?? null);
       // Only where neither login is of the person on the page. Else the two logins differ, and a new page repairs nothing.
@@ -6454,7 +6454,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       !passive &&
       parentId === undefined &&
       ![ATTEST_HEADER, PLUGIN_HEADER].some((h) => request.headers.has(h)) &&
-      this.identityRuntime()?.bindings.runtime?.enabled() === true;
+      this.identityRuntime()?.bindings.runtime !== undefined;
     const automated =
       forwarded.value.verifier !== "person" &&
       postOp &&
@@ -6656,7 +6656,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (mapRuntime) {
       const member = store.leafIdOf(sql, "person", forwardedCaller.externalId);
       if (
-        !mapRuntime.enabled() ||
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
@@ -6872,7 +6871,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             {
               ...hooks,
               login: null,
-              enabled: () => hooks.enabled() && unattendedGraph(sql) === graph,
+              stillValid: () => unattendedGraph(sql) === graph,
               ...(parentId === undefined ? {} : { parentId }),
             },
           );
@@ -7625,7 +7624,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (machine || caller.plugin || caller.preview || !hasLoginCookie(headers)) return undefined;
     const runtime = this.identityRuntime();
     const policy = runtime?.bindings.runtime;
-    if (!runtime || !policy?.enabled()) return undefined;
+    if (!runtime || !policy) return undefined;
     const { sessions } = runtime;
     const session = pageSession(request, sessions, caller.memberId);
     if (session === null) return undefined;
@@ -8379,8 +8378,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const requestDue = identity?.requests?.nextDue() ?? null;
     const github = this.githubHook.nextDue();
     const check = this.checkDue();
-    const promptDue =
-      identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
+    const promptDue = identity?.requests?.deliveries && identity.bindings.runtime ? nextPromptDue(sql) : null;
     const next = (time: number | null, served = this.alarmBegan) =>
       time === null || time > now ? time : time > served ? now : late;
     const times = [
@@ -8717,7 +8715,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           if (
             !maintenance &&
             identity.requests?.deliveries &&
-            identity.bindings.runtime?.enabled() &&
+            identity.bindings.runtime &&
             (nextPromptDue(this.ctx.storage.sql) ?? Infinity) <= now
           ) {
             await storage.put(resume, true);

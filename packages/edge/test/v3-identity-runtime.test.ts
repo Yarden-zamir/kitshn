@@ -543,7 +543,7 @@ scenario(
 
 scenario(
   "a share after an approval is there once, however often it is sent",
-  async ({ login, admin, sql, snapshot, flags }) => {
+  async ({ login, admin, sql, snapshot }) => {
     putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
     putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
     const jo = await login("jo");
@@ -554,9 +554,6 @@ scenario(
       manageTrust: false,
       extendedWrites: false,
     });
-    flags.writes = false;
-    expect((await snapshot()).extendedWrites).toBe(false);
-    flags.writes = true;
     const requestId = crypto.randomUUID();
     const proposal = {
       viewer: "jo",

@@ -104,7 +104,7 @@ async function fixture(storage: DurableObjectStorage) {
     },
   };
   const kernel: Kernel = {
-    enabled: () => state.enabled,
+    stillValid: () => state.enabled,
     source: () => ({
       input: {
         ...world([], {
