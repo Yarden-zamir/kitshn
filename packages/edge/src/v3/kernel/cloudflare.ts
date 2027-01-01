@@ -41,7 +41,15 @@ import {
   type KitshnAppListing,
   type ReconcileResult,
 } from "../reconcile/engine.ts";
-import { syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
+import type { InstallationRead } from "../shared/reads.ts";
+import {
+  ENROLLMENT_LOOK_MS,
+  ENROLLMENT_POLICY_NAME,
+  TURNED_ON_AGAIN_MS,
+  syncEnrollment,
+  type EnrollmentKnown,
+} from "../reconcile/enroll-passkey.ts";
+import { emailsOf, syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
 import { liveRules, rulesOf } from "../reconcile/tunnel-rules.ts";
 import { adminPeople, syncAdminApp } from "../reconcile/admin.ts";
 import {
@@ -104,6 +112,8 @@ export interface CloudflareConfig {
   readonly reservedHosts: ReadonlySet<string>;
   /** The admin host (`KITSHN_HOST`), lowercase: the people of `kitshn admin` and the `/public/op` Bypass follow the graph. */
   readonly adminHost?: string | null;
+  /** The address of the Access team, where people register a passkey. */
+  readonly team?: string | null;
 }
 
 /** Why the address of a page in the included domain does not open as the map says, by card. null without that domain. */
@@ -617,6 +627,57 @@ async function reconcileFreshPasskey(
   });
 }
 
+/** The `meta` key of what kitshn knows of the App Launcher, where people register a passkey (`enroll-passkey.ts`). */
+const ENROLLMENT_KEY = "v3_cf_enrollment";
+const decodeEnrollment = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      at: Schema.Number,
+      policyId: Schema.String,
+      people: Schema.Array(Schema.String),
+      launcher: Schema.Struct({
+        id: Schema.String,
+        kind: Schema.Literals(["ours", "foreign"]),
+        opens: Schema.Boolean,
+      }),
+      again: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+);
+/** null: kitshn has not been through with it once. */
+export function enrollmentKnown(sql: SqlStorage): EnrollmentKnown | null {
+  const text = store.getMeta(sql, ENROLLMENT_KEY);
+  return text === null ? null : Option.getOrNull(decodeEnrollment(text));
+}
+/** What Health says of it. */
+export function enrollmentRead(sql: SqlStorage, now: number): InstallationRead["enrollment"] {
+  const known = enrollmentKnown(sql);
+  const policy = ENROLLMENT_POLICY_NAME;
+  if (known?.launcher.kind === "foreign" && !known.launcher.opens) return { state: "foreign", policy };
+  return known?.again !== undefined && known.again + TURNED_ON_AGAIN_MS > now
+    ? { state: "again", policy }
+    : null;
+}
+/** The same people as `kitshn fresh passkey`. Returns when it looks again. */
+async function reconcileEnrollment(
+  sql: SqlStorage,
+  graph: Graph,
+  { client, team, adminHost: host }: CloudflareConfig,
+  now: number,
+): Promise<number | null> {
+  const people = emailsOf(freshPasskeyPolicy(graph, now, currentProjection(sql))?.include);
+  if (!team || !host || !people || people.length === 0) return null;
+  const before = enrollmentKnown(sql);
+  let known = before;
+  const waits = await unlessItWaits(sql, "enrollment", people, now, async () => {
+    const synced = await syncEnrollment({ people, team, host, known: before, client, now });
+    ({ known } = synced);
+    if (known !== null && known !== before) store.putMeta(sql, ENROLLMENT_KEY, JSON.stringify(known));
+    return synced.error;
+  });
+  return waits ?? (known && known.at + ENROLLMENT_LOOK_MS);
+}
+
 /** The `meta` key of what kitshn knows of the `kitshn admin` application in Cloudflare (`admin.ts`). */
 const ADMIN_KEY = "v3_cf_admin";
 const decodeAdmin = Schema.decodeUnknownOption(
@@ -1037,6 +1098,8 @@ export async function reconcileCloudflare(input: {
   checkSnapshot();
   const admin = await reconcileAdmin(sql, graph, config, now);
   checkSnapshot();
+  const enrollment = await reconcileEnrollment(sql, graph, config, now);
+  checkSnapshot();
   const leftovers = await reconcileLeftovers(sql, config, plan.objects, reads + result.calls, now);
   // An old application can let people of before in on the address of a card, so that card waits for it.
   for (const { hostname, cardId } of exposures)
@@ -1063,7 +1126,7 @@ export async function reconcileCloudflare(input: {
   const done = leftovers.open !== null && (accessApps !== null || plan.heldTunnels.length === 0);
   const retryAt = Math.min(
     now + (accessApps !== null || plan.heldTunnels.length === 0 ? retryIn : BACKOFF_BASE_MS),
-    ...[freshPasskey, admin, leftovers.retryAt].map((at) => at ?? Infinity),
+    ...[freshPasskey, admin, enrollment, leftovers.retryAt].map((at) => at ?? Infinity),
   );
   if (retryAt === Infinity) return { ...result, heldCards };
   return {

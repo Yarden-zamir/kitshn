@@ -688,6 +688,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
       ),
       adminHost: env.KITSHN_HOST.toLowerCase() || null,
+      team: env.ACCESS_TEAM_DOMAIN || null,
     };
   }
 
@@ -1934,6 +1935,8 @@ export async function relaySession(
 
 /** Below the public Access path `/deploy`, so the bootstrap needs no new application. */
 const CHECK_PATH = "/deploy/check";
+/** `POST`, with the same key: whether the owners can register the passkey that their first visit needs. */
+const ENROLLMENT_PATH = "/deploy/passkeys";
 /** The word `key` in the name keeps the value out of Workers Logs. */
 const CHECK_HEADER = "x-kitshn-check-key";
 
@@ -2244,6 +2247,14 @@ const routes = {
     // Before the host test, because an update may change the admin host. A call without the key goes on as any other.
     if (url.pathname === CHECK_PATH && holdsCheckKey(request, env.KITSHN_CHECK_KEY))
       return updateCheck(env, env.KITSHN.getByName("kitshn"));
+    if (
+      url.pathname === ENROLLMENT_PATH &&
+      request.method === "POST" &&
+      holdsCheckKey(request, env.KITSHN_CHECK_KEY)
+    )
+      return Response.json(await env.KITSHN.getByName("kitshn").passkeyEnrollment(), {
+        headers: { "cache-control": "no-store" },
+      });
     if (url.hostname === env.KITSHN_HOST && url.pathname === "/stop") {
       if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
       return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD));

@@ -6,6 +6,7 @@ import {
   changes,
   finish,
   look,
+  ENROLLMENT_POLICY,
   MARKER,
   TestAccount,
   update,
@@ -198,6 +199,20 @@ it("leaves what Cloudflare itself made, and a tunnel that is gone already", asyn
   cloudflare.lists["cfd_tunnel"]!.push({ id: "t", name: "kitshn box", deleted_at: "2027-01-01" });
   await (await open()).clean(quiet);
   expect(cloudflare.writes).toEqual([]);
+});
+
+it("takes the App Launcher of kitshn out again, whatever Cloudflare calls it, and no other one", async () => {
+  const account = await open();
+  await account.mark();
+  const launcher = (...names: string[]) => {
+    const policies = names.map((name) => ({ id: name, name, decision: "allow" }));
+    cloudflare.lists["apps"] = [{ id: "l", name: "App Launcher", type: "app_launcher", policies }];
+  };
+  launcher(ENROLLMENT_POLICY, "Staff");
+  expect((await account.list()).map(({ name }) => name)).toEqual([MARKER]);
+  launcher(ENROLLMENT_POLICY);
+  await account.clean(quiet);
+  expect(cloudflare.lists["apps"]).toEqual([]);
 });
 
 it("names each list that it cannot read, and all that is missing, in one go", async () => {

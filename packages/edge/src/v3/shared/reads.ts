@@ -144,6 +144,11 @@ export interface InstallationRead {
   }[];
   /** Why no passkey counts now, and what an owner does about it. */
   readonly passkeyLogin: { readonly text: string; readonly at: "account" | "token" | "app" | "setup" } | null;
+  /**
+   * Why somebody who needs a passkey cannot register one in the App Launcher. `foreign`: it is not of kitshn, and lacks the
+   * policy `policy`. `again`: somebody took it away, and kitshn turned it on again. null: it is as it has to be.
+   */
+  readonly enrollment: { readonly state: "foreign" | "again"; readonly policy: string } | null;
   /** The shares that gave nothing until kitshn changed over to combined approvals, for four weeks. */
   readonly sharesSinceMove: readonly string[];
   /** Every full control of kitshn asks for a passkey, so a broken passkey login leaves nobody who can change it. */

@@ -2010,10 +2010,71 @@ if [ "${1:-}" != --google-login ] && { [ "${copy_key:-}" = given ] || has_secret
   fi
 fi
 
+# enrollment: where the owners register the passkey that their first visit needs (access/register-a-passkey). The Worker turns
+# the App Launcher on, and this call lets a new kitshn begin with that, because nobody gets in before. It prints opens, foreign
+# or nothing. A new address can take a while, so it asks for two minutes. `older`: this version does not know the question.
+enrollment() {
+  rm -f "$WORK/enrollment"
+  if ! grep -q "/deploy/passkeys" "$WORK/bundle/worker.js"; then
+    printf older
+    return
+  fi
+  tries=0
+  while :; do
+    status=$(curl -sS --max-time 10 -o "$WORK/enrollment" -w '%{http_code}' -X POST "https://$KITSHN_HOST/deploy/passkeys" \
+      -H "x-kitshn-check-key: $CHECK_KEY" 2>/dev/null) || status=""
+    launcher=""
+    if [ "$status" = 200 ]; then
+      launcher=$(jq -r '.launcher // empty' "$WORK/enrollment" 2>/dev/null) || launcher=""
+      [ -z "$launcher" ] || break
+      # Cloudflare refused it. kitshn tries again by itself, and waiting here changes nothing.
+      ! jq -e '.refused == true' "$WORK/enrollment" >/dev/null 2>&1 || break
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 40 ] || break
+    sleep 3
+  done
+  printf '%s' "$launcher"
+}
+
+say "Where the people of this kitshn register a passkey"
+launcher=$(enrollment)
+code=0
+case "$launcher" in
+opens) kept "the App Launcher is open for whoever needs a passkey here" ;;
+foreign) say "  note:    your team has an App Launcher of its own, and kitshn does not change it" ;;
+older) say "  note:    this version of kitshn does not turn on the App Launcher" ;;
+*) say "  note:    the App Launcher is not ready yet" ;;
+esac
+
 say ""
 say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
-say "First login: register a passkey or a security key in the App Launcher, https://$TEAM (K-1206)."
-say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
+case "$launcher" in
+opens)
+  say "First login: register a passkey or a security key at https://$TEAM/AddMfaDevice (K-1206)."
+  say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
+  ;;
+foreign)
+  say ""
+  say "ONE STEP IS LEFT, or whoever has no passkey yet does not get in, you included:"
+  say "  Cloudflare dashboard, Zero Trust, Access controls, Access settings, App Launcher, Manage:"
+  say "  add the policy \"kitshn passkey enrollment\". kitshn keeps its list of people."
+  say "Then register a passkey or a security key at https://$TEAM/AddMfaDevice (K-1206), and open https://$KITSHN_HOST."
+  ;;
+older)
+  say "In a new team, turn on the App Launcher first, or nobody can register a passkey: Cloudflare dashboard, Zero Trust,"
+  say "Access controls, Access settings, App Launcher, Manage. Add a policy that allows your email."
+  say "Then register a passkey or a security key at https://$TEAM (K-1206), and open https://$KITSHN_HOST."
+  ;;
+*)
+  printf 'kitshn: one thing is missing. Nobody can register a passkey yet, so whoever has none does not get in, you included.\n' >&2
+  problem=$(jq -r '.error // empty' "$WORK/enrollment" 2>/dev/null) || problem=""
+  [ -z "$problem" ] || printf 'kitshn: Cloudflare said: %s\n' "$problem" >&2
+  printf 'kitshn: wait a few minutes and run this script again with the same settings. It changes nothing that works already.\n' >&2
+  # An update works all the same for everybody who has a passkey.
+  [ "$settings" != "{}" ] || code=5
+  ;;
+esac
 if [ -n "$COPY" ]; then
   say ""
   say "kitshn came back closed. Only $KITSHN_OWNER_EMAILS gets in, public pages ask for a login, and nobody can change anything."
@@ -2023,7 +2084,7 @@ if [ -n "$COPY" ]; then
     say "Every secret needs a new value. Nobody could check the file, so look at each owner."
   fi
   say "This kitshn has a recovery key of its own. Save it: kitshn op copies.recovery_key '{}' --passkey"
-  exit 0
+  exit "$code"
 fi
 if [ -z "$DEPLOY_OWNER_IDS" ]; then
   say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner. Each new app of its repos then asks you once."
@@ -2035,3 +2096,4 @@ elif [ -z "$R2" ]; then
 else
   say "To make your first site, open https://kitshn.com/install/#deploy"
 fi
+exit "$code"

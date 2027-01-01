@@ -99,6 +99,7 @@ export function useHealth(props: HealthReadProps) {
           oldPrograms: owner ? (dataOf(installation.state)?.oldPrograms ?? null) : null,
           version: owner ? (dataOf(installation.state)?.version ?? null) : null,
           passkeyLogin: owner ? (dataOf(installation.state)?.passkeyLogin ?? null) : null,
+          enrollment: owner ? (dataOf(installation.state)?.enrollment ?? null) : null,
           passkeyOnly: owner && dataOf(installation.state)?.passkeyOnly === true,
           sharesSinceMove: owner ? (dataOf(installation.state)?.sharesSinceMove ?? []) : [],
           returned: left ? dataOf(returned.state) : null,

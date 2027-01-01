@@ -54,6 +54,14 @@ const OURS = /^kitshn([ -]|$)/;
  * https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/
  */
 const CLOUDFLARES = new Set(["app_launcher", "warp", "cloudflare", "onetimepin"]);
+/** As in `reconcile/enroll-passkey.ts`. */
+export const ENROLLMENT_POLICY = "kitshn passkey enrollment";
+/** Cloudflare may give the App Launcher a name of its own, so its policies say whose it is, as for kitshn. */
+const isLauncherOfKitshn = ({ type, policies }: Row) =>
+  type === "app_launcher" &&
+  Array.isArray(policies) &&
+  policies.length > 0 &&
+  policies.every((policy: Row) => policy["name"] === ENROLLMENT_POLICY);
 const isCloudflares = ({ name, type = "" }: Thing) => CLOUDFLARES.has(type) && !OURS.test(name);
 /** Before each new try of a read: more than three minutes in all, because Access can answer 504 for a while. */
 const PAUSES_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000, 90_000];
@@ -180,7 +188,11 @@ export class TestAccount {
         .filter((row) => !row["deleted_at"])
         .map((row) => ({
           kind,
-          name: typeof row[name] === "string" ? row[name] : "",
+          name: isLauncherOfKitshn(row)
+            ? "kitshn App Launcher"
+            : typeof row[name] === "string"
+              ? row[name]
+              : "",
           path: `${path}/${encodeURIComponent(String(row[id]))}`,
           ...(typeof row["type"] === "string" && { type: row["type"] }),
         })),

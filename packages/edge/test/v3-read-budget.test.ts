@@ -1284,6 +1284,10 @@ it("keeps alarm settings local to the object", () =>
 it("restores the earliest token and object retries after a deploy loses the alarm", () =>
   alarmTest(async ({ wake, sql, armed, advance }) => {
     const restart = () => wake({ reconcile: true });
+    // One that never looked at the App Launcher wakes at once.
+    const launcher = { id: "l", kind: "ours", opens: true };
+    const known = { at: Date.now(), policyId: "p", people: ["sam@example.com"], launcher };
+    store.putMeta(sql, "v3_cf_enrollment", JSON.stringify(known));
     await restart();
     const token = Date.now() + 12 * 60_000;
     const object = Date.now() + 5 * 60_000;

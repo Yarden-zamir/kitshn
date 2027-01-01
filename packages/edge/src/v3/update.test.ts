@@ -343,7 +343,7 @@ async function update(
     );
     mkdirSync(join(bundle, "assets", "ab"), { recursive: true });
     writeFileSync(join(bundle, "assets", "ab", ASSET), "a");
-    writeFileSync(join(bundle, "worker.js"), "export default {};");
+    writeFileSync(join(bundle, "worker.js"), "export default {};//deploy/passkeys");
     if (needs !== null) writeFileSync(join(bundle, "needs-reader"), needs + "\n");
     if (commitTime !== null) writeFileSync(join(bundle, "commit-time"), commitTime + "\n");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
