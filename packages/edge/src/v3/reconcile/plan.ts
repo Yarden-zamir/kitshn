@@ -188,6 +188,9 @@ export interface AccessAppListing {
   readonly name: string;
   readonly domain: string;
   readonly aud: string;
+  /** Such as `self_hosted`, or `app_launcher` for the one of the account. */
+  readonly type?: string;
+  readonly allowed_idps?: readonly string[] | null;
   readonly self_hosted_domains?: readonly string[];
   readonly destinations?: { type: string; uri: string }[];
   /** The API lists the id and precedence of each policy too; the K-1623 cache keeps the decision only. */
@@ -203,6 +206,14 @@ export interface AccessPolicyListing {
   readonly id: string;
   readonly name: string;
   readonly include?: readonly unknown[] | null;
+  readonly decision?: string;
+  readonly require?: readonly unknown[] | null;
+  readonly exclude?: readonly unknown[] | null;
+  readonly mfa_config?: {
+    mfa_disabled?: boolean;
+    session_duration?: string;
+    allowed_authenticators?: unknown[];
+  };
 }
 
 /**

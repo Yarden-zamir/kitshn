@@ -1,4 +1,5 @@
 import type { ChangeSummary } from "@kitshn/core/history";
+import { ENROLLMENT_POLICY_NAME } from "../reconcile/enroll-passkey.ts";
 import { noesFor } from "./noes.ts";
 import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
@@ -759,7 +760,7 @@ const cfView = (
 
 /** What waits and has no row of its own (`reconcile/waits.ts`). An old application lets people in, so it comes first. */
 function waitViews(sql: SqlStorage): (typeof CfObjectView.Type)[] {
-  const { admin, passkey, leftovers } = cfWaits(sql);
+  const { admin, passkey, enrollment, leftovers } = cfWaits(sql);
   const view = (
     wait: Wait | undefined,
     of: Pick<typeof CfObjectView.Type, "kind" | "key"> & { readonly effect: ProblemEffect },
@@ -798,6 +799,7 @@ function waitViews(sql: SqlStorage): (typeof CfObjectView.Type)[] {
     }),
     ...view(admin, { kind: "access_policy", key: ADMIN_PEOPLE_NAME, effect: "stale" }),
     ...view(passkey, { kind: "access_policy", key: FRESH_PASSKEY_NAME, effect: "stale" }),
+    ...view(enrollment, { kind: "access_policy", key: ENROLLMENT_POLICY_NAME, effect: "stale" }),
   ];
 }
 

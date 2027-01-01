@@ -27,6 +27,7 @@ import {
   existingApp,
   freshRoutes,
   latestVersion,
+  ENROLLED,
   MIGRATED_SECRETS,
   migratedRoutes,
 } from "./install.fixture.ts";
@@ -99,6 +100,7 @@ if [ -z "$answer" ]; then
   "POST /accounts/acc/access/apps" | "PUT /accounts/acc/access/apps/"*)
     answer=$(printf '%s' "$body" | jq -c "{id: (\\"app-\\" + (.domain | $id)), aud: (\\"aud-\\" + (.domain | $id))} + ." | ok) ;;
   "POST /accounts/acc/access/policies") answer=$(printf '%s' "$body" | jq -c "{id: (\\"policy-\\" + (.name | $id))} + ." | ok) ;;
+  "POST https://"*"/deploy/passkeys") answer='${JSON.stringify(ENROLLED)}' ;;
   "POST /accounts/acc/access/custom_pages") answer=$(printf '%s' "$body" | jq -c '{uid: ("page-" + .name)}' | ok) ;;
   *) answer=$(echo '{}' | ok) ;;
   esac
@@ -145,7 +147,7 @@ function bootstrap(
     mkdirSync(bundle);
     writeFileSync(join(bundle, "version"), "test-version");
     writeFileSync(join(bundle, "assets.json"), "{}");
-    writeFileSync(join(bundle, "worker.js"), "export default {};");
+    writeFileSync(join(bundle, "worker.js"), "export default {};//deploy/passkeys");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
     const path = process.env["PATH"] ?? "";
     const args = [installPath];
@@ -1106,6 +1108,52 @@ describe("the arguments of the programs that the installer starts", { timeout: 1
       expect(programs).not.toContain(secret);
     expect(headers).toContain(`header = "x-kitshn-check-key: ${checkKey.text}"`);
     expect(plain.get("KITSHN_CHECK_KEY")).toBe(checkKey.text);
+  });
+});
+
+describe("where the owner registers the first passkey", { timeout: 30_000 }, () => {
+  const end = (routes: object, answer: object) => {
+    const { run, bodies } = bootstrap({ ...routes, [`POST https://${HOST}/deploy/passkeys`]: answer }, {});
+    // The Worker keeps the App Launcher, and the installer never touches it.
+    const made = ["apps", "policies"].flatMap((kind) => bodies("POST", `/accounts/acc/access/${kind}`));
+    expect(JSON.stringify(made)).not.toMatch(/app_launcher|passkey enrollment/);
+    return run;
+  };
+  it("says it once the App Launcher is open", () => {
+    const { status, stdout, stderr } = end(freshRoutes, { launcher: "opens", error: null });
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("https://team.cloudflareaccess.com/AddMfaDevice");
+    expect(stdout).toContain("If that page asks you to contact your administrator, wait a few minutes");
+  });
+  it("says the one step that is left at an App Launcher of somebody else", () => {
+    const { status, stdout, stderr } = end(freshRoutes, { launcher: "foreign", error: null });
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("kitshn does not change it");
+    expect(stdout).toContain("People whom no policy of your App Launcher allows cannot register a passkey");
+    expect(stdout).toContain('add the policy "kitshn passkey enrollment"');
+  });
+  it("says an error also where the App Launcher is open", () => {
+    const answer = { launcher: "opens", error: "403: no", refused: true };
+    const { status, stdout, stderr } = end(migratedRoutes, answer);
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("AddMfaDevice");
+    expect(stderr).toContain("somebody with a new share may not be able to");
+    expect(stderr).toContain("Cloudflare said: 403: no");
+  });
+  it("says what Cloudflare refused, and only a new kitshn ends as failed", () => {
+    const answer = { launcher: null, error: "403: no", refused: true };
+    for (const [routes, code] of [
+      [freshRoutes, 5],
+      [migratedRoutes, 0],
+    ] as const) {
+      const { status, stdout, stderr } = end(routes, answer);
+      expect(status, stderr).toBe(code);
+      expect(stdout).not.toContain("AddMfaDevice");
+      expect(stderr).toContain(
+        "People whom no policy of an App Launcher of your team allows cannot register",
+      );
+      expect(stderr).toContain("Cloudflare said: 403: no");
+    }
   });
 });
 

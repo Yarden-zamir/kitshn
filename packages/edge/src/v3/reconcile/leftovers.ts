@@ -58,6 +58,8 @@ export async function closeLeftovers({
     const domain = app.domain.toLowerCase();
     return app.id === undefined ||
       !app.name.startsWith(ACCESS_NAME_PREFIX) ||
+      // It opens no card, and `enroll-passkey.ts` keeps it.
+      app.type === "app_launcher" ||
       owned.has(app.id) ||
       wanted.has(domain) ||
       before.includes(domain) ||

@@ -169,6 +169,8 @@ function access(
       return html(`<a href="/cdn-cgi/access/go?idp=ours&to=launcher">${LOGIN_NAME}</a>`);
     if (url.pathname === "/home")
       return html(`Your applications<a href="https://${HOST}/op/passkey">kitshn passkey</a>`);
+    if (url.pathname === "/AddMfaDevice" && !launcherLets(who))
+      return html("That account does not have access.");
     if (url.pathname === "/AddMfaDevice" && guards && passkeys.has(who))
       return html(
         "Select an MFA method. Verify your identity with an existing method before you add or remove one.<p>Biometrics</p>",
@@ -232,6 +234,15 @@ function access(
   };
 }
 
+/** Whether a policy of the App Launcher names this person. */
+const launcherLets = (email: string) => {
+  const its = cloudflare.lists["apps"]!.find(({ type }) => type === "app_launcher")?.["policies"] ?? [];
+  const ids = (its as { id: string }[]).map(({ id }) => id);
+  return cloudflare.lists["policies"]!.some(
+    ({ id, include }) => ids.includes(id) && JSON.stringify(include).includes(`"${email}"`),
+  );
+};
+
 /** A browser for which every address on the internet is this one server. */
 async function browserFor(answer: (request: Request) => Promise<Response>) {
   const server = secureServer();
@@ -286,7 +297,11 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   const admin = cloudflare.lists["apps"]!.find(({ name }) => name === "kitshn admin")!;
   const ours = cloudflare.lists["identity_providers"]!.find(({ name }) => name === LOGIN_NAME)!;
   expect(admin["allowed_idps"]).toContain(ours.id);
-  // What an owner meets after an installer that does not turn on the App Launcher.
+  // What an owner meets after an installer that does not turn on the App Launcher, as those of 3.0 and 3.1.
+  const without = (list: string, its: (item: Record<string, unknown>) => boolean) =>
+    (cloudflare.lists[list] = cloudflare.lists[list]!.filter((item) => !its(item)));
+  without("apps", ({ type }) => type === "app_launcher");
+  without("policies", ({ name }) => name === "kitshn passkey enrollment");
   await expect(proves(all, access(all))).rejects.toThrow(
     /^CLOUDFLARE WAS NOT READY[^]*met no App Launcher at Cloudflare \d+ times/,
   );
@@ -335,9 +350,21 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   expect(await account.list()).toEqual([]);
 }, 240_000);
 
+it("lets the owner register through the App Launcher that kitshn itself turned on", async () => {
+  const all = await installed();
+  const launcher = cloudflare.lists["apps"]!.find(({ type }) => type === "app_launcher")!;
+  const policies = cloudflare.lists["policies"]!.filter(({ name }) => name === "kitshn passkey enrollment");
+  expect(policies).toMatchObject([{ decision: "allow", include: [{ email: { email: people.owner } }] }]);
+  expect(launcher["policies"]).toEqual([{ id: policies[0]!.id, precedence: 1 }]);
+  const good = access(all);
+  await proves(all, good);
+  expect([...good.passkeys]).toEqual([people.owner]);
+  await all.account.clean(quiet, 0);
+  expect(await all.account.list()).toEqual([]);
+}, 240_000);
+
 it("fails when Cloudflare lets somebody through", async () => {
   const all = await installed();
-  await all.account.addLauncher();
   await expect(proves(all, access(all, { guards: false }))).rejects.toThrow(
     "A FINDING: a browser without the first passkey registers another one",
   );
@@ -358,7 +385,6 @@ it("fails when Cloudflare lets somebody through", async () => {
 
 it("says where it stopped when the map is blank, the address goes, or a passkey is left over", async () => {
   const all = await installed();
-  await all.account.addLauncher();
   await expect(proves(all, access(all, { blank: true }))).rejects.toThrow(
     /A FAULT of kitshn: the map does not show "Private"[^]*500 https:\/\/[^ ]*\/lost\n/,
   );

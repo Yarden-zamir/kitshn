@@ -375,6 +375,9 @@ import {
   type AccountApi,
   type CloudflareConfig,
   cfWaits,
+  enrollmentKnown,
+  enrollmentNow,
+  enrollmentRead,
   endCfWaits,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
@@ -7024,6 +7027,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               newest: newest?.version ?? null,
               ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
               passkeyLogin: await this.passkeyLogin(),
+              enrollment: enrollmentRead(sql, now),
               passkeyOnly: passkeyOnly(loadGraph(sql), now),
               sharesSinceMove: all ? sharesSinceMove(sql, now) : [],
               ...this.outdated.read(this.oldHost(), now),
@@ -8274,6 +8278,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // So does one with another token for Cloudflare, which can end what Cloudflare refused.
     if (settings !== this.alarmSettings && (endCfWaits(sql, Date.now()) || unconfirmed(sql).length > 0))
       return this.scheduleAlarm(Date.now());
+    // One that never turned the App Launcher on, as after an update from 3.1, wakes now. The first wake runs the reconciler.
+    // A new kitshn has nobody yet, and the installer wakes it.
+    if (settings !== this.alarmSettings && config && store.holdsMembers(sql) && enrollmentKnown(sql) === null)
+      return this.scheduleAlarm(null, { repairBy: Date.now() });
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
     let repairBy = Number.isFinite(by) ? by : Infinity;
@@ -8446,6 +8454,34 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   updateCheck(...args: Parameters<KitshnV3["updateCheckServed"]>) {
     return this.usage.run("update.check", null, () => this.updateCheckServed(...args));
+  }
+
+  /** When the installer last began a look at the App Launcher. */
+  private enrollmentAsked: number | null = null;
+  /**
+   * RPC of the Worker for the end of an installation. Nobody gets in before the first passkey, so no visit starts a new kitshn:
+   * this one takes its owners in and runs the reconciler. `null`: that is not done yet, so the installer asks again.
+   */
+  passkeyEnrollment() {
+    return this.usage.run("update.check", null, async () => {
+      if (this.returns.shut) return { launcher: null, error: null, refused: false };
+      await this.bootstrap(new Request("https://kitshn.invalid/"));
+      const { sql } = this.ctx.storage;
+      if (this.cloudflare() === null)
+        return {
+          launcher: null,
+          error: "kitshn may not change Cloudflare. Set KITSHN_V3_RECONCILE=1.",
+          refused: true,
+        };
+      const now = Date.now();
+      const found = enrollmentNow(sql, now, this.enrollmentAsked);
+      if (found !== null) return found;
+      if (this.enrollmentAsked === null || this.enrollmentAsked <= now - ALARM_RETRY_MS) {
+        this.enrollmentAsked = now;
+        await this.reconcileSoon();
+      }
+      return { launcher: null, error: null, refused: false };
+    });
   }
 
   private async updateCheckServed() {

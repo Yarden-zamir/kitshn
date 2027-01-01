@@ -593,6 +593,25 @@ it("says at once why no passkey counts, with the way to Cloudflare", () => {
   expect(found(null)).toEqual([]);
 });
 
+it("says where nobody can register a passkey, and that kitshn keeps the App Launcher on", () => {
+  const policy = "kitshn passkey enrollment";
+  const found = (state: "foreign" | "again" | null) =>
+    only("passkey_enrollment", healthIssues(input({ enrollment: state && { state, policy } })));
+  const [foreign] = found("foreign");
+  expect(foreign).toMatchObject({
+    when: "now",
+    text: expect.stringContaining("whom no policy of your App Launcher allows"),
+  });
+  expect(foreign!.advice.steps[0]).toContain(`add the policy "${policy}"`);
+  const [again] = found("again");
+  expect(again).toMatchObject({
+    when: "later",
+    text: expect.stringContaining("kitshn turned it on again, because"),
+  });
+  expect(again!.advice.steps[0]).toContain("If you want an App Launcher of your own");
+  expect(found(null)).toEqual([]);
+});
+
 it("warns while every full control asks for a passkey, and not once somebody has it without one", () => {
   const found = (passkeyOnly: boolean) => only("passkey_only", healthIssues(input({ passkeyOnly })));
   expect(found(true)).toMatchObject([

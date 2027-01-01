@@ -181,6 +181,7 @@ export const META_FATES = {
   page_rebuild: "again",
   v3_cf_access_apps: "again",
   v3_cf_fresh_passkey: "again",
+  v3_cf_enrollment: "again",
   v3_cf_admin: "again",
   v3_cf_waits: "again",
   v3_cf_apps: "again",
