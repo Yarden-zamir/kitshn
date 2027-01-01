@@ -8,8 +8,10 @@ import type { MachineAccess } from "./machine-access.ts";
 // published link breaks at the cutover.
 import {
   EVERYONE_MEMBER_ID,
+  AT_PAGE,
   PLACE_EDGE_ID,
   atLeast,
+  callerLeaves,
   cardTarget,
   covers,
   effectiveAudience,
@@ -26,7 +28,6 @@ import {
   workloadDriver,
   capabilityConfig,
 } from "@kitshn/core";
-import { evaluateRule } from "./acting.ts";
 import { LOGIN_PASSKEY_PATH, LOGIN_PATH, activeConfigOf, hasActiveFeatures } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { OwnFiles } from "./site-meta.ts";
@@ -867,14 +868,11 @@ export function siteVisit(
   };
 }
 
-/** Whether a Member can publish to a card: outright, with a passkey, or after an approval. */
-export const mayPublish = (graph: Graph, member: MemberId, cardId: CardId, now: number) =>
-  evaluateRule(
-    graph,
-    {
-      caller: member,
-      passkey: true,
-      requirements: [{ ...cardTarget(cardId), level: "control", op: "release.deploy" }],
-    },
-    now,
-  ).verdict !== "refuse";
+/** Whether a Member has a share to publish to a card with, whatever it asks for first. It lets nobody publish. */
+export function mayPublish(graph: Graph, member: MemberId, cardId: CardId, now: number) {
+  const need = { ...cardTarget(cardId), level: "control", op: "release.deploy" } as const;
+  const own = callerLeaves(graph, member);
+  return effectiveAudience(graph, need, now).grants.some(
+    (grant) => own.has(grant.leafId) && grant.asks !== AT_PAGE && covers(grant, need, true),
+  );
+}
