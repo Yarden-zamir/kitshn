@@ -238,7 +238,7 @@ function lentBy(
   page: Requirement,
   zones: readonly Requirement[],
 ): Requirement[] {
-  const readers = several.readers(caller, [page]) ?? [];
+  const readers = several.answerers(caller, [page]);
   if (new Set(readers).size !== 1) return [];
   const now = Date.now();
   const may = lender(graph, caller, readers);
@@ -660,10 +660,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       (need) =>
         evaluateRule(loadGraph(sql), { caller: memberId, passkey: true, requirements: [need] }, Date.now())
           .verdict === "refuse",
-    ) && !!config.combined?.()?.readers(memberId, lacks);
+    ) && config.combined?.()?.covers(memberId, lacks) === true;
   /** Where this deploy did not ask them, such as one that an event started, or whoever set it up lost a share since. */
   const hooksFirst = (memberId: MemberId) => (lacks: Requirement) =>
-    onlySeveral(memberId, [lacks])
+    onlySeveral(memberId, [lacks]) && config.combined!()!.answerers(memberId, [lacks]).length > 0
       ? " This deploy asked nobody for it. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
       : "";
   /** Its features as this caller sets them up, with what the people of its request approved. */
@@ -821,7 +821,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       // An approver lent the address of a new page. It is there now, and nobody has to lend it again.
       !!config
         .combined?.()
-        ?.readers(
+        ?.covers(
           caller.memberId,
           plan.mapDrop
             ? plan.requirements.filter(({ targetId }) => targetId === row.card_id)
@@ -1015,7 +1015,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const pageRequest = drop && several ? requestOfDrop(sql, drop) : null;
     await several?.prepare();
     // A Card that no share of the caller covers reads like one that does not exist.
-    if (control.verdict === "refuse" && !several?.readers(caller.memberId, [need])) throw noCard(cardId);
+    if (control.verdict === "refuse" && !several?.covers(caller.memberId, [need])) throw noCard(cardId);
     if (drop) {
       if (
         card.placeId !== PLACE_EDGE_ID ||
@@ -1072,7 +1072,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
               gives: (lacks) =>
                 onlySeveral(caller.memberId, lacks) &&
                 (proves() || !several.verifies(caller.memberId, lacks)) &&
-                several.readers(caller.memberId, [...requirements, ...lacks]) !== null,
+                several.covers(caller.memberId, [...requirements, ...lacks]),
             }
           : {}),
       });
@@ -1122,9 +1122,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const left = control.verdict === "run" ? [] : openMoves(sql, cardId);
     const removes = left.filter((row) => !mayRemove(caller, row)).map((row) => ({ row, ...planOf(row) }));
     const toRemove = removes.flatMap((each) => removalNeeds(card, each.retire!, each.placeId));
-    // Nobody who can say yes is an empty list. The deploy goes on without the removal then.
+    // Without anybody who can say yes to it, the deploy goes on without the removal.
     const removing =
-      toRemove.length > 0 && !!several?.readers(caller.memberId, [...requirements, ...toRemove])?.length;
+      toRemove.length > 0 && !!several?.answerers(caller.memberId, [...requirements, ...toRemove]).length;
     if (removing) requirements.push(...toRemove);
     // A recipe without features keeps those of the map.
     const leaves = retire?.kind === "site" && (manifest.active ?? activeConfigOf(card) ?? {});
@@ -1188,9 +1188,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       }
     brought?.check();
     const asked = requirements.filter((each) => !lent.includes(each));
-    if (combined && !combined.readers(caller.memberId, asked)) {
+    if (combined && !combined.covers(caller.memberId, asked)) {
       const missing = asked
-        .filter((each) => !combined.readers(caller.memberId, [each]))
+        .filter((each) => !combined.covers(caller.memberId, [each]))
         .map((requirement) => ({ requirement, conferredBy: [] }));
       if (missing.length === 0) changed();
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
@@ -1883,7 +1883,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         verdict.verdict !== "refuse" ||
         !!config
           .combined?.()
-          ?.readers(caller.memberId, [{ ...cardTarget(card.id), level: "control", op: OP }]);
+          ?.covers(caller.memberId, [{ ...cardTarget(card.id), level: "control", op: OP }]);
       if (!covered || !dropMatches(graph, drop, draft, key!, card)) changed();
       config.validateHostnames?.(card.id, hostnames, undefined, caller.memberId);
       validateFiles(replacement.files);

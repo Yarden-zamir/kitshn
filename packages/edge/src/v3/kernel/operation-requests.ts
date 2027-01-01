@@ -445,7 +445,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
-        /** As the call looked for them (`readers` of `deployRequests`). */
+        /** As the call looked for them (`answerers` of `deployRequests`). */
         const find = (needs: readonly Requirement[]) =>
           scope.readers(caller, needs, s.now(), undefined, undefined, undefined, !instead.verifies);
         const asked = theirs.length > 0 ? find(theirs) : null;
@@ -1395,9 +1395,13 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
     goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
-    /** Without a login the call looks first at the shares that need no passkey. */
-    readers: (caller: MemberId, requirements: readonly Requirement[], session?: Authenticated["login"]) =>
-      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session),
+    /** Whether a share of the caller covers this, also where nobody can say yes to it now. */
+    covers: (caller: MemberId, requirements: readonly Requirement[]) =>
+      requests().readers(caller, requirements, sessions.now()) !== null,
+    /** Who can say yes to this now. Without a login the call looks first at the shares that need no passkey. */
+    answerers: (caller: MemberId, requirements: readonly Requirement[], session?: Authenticated["login"]) =>
+      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session) ??
+      [],
     /**
      * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
      * theirs can give all of it. Else the first owner who can, if `orOwner`. `leaves`: the logins that can say yes. The first option

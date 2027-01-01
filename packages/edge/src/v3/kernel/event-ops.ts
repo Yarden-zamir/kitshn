@@ -748,7 +748,7 @@ async function stopsOther(
   const requirements = [{ ...subjectTarget(sub.spec), level: "control", op } as const];
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
   if (rule.verdict !== "refuse") return null;
-  if (over && combined.readers(caller.memberId, requirements)) throw invalid(over);
+  if (over && combined.covers(caller.memberId, requirements)) throw invalid(over);
   const page = stopPage(op, sub);
   // Somebody can change it after the approvals, and nobody read about the new version. A run stays the run that it is.
   const version = op === "deliveries.cancel" ? null : sub.version;

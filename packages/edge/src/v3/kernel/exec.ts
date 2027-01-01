@@ -793,7 +793,7 @@ async function sshKeyPlan(
   const asker = { caller: caller.memberId, passkey: caller.passkey, requirements };
   const may =
     evaluateRule(graph, asker, now).verdict !== "refuse" ||
-    plugins.combined?.()?.readers(caller.memberId, requirements) != null;
+    plugins.combined?.()?.covers(caller.memberId, requirements) === true;
   const keys = may && runtime.connected(card.id) ? await runtime.sshKeys(card.id, caller.memberId) : [];
   const named = keys.filter(({ fingerprint }) => !input.fingerprint || fingerprint === input.fingerprint);
   const key = named.length === 1 ? named[0] : undefined;
