@@ -23,7 +23,7 @@ const WITHOUT_LOGIN = [
   "asks you to verify, and this call can't do that",
 ];
 /** With the new share, the move itself can give its caller more than they had, so somebody has to say yes to it. */
-const GIVES_BY_ITSELF = ["card.move", "room.move"];
+const GIVES_BY_ITSELF = ["card.move", "room.move", "organize.createRoomAndMove"];
 const CALLS_A_MAP = 6;
 const PART = 50;
 
@@ -105,9 +105,12 @@ const tried = (from: number, to: number) =>
           if ("askId" in result) return { rank: 1, says: "asks" };
           const { code, message } = result.error;
           const says = `${code}: ${message}`;
+          if (code === "internal") throw new Error(`${name} by ${by}: ${message}`);
           // The caller goes on alone with their passkey. What the call itself gets wrong shows only once it may run.
           if (code !== "refused") return { rank: 0, says };
-          return { rank: WITHOUT_LOGIN.some((each) => message.includes(each)) ? 1 : 2, says };
+          // An agent can never verify, so for them it is a real no.
+          const person = loginRow(sql, by)?.verifier === "person";
+          return { rank: person && WITHOUT_LOGIN.some((each) => message.includes(each)) ? 1 : 2, says };
         };
         const before = await answer();
         seen[before.rank === 0 ? "ran" : before.rank === 1 ? "asked" : "refused"] += 1;
