@@ -610,19 +610,30 @@ function reachPushTargets(
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
 }
 
-/** One push message, in the shape that `packages/ui/public/sw.js` shows, and the devices that get it. */
+/**
+ * What a tap on a push opens: the place where its matter stands. What is wrong now stands in Health, and what ended in
+ * Activity or in the log of its run. The map alone is no such place, so it is not in this type.
+ */
+export type PushPath =
+  "/#health" | "/#activity" | `/#activity/${string}` | `/#run/${string}` | `/ask/${string}`;
+/** One push message, in the shape that `packages/ui/public/sw.js` shows. */
+export interface PushMessage {
+  readonly id: string;
+  readonly tag: string;
+  readonly title: string;
+  readonly body: string;
+  readonly path: PushPath;
+  /** It rings also where the last push with this tag still shows. */
+  readonly renotify?: true;
+}
+/** A message of an Active Site opens a page of that Site (`url`). */
+export type SitePushMessage = Omit<PushMessage, "path"> & { readonly path: "/"; readonly url: string };
+/** A message and the devices that get it. */
 export interface PushBatch {
   readonly targets: readonly PushDeviceTarget[];
-  readonly message: {
-    readonly id: string;
-    readonly tag: string;
-    readonly title: string;
-    readonly body: string;
-    readonly path: string;
-    /** It rings also where the last push with this tag still shows. */
-    readonly renotify?: true;
-  };
+  readonly message: PushMessage;
 }
+const activityOf = (cardId: CardId): PushPath => `/#activity/${encodeURIComponent(cardId)}`;
 
 /** Whether the run asked for a push at its end: `always` (`notify`), or `on-fail`, which `progress` keeps. */
 const notifyOf = ({ notify, progress }: store.Job): "always" | "on-fail" | "never" =>
@@ -715,7 +726,7 @@ export function failsStill(sql: SqlStorage, jobId: string): store.Job | null {
 /**
  * The pushes of a failed job, to the people who see it in Activity (`showsJob`). A run that asked for a
  * push also reaches the person behind its agent (`notifiedMember`). Only a person who sees the card reads its name. The
- * message never holds the summary: it can hold daemon output, and a push shows on a lock screen (K-1907). A tap opens the map, where Activity shows the reason.
+ * message never holds the summary: it can hold daemon output, and a push shows on a lock screen (K-1907). A tap opens Activity, which shows the reason.
  */
 export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch[] {
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId);
@@ -729,9 +740,9 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
   });
   const id = `job:${job.id}`;
   const end = job.state === "lost" ? "got lost" : "failed";
-  const batch = (title: string, to: readonly PushDeviceTarget[]): PushBatch => ({
+  const batch = (title: string, to: readonly PushDeviceTarget[], path: PushPath): PushBatch => ({
     targets: to,
-    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" },
+    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path },
   });
   return [
     ...(card === undefined
@@ -740,11 +751,13 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
           batch(
             `${job.kind} of ${cardTitle(card)} ${end}`,
             targets.filter(({ viewer }) => named.has(viewer)),
+            activityOf(card.id),
           ),
         ]),
     batch(
       `${job.kind} ${end}`,
       targets.filter(({ viewer }) => !named.has(viewer)),
+      "/#activity",
     ),
   ].filter((each) => each.targets.length > 0);
 }
@@ -776,7 +789,13 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
   const id = `job:${job.id}`;
   return {
     targets,
-    message: { id, tag: id, title: clip(`${what} ${how}`, PUSH_TITLE_MAX), body: "", path: "/" },
+    message: {
+      id,
+      tag: id,
+      title: clip(`${what} ${how}`, PUSH_TITLE_MAX),
+      body: "",
+      path: open && card !== undefined ? activityOf(card.id) : "/#activity",
+    },
   };
 }
 
@@ -831,7 +850,7 @@ export function actionFailingPush(
   const title = `The Action ${String(action.title)} on ${cardTitle(card)} is failing`;
   return {
     targets,
-    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" },
+    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/#health" },
   };
 }
 
@@ -858,7 +877,10 @@ export function keyExpiryPush(
   if (targets.length === 0) return null;
   const id = `key:${card.id}:${key}`;
   const title = expired ? `A key on ${cardTitle(card)} expired` : `A key on ${cardTitle(card)} expires soon`;
-  return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
+  return {
+    targets,
+    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/#health" },
+  };
 }
 
 /** The push of a run of a repository, to each person who controls its card. */
@@ -882,7 +904,8 @@ function repoPush(
   if (targets.length === 0) return null;
   const id = `delivery:${deliveryId}`;
   const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : notChecked(sql, deliveryId) ? "was not checked" : "failed"}`;
-  return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
+  const path: PushPath = `/#run/${deliveryId}`;
+  return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path } };
 }
 
 /**
@@ -906,7 +929,8 @@ export function deliveryPush(
   const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
   if (targets.length === 0) return null;
   const card = graph.cards.get(ended.subject);
-  const on = card !== undefined && seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
+  const sees = card !== undefined && seesCard(graph, owner, card.id, now);
+  const on = sees ? ` on ${cardTitle(card)}` : "";
   const id = `delivery:${ended.deliveryId}`;
   const how =
     ended.state === "succeeded" ? "ran" : notChecked(sql, ended.deliveryId) ? "did not run" : "failed";
@@ -917,14 +941,14 @@ export function deliveryPush(
       tag: id,
       title: clip(`${ended.type} handler ${how}${on}`, PUSH_TITLE_MAX),
       body: "",
-      path: "/",
+      path: sees ? `/#run/${ended.deliveryId}` : "/#activity",
     },
   };
 }
 
 /**
  * The pushes of machines that are offline, one for each person: all those that they see and that ring them now. `told`:
- * null for a machine that stays quiet for this person. A tap opens the map.
+ * null for a machine that stays quiet for this person.
  */
 export function machinePushes(
   sql: SqlStorage,
@@ -959,7 +983,7 @@ export function machinePushes(
             ring.map(({ place, times }) => cardTitle(place) + (times === "" ? "" : ` (${times})`)).join(", "),
           ];
     const message = { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: clip(body, PUSH_BODY_MAX) };
-    return [{ targets: devices, message: { ...message, path: "/", renotify: true as const } }];
+    return [{ targets: devices, message: { ...message, path: "/#health", renotify: true } }];
   });
 }
 
@@ -977,7 +1001,7 @@ export function issuePushPayload(
 ): PushBatch["message"] {
   const tag = `issue:${cardId}:${issue.kind}`;
   const title = `An issue on ${cardTitle} needs attention`;
-  return { id: tag, tag, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" };
+  return { id: tag, tag, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/#health" };
 }
 
 /**
@@ -1189,7 +1213,7 @@ export function ownersPush(
       tag: id,
       title: clip(`${nameOf(graph, memberId)} ${did}`, PUSH_TITLE_MAX),
       body: "If none of you did this, choose Sign out everywhere in Settings.",
-      path: "/",
+      path: "/#activity",
     },
   };
 }

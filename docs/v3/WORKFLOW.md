@@ -1,4 +1,4 @@
-# Deliver a change to kitshn v3
+# Deliver a change to kitshn
 
 One coordinator designs, reviews and merges. Implementers build. The best product matters more than this process. If a rule here makes the result worse, do the better thing and say so in the pull request.
 

@@ -1,4 +1,6 @@
-# kitshn v3 docs
+# kitshn docs
+
+kitshn puts your websites, apps and files online from your own Cloudflare account, and one map shows who can open each.
 
 ## Using kitshn
 

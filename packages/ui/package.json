@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The kitshn v3 web UI: the Rooms app and the standalone mobile /ask/<askId> approval route.",
+  "description": "The pages of kitshn in a browser: the map, and the page where you approve a request.",
   "license": "MIT",
   "scripts": {
     "dev": "vite",

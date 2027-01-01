@@ -17,7 +17,7 @@ kitshn can tell your phone about new requests, failed Jobs and offline machines.
 - **Android:** open kitshn in Chrome, then **Settings → Install app**. If the button is missing, use **Install app** in the menu of Chrome. Open **Settings → Push notifications** in the app, select **Subscribe this browser** and allow notifications. This also works in Chrome without the app.
 - **iPhone and iPad:** open kitshn in Safari, tap **Share**, then **Add to Home Screen**. Open kitshn from the Home Screen and sign in again if it asks. Then select **Subscribe this browser** as above. Notifications work only in that app.
 
-Under **Notifications** you can mute each kind or snooze it for an hour. To stop them on one device, select **Remove** beside it. The app needs a connection, because kitshn stores no pages on the phone.
+A tap opens what the notification is about: the request, the run, **Activity** for what ended, or **Health** for what is wrong now. Under **Notifications** you can mute each kind or snooze it for an hour. To stop them on one device, select **Remove** beside it. The app needs a connection, because kitshn stores no pages on the phone.
 
 ## Drop a page on the map
 

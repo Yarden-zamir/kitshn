@@ -8070,7 +8070,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       tag: `job:${jobId}`,
       title: "deploy of worker failed",
       body: "",
-      path: "/",
+      path: "/#activity/worker",
     };
     expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([
       { endpoint: "https://push.example.com/ana-gone", message },
@@ -8243,7 +8243,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       tag: "machine:vps",
       title: "vps is offline",
       body: "",
-      path: "/",
+      path: "/#health",
       renotify: true,
     });
     expect(await takePushes(object)).toEqual([

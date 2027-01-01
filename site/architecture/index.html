@@ -7,9 +7,10 @@
     <title>How kitshn works</title>
     <meta
       name="description"
-      content="How kitshn works: a Worker and one SQLite Durable Object on Cloudflare, Access policies compiled from the Rooms and Wires of your map, and a daemon on each machine. See each step of a visit, a share, a deploy and an outage."
+      content="What happens when somebody opens a page, when you share or deploy, and when a computer is offline. And what kitshn keeps in your Cloudflare account and on your own computers."
     />
     <meta property="og:title" content="How kitshn works" />
+    <meta property="og:description" content="What happens when somebody opens a page, when you share or deploy, and when a computer is offline. And what kitshn keeps in your Cloudflare account and on your own computers." />
     <meta property="og:url" content="https://kitshn.com/architecture/" />
     <meta property="og:image" content="https://kitshn.com/social-preview.png" />
     <meta property="og:image:width" content="1280" />
@@ -21,7 +22,7 @@
     <script>
       document.documentElement.classList.add("js");
     </script>
-    <script src="/architecture/how.js?v=20261230" defer></script>
+    <script src="/architecture/how.js?v=20270101" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -37,7 +38,7 @@
       <section class="wrap how-hero">
         <h1>How kitshn <span class="mark">works</span></h1>
         <p class="lede">
-          Your map connects Cards, Rooms, Wires and Members. A Worker on Cloudflare checks each change. Your machines run apps and report what they applied.
+          kitshn puts your websites, apps and files online from your own Cloudflare account, and one map shows who can open each. This page shows how: a Worker on Cloudflare checks each change, and your machines run apps and report what they applied.
         </p>
         <ul class="ideas">
           <li class="card reveal">
@@ -69,7 +70,7 @@
         <div class="head">
           <h2>Four nouns, one rule</h2>
           <p class="lede">
-            Everything on the map is one of four things. One function, <code>effectiveAudience</code>, reads them for every
+            Everything on the map is one of four things. One function reads them for every
             check: the map, Access, the daemons and the admin lockout guard all get the same answer.
           </p>
         </div>
@@ -232,7 +233,7 @@
             </li>
           </ol>
           <figcaption>
-            A card gets its own Wires plus the Wires of its Folder and Room. One function, <code>effectiveAudience</code>,
+            A card gets its own Wires plus the Wires of its Folder and Room. One function
             turns them into one set of policies per card: <code>people</code>, <code>people-passkey</code>,
             <code>tokens</code>, or <code>bypass</code> for a card that <code>Everyone</code> can view. Each address of the card is one
             Access application. Wires scoped to some operations or that ask an approver first stay out of Access:

@@ -1,5 +1,7 @@
 # Choose the next action
 
+kitshn puts your websites, apps and files online from your own Cloudflare account, and one map shows who can open each.
+
 Keep the caller, environment and audience the user chose. Before changing anything, identify the target and how you will verify the result with the intended permissions. Ask for approval or proof only for an action the user wants. Never show credentials.
 
 Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn help <command>`.

@@ -1,6 +1,5 @@
 import type { MemberId } from "@kitshn/core/client";
-import { askUrl } from "../kernel/asks.ts";
-import { devicesOf, viewerMutes, type PushDeviceTarget } from "../kernel/parity.ts";
+import { devicesOf, viewerMutes, type PushDeviceTarget, type PushMessage } from "../kernel/parity.ts";
 import { CALLS_PER_RUN } from "../reconcile/engine.ts";
 import type { Kernel } from "./adapter.ts";
 
@@ -59,13 +58,13 @@ export function nextPromptDue(sql: SqlStorage) {
     .one().due;
 }
 
-export function requestMessage(id: string) {
+export function requestMessage(id: string): PushMessage {
   return {
     id: "request:" + id,
     tag: "request:" + id,
     title: "Kitshn",
     body: "A request needs your attention.",
-    path: askUrl(null, id) + "?request=1",
+    path: `/ask/${id}?request=1`,
   };
 }
 
