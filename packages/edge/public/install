@@ -1413,9 +1413,9 @@ if [ -n "$admin" ] && ! printf '%s' "$admin" | jq -e --arg p "$machines_policy" 
   APPS=$(printf '%s' "$APPS" | jq -c --argjson app "$admin" 'map(if .id == $app.id then $app else . end)')
   changed "gave \"$(printf '%s' "$admin" | jq -r .name)\" the policy \"kitshn machines\""
 fi
-# K-1130: the kitshn Access login pages, so no kitshn application shows the bare Cloudflare login: "chef" for a card that
+# K-1130: the kitshn Access login pages, so kitshn applications do not show the bare Cloudflare login: "chef" for a card that
 # only the Owner circle opens, "closed" for a card in no circle, and "login" for every other one. Optional: without
-# "Account > Access: Custom Pages > Edit", or on a plan that refuses login pages, the applications keep the Cloudflare login.
+# "Account > Access: Custom Pages > Edit", or on the Free plan of Zero Trust, the applications keep the Cloudflare login.
 # A login page must show the Cloudflare sign-in box and allows no script, so "closed" keeps it under a note.
 login_page_html() {
   cat <<'HTML'
@@ -1507,6 +1507,10 @@ else
       if [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" = true ]; then
         id=$(jq -r '.result | (.uid // .id)' "$WORK/out")
         changed "wrote the login page \"$name\" (K-1130)"
+      # Only this answer is about the plan, and the other two pages would get the same one.
+      elif jq -e 'any(.errors[]?; .code == 12133)' "$WORK/out" >/dev/null 2>&1; then
+        ids=""
+        break
       else
         say "  warning: Cloudflare refused the login page \"$name\": $(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/out" 2>/dev/null || head -c 200 "$WORK/out")"
         id=""
@@ -1515,7 +1519,9 @@ else
     ids=$(printf '%s' "$ids" | jq -c --arg kind "$kind" --arg id "$id" '. + {($kind): $id}')
   done
   # All three or none, so no application points at a page that is missing.
-  if printf '%s' "$ids" | jq -e '.chef != "" and .closed != "" and .login != ""' >/dev/null; then
+  if [ -z "$ids" ]; then
+    say "  note:    people see the login page of Cloudflare, because its Free plan of Zero Trust allows no other. Nothing to do."
+  elif printf '%s' "$ids" | jq -e '.chef != "" and .closed != "" and .login != ""' >/dev/null; then
     LOGIN_PAGES=$ids
   else
     say "           kitshn applications keep the Cloudflare login (K-1130)."
