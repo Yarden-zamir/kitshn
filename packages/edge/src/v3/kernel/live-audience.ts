@@ -21,8 +21,8 @@ export function liveAudience(sql: SqlStorage) {
   };
   const heard = once(pushGraph);
   // As the pages read it, so an event never says less or more than they do.
-  const listed = once((from) => readingGraph(from, loadGraph(from)));
-  const mapped = once((from) => readingGraph(from, unattendedGraph(from), loadGraph(from)));
+  const listed = once((from) => readingGraph(loadGraph(from)));
+  const mapped = once((from) => readingGraph(unattendedGraph(from), loadGraph(from)));
   return {
     /** As the map of the viewer decides it (`readState`), for what an event may not name to everybody who hears it. */
     mapped,

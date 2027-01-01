@@ -273,11 +273,9 @@ export class TestKitshnV3 extends KitshnV3 {
     return {
       ...testBindings(publishedKeys()),
       runtime: {
-        enabled: () => true,
         allowed: () => true,
         stage: () => undefined,
         providerLeaf: () => null,
-        sharing: { extendedWrites: () => true },
       },
     };
   }

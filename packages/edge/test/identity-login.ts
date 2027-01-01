@@ -52,7 +52,6 @@ export async function fixture(state: DurableObjectState) {
   sql.exec("CREATE TABLE staged(payload TEXT)");
   const flags = {
     fail: false,
-    writes: true,
     confirmed: true,
     outage: false,
     /** The last look at the passkey login is older than a minute. `look`: what the next one finds, and when. */
@@ -61,14 +60,10 @@ export async function fixture(state: DurableObjectState) {
     looks: 0,
   };
   const runtime: RuntimePolicy = {
-    enabled: () => true,
     stage(change) {
       sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify(change));
       if (flags.fail) throw Error("outbox unavailable");
       return undefined;
-    },
-    sharing: {
-      extendedWrites: () => flags.writes,
     },
   };
   const pushes: { endpoint: string; message: object }[] = [];

@@ -94,7 +94,7 @@ async function unmarked(sql: SqlStorage, who: string, path: string, response: Re
   const others = [...text.matchAll(/([\w-]{1,40})@marked\.example|\b(owner|jo|kim)@example\.com/g)].filter(
     ([, name, login]) => (name ?? login) !== who,
   );
-  if (others.length > 0 && !readsAddresses(readingGraph(sql, loadGraph(sql)), who as MemberId, Date.now()))
+  if (others.length > 0 && !readsAddresses(readingGraph(loadGraph(sql)), who as MemberId, Date.now()))
     throw new Error(
       `${who} reads an address in ${path}: ${text.slice(Math.max(0, others[0]!.index - 160), others[0]!.index + 40)}`,
     );
@@ -158,12 +158,10 @@ export async function fixture(
   /** Whom a message about a request goes to. */
   const told: string[] = [];
   const runtime: RuntimePolicy = {
-    enabled: () => true,
     stage: ({ prompts }) => {
       for (const { leaves } of prompts) told.push(...leaves);
       return undefined;
     },
-    sharing: { extendedWrites: () => true },
     allowed: () => flags.issuers,
     // A provider that is there for the first look at the shares, and gone for the request itself.
     providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),

@@ -144,7 +144,7 @@ async function setup(storage: DurableObjectStorage) {
   const state = { fail: false, enabled: true };
   const hooks: OperationRequest = {
     sessions: s,
-    enabled: () => state.enabled,
+    stillValid: () => state.enabled,
     login: null,
     stage: (change) => {
       sql.exec("INSERT INTO prompts VALUES(?)", JSON.stringify(change));

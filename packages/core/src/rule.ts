@@ -16,6 +16,8 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type PersonGraph,
+  type RuleGraph,
   PRIVATE_ROOM_ID,
   type Level,
   type MemberId,
@@ -189,7 +191,7 @@ const policies = new WeakMap<Graph, ReturnType<typeof policyOn>>();
 function policyOf(graph: Graph) {
   const known = policies.get(graph);
   if (known) return known;
-  const kept = requirementsOf.get(graph);
+  const kept = graph.stored?.requirements;
   const rows = new Map<WireId, WireRequirement[]>();
   for (const wire of graph.wires.values())
     rows.set(wire.id, [...(kept?.get(wire.id) ?? normalizeWireRequirements(wire))]);
@@ -205,7 +207,7 @@ function policyOf(graph: Graph) {
 }
 
 /** Run, Ask or Refuse for one call. */
-export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
+export function evaluateRule(graph: RuleGraph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
@@ -336,17 +338,6 @@ export type PlainGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | 
 /** What an approval would create: a Wire that asks nobody, on a target, at a level, for some ops or the full level. */
 export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
 
-type Requirements = ReadonlyMap<string, readonly WireRequirement[]>;
-const requirementsOf = new WeakMap<Graph, Requirements>();
-/**
- * `needsPasskey` cannot say which passkey a Wire takes, nor for how long it counts. Whoever loads a graph with such Wires
- * keeps all of their requirements here, by Wire id, so `holdsGrant` compares those.
- */
-export const keepRequirements = (graph: Graph, requirements: Requirements) => {
-  requirementsOf.set(graph, requirements);
-  policies.delete(graph);
-};
-
 /**
  * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
  * hold. Each op of `grant` (or its full level, for `ops: null`) needs one active grant of the holder that covers it at
@@ -357,7 +348,7 @@ export const keepRequirements = (graph: Graph, requirements: Requirements) => {
  * - ends no earlier than `grant`.
  */
 export function holdsGrant(
-  graph: Graph,
+  graph: PersonGraph,
   holder: MemberId,
   passkey: boolean,
   grant: WireGrant,

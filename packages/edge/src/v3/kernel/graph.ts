@@ -9,7 +9,7 @@ import {
   principalOf,
   VERIFIERS,
   buildGraph,
-  keepRequirements,
+  rebuild,
   kernelRequirements,
   type KernelCall,
   type Requirement,
@@ -19,6 +19,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type ShownGraph,
   type LeafMember,
   type Member,
   type MemberId,
@@ -230,40 +231,31 @@ export function graphEntities({
 // Cache only validated facts. Policy checks still use the request's identity, proof and current time.
 // The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
 const snapshots = new WeakMap<SqlStorage, { revision: string; whole: Graph; shown: Graph }>();
-interface Recorded {
-  readonly wires: readonly store.RecordedWire[];
-  /** The combined requirements by Wire id. */
-  readonly requirements: ReadonlyMap<string, readonly WireRequirement[]>;
-}
-/** Every stored Wire of a graph, those too that the ordinary kernel cannot enforce. */
-const recordings = new WeakMap<Graph, Recorded>();
 /** How many Wires the ordinary kernel cannot enforce, so it left them out of this graph. */
 export const omittedWires = (graph: Graph) =>
-  (recordings.get(graph)?.wires.length ?? graph.wires.size) - graph.wires.size;
+  (graph.stored?.wires.length ?? graph.wires.size) - graph.wires.size;
 /** The combined requirements of a Wire, or undefined for an ordinary one. */
-export const combinedRequirements = (graph: Graph, wireId: string) =>
-  recordings.get(graph)?.requirements.get(wireId);
+export const combinedRequirements = (graph: Graph, wireId: string) => graph.stored?.requirements.get(wireId);
 
-const reviews = new WeakMap<Graph, Graph>();
+const reviews = new WeakMap<Graph, ShownGraph>();
 /**
- * The graph with every stored Wire, to show and to bind what a person reviews. It never decides: `asks` and
+ * The graph with every stored Wire, to show and to bind what a person reviews. The rule does not take it: `asks` and
  * `needsPasskey` only describe a combined Wire here, so a rule on this graph could grant what the Wire does not.
  */
-export function reviewGraph(graph: Graph): Graph {
-  const recorded = recordings.get(graph);
-  if (!recorded || recorded.wires.length === graph.wires.size) return graph;
+export function reviewGraph(graph: Graph): ShownGraph {
+  const { stored } = graph;
+  if (!stored || stored.wires.length === graph.wires.size) return graph as ShownGraph;
   const known = reviews.get(graph);
   if (known) return known;
-  const review = buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
-    wires: recorded.wires.map(toWire),
-  });
-  recordings.set(review, recorded);
+  const review = remade(graph, { wires: stored.wires }) as ShownGraph;
   reviews.set(graph, review);
   return review;
 }
+/** It still knows every stored share. */
+const remade = (graph: Graph, parts: Parameters<typeof rebuild>[1]): Graph => ({
+  ...rebuild(graph, parts),
+  ...(graph.stored && { stored: graph.stored }),
+});
 
 /**
  * What a call needs. A change or the end of a share needs control of its target, and the ordinary graph leaves out one that it
@@ -274,51 +266,30 @@ export const requirementsOf = (graph: Graph, call: KernelCall): Requirement[] =>
 const isShareEdit = ({ op }: KernelCall) => op === "wire.delete" || op === "wire.set";
 
 /** The same map with each Member as `shown` gives it, for a reader who may not see all of them (`shownGraph`). */
-export function withMembers(graph: Graph, shown: (member: Member) => Member): Graph {
-  const members = new Map([...graph.members].map(([id, member]) => [id, shown(member)]));
-  const copy = { ...graph, members };
-  const recorded = recordings.get(graph);
-  if (recorded) recordings.set(copy, recorded);
-  const review = reviewGraph(graph);
-  if (review !== graph) reviews.set(copy, withMembers(review, shown));
-  return copy;
-}
+export const withMembers = (graph: Graph, shown: (member: Member) => Member): Graph => ({
+  ...graph,
+  members: new Map([...graph.members].map(([id, member]) => [id, shown(member)])),
+});
 
 /** The map with only these shares, for a text that may not depend on the others. It never decides who may call. */
 export function withShares(graph: Graph, keep: (id: string) => boolean): Graph {
-  const review = reviewGraph(graph);
-  const next = buildGraph({
-    rooms: [...review.rooms.values()],
-    cards: [...review.cards.values()],
-    members: [...review.members.values()],
-    wires: [...review.wires.values()].filter(({ id }) => keep(id)),
-  });
-  const recorded = recordings.get(review);
-  if (recorded) recordings.set(next, { ...recorded, wires: recorded.wires.filter(({ id }) => keep(id)) });
-  return next;
+  const wires = [...reviewGraph(graph).wires.values()].filter(({ id }) => keep(id));
+  const requirements = graph.stored?.requirements ?? new Map();
+  return { ...rebuild(graph, { wires }), stored: { wires, requirements } };
 }
 
 /** The map with this card on another machine, for a move that comes later. It never decides who may call. */
 export function withPlace(graph: Graph, card: Card, placeId: CardId): Graph {
   const review = reviewGraph(graph);
-  const next = buildGraph({
-    rooms: [...review.rooms.values()],
-    cards: [...review.cards.values()].map((each) => (each.id === card.id ? { ...each, placeId } : each)),
-    members: [...review.members.values()],
-    wires: [...review.wires.values()],
-  });
-  const recorded = recordings.get(review);
-  if (recorded) recordings.set(next, recorded);
-  return next;
+  const cards = [...review.cards.values()].map((each) => (each.id === card.id ? { ...each, placeId } : each));
+  return remade(review, { cards });
 }
 
 /** The map with one more login in these groups or accounts, for what a code lets in later. It never decides who may call. */
 export function withLogin(graph: Graph, login: LeafMember, homes: readonly MemberId[]): Graph {
   const review = reviewGraph(graph);
   const joins = homes.map((id) => review.members.get(id)!);
-  const next = buildGraph({
-    rooms: [...review.rooms.values()],
-    cards: [...review.cards.values()],
+  return remade(review, {
     members: [
       ...[...review.members.values()].filter((member) => !joins.includes(member)),
       login,
@@ -330,11 +301,7 @@ export function withLogin(graph: Graph, login: LeafMember, homes: readonly Membe
             : home,
       ),
     ],
-    wires: [...review.wires.values()],
   });
-  const recorded = recordings.get(review);
-  if (recorded) recordings.set(next, recorded);
-  return next;
 }
 
 /**
@@ -361,15 +328,12 @@ export function namedGraph(
         return [id, { ...each, name: shown }];
       }),
     );
-  const named = {
+  return {
     ...review,
     cards: name(review.cards, "card", before.cards),
     rooms: name(review.rooms, "room", before.rooms),
     members: name(review.members, "member", before.members),
   };
-  const recorded = recordings.get(review);
-  if (recorded) recordings.set(named, recorded);
-  return named;
 }
 
 /**
@@ -384,38 +348,23 @@ export const opensReads = (
   wire.level === "control" &&
   wire.ops === null &&
   conditions.every((row) => row.kind === "verification");
-interface Reading {
-  readonly more: readonly Wire[];
-  /** With the Wires that combined approvals enforce, and without them. */
-  on?: Graph;
-  off?: Graph;
-}
-const readings = new WeakMap<Graph, Reading>();
+const readings = new WeakMap<Graph, Graph>();
 /**
  * The graph for a read of a person that changes nothing (`access/reads-without-proof`): also with the Wires of `opensReads`
- * that it lacks. While combined approvals are off, a Wire that only they can enforce gives nothing. A call that does something
+ * that it lacks. A call that does something
  * asks for the passkey, and never comes here. `stored`: the map that `graph` was made from, where it lost some Wires.
  */
-export function readingGraph(sql: SqlStorage, graph: Graph, stored: Graph = graph): Graph {
-  let reading = readings.get(graph);
-  if (!reading) {
-    const conditions = (wire: Wire) =>
-      combinedRequirements(stored, wire.id) ?? normalizeWireRequirements(wire);
-    const more = [...reviewGraph(stored).wires.values()].filter(
-      (wire) => !graph.wires.has(wire.id) && opensReads(wire, conditions(wire)),
-    );
-    readings.set(graph, (reading = { more }));
-  }
-  if (reading.more.length === 0) return graph;
-  const state = "on";
-  const more = state === "on" ? reading.more : reading.more.filter(({ id }) => stored.wires.has(id));
-  if (more.length === 0) return graph;
-  return (reading[state] ??= buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
-    wires: [...graph.wires.values(), ...more],
-  }));
+export function readingGraph(graph: Graph, stored: Graph = graph): Graph {
+  const known = readings.get(graph);
+  if (known) return known;
+  const more = [...reviewGraph(stored).wires.values()].filter(
+    (wire) =>
+      !graph.wires.has(wire.id) &&
+      opensReads(wire, combinedRequirements(stored, wire.id) ?? normalizeWireRequirements(wire)),
+  );
+  const reading = more.length === 0 ? graph : rebuild(graph, { wires: [...graph.wires.values(), ...more] });
+  readings.set(graph, reading);
+  return reading;
 }
 
 /** The graph that decides. After a copy came back, it holds only the named owners until Resume (closed.ts). */
@@ -451,9 +400,7 @@ function recordedGraph(rows: ReturnType<typeof store.graphRows>): Graph {
   const requirements = new Map(
     rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
   );
-  recordings.set(graph, { wires: rows.recorded, requirements });
-  keepRequirements(graph, requirements);
-  return graph;
+  return { ...graph, stored: { wires: rows.recorded.map(toWire), requirements } };
 }
 
 /** The graph that the ordinary kernel would load after an identity change. */

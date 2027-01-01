@@ -725,7 +725,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     if (rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps && !preview) {
       const asks = config.combined?.();
       await asks?.prepare();
-      if (asks?.readers(memberId, requirements)) return;
+      if (asks?.covers(memberId, requirements)) return;
     }
     const reserved = config.reservedTargets();
     // What the passkey of the caller gives is asked for with the deploy itself.
@@ -949,7 +949,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const { memberId } = caller;
     const person = isPerson(all, memberId);
     const names = person && !content;
-    const graph = names ? readingGraph(sql, all) : all;
+    const graph = names ? readingGraph(all) : all;
     const passkey = !!caller.passkey || (names && holdsTopRoom(graph, memberId, READ_MAP, now));
     const hidden: Requirement[] = [];
     return {
@@ -1124,8 +1124,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           /** Combined approvals, when only such a share covers a part of this deploy. */
           const severalFor = (needs: readonly Requirement[]) => {
-            if (!needs.some((need) => refused(need) && several?.readers(caller.memberId, [need])))
-              return null;
+            if (!needs.some((need) => refused(need) && several?.covers(caller.memberId, [need]))) return null;
             return several;
           };
 
@@ -1148,7 +1147,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // Discovery only. release.deploy binds the actual artifact, configuration and predecessor.
             const need = control(cardTarget(cardId));
             const decision = runs(graph, caller, need, now);
-            const covered = decision.verdict !== "refuse" || !!several?.readers(caller.memberId, [need]);
+            const covered = decision.verdict !== "refuse" || !!several?.covers(caller.memberId, [need]);
             if (!covered || (caller.preview && decision.verdict !== "run"))
               throw new PluginError("refused", "A move needs control of the original card.");
             return {
@@ -1181,7 +1180,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // The deploy asks for its files, and nothing changes here, so one approval covers both.
               // With a passkey alone it goes on, so whoever calls verifies here.
               (refused(need)
-                ? !several?.readers(caller.memberId, [need])
+                ? !several?.covers(caller.memberId, [need])
                 : runs(graph, caller, need, now).verdict === "refuse")
             ) {
               severalFor([need]);
@@ -1468,7 +1467,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const names = (needs: readonly Requirement[]) => [
               ...new Set(
                 needs.length > 0
-                  ? requests.readers(memberId, needs, session)?.filter((id) => !session || id !== memberId)
+                  ? requests.answerers(memberId, needs, session).filter((id) => !session || id !== memberId)
                   : [],
               ),
             ];
@@ -1624,8 +1623,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const open = requirements.filter(
               (need) => runs(graph, { memberId }, need, now).verdict !== "run",
             );
-            if (open.length === 0 || open.some((need) => requests.readers(memberId, [need]) !== null))
-              return null;
+            if (open.length === 0 || open.some((need) => requests.covers(memberId, [need]))) return null;
             const held = ownerSaidNo(sql, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
@@ -1822,12 +1820,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const covered = (need: Requirement) => {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
               if (verdict === "run") return true;
-              const readers = combined.readers(caller.memberId, [need], caller.session);
-              return !!readers?.length && (!!caller.session || !readers.includes(caller.memberId));
+              const readers = combined.answerers(caller.memberId, [need], caller.session);
+              return readers.length > 0 && (!!caller.session || !readers.includes(caller.memberId));
             };
             /** The people who must say yes to the rest can lend what the caller lacks. */
             const mayGive = (needs: readonly Requirement[]) =>
-              lender(graph, caller.memberId, combined.readers(caller.memberId, needs.filter(covered)) ?? []);
+              lender(graph, caller.memberId, combined.answerers(caller.memberId, needs.filter(covered)));
             const needs = [roomNeed, ...zoneNeeds];
             /** The machine, what it needs and what is lent, where several people say yes. */
             const shared = () => {
@@ -1854,7 +1852,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 (need) => need !== roomNeed && !covered(need) && lends(may, graph, need, now),
               );
               const requirements = needs.filter((need) => !lent.includes(need));
-              const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
+              const missing = requirements.filter((need) => !combined.covers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
               if (missing.length > 0) {
                 const fits = onEdge || direct !== null || askedPlace !== null ? undefined : machines;
@@ -1868,7 +1866,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 );
               }
               // Each part has somebody, and nobody can say yes to all of it.
-              if (combined.readers(caller.memberId, requirements, caller.session)?.length === 0)
+              if (combined.answerers(caller.memberId, requirements, caller.session).length === 0)
                 throw new PluginError("refused", refusalSentence({ reason: "approvals-missing" }));
               return { placeId, requirements, lent, may, instead: undefined };
             };
@@ -1890,8 +1888,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ops: null,
               needsPasskey: false,
             } as const;
-            const givers =
-              one?.leaves ?? combined.readers(caller.memberId, requirements, caller.session) ?? [];
+            const givers = one?.leaves ?? combined.answerers(caller.memberId, requirements, caller.session);
             /**
              * It keeps control only where each of those who can say yes could give it. They verify for their yes. Whoever
              * controls the Room already has it.

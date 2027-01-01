@@ -429,7 +429,7 @@ const OPS = [null, "secrets.read.TOKEN", "compose.deploy", "card.read"];
  */
 export function rights(sql: SqlStorage, now = NOW): Record<string, string> {
   const ordinary = loadGraph(sql);
-  // The Wires with combined requirements give nothing before identity is on. Here they count, with their requirements.
+  // The rule leaves out the Wires that it cannot enforce, so their requirements stand below.
   const graph = reviewGraph(ordinary);
   const found: Record<string, string> = {};
   const targets = [...[...graph.rooms.keys()].map(roomTarget), ...[...graph.cards.keys()].map(cardTarget)];
@@ -443,7 +443,7 @@ export function rights(sql: SqlStorage, now = NOW): Record<string, string> {
         for (const op of OPS)
           for (const passkey of [false, true]) {
             const verdict = evaluateRule(
-              graph,
+              ordinary,
               { caller: member.id, passkey, requirements: [{ ...target, level, op }] },
               now,
             );

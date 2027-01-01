@@ -2,6 +2,7 @@
 // Pure: no I/O. The `effect` import is type-only, so the UI bundle stays free of `effect`.
 import type { Brand } from "effect";
 import type { CardParts } from "./card.ts";
+import type { WireRequirement } from "./wire-requirements.ts";
 import { type Level, type Verifier } from "./levels.ts";
 
 export {
@@ -319,7 +320,25 @@ export interface Graph {
   readonly leavesOf: ById<MemberId, ReadonlySet<MemberId>>;
   /** The identity of each leaf that sits in one. */
   readonly identityOf: ById<MemberId, MemberId>;
+  /** Every stored share, also one that the rule of one approver cannot enforce, and what those with more ask for. */
+  readonly stored?: {
+    readonly wires: readonly Wire[];
+    readonly requirements: ReadonlyMap<string, readonly WireRequirement[]>;
+  };
 }
+
+/** A map for one question alone, which cannot answer what a person may do. */
+type GraphFor<Question extends string> = Graph & { readonly only: Question };
+/** What to show: it holds shares that the rule cannot enforce. */
+export type ShownGraph = GraphFor<"show">;
+/** Who hears of something: a passkey counts as given. */
+export type PushGraph = GraphFor<"tell">;
+/** What runs with nobody there: only the shares that ask for nothing. */
+export type UnattendedGraph = GraphFor<"unattended">;
+/** What the rule takes. */
+export type RuleGraph = Graph & { readonly only?: "unattended" };
+/** What a person may do, or give to somebody. */
+export type PersonGraph = Graph & { readonly only?: never };
 
 export type Noun = "room" | "card" | "wire" | "member";
 

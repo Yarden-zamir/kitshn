@@ -42,6 +42,16 @@ export function buildGraph(input: GraphInput): Graph {
   return graph;
 }
 
+/** The map with some of its parts replaced, checked as a new one. */
+export const rebuild = (graph: Graph, parts: Partial<GraphInput>): Graph =>
+  buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...graph.members.values()],
+    wires: [...graph.wires.values()],
+    ...parts,
+  });
+
 function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
   const issues: GraphIssue[] = [];
   const rooms = indexById("room", input.rooms, issues);

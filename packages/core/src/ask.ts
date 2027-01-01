@@ -2,6 +2,8 @@
 // with `{field}` placeholders. The Worker fills it from the op input, hides the secret fields, and binds an approval to
 // an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
 // Pure and free of `effect`: the UI, the CLI and the daemon import it.
+import { canonicalJson } from "./canonical.ts";
+export { canonicalJson };
 import type { AskNames } from "./ask-inputs.ts";
 import type { Level, MemberId, Target, WireId } from "./model.ts";
 import type { RequestView } from "./request-contract.ts";
@@ -307,20 +309,6 @@ export const fillPlaceholders = (template: string, fill: (name: string) => strin
   parts(template)
     .map((part) => ("name" in part ? fill(part.name) : part.text))
     .join("");
-
-/** JSON with sorted keys, so one value always gives one text. */
-export const canonicalJson = (value: unknown): string => JSON.stringify(sortKeys(value));
-
-const sortKeys = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(sortKeys)
-    : typeof value === "object" && value !== null
-      ? Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, sortKeys((value as Record<string, unknown>)[key])]),
-        )
-      : value;
 
 /** A word that reads the same in a shell; anything else shows as a JSON string, so a newline cannot fake a line. */
 const PLAIN_WORD = /^[A-Za-z0-9@%+=:,./_-]+$/;

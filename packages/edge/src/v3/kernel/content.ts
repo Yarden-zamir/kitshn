@@ -1,17 +1,18 @@
 import type { AccessPolicy } from "@kitshn/core";
 import { createHmac, randomBytes } from "node:crypto";
 import { decodeJwt } from "jose";
-import { currentProjection } from "./external-projection.ts";
+import { currentProjection, externalFacts } from "./external-projection.ts";
 import type { MachineAccess } from "./machine-access.ts";
 // Cutover: the R2 objects that answer a request on a host that is not the admin host. A `file` or `site` card owns its
 // own hostname. The v2 pages and files of `pages.<zone>` and `files.<zone>` keep their addresses (K-1003), so no
 // published link breaks at the cutover.
 import {
   EVERYONE_MEMBER_ID,
+  AT_PAGE,
   PLACE_EDGE_ID,
   atLeast,
+  callerLeaves,
   cardTarget,
-  compileAccess,
   covers,
   effectiveAudience,
   higherLevel,
@@ -27,14 +28,7 @@ import {
   workloadDriver,
   capabilityConfig,
 } from "@kitshn/core";
-import { evaluateRule } from "./acting.ts";
-import {
-  LOGIN_PASSKEY_PATH,
-  LOGIN_PATH,
-  activeConfigOf,
-  hasActiveFeatures,
-  siteLogins,
-} from "@kitshn/core/active-site";
+import { LOGIN_PASSKEY_PATH, LOGIN_PATH, activeConfigOf, hasActiveFeatures } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { OwnFiles } from "./site-meta.ts";
 import { hasLibrary, isLibraryId, objectKey, singleFileKey } from "./library.ts";
@@ -181,7 +175,7 @@ function serviceMember(graph: Graph, clientId: string, webhook: boolean): Member
  */
 function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): number | "private" | false {
   const projection = currentProjection(sql);
-  const graph = projection?.facts ?? loadGraph(sql);
+  const graph = projection.facts;
   const id = cardId as CardId;
   if (!graph.cards.has(id)) return false;
   const pauseMode = pauseModeOf(sql);
@@ -256,22 +250,17 @@ const passkeyReads = (sql: SqlStorage, card: Card, viewer: ContentViewer): boole
  */
 function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): boolean {
   if (!passkeyReads(sql, card, viewer)) return false;
-  const projection = currentProjection(sql);
-  const graph = projection?.facts ?? loadGraph(sql);
-  return siteLoginApps(graph, projection, card.id as CardId, viewer.now, pauseModeOf(sql)).passkey;
+  return siteLoginApps(currentProjection(sql), card.id as CardId, viewer.now, pauseModeOf(sql)).passkey;
 }
 
 /** Which logins of its own a Site has now (`siteLogins`), for the Worker and for the machine that runs it. */
 export function siteLoginApps(
-  graph: Graph,
   projection: ReturnType<typeof currentProjection>,
   cardId: CardId,
   now: number,
   mode: ReturnType<typeof pauseModeOf>,
 ) {
-  const { plain, passkey } =
-    projection?.siteLogins(cardId, now, mode) ??
-    siteLogins(graph, cardId, compileAccess(graph, cardId, now, mode), now);
+  const { plain, passkey } = projection.siteLogins(cardId, now, mode);
   return { plain: plain !== null, passkey: passkey !== null };
 }
 
@@ -335,7 +324,7 @@ function leftVersion(sql: SqlStorage, card: Card): string | null {
 function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly broken: string } {
   const host = hostname.toLowerCase();
   let match: Card | null = null;
-  for (const card of (currentProjection(sql)?.facts ?? loadGraph(sql)).cards.values()) {
+  for (const card of externalFacts(sql).cards.values()) {
     const data = capabilityConfig(card, "workload");
     if (!data || (data.driver !== "site" && data.driver !== "file")) continue;
     const hosts = Array.isArray(data.hostnames)
@@ -777,7 +766,7 @@ export function resolveActiveSite(
 /** What people hold on a Site now. Its page asks this, and so does kitshn when it presses a button again (`pressRun`). */
 export function siteHolds(sql: SqlStorage, cardId: CardId, now: number) {
   const projection = currentProjection(sql);
-  const graph = projection?.facts ?? loadGraph(sql);
+  const graph = projection.facts;
   const pauseMode = pauseModeOf(sql);
   const lockdown = pauseMode === "lockdown";
   const level = (leaf: MemberId | null, passkey: boolean) =>
@@ -811,7 +800,7 @@ export function siteVisit(
   const config = activeConfigOf(card);
   if (!hasActiveFeatures(config)) return { kind: "none" };
   const cardId = card.id as CardId;
-  if (!(currentProjection(sql)?.facts ?? loadGraph(sql)).cards.has(cardId)) return { kind: "none" };
+  if (!externalFacts(sql).cards.has(cardId)) return { kind: "none" };
   const { projection, graph, pauseMode, publicLevel, readClosed, signedIn, held } = siteHolds(
     sql,
     cardId,
@@ -858,11 +847,7 @@ export function siteVisit(
           }
         : (() => {
             return {
-              ...sitePerson(
-                graph,
-                leafId,
-                siteName(graph, projection?.everyWire ?? (() => graph), leafId, cardId, viewer.now),
-              ),
+              ...sitePerson(graph, leafId, siteName(graph, projection.everyWire, leafId, cardId, viewer.now)),
               signedIn: true,
               leafId,
               level: held(leafId, { login: login !== null, passkey: login?.passkey === true }),
@@ -878,19 +863,16 @@ export function siteVisit(
     paused: pauseMode !== "off",
     everyoneUses,
     everyoneLevel: readClosed ? null : publicLevel,
-    logins: siteLoginApps(graph, projection, cardId, viewer.now, pauseMode),
+    logins: siteLoginApps(projection, cardId, viewer.now, pauseMode),
     caller,
   };
 }
 
-/** Whether a Member can publish to a card: outright, with a passkey, or after an approval. */
-export const mayPublish = (graph: Graph, member: MemberId, cardId: CardId, now: number) =>
-  evaluateRule(
-    graph,
-    {
-      caller: member,
-      passkey: true,
-      requirements: [{ ...cardTarget(cardId), level: "control", op: "release.deploy" }],
-    },
-    now,
-  ).verdict !== "refuse";
+/** Whether a Member has a share to publish to a card with, whatever it asks for first. It lets nobody publish. */
+export function mayPublish(graph: Graph, member: MemberId, cardId: CardId, now: number) {
+  const need = { ...cardTarget(cardId), level: "control", op: "release.deploy" } as const;
+  const own = callerLeaves(graph, member);
+  return effectiveAudience(graph, need, now).grants.some(
+    (grant) => own.has(grant.leafId) && grant.asks !== AT_PAGE && covers(grant, need, true),
+  );
+}

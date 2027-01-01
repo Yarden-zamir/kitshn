@@ -1,4 +1,4 @@
-import { canonicalJson } from "./ask.ts";
+import { canonicalJson } from "./canonical.ts";
 import { AT_PAGE, type Asks, type MemberId } from "./model.ts";
 
 export const ACCESS_WINDOW_MS = 600_000;

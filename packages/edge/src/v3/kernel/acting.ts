@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type Ask,
   type CallRequest,
-  type Graph,
+  type RuleGraph,
   type MemberId,
   type PageOfCall,
   type Refuse,
@@ -65,7 +65,7 @@ export function sayYes(): void {
 }
 
 /** The one rule. For the person of a call through a view, it is the smaller of the two. */
-export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
+export function evaluateRule(graph: RuleGraph, request: CallRequest, now: number): Run | Ask | Refuse {
   const through = acting.getStore() ?? null;
   if (through === null || request.caller !== through.memberId) return evaluateOne(graph, request, now);
   const { view, said } = through;

@@ -33,6 +33,7 @@ import {
   previewOf,
   type CardId,
   type Graph,
+  type PersonGraph,
   type MemberId,
   type OpInput,
   type OpOutput,
@@ -232,7 +233,7 @@ export const isEnrollment = (requirement: Requirement) =>
  * judges the answer: an approver of the caller's own Wires, or else a holder of the whole map, of whom K-105 keeps one.
  */
 export function shareVerdict(
-  graph: Graph,
+  graph: PersonGraph,
   { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   gives: WireGrant,

@@ -104,9 +104,9 @@ export function inspectReleases(
     const asksSeveral = drop && !row ? requestOfDrop(sql, drop) : null;
     const requests = plan?.combinedId || asksSeveral ? config.combined?.() : null;
     const holds = !!(row?.current
-      ? requests?.readers(member, plan!.requirements)
+      ? requests?.covers(member, plan!.requirements)
       : asksSeveral
-        ? requests?.readers(member, [{ ...target, level: "control" }])
+        ? requests?.covers(member, [{ ...target, level: "control" }])
         : requests?.holds(allOf(plan!.combinedId!)));
     if (verdict.verdict === "refuse" && !holds) {
       if (verdict.reason === "missing" && verdict.passkeyHelps) {

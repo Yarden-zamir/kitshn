@@ -133,7 +133,7 @@ import {
 
 export interface OperationHooks {
   sessions: Sessions;
-  enabled: Kernel["enabled"];
+  stillValid?: Kernel["stillValid"];
   stage: Kernel["stage"];
   browser?: Kernel["browser"];
   /** For a call that runs and only takes access away: a Pause does not end its approvals. */
@@ -146,6 +146,8 @@ export interface OperationHooks {
   providerLeaf?(id: string, ...args: Parameters<Source["providers"]>): MemberId | null;
 }
 export interface OperationRequest extends OperationHooks {
+  /** Whoever calls is still the one who was let in. */
+  stillValid(): boolean;
   login: Authenticated["login"];
   parentId?: string;
   /** A call of the map. Its page confirms a passkey by itself, so only an approval that is missing makes a request. */
@@ -340,9 +342,8 @@ function saidNo(sql: SqlStorage, id: string, now: number): void {
 function operationKernelFor(hooks: OperationHooks, start?: Start) {
   const { sessions: s } = hooks;
   const stored = (id: string) => operationReference(s.sql, id);
-  const enabled = () => hooks.enabled();
   const kernel: Kernel = {
-    enabled,
+    stillValid: hooks.stillValid,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     paused: () => pauseModeOf(s.sql) !== "off",
@@ -445,7 +446,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
-        /** As the call looked for them (`readers` of `deployRequests`). */
+        /** As the call looked for them (`answerers` of `deployRequests`). */
         const find = (needs: readonly Requirement[]) =>
           scope.readers(caller, needs, s.now(), undefined, undefined, undefined, !instead.verifies);
         const asked = theirs.length > 0 ? find(theirs) : null;
@@ -650,7 +651,7 @@ type Asking = Asker &
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
   const { sessions: s, login } = hooks;
   const identity = projectIdentity(caller, call.op);
-  if (!hooks.enabled() || !currentIdentity(s.sql, identity)) return false;
+  if (!currentIdentity(s.sql, identity)) return false;
   return requestAdapter(s, operationKernel(hooks), { identity, login }).waits({
     op: call.op,
     argsHash: call.hash,
@@ -775,7 +776,7 @@ function describeToCaller(
   const said = { ...call, lines, ...(facts && { found: facts }) };
   const spec = describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
   const identity = projectIdentity(caller, call.op);
-  const known = hooks.enabled() && currentIdentity(s.sql, identity);
+  const known = currentIdentity(s.sql, identity);
   const adapter = known && requestAdapter(s, operationKernel(hooks), { identity, login });
   tell(spec, adapter ? adapter.open({ op, argsHash: call.hash }) : null);
 }
@@ -1024,7 +1025,7 @@ export function gateSeveral(
       return isShareCall(op) && !caller.over ? projection : project(finished);
     });
   const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
-  if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
+  if (hooks.stillValid?.() === false || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, {
     identity: projection.identity,
@@ -1335,7 +1336,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
       return false;
     const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
-    if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
+    if (own?.part) return requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
   /** Whether whoever approved a deploy that is live could approve it still. Only they may delete what it left. */
@@ -1392,12 +1393,22 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     prepare: (name?: string) =>
       name === undefined ? sessions.preparePlanning() : prepareCall(sessions, name),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
-      gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
+      gateSeveral(
+        // A deploy checks its caller by its shares, each time.
+        { ...hooks, stillValid: hooks.stillValid ?? (() => true), login: caller.session ?? null },
+        caller,
+        call,
+        command,
+      ),
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
     goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
-    /** Without a login the call looks first at the shares that need no passkey. */
-    readers: (caller: MemberId, requirements: readonly Requirement[], session?: Authenticated["login"]) =>
-      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session),
+    /** Whether a share of the caller covers this, also where nobody can say yes to it now. */
+    covers: (caller: MemberId, requirements: readonly Requirement[]) =>
+      requests().readers(caller, requirements, sessions.now()) !== null,
+    /** Who can say yes to this now. Without a login the call looks first at the shares that need no passkey. */
+    answerers: (caller: MemberId, requirements: readonly Requirement[], session?: Authenticated["login"]) =>
+      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session) ??
+      [],
     /**
      * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
      * theirs can give all of it. Else the first owner who can, if `orOwner`. `leaves`: the logins that can say yes. The first option
@@ -1463,7 +1474,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     made(caller: Asking, call: Pick<SeveralCall, "op" | "hash" | "requirements">): object | null {
       const { sql } = sessions;
       const identity = projectIdentity(caller, call.op);
-      if (!hooks.enabled() || !currentIdentity(sql, identity)) return null;
+      if (!currentIdentity(sql, identity)) return null;
       const needs = call.requirements.filter((need) => !isEnrollment(need));
       if (needs.length > 0 && requests().readers(caller.memberId, needs, sessions.now()) === null)
         return null;
@@ -1475,7 +1486,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     /** Whether exactly this call has a request that still runs, also where the call does not need it any more. */
     asked(caller: Asking, call: Pick<SeveralCall, "op" | "hash">): boolean {
       const identity = projectIdentity(caller, call.op);
-      if (!hooks.enabled() || !currentIdentity(sessions.sql, identity)) return false;
+      if (!currentIdentity(sessions.sql, identity)) return false;
       const adapter = requestAdapter(sessions, operationKernel(hooks), { identity, login });
       return adapter.open({ op: call.op, argsHash: call.hash }) !== null;
     },
@@ -1540,9 +1551,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     parts(id: string, at: number) {
       const used = operationReference(sessions.sql, id);
       const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
-      return hooks.enabled() && used
-        ? readOnce(sessions.sql, () => requests().parts(id, partsIn(used, all), at))
-        : null;
+      return used ? readOnce(sessions.sql, () => requests().parts(id, partsIn(used, all), at)) : null;
     },
     /**
      * Takes back a request that did not run, for the one who asked or an owner of what it is about. Runs in the
@@ -1553,7 +1562,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       id: string,
     ): true | Refusal | { readonly text: string; readonly requirements: readonly Requirement[] } | null {
       const { sql } = sessions;
-      if (!hooks.enabled()) return null;
       const { memberId, passkey } = caller;
       const now = sessions.now();
       // A pull request and a plugin act with less than their Member.
@@ -1912,7 +1920,7 @@ export async function requestStatus(
   still = false,
 ): Promise<OpOutput<"ask.read"> | null> {
   const { sessions } = hooks;
-  if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
+  if (!operationReference(sessions.sql, id)) return null;
   // Whoever only looks does not wait for Cloudflare.
   sessions.lookAhead();
   const identity = { memberId: viewer, plugin: null, preview: false };

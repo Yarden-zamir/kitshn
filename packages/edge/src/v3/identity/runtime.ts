@@ -30,7 +30,7 @@ import { pastPage, withoutLines } from "../requests/past.ts";
 import { policyMap } from "../sharing/map.ts";
 import { readsSame, sharingRoute } from "../sharing/adapter.ts";
 import { checkConditions, checkTrust, type SharingHooks } from "../sharing/policy.ts";
-import { type IdentityStore, type Session, Sessions, allow, steady } from "./session.ts";
+import { type IdentityStore, type Session, Sessions, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
 import { shownRequest } from "../kernel/shown-members.ts";
 import { askingApp } from "../oauth/asking.ts";
@@ -38,11 +38,10 @@ import { leftOpen } from "./sign-out.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
-export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" | "providerLeaf"> {
+export interface RuntimePolicy extends Pick<OperationHooks, "stage" | "providerLeaf"> {
   keyAuthority?(sessions: Sessions, member: MemberId): string | null;
   /** Without it, this installation has no signed checks. */
   allowed?: SharingHooks["allowed"];
-  sharing?: Pick<SharingHooks, "extendedWrites">;
 }
 
 /** Who asks and for what, as this reader may know it. */
@@ -67,7 +66,6 @@ function authenticated(s: Sessions, actor: Session): Authenticated {
 export function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
   return {
     sessions: s,
-    enabled: () => policy.enabled() === true,
     stage: (change) => {
       stagePrompts(s.sql, change, s.now());
       return policy.stage(change);
@@ -92,7 +90,7 @@ export function operationRequest(
   return {
     ...hooks,
     login,
-    enabled: () => hooks.enabled() && s.current(actor.id).member === actor.member,
+    stillValid: () => s.current(actor.id).member === actor.member,
     ...(parentId === undefined ? {} : { parentId }),
   };
 }
@@ -164,14 +162,12 @@ export function runtimeRequests(
       steady(askKey);
       return askKey;
     },
-    enabled: hooks.enabled,
     browser: browserVerifier,
     stage: hooks.stage,
     methods: (id) => (methods ??= operationSource(hooks).settings.methods)(id),
     allowed: (pin, check) => policy.allowed?.(pin, check) === true,
     signedChecks: policy.allowed !== undefined,
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
-    extendedWrites: () => policy.sharing?.extendedWrites() === true,
   };
   // This way answers requests and never makes or carries out one.
   const kernelOf = (s: Sessions): Kernel => ({
@@ -206,7 +202,6 @@ export function runtimeRequests(
     },
     actions,
     deliveries(budget) {
-      if (!kernel.enabled()) return [];
       return claimPrompts(s.store, s.now(), budget, ({ parent, member, row_id, nonce }) => {
         const api = requestAdapter(s, kernel, {
           identity: { memberId: member, plugin: null, preview: false },
@@ -290,7 +285,7 @@ export function runtimeRequests(
       ];
     },
     shown(memberId, session) {
-      if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
+      if (memberId === EVERYONE_MEMBER_ID) return null;
       // One look at many requests: the same rows of the map and the logins are read once.
       const { sessions: still, kernel: reads } = oneLook({
         sql: onceSql(s.sql),
@@ -332,11 +327,9 @@ export function runtimeRequests(
     },
     checkConditions(member, wire, by) {
       const now = s.now();
-      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "no-approvals" });
       checkConditions(s, sharing, member, wire, now, by);
     },
     checkTrust(change) {
-      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "no-approvals" });
       return checkTrust(s, sharing, change, s.now());
     },
     readsSame(member, review, key, call, session) {
@@ -346,7 +339,6 @@ export function runtimeRequests(
     sharing: (actor, path, body, looks) =>
       sharingRoute(s, sharing, authenticated(s, actor), path, body, looks),
     nextDue() {
-      if (!kernel.enabled()) return null;
       const next = maintenance.nextDue();
       const aux = s.sql
         .exec<{ due: number | null }>("SELECT min(replay_until) AS due FROM signed_check_receipts")
@@ -354,7 +346,6 @@ export function runtimeRequests(
       return next === null ? aux : aux === null ? next : Math.min(next, aux);
     },
     sweep() {
-      if (!kernel.enabled()) return;
       maintenance.sweep();
       sweepSignedChecks(s.sql, s.now());
     },

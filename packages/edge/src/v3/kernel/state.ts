@@ -170,7 +170,7 @@ export const linkedFor = (graph: Graph, viewer: MemberId, now: number) =>
 
 /** What this Member, or a view, sees on the map. Whoever reads the whole map sees all of it, with combined approvals or without. */
 function seenPart(sql: SqlStorage, viewer: MemberId, now: number) {
-  const graph = readingGraph(sql, loadGraph(sql));
+  const graph = readingGraph(loadGraph(sql));
   if (holdsTopRoom(graph, viewer, READ_MAP, now))
     return {
       rooms: [...graph.rooms.values()],

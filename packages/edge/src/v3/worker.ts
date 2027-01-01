@@ -326,14 +326,11 @@ const POLICY_WAIT_MS = 3_000;
 
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
-  protected installationPolicy(): RuntimePolicy | null {
+  protected installationPolicy(): RuntimePolicy {
     return {
-      enabled: () => true,
       // `operations` already stores the prompts of a changed request; no other installation work belongs to it.
       stage: () => undefined,
       // No `allowed`: signed checks need an installed provider for each issuer, and there is none yet.
-      // `runtimeRequests` writes History and the reconciler handoff in the transaction of the change.
-      sharing: { extendedWrites: () => true },
     };
   }
   /** null: this kitshn is no local one, or Cloudflare signs its people in. */
@@ -421,7 +418,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected identityActivation(): Activation | null {
     const runtime = this.installationPolicy();
     const sql = this.ctx.storage.sql;
-    if (!runtime || !runtime.enabled()) return null;
     const policy = this.local ? LOCAL_POLICY : (this.passkeyLook() ?? NO_PASSKEY);
     return {
       installation: this.ctx.id.toString(),
@@ -435,7 +431,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         if (action === "revoke") return true;
         return (
           pauseModeOf(sql) === "off" &&
-          runtime.enabled() &&
           policy.confirmed() &&
           /^[A-Za-z0-9_-]{43}$/.test(id) &&
           sql.exec("SELECT 1 FROM members WHERE id=? AND verifier='person'", actor.member).toArray()
@@ -447,7 +442,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   private identityKeys?: ReturnType<typeof accessKeys>;
   protected override identityBindings(): IdentityBindings | null {
     const activation = this.identityActivation();
-    if (!activation || (activation.runtime && !activation.runtime.enabled())) return null;
+    if (!activation) return null;
     if (this.local) return { ...activation, ...this.local.bindings() };
     const { ACCESS_TEAM_DOMAIN: team, KITSHN_HOST: host } = this.env;
     // During a move to another address the new one stands first, and the old one takes ordinary calls only.

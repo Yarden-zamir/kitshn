@@ -255,7 +255,8 @@ import {
   workloadDriver,
   afterOf,
   leavesNothing,
-  buildGraph,
+  rebuild,
+  type PersonGraph,
   line,
   isPlaceCard,
   defaultPlaceOf,
@@ -889,7 +890,7 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for a call without a login. null while they are off. */
+  /** Combined approvals for a call without a login. */
   readonly combined?: () => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
@@ -1188,7 +1189,7 @@ async function runUnshown(
     if (identity) {
       if (
         identity.sessions.sql !== storage.sql ||
-        !identity.enabled() ||
+        !identity.stillValid() ||
         (identity.parentId !== undefined && !identity.parentId) ||
         caller.plugin ||
         caller.siteButton ||
@@ -1283,7 +1284,7 @@ function onlyApproved(
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: [need] }, now);
   return (
     (rule.verdict === "ask" || (rule.verdict === "refuse" && rule.reason === "missing")) &&
-    combined.readers(caller.memberId, [need]) !== null
+    combined.covers(caller.memberId, [need])
   );
 }
 /**
@@ -1405,11 +1406,11 @@ async function lookFirst(
   const asked = (...ops: readonly LookOp[]) =>
     canonicalJson(
       combined
-        .readers(
+        .answerers(
           caller.memberId,
           ops.map((op) => lookNeed(card.id, op, level)),
         )
-        ?.toSorted() ?? null,
+        .toSorted(),
     );
   const own = reads(graph) === "ask" ? asked(name) : null;
   const through = caller.view;
@@ -2890,7 +2891,7 @@ function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): 
     );
   if (open) return { kind: "run", id: open.id, page: null, use: () => {}, again: () => null };
   const need: Requirement = { ...cardTarget(cardId as CardId), level: "control", op: SSH_SIGN_OP };
-  if (requests.readers(caller.memberId, [need]) === null) return null;
+  if (!requests.covers(caller.memberId, [need])) return null;
   throw new OpFailure(
     "refused",
     "Nobody approved this key for this now. Start kitshn ssh-agent again: it asks first.",
@@ -2926,7 +2927,7 @@ export const withPage = (
   ((call, rule) => {
     if (rule.verdict === "run" || !page) return several(call, rule);
     /** Whether the people whom the caller can ask can give all of this. */
-    const give = (all: readonly Requirement[]) => combined?.()?.readers(caller.memberId, all) != null;
+    const give = (all: readonly Requirement[]) => combined?.()?.covers(caller.memberId, all) === true;
     const { check, needs, adds, ...own } = page;
     const said = call.inputs;
     const shown = adds
@@ -3107,19 +3108,19 @@ function lentToPage(
   { combined }: Pick<PluginRun, "combined">,
 ): { readonly requirements: readonly Requirement[] | null; readonly lent: readonly Requirement[] } {
   const requests = notInPerson(caller) ? null : combined?.();
-  const readers = (needs: readonly Requirement[]) => requests?.readers(caller.memberId, needs) ?? null;
+  const covers = (needs: readonly Requirement[]) => requests?.covers(caller.memberId, needs) === true;
   const asker = { caller: caller.memberId, passkey: caller.passkey };
   // One approver who can give everything is enough, so nobody of another share is asked.
   const one = askableVerdict(graph, asker, needs, askable, now).verdict === "ask";
   const covered = (need: Requirement) => {
     const { verdict } = evaluateRule(graph, { ...asker, requirements: [need] }, now);
-    return verdict === "run" || (one ? verdict === "ask" : readers([need]) !== null);
+    return verdict === "run" || (one ? verdict === "ask" : covers([need]));
   };
   const page = needs.filter((need) => !askable.includes(need));
-  const may = lender(graph, caller.memberId, readers(page) ?? []);
+  const may = lender(graph, caller.memberId, requests?.answerers(caller.memberId, page) ?? []);
   const lent = askable.filter((need) => !covered(need) && lends(may, graph, need, now));
   const requirements = [...page, ...askable.filter((need) => !lent.includes(need))];
-  return { requirements: readers(requirements) ? requirements : null, lent };
+  return { requirements: covers(requirements) ? requirements : null, lent };
 }
 /**
  * K-2006: the right to open a port on a machine, where a card needs it. Whoever approves the port lends it, as for the
@@ -3946,7 +3947,7 @@ async function runPlugin(
     if (
       requirements.length > 0 &&
       requirements.every(({ targetId }) => cards.has(targetId as CardId)) &&
-      several.readers(caller.memberId, requirements)
+      several.covers(caller.memberId, requirements)
     )
       call = { ...call, requirements };
   }
@@ -3966,7 +3967,7 @@ async function runPlugin(
       return (
         rule.verdict !== "refuse" ||
         ("passkeyHelps" in rule && rule.passkeyHelps) ||
-        !!combined?.readers(caller.memberId, call.requirements)
+        combined?.covers(caller.memberId, call.requirements) === true
       );
     };
     const wants = (await reached()) ? await op.wants(call.input, pluginCaller(caller)) : null;
@@ -3985,7 +3986,7 @@ async function runPlugin(
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
     const { rule, combined } = await ruled();
-    if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
+    if (rule.verdict === "refuse" && !combined?.covers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
     const { plan, or, live, version, content, values, running } = await op.starts!(
       call.input,
@@ -4142,7 +4143,7 @@ async function runPrepared(
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
-    plugins.combined?.()?.readers(caller.memberId, requirements) != null;
+    plugins.combined?.()?.covers(caller.memberId, requirements) === true;
   /** Combined approvals ask for this call, or it ran on them. Before this check, nothing looks at the target. */
   const asksSeveral = () => {
     // Such as the own clipboard of the caller, which needs no share.
@@ -5046,10 +5047,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
     .filter((id) => graph.members.has(id))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
   const old = "wireId" in share ? share.wireId : null;
-  return buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
+  return rebuild(graph, {
     wires: [...[...graph.wires.values()].filter(({ id }) => id !== old), ...added],
   });
 }
@@ -5379,7 +5377,7 @@ export function requireDeploy(
  * stays refused, as for a missing Room.
  */
 export function askableVerdict(
-  graph: Graph,
+  graph: PersonGraph,
   { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   askable: readonly Requirement[],

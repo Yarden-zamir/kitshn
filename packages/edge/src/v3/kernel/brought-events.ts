@@ -65,18 +65,18 @@ function tellsCommit(
   spec: SubscriptionSpec,
   asks: readonly Requirement[],
   now: number,
-  combined: Pick<DeployRequests, "readers">,
+  combined: Pick<DeployRequests, "answerers" | "covers">,
 ): Requirement | boolean {
   if (!oneChance(spec)) return false;
   const cards = [...graph.cards.values()].filter(({ id }) => isSubject(graph, spec, id));
   if (cards.some(({ id }) => writesCheck(graph, owner, id, now, NOT_APPROVED))) return true;
   const cardId = spec.where.subject;
   if (typeof cardId !== "string") return false;
-  const readers = (needs: readonly Requirement[]) =>
-    JSON.stringify(combined.readers(owner, needs)?.toSorted() ?? null);
+  const people = (needs: readonly Requirement[]) =>
+    JSON.stringify(combined.answerers(owner, needs).toSorted());
   const need = checkNeed(cardId as CardId);
-  const all = readers([...asks, need]);
-  return all !== "null" && all === readers(asks) ? need : false;
+  const all = [...asks, need];
+  return combined.covers(owner, all) && people(all) === people(asks) ? need : false;
 }
 
 const nameOfSpec = (spec: SubscriptionSpec) => JSON.stringify(spec.recipe?.name ?? spec.on);
@@ -96,10 +96,10 @@ export function entriesOf(
   owner: MemberId,
   changes: readonly Change[],
   recipe: boolean,
-  combined: Pick<DeployRequests, "readers" | "sees">,
+  combined: Pick<DeployRequests, "answerers" | "covers" | "sees">,
   now: number,
 ) {
-  const gives = (needs: readonly Requirement[]) => combined.readers(owner, needs) !== null;
+  const gives = (needs: readonly Requirement[]) => combined.covers(owner, needs);
   const entries = changes.flatMap((change) => {
     if (recipe && staysEnded(sql, change)) return [];
     const { asks, alone } = subscriptionNeeds(graph, owner, change.spec, now);
@@ -231,7 +231,7 @@ export function broughtEvents(
   engine: EventEngine,
   owner: MemberId,
   recipe: RecipeEvents,
-  combined: Pick<DeployRequests, "readers" | "sees" | "verifies"> | null,
+  combined: Pick<DeployRequests, "answerers" | "covers" | "sees" | "verifies"> | null,
   now: number,
   /** Whether the request of this deploy can ask its caller to verify. */
   verifies = true,
