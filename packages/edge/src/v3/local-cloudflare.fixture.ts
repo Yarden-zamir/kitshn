@@ -105,6 +105,8 @@ export class LocalCloudflare {
   /** The next upload of the Worker is refused, and the answer repeats this text, as JSON or as the page of a proxy. */
   repeats: string | null = null;
   repeatsPlain = false;
+  /** What the log of the Worker holds. null: the account answers as without any log. */
+  log: readonly object[] | null = null;
   /** No secret of the Worker can go. */
   keepsSecrets = false;
   /** What the rest of the internet answers to the Worker. */
@@ -418,8 +420,16 @@ export class LocalCloudflare {
       await (await this.bucket()).delete(object);
       return answer({});
     }
-    if (path === `/accounts/${this.account}/r2/buckets/kitshn/objects`)
-      return answer((await (await this.bucket()).list()).objects.map(({ key }) => ({ key })));
+    if (object !== undefined && method === "GET") {
+      const file = await (await this.bucket()).get(object);
+      return file === null ? refuse(404, 10007, "not found") : new Response(await file.text());
+    }
+    if (path === `/accounts/${this.account}/r2/buckets/kitshn/objects`) {
+      const prefix = new URL(request.url).searchParams.get("prefix") ?? "";
+      return answer((await (await this.bucket()).list({ prefix })).objects.map(({ key }) => ({ key })));
+    }
+    if (path.endsWith("/observability/telemetry/query") && this.log !== null)
+      return answer({ events: { events: this.log } });
     if (path === `/accounts/${this.account}/r2/buckets/kitshn` && method === "DELETE") {
       if ((await (await this.bucket()).list()).objects.length > 0) return refuse(409, 10008, "not empty");
       this.hasBucket = false;

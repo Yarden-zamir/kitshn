@@ -14,10 +14,10 @@ execFileSync(process.execPath, [vitest, "run", "test/v3-older-", "-t", "leaves i
 });
 // The last three stay, and the one from kitshn 2, whose name is a date.
 const byAge = (a, b) => a.localeCompare(b, "en", { numeric: true });
-for (const kind of ["used", "sites"]) {
-  const folder = fileURLToPath(new URL(`../test/databases/${kind}/`, import.meta.url));
-  const versions = readdirSync(folder).filter((file) => /^\d+\.\d+(\.\d+)?\.sql$/.test(file));
+for (const kind of ["databases/used", "databases/sites", "copies/used"]) {
+  const folder = fileURLToPath(new URL(`../test/${kind}/`, import.meta.url));
+  const versions = readdirSync(folder).filter((file) => /^\d+\.\d+(\.\d+)?\.(sql|txt)$/.test(file));
   for (const old of versions.sort((a, b) => byAge(a.slice(0, -4), b.slice(0, -4))).slice(0, -3))
     rmSync(folder + old);
 }
-console.log("Now add packages/edge/test/databases/ to the pull request.");
+console.log("Now add packages/edge/test/databases/ and packages/edge/test/copies/used/ to the pull request.");

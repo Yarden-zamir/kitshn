@@ -125,7 +125,7 @@ A supported version is a build that already runs in our own kitshn, with a name 
    pnpm --filter @kitshn/edge run older-database 3.1
    ```
 
-   The tests of later versions update them ([`v3-older-kitshn.test.ts`](../../packages/edge/test/v3-older-kitshn.test.ts), [`v3-older-site.test.ts`](../../packages/edge/test/v3-older-site.test.ts)). They fail while those of a finished section are missing. The command also deletes the ones that are too old.
+   The tests of later versions update them ([`v3-older-kitshn.test.ts`](../../packages/edge/test/v3-older-kitshn.test.ts), [`v3-older-site.test.ts`](../../packages/edge/test/v3-older-site.test.ts)). They fail while those of a finished section are missing. The command also deletes the ones that are too old. It leaves the same kitshn as a copy too, for [`test-account.ts`](../../packages/edge/scripts/test-account.ts), which updates it in a real Cloudflare account that holds nothing else. Only the coordinator runs that.
 2. Start [the workflow](../../.github/workflows/supported-version.yml) on `main` with the build and the name:
 
    ```sh

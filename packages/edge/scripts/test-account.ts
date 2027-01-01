@@ -3,10 +3,11 @@
 //   KITSHN_TEST_CF_TOKEN=… KITSHN_TEST_CF_ACCOUNT=… node packages/edge/scripts/test-account.ts install [edge-<build>]
 //
 // `install`: empties the account, installs that build (else the supported version) from nothing, looks at it and empties
-// the account again. `clean`: only empties it. `list`: shows what is there. Nothing runs before `open` is sure that this
+// the account again. `update edge-<from> edge-<to> <file>`: the same with a used kitshn, which `file` holds
+// (test/copies/used), and an update of it. `clean`: only empties it. `list`: shows what is there. Nothing runs before `open` is sure that this
 // is the test account, and nothing goes that this script did not begin itself.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,6 +15,12 @@ export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
 export const MARKER = "kitshn test account";
 type Row = Readonly<Record<string, unknown>>;
+interface Answer {
+  readonly success?: boolean;
+  readonly result?: unknown;
+  readonly result_info?: { readonly total_count?: number; readonly cursor?: string };
+  readonly errors?: readonly { readonly message: string }[];
+}
 export interface Thing {
   readonly kind: string;
   readonly name: string;
@@ -48,27 +55,36 @@ const OURS = /^kitshn([ -]|$)/;
  */
 const CLOUDFLARES = new Set(["app_launcher", "warp", "cloudflare", "onetimepin"]);
 const isCloudflares = ({ name, type = "" }: Thing) => CLOUDFLARES.has(type) && !OURS.test(name);
+/** Before each new try of a read: more than three minutes in all, because Access can answer 504 for a while. */
+const PAUSES_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000, 90_000];
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export class TestAccount {
   readonly #token: string;
   readonly #api: string;
+  readonly #pausesMs: readonly number[];
   readonly id: string;
-  private constructor(token: string, id: string, api: string) {
+  private constructor(token: string, id: string, api: string, pausesMs: readonly number[]) {
+    this.#pausesMs = pausesMs;
     this.#token = token;
     this.#api = api;
     this.id = id;
   }
 
   /** The hard stop: the only way to an account, and it changes nothing. */
-  static async open(token: string, id: string, api = "https://api.cloudflare.com/client/v4") {
+  static async open(
+    token: string,
+    id: string,
+    api = "https://api.cloudflare.com/client/v4",
+    pausesMs = PAUSES_MS,
+  ) {
     const stop = (why: string): never => {
       throw new Error(`This is not the test account: ${why}. Nothing changed.`);
     };
     if (!token || !id) stop("the token or the account ID is missing");
     // One of a person can reach each account of that person: https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/
     if (!token.startsWith("cfat_")) stop("the token is not one that an account owns");
-    const account = new TestAccount(token, id, api);
+    const account = new TestAccount(token, id, api, pausesMs);
     const owned = await account
       .#call("GET", `/accounts/${encodeURIComponent(id)}/tokens/verify`)
       .catch(() => null);
@@ -82,24 +98,44 @@ export class TestAccount {
     return account;
   }
 
+  /**
+   * A read tries again after a 429, a 5xx and a lost connection. A write never does, because it may have worked: `clean`
+   * reads the lists again and goes by them.
+   */
+  async #send(method: string, path: string, body?: object) {
+    const pauses = method === "GET" ? this.#pausesMs : [];
+    for (let tried = 0; ; tried++) {
+      const last = tried >= pauses.length;
+      try {
+        const response = await fetch(this.#api + path, {
+          method,
+          headers: {
+            authorization: `Bearer ${this.#token}`,
+            ...(body && { "content-type": "application/json" }),
+          },
+          ...(body && { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const { ok, status } = response;
+        const text = await response.text();
+        if (last || (status !== 429 && status < 500)) return { ok, status, text };
+      } catch (error) {
+        if (last) throw new Error(`${method} ${path}: ${words((error as Error).cause ?? error)}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, pauses[tried]));
+    }
+  }
   async #answer(method: string, path: string, body?: object) {
-    const response = await fetch(this.#api + path, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.#token}`,
-        ...(body && { "content-type": "application/json" }),
-      },
-      ...(body && { body: JSON.stringify(body) }),
-    });
-    const answer = (await response.json().catch(() => ({}))) as {
-      success?: boolean;
-      result?: unknown;
-      result_info?: { total_count?: number; cursor?: string };
-      errors?: { message: string }[];
-    };
-    if (!answer.success)
+    const { status, text } = await this.#send(method, path, body);
+    let answer: Answer | undefined;
+    try {
+      answer = JSON.parse(text) as Answer;
+    } catch {
+      // The page of a proxy. The status says enough.
+    }
+    if (!answer?.success)
       throw new Error(
-        `${method} ${path}: ${response.status} ${answer.errors?.map((e) => e.message).join("; ") ?? ""}`,
+        `${method} ${path}: ${status} ${answer?.errors?.map((e) => e.message).join("; ") ?? ""}`,
       );
     return answer;
   }
@@ -124,25 +160,31 @@ export class TestAccount {
     }
   }
 
-  /** All that is there, also what Cloudflare made. A list that fails does not hide what the others say. */
+  /**
+   * All that is there, also what Cloudflare made. A list that fails does not hide what the others say. All lists come at
+   * the same time, so a bad time of Cloudflare costs the pauses only once.
+   */
   async everything(): Promise<Thing[]> {
-    const things: Thing[] = [];
     const failed: string[] = [];
-    for (const [kind, path, name, id] of KINDS)
-      for (const row of await this.#all(`/accounts/${this.id}/${path}`).catch((error: unknown) => {
-        failed.push(words(error));
-        return [];
-      }))
-        // A tunnel stays in the list after it is gone.
-        if (!row["deleted_at"])
-          things.push({
-            kind,
-            name: typeof row[name] === "string" ? row[name] : "",
-            path: `${path}/${encodeURIComponent(String(row[id]))}`,
-            ...(typeof row["type"] === "string" && { type: row["type"] }),
-          });
-    if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.join("\n")}`);
-    return things;
+    const lists = await Promise.all(
+      KINDS.map(([, path]) =>
+        this.#all(`/accounts/${this.id}/${path}`).catch((error: unknown): Row[] => {
+          failed.push(words(error));
+          return [];
+        }),
+      ),
+    );
+    if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.toSorted().join("\n")}`);
+    return KINDS.flatMap(([kind, path, name, id], at) =>
+      lists[at]! // A tunnel stays in the list after it is gone.
+        .filter((row) => !row["deleted_at"])
+        .map((row) => ({
+          kind,
+          name: typeof row[name] === "string" ? row[name] : "",
+          path: `${path}/${encodeURIComponent(String(row[id]))}`,
+          ...(typeof row["type"] === "string" && { type: row["type"] }),
+        })),
+    );
   }
   async list(): Promise<Thing[]> {
     return (await this.everything()).filter((thing) => !isCloudflares(thing));
@@ -214,6 +256,68 @@ export class TestAccount {
     }
   }
 
+  /** A copy of its state that kitshn itself left in the bucket, the newest one made for this reason. */
+  async copy(reason: "daily" | "return", waitMs = 120_000): Promise<string> {
+    const bucket = `/accounts/${this.id}/r2/buckets/kitshn/objects`;
+    for (const end = Date.now() + waitMs; ; await new Promise((resolve) => setTimeout(resolve, 2_000))) {
+      const objects = (await this.#call("GET", `${bucket}?prefix=installation-copies/&per_page=1000`)) as {
+        key: string;
+      }[];
+      const key = objects
+        .map((each) => each.key)
+        .filter((each) => each.startsWith("installation-copies/") && each.endsWith(`-${reason}.json`))
+        .toSorted()
+        .at(-1);
+      if (key !== undefined) {
+        const { ok, status, text } = await this.#send("GET", `${bucket}/${encodeURIComponent(key)}`);
+        if (!ok) throw new Error(`Cannot read ${key}: ${status}`);
+        return text;
+      }
+      if (Date.now() > end) throw new Error(`kitshn left no copy of its state (${reason}).`);
+    }
+  }
+
+  /** What the Worker logged as an error since then. `not checked` with the reason where nobody can say. */
+  async errors(
+    since: number,
+  ): Promise<{ readonly errors: readonly string[] } | { readonly notChecked: string }> {
+    const limit = 500;
+    let events: Row[];
+    try {
+      const { events: found } = (await this.#call(
+        "POST",
+        `/accounts/${this.id}/workers/observability/telemetry/query`,
+        {
+          queryId: "kitshn-logs",
+          view: "events",
+          limit,
+          dry: true,
+          timeframe: { from: since, to: Date.now() },
+          parameters: {
+            filters: [{ key: "$metadata.service", operation: "eq", type: "string", value: "kitshn" }],
+          },
+        },
+      )) as { events?: { events?: Row[] } };
+      events = found?.events ?? [];
+    } catch (error) {
+      const right = 'the token may need "Account > Workers Observability > Edit"';
+      return { notChecked: `${words(error)}${words(error).includes(": 403 ") ? `, so ${right}` : ""}` };
+    }
+    if (events.length === 0) return { notChecked: "the log holds nothing of this time" };
+    const errors = events.flatMap((event) => {
+      const meta = (event["$metadata"] ?? {}) as Row;
+      const { outcome } = (event["$workers"] ?? {}) as Row;
+      const broke =
+        typeof outcome === "string" && !["ok", "canceled", "responseStreamDisconnected"].includes(outcome);
+      if (meta["level"] !== "error" && !meta["error"] && !broke) return [];
+      const said = meta["message"] ?? meta["error"] ?? outcome;
+      return [typeof said === "string" ? said : JSON.stringify(said)];
+    });
+    if (errors.length === 0 && events.length >= limit)
+      return { notChecked: `only ${limit} lines fit one answer` };
+    return { errors: [...new Set(errors)] };
+  }
+
   async address(): Promise<string> {
     const { subdomain } = (await this.#call("GET", `/accounts/${this.id}/workers/subdomain`)) as {
       subdomain: string;
@@ -235,8 +339,114 @@ export class TestAccount {
   }
 }
 
+interface Copy {
+  readonly tables: Readonly<
+    Record<string, { readonly columns: readonly string[]; readonly rows: readonly unknown[][] }>
+  >;
+}
+export interface Change {
+  readonly table: string;
+  readonly what: "gone" | "new";
+  /** The row with the names of its columns, or the field of the copy itself. */
+  readonly row: string;
+}
+/** Every row that only one of two copies holds. A row that changed is gone and new. */
+export function changes(before: string, after: string): Change[] {
+  const rows = (text: string) => {
+    const { tables, at: _at, seal: _seal, ...about } = JSON.parse(text) as Copy & Row;
+    if (!tables["cards"]?.rows.length) throw new Error("This copy holds no cards, so it shows nothing.");
+    return new Map<string, string[]>([
+      ["copy", Object.entries(about).map((field) => JSON.stringify(Object.fromEntries([field])))],
+      ...Object.entries(tables).map(([name, { columns, rows: list }]): [string, string[]] => [
+        name,
+        list.map((row) => JSON.stringify(Object.fromEntries(columns.map((column, at) => [column, row[at]])))),
+      ]),
+    ]);
+  };
+  const [was, is] = [rows(before), rows(after)];
+  const without = (from: Map<string, string[]>, other: Map<string, string[]>, what: Change["what"]) =>
+    [...from].flatMap(([table, list]) => {
+      const there = new Set(other.get(table));
+      return list.filter((row) => !there.has(row)).map((row) => ({ table, what, row }));
+    });
+  return [...without(was, is, "gone"), ...without(is, was, "new")];
+}
+/** What an update changes on purpose, with the reason. Everything else fails the run. 3.0 to 3.1 changes nothing. */
+const ON_PURPOSE: readonly { readonly why: string; readonly is: (change: Change) => boolean }[] = [];
+const told = ({ table, what, row }: Change) => `${what} in ${table}: ${row.slice(0, 300)}`;
+
+/** The key of the copies in test/copies/used. It opens made-up data only. */
+export const TEST_KEY = "test-stores-key-with-at-least-32-characters";
+export const NOT_SHOWN =
+  "Not shown: that Resume works, that an old app deploys again to its card, that a machine connects, and the map in a browser. All of them need the login of a person.";
+
+/**
+ * Brings a used kitshn into the version `from`, updates it to `to` and compares. Nobody can log in, so kitshn itself says
+ * what it holds: a copy of its state each day, the first one at once, and one just before another copy takes its place.
+ */
+export async function update(
+  account: TestAccount,
+  file: string,
+  home: string,
+  run: {
+    readonly from: string;
+    readonly to: string;
+    readonly install: (build: string, env?: Record<string, string>) => Promise<void>;
+    readonly look: (version: string) => Promise<string>;
+    readonly watchMs?: number;
+  },
+  say: (line: string) => void = console.log,
+): Promise<string> {
+  const version = (build: string) => build.replace("edge-", "");
+  await run.install(run.from, { KITSHN_IMPORT: file, KITSHN_IMPORT_KEY: TEST_KEY });
+  await run.look(version(run.from));
+  const before = await account.copy("daily");
+  // What the version before made of the file is not the question here, but it must hold something to lose.
+  const lost = changes(readFileSync(file, "utf8"), before).filter(
+    ({ table, what }) => what === "gone" && ["rooms", "cards", "members", "wires"].includes(table),
+  );
+  if (lost.length > 0) throw new Error(["The file did not come in whole:", ...lost.map(told)].join("\n"));
+
+  const since = Date.now();
+  await run.install(run.to);
+  say(
+    `ok: kitshn ${await run.look(version(run.to))} runs after the update, and asks a stranger for a login.`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, run.watchMs ?? 5 * 60_000));
+  const log = await account.errors(since);
+  if ("notChecked" in log) say(`not checked: the log of the Worker, because ${log.notChecked}.`);
+  else if (log.errors.length === 0) say("ok: no error in the log of the Worker since the update.");
+
+  const first = join(home, "before.json");
+  writeFileSync(first, before);
+  await run.install(run.to, { KITSHN_IMPORT: first, KITSHN_IMPORT_REPLACE: "1" });
+  const all = changes(before, await account.copy("return"));
+  const unknown = all.filter((change) => !ON_PURPOSE.some(({ is }) => is(change)));
+  for (const { why, is } of ON_PURPOSE) if (all.some(is)) say(`on purpose: ${why}`);
+  const failed = [
+    ...unknown.map((change) => `The update changed what it should not: ${told(change)}`),
+    ...("errors" in log ? log.errors.map((each) => `The Worker logged an error: ${each.slice(0, 300)}`) : []),
+  ];
+  if (unknown.length === 0) {
+    const { tables } = JSON.parse(before) as Copy;
+    const count = (table: string) => tables[table]?.rows.length ?? 0;
+    say(
+      `ok: nothing else changed in ${count("rooms")} Rooms, ${count("cards")} cards, ${count("members")} Members and ${count("wires")} shares.`,
+    );
+  }
+  if (failed.length > 0) throw new Error(failed.join("\n"));
+  return "notChecked" in log
+    ? "The update is good, but nobody checked the log of the Worker."
+    : "The update is good.";
+}
+
 /** A stranger gets the version of the new kitshn, and the login of the team in place of the map. */
-export async function look(host: string, get: typeof fetch = fetch, waitMs = 300_000): Promise<string> {
+export async function look(
+  host: string,
+  get: typeof fetch = fetch,
+  waitMs = 300_000,
+  wanted?: string,
+): Promise<string> {
   const start = Date.now();
   for (;;) {
     const read = async (path: string) => {
@@ -252,7 +462,8 @@ export async function look(host: string, get: typeof fetch = fetch, waitMs = 300
     if (map.status === 200)
       throw new Error(`A stranger sees a page without a login: ${map.text.slice(0, 200)}`);
     // The version is one line of text.
-    if (version.status === 200 && /^\S+\n$/.test(version.text) && map.status === 302)
+    const says = version.status === 200 && /^\S+\n$/.test(version.text) && map.status === 302;
+    if (says && (wanted === undefined || version.text === `${wanted}\n`))
       if (/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\//.test(map.to)) return version.text.trim();
     if (Date.now() - start >= waitMs)
       throw new Error(
@@ -262,7 +473,29 @@ export async function look(host: string, get: typeof fetch = fetch, waitMs = 300
   }
 }
 
-async function main([what, build]: string[]) {
+/** The result comes before the clean-up, which can fail for a reason of its own. false: the account is not empty. */
+export async function finish(
+  account: TestAccount,
+  result: string,
+  say: (line: string) => void = console.log,
+): Promise<boolean> {
+  const show = async (when: string) =>
+    say([`${when}:`, ...(await account.everything()).map((each) => `  ${named(each)}`)].join("\n"));
+  say(result);
+  await show("There after the installation").catch((error: unknown) => say(words(error)));
+  try {
+    await account.clean(say);
+    await show("There at the end");
+    return true;
+  } catch (error) {
+    say(
+      `The clean-up FAILED, so the account is not empty. Run \`clean\`. This says nothing about: ${result}\n${words(error)}`,
+    );
+    return false;
+  }
+}
+
+async function main([what, ...args]: string[]) {
   const { KITSHN_TEST_CF_TOKEN: token = "", KITSHN_TEST_CF_ACCOUNT: id = "" } = process.env;
   const account = await TestAccount.open(token, id);
   const show = async (when: string) =>
@@ -272,39 +505,58 @@ async function main([what, build]: string[]) {
     return show("There now");
   }
   if (what === "clean") return account.clean();
-  if (what !== "install" || (build && !/^edge-[0-9a-f]{12}$/.test(build)))
-    throw new Error("Say list, clean or install.");
+  const [from, to, file] = args;
+  const isBuild = (build?: string) => build !== undefined && /^edge-[0-9a-f]{12}$/.test(build);
+  if (
+    what === "update"
+      ? !isBuild(from) || !isBuild(to) || !file
+      : what !== "install" || (from && !isBuild(from))
+  )
+    throw new Error("Say list, clean, install [edge-<build>] or update edge-<from> edge-<to> <file>.");
+  if (file) readFileSync(file);
   const missing = await account.missing();
   if (missing.length > 0) throw new Error(`${missing.join(" ")} Nothing changed.`);
   await show("There before");
-  const releases = "https://github.com/Yarden-zamir/kitshn/releases";
-  const release = build ? `${releases}/download/${build}` : `${releases}/latest/download`;
   const home = mkdtempSync(join(tmpdir(), "kitshn-test-account-"));
-  try {
-    await account.clean();
-    await account.mark();
+  const install = async (build?: string, env: Record<string, string> = {}) => {
+    const releases = "https://github.com/Yarden-zamir/kitshn/releases";
+    const release = build ? `${releases}/download/${build}` : `${releases}/latest/download`;
     const script = await fetch(`${release}/kitshn-install.sh`);
     if (!script.ok) throw new Error(`No installer at ${release}.`);
     writeFileSync(join(home, "install"), await script.text());
     const run = spawn("sh", [join(home, "install")], {
-      env: await account.settings(home, release),
+      env: { ...(await account.settings(home, release)), ...env },
       stdio: ["ignore", "inherit", "inherit"],
     });
     const status = await new Promise<number | null>((resolve) => run.on("close", resolve));
     if (status !== 0) throw new Error(`The installer ended with ${String(status)}.`);
-    const start = Date.now();
-    const version = await look(await account.address());
-    const seconds = Math.round((Date.now() - start) / 1000);
-    console.log(`kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`);
+  };
+  let result = `The ${what} FAILED, see above.`;
+  try {
+    await account.clean();
+    await account.mark();
+    const host = await account.address();
+    if (what === "update")
+      result = await update(account, file!, home, {
+        from: from!,
+        to: to!,
+        install,
+        look: (version) => look(host, fetch, 300_000, version),
+      });
+    else {
+      await install(from);
+      const start = Date.now();
+      const version = await look(host);
+      const seconds = Math.round((Date.now() - start) / 1000);
+      result = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
+    }
   } catch (error) {
-    // The clean-up can fail too, and must not hide this.
     console.error(error);
     process.exitCode = 1;
   } finally {
     rmSync(home, { recursive: true, force: true });
-    await show("There after the installation").catch(console.error);
-    await account.clean();
-    await show("There at the end");
+    if (!(await finish(account, result))) process.exitCode = 1;
+    if (what === "update") console.log(NOT_SHOWN);
   }
 }
 if (import.meta.main) await main(process.argv.slice(2));

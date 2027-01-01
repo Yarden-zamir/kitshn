@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureCopy, openCopy } from "../src/v3/kernel/copy.ts";
 import { testClock } from "./clock.ts";
-import { copyOf, ORIGIN, RECOVERY_KEY } from "./copy.ts";
+import { COPIED_AT, copyOf, ORIGIN, RECOVERY_KEY } from "./copy.ts";
 import { inDb, testEnv } from "./kernel.ts";
 import { databaseOf, LEAVES, supported, wanted } from "./older-databases.ts";
 import worker, { testDatabase, TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
@@ -204,4 +204,12 @@ it.runIf(LEAVES)("leaves its database, for the tests of later versions", async (
   }
   const text = await inDb(object, (sql) => databaseOf(sql, "A kitshn"));
   await expect(text).toMatchFileSnapshot(fileOf(LEAVES));
+  // The same as a copy, which the installer can bring into the test account (scripts/test-account.ts).
+  // The key is the one of vitest.config.ts, which also closed its secret.
+  const copy = await inDb(object, async (sql) =>
+    new TextDecoder().decode(
+      await copyOf(sql, COPIED_AT, ORIGIN, "test-stores-key-with-at-least-32-characters"),
+    ),
+  );
+  await expect(copy).toMatchFileSnapshot(`./copies/used/${LEAVES}.txt`);
 });
