@@ -25,7 +25,7 @@ const NOT_COMPARED = {
       (op) => "client." + op,
     ),
     ...["list", "review", "grant", "deny", "disconnect"].map((op) => "oauth." + op),
-    ...["read", "answer", "cancel"].map((op) => "ask." + op),
+    ...["read", "cancel"].map((op) => "ask." + op),
     "command.status",
   ],
   "shows whatever its caller sees": [
@@ -115,7 +115,7 @@ describe("every operation of kitshn", () => {
     setup(storage);
     storage.sql.exec("DELETE FROM wires WHERE who=?", MAP);
     const { answers, ran, changed } = await everyAnswer(storage);
-    expect(answers.size).toBeGreaterThan(190);
+    expect(answers.size).toBeGreaterThan(180);
     const unseen = [...answers].filter(([, said]) => !OF_THE_VIEW.test(said) && !COMPARES_NOTHING.test(said));
     expect(unseen).toEqual([]);
     expect(ran).toEqual([]);
@@ -358,7 +358,7 @@ describe("what a handler checks inside", () => {
     for (const name of ["state.read", "state.access"])
       expect(await f.own("owner", name, {}, { view: MAP }), name).toMatchObject({ status: 403 });
     const get = { method: "GET" };
-    for (const path of ["state", "history", "asks/mine", "asks/pending", "plugins", "sessions", "machines"])
+    for (const path of ["state", "history", "plugins", "sessions", "machines"])
       expect(await f.onPage("owner", MAP, "/api/" + path, undefined, get), path).toMatchObject({
         status: 403,
         error: { message: expect.stringContaining("takes no call of a view") },

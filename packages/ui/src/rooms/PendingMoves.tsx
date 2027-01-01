@@ -1,41 +1,20 @@
 // Pending moves on the map: the origin card or Folder gets a `⏳ → Room` sticker in its own marks (RoomCard.tsx), the
-// destination Room gets a dashed ghost card, and a dashed connector joins them. A click on any of the three opens the move with its access diff, and the
-// Approve / Deny (an Ask to answer) or Cancel (your own Ask) of it.
+// destination Room gets a dashed ghost card, and a dashed connector joins them. A click on any of the three opens the request in the Inbox.
 import { WaitTag } from "../primitives/MoveSticker.tsx";
 import {
   roomTarget,
   targetKey,
   cardTarget,
   type Graph,
-  type MemberId,
   type RoomId,
   type ViewMove,
 } from "@kitshn/core/client";
-import { useState, type CSSProperties } from "react";
-import { ApprovalCard } from "../ask/ApprovalCard.tsx";
-import { sentenceOf } from "../ask/consequences.ts";
-import { Decision, Pill } from "../ask/Decision.tsx";
-import type { AskAnswer } from "../ask/model.ts";
-import { answerAsk, type AskSource } from "../ask/source.ts";
-import { resultNotice } from "../lib/plugin-op.ts";
-import { Button } from "../primitives/Button.tsx";
+import { type CSSProperties } from "react";
 import { cx } from "../primitives/cx.ts";
-import { Dialog } from "../primitives/Dialog.tsx";
-import { CardChip, RoomChip } from "./EntityText.tsx";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box } from "./grid.ts";
-import { endsIn } from "./Impact.tsx";
-import { folderMoveDiff, moveDiff } from "./impact.ts";
-import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import { extraGhostRows, type GhostNeed, type RoomBox } from "./model.ts";
 import type { FlightSlot } from "./pending-actions.ts";
-import {
-  ghostSlot,
-  subjectName,
-  type Arrival,
-  type FlightMove,
-  type MovePath,
-  type PendingMove,
-} from "./pending-moves.ts";
+import { ghostSlot, subjectName, type Arrival, type FlightMove, type MovePath } from "./pending-moves.ts";
 
 /** One pending move on the world plane: where it starts, where its ghost sits, and the connector between them. */
 export interface MovePlace<M extends MovePath = ViewMove> {
@@ -189,7 +168,7 @@ export function PendingMoveLayer({
   onOpen,
 }: {
   readonly places: readonly MovePlace[];
-  readonly onOpen: (askId: PendingMove["ask"]["id"]) => void;
+  readonly onOpen: (askId: ViewMove["ask"]["id"]) => void;
 }) {
   if (places.length === 0) return null;
   return (
@@ -224,7 +203,7 @@ export function PendingMoveLayer({
                   .elementsFromPoint?.(event.clientX, event.clientY)
                   .find((el) => el.closest?.("[data-pending-ask]"));
                 const underId = under?.closest<HTMLElement>("[data-pending-ask]")?.dataset.pendingAsk;
-                onOpen((underId ?? move.ask.id) as PendingMove["ask"]["id"]);
+                onOpen((underId ?? move.ask.id) as ViewMove["ask"]["id"]);
               }}
             />
             {/* A solid dark casing under the colored dashes: the line reads on the dots, on Rooms and in both themes. */}
@@ -313,154 +292,4 @@ export function FlightMoveLayer({ places }: { readonly places: readonly MovePlac
       })}
     </>
   );
-}
-
-export interface PendingMoveDialogProps {
-  readonly move: PendingMove;
-  readonly graph: Graph;
-  /** Whether `graph` is the whole map (`snapshot.admin`). */
-  readonly complete: boolean;
-  readonly viewer: MemberId;
-  readonly now: number;
-  readonly onAnswer: (move: PendingMove, input: AskAnswer) => Promise<void>;
-  readonly onCancel: (move: PendingMove) => Promise<void>;
-  /** The map can answer Asks; else the buttons stay off. */
-  readonly canAnswer: boolean;
-  readonly onClose: () => void;
-}
-
-/**
- * What a pending move does: `[docs] · [Home lab] → [Sites]` and the mini matrix that the mover saw. The map dialog,
- * the Inbox and `/ask` show it, so the approver reads the same diff everywhere. A viewer who does not read the whole
- * map gets a note in place of the matrix: a diff of a partial map can hide a Wire that the move gives.
- */
-export function PendingMoveDiff({
-  graph,
-  complete,
-  move,
-  now,
-}: {
-  readonly graph: Graph;
-  /** Whether `graph` is the whole map. */
-  readonly complete: boolean;
-  readonly move: PendingMove;
-  readonly now: number;
-}) {
-  const { subject } = move;
-  const diff = !complete
-    ? null
-    : subject.kind === "card"
-      ? moveDiff(graph, [subject.card], move.to.id, now)
-      : folderMoveDiff(graph, subject.room, move.to.id, now);
-  return (
-    <div className="pending-diff">
-      <MoveHeadline
-        graph={graph}
-        subject={
-          subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
-        }
-        from={move.from}
-        to={move.to}
-      />
-      {diff ? (
-        <MatrixDiff graph={graph} diff={diff} now={now} mini />
-      ) : (
-        <p className="matrix-diff-none" role="note">
-          You see a part of the map, so the access change does not show here.
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** The move of an Ask on the same decision screen as the Inbox, or your own move with its Cancel. */
-export function PendingMoveDialog(props: PendingMoveDialogProps) {
-  const { move, graph, complete, now, onClose } = props;
-  const [busy, setBusy] = useState(false);
-  const ask = move.view;
-  const act = async (action: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await action();
-      onClose();
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (ask === null) return null;
-  const diff = <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />;
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      heading="Pending move"
-      className="decision-dialog"
-      headerActions={
-        <Button size="sm" icon aria-label="Close" onClick={onClose}>
-          ✕
-        </Button>
-      }
-    >
-      {move.mine ? (
-        <Decision
-          who={ask.caller}
-          title={sentenceOf(ask).text}
-          pills={
-            <>
-              <Pill icon="clock" tone="warning">
-                Waits for {ask.approver}
-              </Pill>
-              <Pill icon="clock">expires {endsIn(ask.expiresAt, now)}</Pill>
-            </>
-          }
-          counts={null}
-          actions={[
-            {
-              label: "Cancel request",
-              variant: "danger",
-              disabled: busy,
-              run: () => void act(() => props.onCancel(move)),
-            },
-          ]}
-        >
-          {diff}
-          <p className="decision-note">
-            When {ask.approver} approves, move the {move.subject.kind === "folder" ? "Folder" : "card"} again:
-            the approved move runs once.
-          </p>
-        </Decision>
-      ) : (
-        <ApprovalCard
-          ask={ask}
-          position={0}
-          total={1}
-          now={now}
-          busy={busy || !props.canAnswer}
-          extra={ask.decision.lines.length ? undefined : diff}
-          onAnswer={(input) => void act(() => props.onAnswer(move, input))}
-          onRevoke={() => {}}
-          onGo={() => {}}
-        />
-      )}
-    </Dialog>
-  );
-}
-
-/**
- * Approves or denies the Ask of `move` from the map, and returns the notice for people. Call it on the stack of the
- * click: an approval that needs a passkey opens the login popup at once when the page knows it is missing.
- */
-export async function answerMove(source: AskSource, move: PendingMove, input: AskAnswer): Promise<string> {
-  const approve = input.answer === "approve";
-  const passkey = approve && move.view?.needsPasskey === true;
-  // Before the first `await`: the browser blocks a popup that opens later.
-  const login = passkey ? (source.preparePasskey?.() ?? null) : null;
-  try {
-    await login;
-    const result = await answerAsk(source, input, { passkey, keepalive: false });
-    if (!result.ok) return resultNotice(result) ?? "The request was not answered.";
-  } catch (error) {
-    return `Could not answer the request: ${error instanceof Error ? error.message : String(error)}`;
-  }
-  return `${approve ? "Approved" : "Denied"} the move of ${subjectName(move.subject)}.`;
 }

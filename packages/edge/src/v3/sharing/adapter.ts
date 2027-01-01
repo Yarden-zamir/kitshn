@@ -27,8 +27,8 @@ function enabled(h: SharingHooks) {
   return h.enabled() === true && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
 /** Why this kitshn takes no change of sharing now, or null. During a Pause it still takes a share away. */
-function blocked(s: Sessions, h: SharingHooks): "switched-off" | "paused" | null {
-  if (!enabled(h) || h.extendedWrites() !== true) return "switched-off";
+function blocked(s: Sessions, h: SharingHooks): "no-approvals" | "paused" | null {
+  if (!enabled(h) || h.extendedWrites() !== true) return "no-approvals";
   return pauseModeOf(s.sql) === "off" ? null : "paused";
 }
 
@@ -127,7 +127,7 @@ export async function sharingRoute(
 ) {
   const member = identity.memberId;
   const authenticate = () => {
-    allow(enabled(h), { reason: "switched-off" });
+    allow(enabled(h), { reason: "no-approvals" });
     allow(login && live(s, login.sessionRef, member), { reason: "signed-out" });
   };
   authenticate();

@@ -284,22 +284,6 @@ scenario("the page says what leaves the app, also what comes until then", async 
   expect(page).toContain("until this runs");
   expect(page).toContain("Each approver confirms with a passkey.");
 });
-scenario("with combined approvals off, one person answers on the old page", async (f) => {
-  app(f);
-  f.unshare();
-  f.grant("garden", "bot", { id: "one", asks: "jo" });
-  f.flags.enabled = false;
-  f.changed();
-  const at = to();
-  const { askId } = await back(f, at);
-  expect(askId).toBeTruthy();
-  expect(f.requests()).toEqual([]);
-  // It keeps its page when they come on.
-  f.flags.enabled = true;
-  f.changed();
-  expect((await back(f, at)).askId).toBe(askId);
-  expect(f.requests()).toEqual([]);
-});
 
 describe("whose yes counts, and for how long", () => {
   scenario("an agent in the group of the owners asks the other people of it", async (f) => {

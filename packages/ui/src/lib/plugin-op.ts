@@ -163,8 +163,8 @@ export class PluginOpRefused extends Error {
   readonly locked: boolean;
   /** Why kitshn said no. null: it waits for an approval, or another part of this page refused. */
   readonly code: string | null;
-  /** The request that it waits for. `combined`: the Inbox of this page follows it. */
-  readonly request: { readonly askId: string; readonly combined: boolean } | null;
+  /** The request that it waits for. */
+  readonly request: { readonly askId: string } | null;
   /** What has to happen first, so that the same call works. */
   readonly needs: NextStep | null;
   constructor(
@@ -205,8 +205,6 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 
 const refusalText = (result: PluginOpRefusal) =>
   "askId" in result &&
-  "identityRequest" in result &&
-  result.identityRequest === true &&
   // A tab without its login for approvals does not hear of the answer.
   mapRequestWatcher() !== undefined
     ? `${ASKED} After it, this happens by itself while this tab stays open.`
@@ -230,10 +228,7 @@ export const refusalNotice = (result: PluginOpResult): string | null =>
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
   const code = "error" in result ? result.error.code : null;
-  const request =
-    "askId" in result
-      ? { askId: result.askId, combined: "identityRequest" in result && result.identityRequest === true }
-      : null;
+  const request = "askId" in result ? { askId: result.askId } : null;
   const needs = ("error" in result && result.error.needs) || null;
   throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, request, needs);
 }

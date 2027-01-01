@@ -81,10 +81,8 @@ it("takes a page for blank until the map or its request is there, not after any 
   expect(await reads("/api/asks/one")).toBe("rules");
   expect(await reads("/api/state")).toBe("rules");
   expect(reload).not.toHaveBeenCalled();
-  expect(await reads("/api/asks/pending")).toBeNull();
-  expect(await reads("/api/asks/mine")).toBeNull();
   expect(await reads("/api/plugins")).toBeNull();
-  expect(reload).toHaveBeenCalledTimes(3);
+  expect(reload).toHaveBeenCalledOnce();
   sessionStorage.clear();
 });
 

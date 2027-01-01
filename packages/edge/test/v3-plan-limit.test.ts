@@ -103,7 +103,7 @@ it("returns the reset when SQL fails inside dispatch on an already running objec
   const mcp = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask.read", arguments: input } };
   expect((await call("/op/ask.read", input)).status).toBe(404);
   expect((await call("/mcp", mcp)).status).toBe(200);
-  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /SELECT \* FROM asks WHERE id/));
+  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /request_operation_refs/));
   for (const response of [await call("/op/ask.read", input), await call("/mcp", mcp)]) {
     expect(response.status, await response.text()).toBe(503);
     expect(planReset(response)).not.toBeNull();
@@ -150,7 +150,13 @@ it("sends a reset on a machine socket that already upgraded", async () => {
     const closes: [number, string][] = [];
     const socket = {
       readyState: WebSocket.OPEN,
-      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: V3_PROTOCOL, generation: "g1" }),
+      deserializeAttachment: () => ({
+        phase: "v3",
+        placeId: "m1",
+        protocol: V3_PROTOCOL,
+        generation: "g1",
+        plugins: [],
+      }),
       close: (code: number, reason: string) => closes.push([code, reason]),
     } as unknown as WebSocket;
     Object.defineProperty(state, "getTags", { configurable: true, value: () => [DAEMON_TAG] });
@@ -160,10 +166,7 @@ it("sends a reset on a machine socket that already upgraded", async () => {
     });
     try {
       exhaust(state.storage, /.*/);
-      await app.webSocketMessage(
-        socket,
-        JSON.stringify({ type: "session-health", sample: { observedAt: Date.now(), state: "ready" } }),
-      );
+      await app.webSocketMessage(socket, JSON.stringify({ type: "policy-refresh", revision: 1 }));
       expect(closes[0]?.[0]).toBe(PLAN_LIMIT_CLOSE);
       expect(parseReset(closes[0]![1])).toBeGreaterThan(Date.now());
     } finally {

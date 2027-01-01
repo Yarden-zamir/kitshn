@@ -160,26 +160,9 @@ const REASONS = {
     next: state === "consumed" || state === "denied" ? null : "Send it again if you still need it.",
   })),
   "already-answered": says("Somebody already answered this part.", "Look at the request again."),
-  "app-exists": says("This app exists already, so there is nothing left to decide.", null),
-  "person-only": says(
-    "Only a person can approve this request.",
-    "Open it in a browser where you are signed in.",
-  ),
-  "not-your-request": says(
-    "Only who sent this request can cancel it.",
-    "If it waits for you, you can deny it.",
-  ),
   "not-yours-to-take-back": says(
     "Only the one who asked, or an owner of what it is about, can take this request back.",
     "If it waits for you, you can deny it.",
-  ),
-  "not-your-approval": says(
-    "Only the person who approved this can take it back.",
-    "Remove the share on the map instead.",
-  ),
-  "revoke-lacks-level": says(
-    "You no longer have all the access that you gave with this approval.",
-    "Ask an owner to remove the share on the map.",
   ),
   "asker-lost-access": says(
     "Whoever asked for this no longer has the access that it needs.",
@@ -207,18 +190,6 @@ const REASONS = {
     "The deploy stopped while it went live, and another version is live now. It may be older or newer than this one.",
     "Check the app before you deploy again.",
   ),
-  "app-cannot-approve": says(
-    "A request of your own needs you, not this app.",
-    "Open it in a browser where you are signed in.",
-  ),
-  /** `approver`: the name of the group that has to approve. null: it is this person. */
-  "own-request": own<{ readonly approver: string | null }>(({ approver }) => ({
-    message: "You can't approve your own request here.",
-    next:
-      approver === null
-        ? "Somebody else has to approve it."
-        : `Somebody else from ${approver} has to approve it.`,
-  })),
   "approver-lacks-level": says(
     "You can't approve more than your own access allows.",
     "Ask an owner for more access, or to change who approves this.",
@@ -245,12 +216,7 @@ const REASONS = {
     "Verify, then approve.",
   ),
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
-  "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
-  "verification-off": says(
-    "Combined approvals are off, so there are no settings for verification.",
-    "An owner can turn combined approvals on.",
-  ),
   "older-program": says(
     "This command or page is older than your kitshn. Nothing changed.",
     "Update the command and run it again, or reload the page.",
@@ -267,10 +233,8 @@ const REASONS = {
     "This browser has another account now, so kitshn did nothing.",
     "Reload the page to go on with that account.",
   ),
-  "switched-off": says(
-    "Combined approvals are off, so this share can't be saved.",
-    "An owner turns them on under Settings.",
-  ),
+  // A kitshn without a login of its own, such as one that only a test starts.
+  "no-approvals": says("This kitshn cannot check approvals, so nothing changed.", null),
   paused: says("kitshn is paused.", "Resume it, then try again."),
   "settings-changed": says(
     "Somebody changed these settings in the meantime.",
@@ -310,10 +274,6 @@ const REASONS = {
   "share-asks-to-verify": says(
     "Your share here asks for a passkey, which only a person can give.",
     "Ask an owner for a share that needs only approvals, or none.",
-  ),
-  "share-is-off": says(
-    "You hold a share here, but it gives no access while combined approvals are off.",
-    null,
   ),
   "ask-in-map": says(
     "You hold a share here, but this call cannot ask for its approvals.",
@@ -448,8 +408,8 @@ const REASONS = {
     "Give another person full control first.",
   ),
   "last-plain-owner": says(
-    "Nobody would keep full control while combined approvals are off.",
-    "Keep one person whose full control needs no combined approval.",
+    "Nobody would keep full control of this kitshn without asking somebody else.",
+    "Keep one person whose full control needs no approval.",
   ),
   "member-gone": says("Somebody in this share is no longer in this kitshn.", "Choose somebody else."),
   "target-gone": says("This Card or Room is gone, or you can't see it.", "Reload the map."),

@@ -446,22 +446,6 @@ describe("deletes", () => {
   });
 });
 
-describe("Inbox", () => {
-  it("Review on the Ask toast closes an open card panel and shows the Inbox", async () => {
-    const { push } = renderApp();
-    await room("Games");
-    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
-    expect(await dialog("riffle")).toBeTruthy();
-    push({ type: "ask.created", askId: "ask-deploy" });
-    const toast = await screen.findByText(/claude-laptop wants to deploy riffle/);
-    await userEvent.click(
-      within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
-    );
-    expect(await dialog("Inbox")).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "riffle" })).toBeNull();
-  });
-});
-
 describe("card menu", () => {
   async function customIcon(name = /^config,/) {
     const card = await screen.findByRole("button", { name });

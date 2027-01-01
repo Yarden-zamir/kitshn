@@ -11,10 +11,7 @@ const rename = (f: Fixture, name: string, who = "bot") =>
   f.op(who, "room.rename", { roomId: "garden", name });
 const read = async (f: Fixture, who: string) => {
   // A person reads the map with a login of their own, as their command line does.
-  const answer =
-    who === "bot" || !f.flags.enabled
-      ? await f.op(who, "state.read", {})
-      : await f.own(who, "state.read", {});
+  const answer = who === "bot" ? await f.op(who, "state.read", {}) : await f.own(who, "state.read", {});
   expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
   return answer.data;
 };
@@ -131,26 +128,6 @@ for (const [way, requirements] of [
     });
   });
 
-scenario("it has the fields of an ordinary request, each of the same kind", async (f) => {
-  f.share([approval("owner")]);
-  f.changed();
-  const kinds = async (on: boolean) => {
-    f.flags.enabled = on;
-    const { askId } = await rename(f, "Name " + on);
-    const lists = [(await read(f, "bot")).myAsks, (await read(f, "owner")).asksToAnswer];
-    return lists.map((list: any[]) =>
-      Object.fromEntries(
-        Object.entries(list.find(({ id }) => id === askId)).map(([key, value]) => [
-          key,
-          value === null ? "null" : Array.isArray(value) ? "list" : typeof value,
-        ]),
-      ),
-    );
-  };
-  const before = await kinds(false);
-  expect(await kinds(true)).toEqual(before);
-});
-
 scenario("100 open requests cost state.read no more than they have to", async (f) => {
   const callers = Array.from({ length: 4 }, (_, n) => "agent" + n);
   for (const id of callers)
@@ -181,7 +158,7 @@ scenario("100 open requests cost state.read no more than they have to", async (f
     const { myAsks, asksToAnswer } = await read(f, who);
     const whole = await rows(() => read(f, who));
     // `own` opens the Inbox of its login first.
-    const inbox = await rows(() => (f.flags.enabled ? f.identity(who, "inbox", {}) : Promise.resolve()));
+    const inbox = await rows(() => f.identity(who, "inbox", {}));
     return { seen: myAsks.length + asksToAnswer.length, rows: whole.read - inbox.read, inbox: inbox.read };
   };
   const all = async () => [await cost("owner"), await cost("agent0"), await cost("kim")];

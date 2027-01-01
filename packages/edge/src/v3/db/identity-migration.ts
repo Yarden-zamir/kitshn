@@ -6,15 +6,14 @@ import { APP_REQUESTS_OF_SEVERAL } from "./oauth-schema.ts";
 import { REQUEST_SCHEMA } from "./request-schema.ts";
 import { there } from "./there.ts";
 
+/** Read by 3.1 alone, which waited here until each rule of the older way had ended on every machine. A kitshn that goes back to it finds that done. */
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
-// MachinePolicy accepts an issuer clock up to five seconds ahead. A delayed frame
-// cannot extend its absolute deadline. Pre-4.4 policies had no lease at all.
-export const DRAIN_MS = LEASE_MS + 5000;
+const DRAIN_MS = LEASE_MS + 5000;
 /** Says that this kitshn asks for approvals in the way of 3.0. A new one says so from its first start. Never in a copy. */
 export const IDENTITY_SWITCH_KEY = "identity-switch";
 /** Whether kitshn has changed over to it. Only 3.0 and the versions right after it change an older one over. */
 export const CHANGED_OVER = `SELECT 1 FROM meta WHERE key='${IDENTITY_SWITCH_KEY}' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')='on' END`;
-/** A new kitshn: no machine ever had rules of the older way, so none have to end first. */
+/** What a new kitshn says from its first start. */
 export const STARTS_CHANGED_OVER = `INSERT INTO meta (key,value) VALUES
   ('${IDENTITY_SWITCH_KEY}','{"state":"on"}'),('${PROJECTION_DRAIN_KEY}','${DRAIN_MS}')`;
 

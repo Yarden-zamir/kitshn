@@ -1,5 +1,4 @@
 import {
-  INITIAL_VERIFICATION_AGE_MS,
   cardTarget,
   roomTarget,
   type CardId,
@@ -10,7 +9,7 @@ import {
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
 import { storageKey } from "./cost.ts";
-import { getMeta, identityEnabled, policyGraphRows, type StoredPolicyWire } from "./store.ts";
+import { getMeta, policyGraphRows, type StoredPolicyWire } from "./store.ts";
 
 type Provider = Omit<CheckTrust, "revision">;
 export interface TrustSettings {
@@ -56,7 +55,6 @@ function validate(settings: TrustSettings) {
 }
 
 export function memberGeneration(sql: SqlStorage, member: string) {
-  if (!identityEnabled(sql)) return null;
   return (
     sql
       .exec<{ generation: string }>("SELECT generation FROM member_generations WHERE member=?", member)
@@ -65,8 +63,6 @@ export function memberGeneration(sql: SqlStorage, member: string) {
 }
 
 export function trustSettings(sql: SqlStorage): TrustSettings & { revision: string } {
-  if (!identityEnabled(sql))
-    return { revision: "legacy", defaultAgeMs: INITIAL_VERIFICATION_AGE_MS, providers: [] };
   const row = sql
     .exec<{ revision: string; default_age_ms: number; providers: string }>(
       "SELECT * FROM trust_settings WHERE id=1",

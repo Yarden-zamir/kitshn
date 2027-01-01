@@ -256,24 +256,7 @@ describe("a repository without a share", () => {
     expect((await read(f, "owner"))[0]!.text).toContain("secret.example.com");
     expect(await f.op("kim", "deploy.ask_again", { request: askId! })).toMatchObject({ ok: true });
   });
-  for (const several of [false, true])
-    scenario(`an update brings no no along that a later yes ended, several people: ${several}`, async (f) => {
-      start(f);
-      f.flags.enabled = several;
-      f.changed();
-      const first = await deploy(f, run(1), { hostnames: ["shop.example.com"] });
-      const no = await f.op("owner", "ask.answer", { askId: first.askId, answer: "deny" });
-      expect(no).toMatchObject({ ok: true });
-      f.advance(1000);
-      f.flags.enabled = true;
-      f.changed();
-      const { askId } = await deploy(f, run(2));
-      await f.approve("owner", askId);
-      expect(await deploy(f, run(2))).toMatchObject({ ok: true });
-      f.sql.exec("DROP TABLE app_noes");
-      f.update();
-      expect(noes(f)).toEqual([]);
-    });
+
   scenario("a no stays when an owner deletes the Member, which the next run brings back", async (f) => {
     start(f);
     const { askId } = await deploy(f);

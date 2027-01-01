@@ -2,7 +2,7 @@ import { HIDDEN_PLACE_ID, PLACE_EDGE_ID, buildGraph, type CardId, type Graph } f
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { DEMO_VIEWER } from "../ask/demo.ts";
+import { DEMO_VIEWER } from "./demo-viewer.ts";
 import { CardCapabilities } from "./CardCapabilities.tsx";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { RoomsStore } from "./store.ts";

@@ -109,54 +109,6 @@ scenario("what a share by several people needs", async (f) => {
   expect(read.data?.nextAction).toEqual({ kind: "done" });
 });
 
-scenario("decides at the approval whether it makes the share, and says it when it does not", async (f) => {
-  // kim may share only with a passkey login of the last minutes, which can be over by the time of the answer.
-  putWire(f.sql, {
-    id: "kims",
-    targetKind: "card",
-    targetId: "app",
-    who: "kim",
-    level: "control",
-    ops: null,
-    asks: "owner",
-    needsPasskey: true,
-    endsAt: null,
-  });
-  const share = {
-    targetKind: "card",
-    targetId: "app",
-    who: [{ memberId: "bot" }],
-    level: "view",
-    ops: null,
-    needsPasskey: false,
-    asks: null,
-    endsAt: null,
-  };
-  // Only a request from before is of one person and a passkey login alone.
-  f.flags.enabled = false;
-  const asked = await f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "wire.share", share);
-  f.flags.enabled = true;
-  expect(asked.askId).toBeTruthy();
-  // As a request from before combined approvals were turned on: its page promised that the approval makes the share.
-  f.sql.exec("UPDATE asks SET spec=json_set(spec,'$.applies',json('true')) WHERE id=?", asked.askId!);
-  const before = f.sql.exec("SELECT count(*) AS n FROM wires").one()["n"];
-  expect(
-    await f.op("owner", "ask.answer", {
-      askId: asked.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    }),
-  ).toMatchObject({ ok: true });
-  expect(f.sql.exec("SELECT count(*) AS n FROM wires").one()["n"]).toBe(before);
-  const read = await f.op("kim", "ask.read", { askId: asked.askId });
-  expect(read.data).toMatchObject({ state: "approved", nextAction: { kind: "retryExact" } });
-  expect(
-    await f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "wire.share", share),
-  ).toMatchObject({ ok: true });
-});
-
 scenario("a request of an app says who asks, and ends with its connection", async (f) => {
   putMember(f.sql, { kind: "leaf", id: "client", verifier: "oauth", externalId: "client", body: {} });
   f.sql.exec(

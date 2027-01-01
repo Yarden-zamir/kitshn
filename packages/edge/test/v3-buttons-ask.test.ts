@@ -4,7 +4,7 @@ import type { MemberId } from "@kitshn/core";
 import type { ButtonProgress } from "@kitshn/core/active-site";
 import { canonicalJson } from "@kitshn/core/client";
 import { describe, expect, vi } from "vitest";
-import { getAsk, getCard, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { getCard, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
@@ -66,11 +66,7 @@ const versionOf = async (f: Fixture) =>
 const before = new WeakMap<Fixture, number>();
 /** How often the button wrote its value. */
 const runs = async (f: Fixture) => (await versionOf(f)) - before.get(f)!;
-const pageOf = async (f: Fixture, askId: string) => {
-  if (f.flags.enabled) return (await f.view("jo", askId))!;
-  const response = await f.page("jo", askId);
-  return response.json<{ ran?: string; why?: string }>();
-};
+const pageOf = async (f: Fixture, askId: string) => (await f.view("jo", askId))!;
 
 for (const way of WAYS)
   describe(way, () => {
@@ -287,21 +283,7 @@ scenario("two last approvals at the same moment press it once", async (f) => {
   expect(await runs(f)).toBe(1);
   expect(press.check()).toMatchObject({ status: "completed" });
 });
-// Only where combined approvals are off, an approval lasts longer than one press.
-scenario("a longer approval gives its share, and presses it once", async (f) => {
-  f.flags.enabled = false;
-  await setUp(f, "one approver");
-  const press = prepared(f);
-  const { askId } = await press.submit();
-  await approve(f, "one approver", askId, "1h");
-  await f.settle();
-  expect(await runs(f)).toBe(1);
-  expect(press.check()).toMatchObject({ status: "completed", askId });
-  f.advance(HOUR / 2);
-  await f.settle();
-  expect(await runs(f)).toBe(1);
-  expect(getAsk(f.sql, askId as never)?.state).toBe("approved");
-});
+
 scenario("somebody without a share asks nobody", async (f) => {
   await setUp(f, "several");
   putWire(f.sql, {
@@ -324,24 +306,19 @@ scenario("somebody without a share asks nobody", async (f) => {
   expect(f.requests()).toEqual([]);
 });
 // Only where combined approvals are off, an approval lasts longer than one press.
-for (const on of [true, false])
-  scenario(
-    `${on ? "a yes" : "a yes for an hour"} starts nothing for another login of the same name`,
-    async (f) => {
-      f.flags.enabled = on;
-      await setUp(f, "one approver");
-      const { askId } = await prepared(f).submit();
-      vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
-      await approve(f, "one approver", askId, on ? "once" : "1h");
-      const another = { verifier: "person", externalId: "another@example.com", body: {} } as const;
-      putMember(f.sql, { kind: "leaf", id: "kim", ...another });
-      f.changed();
-      f.restart();
-      await f.settle();
-      expect(await runs(f)).toBe(0);
-      expect(await pageOf(f, askId!)).toMatchObject({
-        ran: "refused",
-        why: "The login that pressed the button has ended.",
-      });
-    },
-  );
+scenario("a yes starts nothing for another login of the same name", async (f) => {
+  await setUp(f, "one approver");
+  const { askId } = await prepared(f).submit();
+  vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
+  await approve(f, "one approver", askId, "once");
+  const another = { verifier: "person", externalId: "another@example.com", body: {} } as const;
+  putMember(f.sql, { kind: "leaf", id: "kim", ...another });
+  f.changed();
+  f.restart();
+  await f.settle();
+  expect(await runs(f)).toBe(0);
+  expect(await pageOf(f, askId!)).toMatchObject({
+    ran: "refused",
+    why: "The login that pressed the button has ended.",
+  });
+});

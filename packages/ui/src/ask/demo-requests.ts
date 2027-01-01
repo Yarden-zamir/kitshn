@@ -1,6 +1,7 @@
 // The account requests of `?demo=1`: the same list that an installation with sign-in serves, with a fake authority.
 import { endText, line, type RequestResponse, type RequestView } from "@kitshn/core/client";
 import type { RequestSource } from "./RequestInbox.tsx";
+import type { MovingRequest } from "./use-identity.ts";
 
 const MINUTE = 60_000;
 const account = { origin: "https://home.example.com", member: "you@example.com", installation: "home" };
@@ -118,7 +119,7 @@ const asked = (now: number): RequestView[] => {
   ];
 };
 
-/** Not in the list: `/ask/request-run?demo=1&request=1` shows what happens with the workflow run that asked. */
+/** Not in the list: `/ask/request-run?demo=1` shows what happens with the workflow run that asked. */
 const answered = (now: number): RequestView => ({
   id: "request-run",
   installation: "home",
@@ -154,7 +155,7 @@ const answered = (now: number): RequestView => ({
   })),
 });
 
-/** Not in the list: `/ask/request-ran?demo=1&request=1` shows a request of another login that ran already. */
+/** Not in the list: `/ask/request-ran?demo=1` shows a request of another login that ran already. */
 const ran = (now: number): RequestView => ({
   id: "request-ran",
   installation: "home",
@@ -220,7 +221,7 @@ find /mnt/backup -mindepth 1 -maxdepth 1 -type d -mtime +56 -print0 |
 
 df -h /mnt/backup
 `;
-/** Not in the list: a whole script for a machine, `/ask/request-script?demo=1&request=1` and `request-script-long`. */
+/** Not in the list: a whole script for a machine, `/ask/request-script?demo=1` and `request-script-long`. */
 const script = (
   now: number,
   id: string,
@@ -280,9 +281,74 @@ import os
 print(len(os.listdir("/srv/photos")), "photos")
 `;
 
-export function demoRequests(): RequestSource {
+/** The moves that wait on the map of the demo: an agent asks for one, and two of this person wait for Dana. */
+export const demoMoves = (now: number): MovingRequest[] => {
+  const move = (
+    id: string,
+    caller: string,
+    [what, name]: readonly [string, string],
+    [movesTo, to]: readonly [string, string],
+    minutes: number,
+  ): MovingRequest => {
+    const own = caller === account.member;
+    const headline = `Move ${name} into ${to}`;
+    return {
+      id,
+      installation: "home",
+      caller,
+      originDevice: null,
+      op: what.startsWith("card:") ? "card.move" : "room.move",
+      target: what,
+      movesTo,
+      names: { caller, target: name },
+      text: `move ${what.replace(":", " ")} to the Room ${movesTo}`,
+      effects: [],
+      decision: { headline, lines: [line.change(headline)], undo: "history", access: "none" },
+      expiresAt: now + minutes * MINUTE,
+      state: "pending",
+      rows: [
+        {
+          id: "approver",
+          kind: "approval",
+          label: own ? "Dana" : "You",
+          answered: false,
+          validUntil: null,
+          actions: own ? [] : ["approve", "deny"],
+          nonce: own ? null : "demo",
+        },
+      ],
+    };
+  };
+  return [
+    move("request-move-docs", "claude-laptop", ["card:docs", "docs"], ["home-lab", "Home lab"], 40),
+    move("request-move-minecraft", account.member, ["card:minecraft", "minecraft"], ["sites", "Sites"], 55),
+    move("request-move-previews", account.member, ["room:previews", "Previews"], ["games", "Games"], 50),
+  ];
+};
+
+export interface DemoRequests extends RequestSource {
+  /** A call of the demo that asks somebody. */
+  readonly ask: (
+    request: Pick<RequestView, "op" | "target" | "text" | "decision"> & {
+      readonly name: string;
+      readonly approver: string;
+      readonly movesTo?: string;
+    },
+  ) => string;
+}
+/** `moved`: the map has those moves. `onEnd`: an answer came, or the person took it back. */
+export function demoRequests({
+  moved = false,
+  onEnd,
+}: {
+  readonly moved?: boolean;
+  readonly onEnd?: (request: MovingRequest, approved: boolean) => void;
+} = {}): DemoRequests {
   const now = Date.now();
-  let requests = [
+  const listeners = new Set<() => void>();
+  const tell = () => listeners.forEach((each) => each());
+  let requests: MovingRequest[] = [
+    ...(moved ? demoMoves(now) : []),
     ...seeded(now),
     ...asked(now),
     answered(now),
@@ -292,17 +358,52 @@ export function demoRequests(): RequestSource {
       script(now, "request-script-long", BACKUP, "backup.sh", ["2026-12-26"]),
     ].filter(({ id }) => location.pathname.endsWith(`/${id}`)),
   ];
-  const answer = async (response: RequestResponse) => {
-    requests = requests.map((request) =>
-      request.id === response.requestId
-        ? { ...request, state: response.action === "deny" ? ("denied" as const) : ("ready" as const) }
-        : request,
-    );
+  const end = (id: string, state: "denied" | "ready" | "cancelled") => {
+    const before = requests.find((request) => request.id === id);
+    requests = requests.map((request) => (request.id === id ? { ...request, state } : request));
+    tell();
+    if (before) onEnd?.(before, state === "ready");
   };
+  const answer = async (response: RequestResponse) =>
+    end(response.requestId, response.action === "deny" ? "denied" : "ready");
+  let asks = 0;
   return {
     ...account,
     load: async () => ({ ...account, requests }),
-    subscribe: () => () => {},
+    ask({ name, approver, ...request }) {
+      const id = `request-demo-${++asks}`;
+      requests = [
+        ...requests,
+        {
+          ...request,
+          id,
+          installation: "home",
+          caller: account.member,
+          originDevice: null,
+          names: { caller: account.member, target: name },
+          effects: [],
+          expiresAt: Date.now() + 60 * MINUTE,
+          state: "pending",
+          rows: [
+            {
+              id: "approver",
+              kind: "approval",
+              label: approver,
+              answered: false,
+              validUntil: null,
+              actions: [],
+              nonce: null,
+            },
+          ],
+        },
+      ];
+      tell();
+      return id;
+    },
+    subscribe(invalidate) {
+      listeners.add(invalidate);
+      return () => void listeners.delete(invalidate);
+    },
     respond: answer,
     verify: answer,
     disown: async (id) => {
@@ -312,11 +413,7 @@ export function demoRequests(): RequestSource {
         ? "Chrome on a Mac is signed out. What the request did stays. Undo it by hand."
         : "Chrome on a Mac is signed out, and the request is closed.";
     },
-    takeBack: async (id) => {
-      requests = requests.map((request) =>
-        request.id === id ? { ...request, state: "cancelled" as const } : request,
-      );
-    },
+    takeBack: async (id) => end(id, "cancelled"),
     reconnect: async () => {},
   };
 }

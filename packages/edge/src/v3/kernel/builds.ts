@@ -36,8 +36,7 @@ import {
   AskPendingSignal,
   OpFailure,
   commit,
-  waitsForApp,
-  gateDeployEnsure,
+  requireDeploy,
   type Caller,
   type OpOutcome,
   type PluginRun,
@@ -218,25 +217,6 @@ export async function askForBuilds(
     machines.length > 0
       ? said`Run the builds of ${run.repo} on your machines`.text
       : said`Give the builds of ${run.repo} more keys`.text;
-  const inputs = (names: AskNames): AskLine[] => {
-    const cards = (ids: readonly string[], between: string) =>
-      joined(
-        ids.map((id) => names.card(id)),
-        between,
-      );
-    return [
-      ...builds.map((spec) => said`Starts when ${startOf(spec, run.repo, names)}.`),
-      ...(machines.length === 0
-        ? []
-        : [
-            said`${nowhere ? said`Runs on` : said`Can now run on`}: ${cards(machines, " or ")}`,
-            said`The code of ${run.repo} runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.`,
-          ]),
-      ...(keys.length === 0 ? [] : [said`Gets all keys of: ${cards(keys, " and ")}`]),
-    ]
-      .map(({ text }) => line.decides(text))
-      .concat(releaseLines(builds));
-  };
   const key = appOf(run.repoId, `builds of ${source}`);
   // A no holds for the same needs, whatever command the builds run.
   const askedFor = await askBinding(askKey, `${OP} needs`, anyOrder({ needs, builds: startsNeed(builds) }));
@@ -245,7 +225,7 @@ export async function askForBuilds(
     builds: builds.map(({ handler: _handler, recipe: _recipe, ...spec }) => spec),
   });
   const combined = several?.();
-  if (combined && !waitsForApp(storage.sql, memberId, OP, key)) {
+  if (combined) {
     const app: RepoApp = {
       key,
       run,
@@ -306,39 +286,15 @@ export async function askForBuilds(
     });
     return null;
   }
-  const ask = async () =>
-    gateDeployEnsure(storage, caller, {
-      askKey,
+  // Without requests nobody can be asked. A run that does not need them goes on.
+  if (required)
+    requireDeploy(storage.sql, caller, {
       op: OP,
-      text: `${title}: ${[...machines, ...keys].join(", ")}`,
-      headline: title,
       requirements: needs,
-      // What a build did stays, also after the shares are gone.
-      after: { undo: "call", access: "forever" },
-      inputs,
-      lasting: true,
-      repoRun: required ? run : { ...run, done: true },
-      app: {
-        key,
-        run,
-        asked: askedFor,
-        askedBefore: terms,
-        creates: title,
-        text: title,
-      },
+      app: { key, run, asked: askedFor, askedBefore: terms, creates: title, text: title },
+      what: title,
       noAsk: caller.ask.noAsk,
       now,
     });
-  if (required) return ask().then(() => null);
-  return () =>
-    ask().then(
-      () => null,
-      (error: unknown) => {
-        if (error instanceof AskPendingSignal && "askId" in error.outcome.result)
-          return { askId: error.outcome.result.askId, events: error.outcome.events };
-        // A no to one more machine changes nothing.
-        if (error instanceof OpFailure) return null;
-        throw error;
-      },
-    );
+  return null;
 }

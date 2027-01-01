@@ -342,7 +342,7 @@ The default machine is this joined machine, else the only online machine. The ad
 
 The MCP tools of kitshn are the ops that take and give JSON. See [Call ops and handle approvals](#call-ops-and-handle-approvals) for shell examples.
 
-Each `--arg key=value` sets one argument. Its value is a JSON literal (`true`, `3`, `["a"]`) or else text. A tool error exits 1, and an Ask prints its `/ask` link and exits 3.
+Each `--arg key=value` sets one argument. Its value is a JSON literal (`true`, `3`, `["a"]`) or else text. A tool error exits 1, and a call that needs an approval prints its link and exits 3.
 
 To give a local MCP client (an editor or coding agent) the same tools, add one server to its config:
 

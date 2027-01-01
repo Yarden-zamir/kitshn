@@ -589,7 +589,6 @@ describe("what the repository learns", () => {
           view(object, askId, who),
           op(object, who, "ask.read", { askId }),
           op(object, who, "state.read", {}),
-          send(object, who, "/api/asks/mine").then((response) => response.text()),
           send(object, who, "/api/history").then((response) => response.text()),
         ])
       )

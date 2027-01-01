@@ -10,7 +10,6 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { makeAsk } from "../ask/fixture.ts";
 import { isPausedView, pauseView } from "../lib/page-questions.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
@@ -88,7 +87,6 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
       now={NOW}
       store={store as unknown as WhoPanelProps["store"]}
       devices={devices}
-      asks={[]}
       initialMemberId={null}
       focused={null}
       nav={{}}
@@ -294,19 +292,6 @@ describe("WhoPanel", () => {
     expect(within(inspector).getByText("token-123")).toBeTruthy();
     expect(within(inspector).getByText(externalId)).toBeTruthy();
     expect(within(inspector).getByRole("button", { name: "Copy external ID" })).toBeTruthy();
-  });
-
-  it("matches the approver by ID and uses the current caller name", async () => {
-    const ask = makeAsk({
-      approverId: M("sam"),
-      approver: "dana",
-      caller: { id: M("ops-bot"), name: "ops-bot", verifier: "token" },
-    });
-    const { inspector, open } = setup({ asks: [ask] });
-    await open("sam");
-    expect(inspector.textContent).toContain("ops bot wants to deploy riffle");
-    await open("dana");
-    expect(inspector.textContent).not.toContain("deploy.start");
   });
 
   it("shows where a Member reaches by Room, with inherited Wires and their tags", async () => {

@@ -9,7 +9,7 @@ import {
 } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { storageKey } from "../db/cost.ts";
-import { getMember, identityEnabled } from "../db/store.ts";
+import { getMember } from "../db/store.ts";
 import type { Identity, Instead } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
@@ -166,8 +166,7 @@ export function currentIdentity(sql: SqlStorage, identity: Identity) {
 }
 
 /** Whether several people approve it. An ordinary request has no row here. */
-export const isSeveral = (sql: SqlStorage, id: string) =>
-  identityEnabled(sql) && operationReference(sql, id) !== null;
+export const isSeveral = (sql: SqlStorage, id: string) => operationReference(sql, id) !== null;
 export function operationReference(sql: SqlStorage, id: string): Projection | null {
   const kept = reads.get(storageKey(sql));
   const had = kept?.get(id);

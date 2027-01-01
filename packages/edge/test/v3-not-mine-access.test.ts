@@ -522,21 +522,6 @@ describe("a call that does not name its login as the Inbox does", () => {
       expect(await passkey(f, "owner", "pause.set", { paused })).toMatchObject({ ok: true });
   });
 
-  scenario(
-    "a phone without a login approves a request from before combined approvals with a passkey",
-    async (f) => {
-      f.unshare();
-      f.grant("garden", "bot", { asks: "owner" });
-      f.flags.enabled = false;
-      const { askId } = await f.op("bot", "room.rename", { roomId: "garden", name: "Orchard" });
-      f.flags.enabled = true;
-      // The owner has one on another device, such as their command line.
-      await f.identity("owner", "inbox", {});
-      const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-      expect(await passkey(f, "owner", "ask.answer", answer, page)).toMatchObject({ ok: true });
-    },
-  );
-
   for (const how of ["before its login", "with an unknown cookie", "with two logins"] as const)
     for (const over of [false, true])
       scenario(`its terminal closes (${how}, its sign-in ran out: ${over})`, async (f) => {

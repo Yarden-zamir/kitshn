@@ -948,24 +948,6 @@ describe("quick rename on the map", () => {
   );
 });
 
-describe("live Asks", () => {
-  it("announces a new Ask in the bottom-right toast and opens the Inbox from it", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      render(<App demo source={demoRoomsSource({ latencyMs: 0 })} />);
-      await room("Games");
-      await act(() => vi.advanceTimersByTimeAsync(3000));
-      const toast = await screen.findByText(/claude-laptop wants to deploy riffle/);
-      await userEvent.click(
-        within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
-      );
-      expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
 describe("Folders", () => {
   const folderTile = (container: HTMLElement) =>
     within(container).getByRole("button", { name: /^Folder Previews/ });

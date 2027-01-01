@@ -342,11 +342,8 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
     return {
       text:
         "askId" in result
-          ? `${ASKED} ${
-              "identityRequest" in result && result.identityRequest === true
-                ? `After it, ${action.title} starts by itself while this tab stays open.`
-                : `Once somebody approved it, start ${action.title} again here.`
-            }` + (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
+          ? `${ASKED} After it, ${action.title} starts by itself while this tab stays open.` +
+            (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
     };

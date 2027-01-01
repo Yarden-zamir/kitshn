@@ -70,7 +70,7 @@ const SAID: Readonly<Record<string, string>> = {
   "not-for-sign-in": "with no passkey and no approver",
   "share-gone": "No wire",
   "last-owner": "Nobody would keep full control of this kitshn.",
-  "last-plain-owner": "Nobody would keep full control while combined approvals are off.",
+  "last-plain-owner": "Nobody would keep full control of this kitshn without asking somebody else.",
   "already-shared": "This share already exists. Edit that one to change when it ends.",
   "not-a-person": "Only a person can verify, and bot is not one person.",
   "nobody-can-approve": "Not enough different people can approve. This share needs jo and solo.",

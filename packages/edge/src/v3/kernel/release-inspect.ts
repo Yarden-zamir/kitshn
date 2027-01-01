@@ -11,8 +11,7 @@ import {
 import { evaluateRule } from "./acting.ts";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { pauseModeOf, askableVerdict, reusable } from "./op.ts";
-import { pageConsent } from "./page.ts";
+import { pauseModeOf, askableVerdict } from "./op.ts";
 import { loadGraph } from "./graph.ts";
 import {
   PLAN_JSON,
@@ -22,9 +21,6 @@ import {
   storedPlan,
   type ReleaseRow,
 } from "./release-store.ts";
-import { getAsk } from "../db/store.ts";
-import { decodeSpec } from "./asks.ts";
-import { endOf } from "./ask-state.ts";
 import { dropMatches, requestOfDrop, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
 
 type Query = { cardId?: CardId; requestId?: string };
@@ -32,17 +28,12 @@ export function inspectReleases(
   sql: SqlStorage,
   caller: PluginCaller,
   input: Query,
-  reference: string | null,
   askKey: Uint8Array,
   config: Pick<DeployPluginConfig, "validateHostnames" | "zoneRequirements" | "combined">,
 ) {
   if (caller.cause || caller.preview) return [];
   const graph = loadGraph(sql);
   const result: ReleaseProgress[] = [];
-  const endedByPause = (id: AskId) => {
-    const ask = getAsk(sql, id);
-    return ask !== null && endOf(sql, graph, ask, decodeSpec(ask.spec), Date.now()) === "paused";
-  };
   /** How the request that makes a page ended, or null while it is open or its approvals still count. */
   const endOfRequest = (id: string): ReleaseProgress["state"] | "anew" | null => {
     const [row] = sql
@@ -58,40 +49,7 @@ export function inspectReleases(
     // Something that it rests on changed, or kitshn paused. The same drop asks again.
     return row.closed === "denied" ? "denied" : row.closed === "stale" ? "anew" : "changed";
   };
-  /** `accepted`: a release already runs on this approval (`spendApproval`). */
-  function approvalState(
-    id: AskId,
-    fallback: ReleaseProgress["state"],
-    accepted: boolean,
-  ): ReleaseProgress["state"] {
-    const ask = getAsk(sql, id);
-    if (!ask) return "expired";
-    if (ask.state === "denied") return "denied";
-    const spec = decodeSpec(ask.spec);
-    if ((!accepted && spec.usedAt !== null) || spec.revoked || spec.superseded) return "changed";
-    const now = Date.now();
-    if (!accepted && ask.expiresAt <= now) return "expired";
-    if (ask.state === "expired" || (ask.state === "pending" && endOf(sql, graph, ask, spec, now) !== null))
-      return "changed";
-    if (
-      ask.state === "approved" &&
-      !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now, accepted, started: accepted })
-    )
-      return "changed";
-    return fallback;
-  }
   const member = caller.memberId;
-  const canSee = (card: CardId) =>
-    graph.cards.has(card) &&
-    evaluateRule(
-      graph,
-      {
-        caller: member,
-        passkey: caller.passkey ?? false,
-        requirements: [{ ...cardTarget(card), level: "control", op: "release.deploy" }],
-      },
-      Date.now(),
-    ).verdict !== "refuse";
   const matches = (card: CardId | null, id: string) =>
     (!input.cardId || card === input.cardId) && (!input.requestId || id === input.requestId);
   const seen = new Set<string>();
@@ -111,10 +69,8 @@ export function inspectReleases(
           preview: boolean;
           repoId: string | null;
           placeId: CardId;
-          approvalId: AskId | null;
           combinedId?: string;
 
-          consentId?: AskId;
           addresses?: string[];
           requirements: Requirement[];
           askable?: Requirement[];
@@ -174,10 +130,10 @@ export function inspectReleases(
       return;
     }
     let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
-    const asked = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
+    const asked = (row ? null : (drop?.ask_id ?? null)) as AskId | null;
     // Nothing started, so the same call with the same files asks anew.
     const ended = asksSeveral && endOfRequest(asksSeveral);
-    const askId = asked && !row && (endedByPause(asked) || ended === "anew") ? null : asked;
+    const askId = ended === "anew" ? null : asked;
     if (plan?.cancelled) state = "changed";
     else if (row && !row.current && row.state !== "staging" && row.state !== "activating")
       state = "superseded";
@@ -186,30 +142,10 @@ export function inspectReleases(
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
     else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
-    else if (
-      row &&
-      !row.current &&
-      (plan!.approvalId || plan!.combinedId) &&
-      startEnds(row.revision) <= Date.now()
-    )
+    else if (row && !row.current && plan!.combinedId && startEnds(row.revision) <= Date.now())
       state = "expired";
-    else if (askId && !row?.current)
-      state = asksSeveral
-        ? ((ended as typeof state | null) ?? state)
-        : approvalState(askId, state, row !== undefined);
-    else if (
-      cardId &&
-      plan?.consentId &&
-      !row?.current &&
-      !pageConsent(
-        sql,
-        graph,
-        { memberId: member, passkey: caller.passkey ?? false },
-        { ...plan, consent: getAsk(sql, plan.consentId), cardId, requestId },
-        Date.now(),
-      )
-    )
-      state = "changed";
+    // Its request is gone.
+    else if (askId) state = asksSeveral ? ((ended as typeof state | null) ?? state) : "expired";
     if (draft?.siteDrop.hostname && cardId && state !== "superseded") {
       const hostnames = [draft.siteDrop.hostname];
       const zones = config.zoneRequirements?.({ cardId, hostnames }, "release.deploy") ?? [];
@@ -286,36 +222,5 @@ export function inspectReleases(
     ...args,
   ))
     add(row, undefined);
-  // Releases take precedence. The Ask may still be unused until activation.
-  if (
-    !result.length &&
-    reference &&
-    input.cardId &&
-    input.requestId &&
-    !sql.exec("SELECT 1 FROM site_drops WHERE caller=? AND request_id=?", member, input.requestId).toArray()
-      .length &&
-    canSee(input.cardId)
-  ) {
-    const ask = sql
-      .exec<{ id: AskId }>(
-        "SELECT id FROM asks WHERE caller=? AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')=? ORDER BY created_at DESC LIMIT 1",
-        member,
-        reference,
-      )
-      .toArray()[0];
-    if (ask)
-      result.push({
-        cardId: input.cardId,
-        requestId: input.requestId,
-        revision: null,
-        state: approvalState(ask.id, "deploy", false),
-        askId: ask.id,
-        source: caller.oidcRepoId ? "workflow" : "client",
-        name: graph.cards.get(input.cardId)!.name,
-        total: 0,
-        routedAt: null,
-        manifestDigest: null,
-      });
-  }
   return result;
 }

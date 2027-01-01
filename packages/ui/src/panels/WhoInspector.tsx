@@ -32,7 +32,6 @@ import {
   screenOf,
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
-import { wants, type AskView } from "../ask/model.ts";
 import { refusalNotice } from "../lib/plugin-op.ts";
 import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -53,7 +52,7 @@ import type { DevicesSource } from "../rooms/devices.ts";
 import { CardChip, MemberChip, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, memberName } from "../rooms/face.ts";
 import { kernelGate, worstGate } from "../rooms/impact.ts";
-import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.tsx";
+import { MatrixDiff, WireTags, memberIcon } from "../rooms/MatrixDiff.tsx";
 import { canApprove, canJoin, isConnectedApp, LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
 import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
@@ -75,7 +74,6 @@ import {
   memberAccessView,
   memberDeleteImpact,
   memberGroupsOf,
-  pendingAsksOf,
   placeCardOf,
   setPreview,
   SIGNED_IN_TEXT,
@@ -138,7 +136,6 @@ export interface WhoInspectorProps {
   /** A change of this Member, or of a Wire that it holds, under way (`memberPending`). */
   readonly changing?: PendingAction | null | undefined;
   readonly devices: DevicesSource;
-  readonly asks: readonly AskView[];
   readonly focused: boolean;
   readonly headingId: string;
   readonly onSelect: (memberId: MemberId) => void;
@@ -160,7 +157,6 @@ export function WhoInspector(props: WhoInspectorProps) {
   const [showIds, setShowIds] = useState(false);
   const everyone = member.id === EVERYONE_MEMBER_ID;
   const view = memberAccessView(graph, member.id, now);
-  const pending = pendingAsksOf(member, props.asks);
   const placeCard = placeCardOf(graph, member);
   const close = () => {
     setOpen(null);
@@ -372,20 +368,6 @@ export function WhoInspector(props: WhoInspectorProps) {
           />
         )}
       </header>
-
-      {pending.length > 0 && (
-        <div className="panel-note" role="note">
-          <strong>{plural(pending.length, "pending request")}</strong>
-          {pending.map((ask) => (
-            <p key={ask.id}>
-              {`${memberName(graph, ask.caller.id, ask.caller.name)} wants to ${wants(ask)} · ${timeLeft(ask.expiresAt, now)} left`}
-            </p>
-          ))}
-          <Button size="sm" onClick={props.onOpenInbox}>
-            Review in Inbox
-          </Button>
-        </div>
-      )}
 
       {alert !== null && (
         <p className="matrix-alert" role="alert">

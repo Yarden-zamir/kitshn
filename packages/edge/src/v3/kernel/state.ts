@@ -2,7 +2,6 @@
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { loadGraph, readingGraph } from "./graph.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   AT_PAGE,
@@ -60,7 +59,6 @@ import { Schema } from "effect";
 import type { PolicyMap } from "../sharing/map.ts";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
-import { answerableAsks } from "./ask-state.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
 import { shownMembers } from "./shown-members.ts";
 import { pageStatus } from "./public-pages.ts";
@@ -121,7 +119,6 @@ export interface V3State {
   /** The viewer reads the whole map (`READ_MAP` on the top Room), so nothing is left out here. */
   readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
-  readonly pendingAsksCount: number;
   /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
   /** Cards with a stored recipe, including previews. Limited to visible cards that permit passive checks. */
@@ -180,9 +177,7 @@ function seenPart(sql: SqlStorage, viewer: MemberId, now: number) {
       cards: [...graph.cards.values()],
       members: [...graph.members.values()],
     };
-  return identitySwitchedOn(sql)
-    ? policyMap(identitySnapshot(sql), viewer, now).visible
-    : visibleGraph(graph, viewer, now);
+  return policyMap(identitySnapshot(sql), viewer, now).visible;
 }
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
@@ -629,7 +624,6 @@ export function readState(
     admin,
     ...(views ? { views } : {}),
     viewer,
-    pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
     emptySites: shownCards.filter((card) => heads.get(card.id) === "").map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards, releases),

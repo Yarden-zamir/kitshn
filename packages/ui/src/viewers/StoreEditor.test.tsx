@@ -368,7 +368,7 @@ describe("What somebody typed", () => {
     const { set } = renderStore("secrets");
     const token = within(await key("CF_API_TOKEN"));
     set.mockRejectedValueOnce(
-      new PluginOpRefused("This waits for an approval.", false, null, { askId: "a", combined: true }),
+      new PluginOpRefused("This waits for an approval.", false, null, { askId: "a" }),
     );
     await userEvent.click(token.getByRole("button", { name: "Edit" }));
     await userEvent.type(token.getByLabelText("Value"), "one");

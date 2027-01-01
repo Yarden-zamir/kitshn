@@ -552,14 +552,7 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
     // A read shows its answer where somebody asked for it, so they send it again themselves.
     const watch = hasCommandReceipt(name) && identityEnabled() ? mapRequestWatcher() : undefined;
     const result = await withYes(name, init, { ...opts, requestId });
-    if (
-      watch &&
-      !result.ok &&
-      "askId" in result &&
-      "identityRequest" in result &&
-      result.identityRequest === true &&
-      typeof init.body === "string"
-    ) {
+    if (watch && !result.ok && "askId" in result && typeof init.body === "string") {
       watch(result.askId, {
         op: name,
         retry: answersOnce(name)

@@ -17,7 +17,6 @@ import { card } from "../src/v3/db/testkit.ts";
 import { changeIdentity } from "./change-identity.ts";
 import { opensToStrangers, RUN, SAYS } from "./stranger-site.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { Authenticated } from "../src/v3/requests/adapter.ts";
 import { ASKS_NOBODY } from "../src/v3/kernel/operation-requests.ts";
 import { readsSame, sharingRoute, snapshot } from "../src/v3/sharing/adapter.ts";
@@ -31,7 +30,6 @@ async function fixture(storage: DurableObjectStorage) {
   migrateV3(storage, "activate-identity");
 
   const state = { now: 1800000000000, writes: true, allowed: false, capable: true };
-  beginProjectionDrain(sql, 0, true);
   for (const id of ["ana", "bob", "carol"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.org", body: {} });
   putCard(sql, card("app"));
@@ -357,7 +355,7 @@ test("each refused review says why", async ({ api, sql, state, base, wire }) => 
   await at(wire).toMatchObject(because("paused"));
   putMeta(sql, "pause_mode", "off");
   state.writes = false;
-  await at(wire).toMatchObject(because("switched-off"));
+  await at(wire).toMatchObject(because("no-approvals"));
 });
 for (const drift of ["target", "old Wire", "generation"] as const)
   test("a review says something else after a change of the " + drift, async (f) => {

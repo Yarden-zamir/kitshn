@@ -2,7 +2,6 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
-import { olderKitshn } from "../src/v3/db/schema.ts";
 import { getCard, putCard, putCfObject, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent, SIGNED_OUT_KEY, type ContentRequest } from "../src/v3/kernel/content.ts";
@@ -12,8 +11,6 @@ import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
 import { createSiteCache, serveHost, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
-// As a kitshn before 3.0 started, which these tests still describe.
-olderKitshn.starts = true;
 const bindings = env as unknown as V3Env;
 const id = "cached-site";
 const share = (sql: SqlStorage, who = "everyone") =>
@@ -78,6 +75,34 @@ async function fixture(openAssets?: () => Promise<Cache>) {
       }),
     );
   });
+  /** An application for the logins at `path`, which Cloudflare confirmed. */
+  const loginApp = (path: string) =>
+    change((sql) => {
+      const domain = hostname + path;
+      putCfObject(sql, {
+        kind: "access_app",
+        key: id + ":" + domain,
+        desired: { domain, policyKeys: ["people-passkey"] },
+        applied: {
+          id: "step",
+          aud: "step-aud",
+          revoke: false,
+          body: { domain, policies: [{ id: "policy" }] },
+        },
+        error: null,
+        retryAt: null,
+      });
+    });
+  await runInDurableObject(object, (instance) => {
+    // Cloudflare says that this login asks for a passkey (`v3-external-projection.test.ts` has what it checks).
+    const machineAccess = {
+      interval: () => ({ after: 0, before: Infinity, emails: null }),
+      recheck: () => {},
+      refresh: () => {},
+      pending: null,
+    };
+    Object.assign((instance as unknown as { bridge(): object }).bridge(), { machineAccess });
+  });
   const bucket = bindings.BUCKET!;
   const put = (path: string, value: string) =>
     bucket.put(`site-releases/${id}/${path}`, value, { httpMetadata: { contentType: "text/plain" } });
@@ -129,7 +154,23 @@ async function fixture(openAssets?: () => Promise<Cache>) {
   const headers = {
     cookie: "__Host-kitshn-login-token=" + (await accessToken("site-aud", { email: "partner@example.com" })),
   };
-  return { hostname, request, headers, change, put, get, head, site, rpc, match, store, flush, advance, ctx };
+  return {
+    hostname,
+    request,
+    headers,
+    change,
+    loginApp,
+    put,
+    get,
+    head,
+    site,
+    rpc,
+    match,
+    store,
+    flush,
+    advance,
+    ctx,
+  };
 }
 
 it("keeps a shared RPC alive and retries a failed initiator in the joining request", async () => {
@@ -458,31 +499,22 @@ it("checks the current private host app without scanning unrelated Access apps",
 });
 
 it("never treats a newly shared plain AUD as a passkey on a warm private site", async () => {
-  const { request, change, hostname, rpc } = await fixture();
-  const app = (sql: SqlStorage, path: string) =>
-    putCfObject(sql, {
-      kind: "access_app",
-      key: id + ":" + hostname + path,
-      desired: null,
-      applied: { id: "step", aud: "step-aud" },
-      error: null,
-      retryAt: null,
-    });
+  const { request, change, loginApp, rpc } = await fixture();
   await change((sql) => {
     sql.exec("DELETE FROM wires WHERE id='everyone'");
     sql.exec("UPDATE wires SET needs_passkey=1 WHERE id='partner'");
-    app(sql, "/_kitshn/login/passkey");
   });
+  await loginApp("/_kitshn/login/passkey");
   const token = await accessToken("step-aud", { email: "partner@example.com" });
   const visit = () => request("/", { headers: { cookie: "__Host-kitshn-passkey-token=" + token } });
   expect(await (await visit()).text()).toBe("home");
-  await change((sql) => app(sql, "/_kitshn/login"));
+  await loginApp("/_kitshn/login");
   expect((await visit()).status).toBe(403);
   expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
 });
 
 it("opens a private Site without visitor data to a passkey share, after one passkey login (#1067)", async () => {
-  const { request, change, hostname, headers } = await fixture();
+  const { request, change, loginApp, hostname, headers } = await fixture();
   await change((sql) => {
     sql.exec("DELETE FROM wires WHERE id='everyone'");
     putCard(sql, card(id, { roomId: "family", capabilities: { workload: { driver: "site", hostname } } }));
@@ -498,16 +530,7 @@ it("opens a private Site without visitor data to a passkey share, after one pass
   expect(at(await request("/_kitshn/login?next=/a", { headers }))).toEqual([302, `${passkeyPath}?next=%2Fa`]);
   // Until its application is there, the path has only the login of the host. It must not send the person round.
   expect(at(await request(`${passkeyPath}?next=/a`, { headers }))).toEqual([403, null]);
-  await change((sql) =>
-    putCfObject(sql, {
-      kind: "access_app",
-      key: `${id}:${hostname}${passkeyPath}`,
-      desired: null,
-      applied: { id: "step", aud: "step-aud" },
-      error: null,
-      retryAt: null,
-    }),
-  );
+  await loginApp(passkeyPath);
   const proved = (email: string) => accessToken("step-aud", { email });
   const login = async (email: string, path = `${passkeyPath}?next=/a`) =>
     request(path, { headers: { cookie: "__Host-kitshn-login-token=" + (await proved(email)) } });

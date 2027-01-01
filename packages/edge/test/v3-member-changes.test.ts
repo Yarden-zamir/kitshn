@@ -33,66 +33,65 @@ const nameOf = (f: Fixture, id = "family") => (getMember(f.sql, id)!.body as { n
 const without = (...ids: string[]) => ALL.filter((id) => !ids.includes(id));
 const family = (more: object) => ({ memberId: "family", kind: "set", ...more });
 
-for (const on of [true, false])
-  describe(on ? "with combined approvals" : "without combined approvals", () => {
-    const each = (name: string, test: (f: Fixture) => Promise<void>) =>
-      scenario(name, async (f) => {
-        people(f);
-        f.flags.enabled = on;
-        await test(f);
-      });
+describe("with combined approvals", () => {
+  const each = (name: string, test: (f: Fixture) => Promise<void>) =>
+    scenario(name, async (f) => {
+      people(f);
 
-    for (const who of ["owner", "kim", "bot"]) {
-      each(`${who} renames, adds and removes, and everybody else stays`, async (f) => {
-        const renamed = await f.op(who, "member.set", family({ name: "Clan" }));
-        expect(renamed).toMatchObject({ ok: true });
-        expect([nameOf(f), inside(f)]).toEqual(["Clan", ALL]);
-        expect(await f.op(who, "member.set", family({ add: ["new"] }))).toMatchObject({ ok: true });
-        expect(inside(f)).toEqual([...ALL, "new"].toSorted());
-        expect(await f.op(who, "member.set", family({ remove: ["new", "cat"] }))).toMatchObject({ ok: true });
-        expect([nameOf(f), inside(f)]).toEqual(["Clan", without("cat")]);
-      });
-
-      each(`${who} renames an account, and its logins stay`, async (f) => {
-        const input = { memberId: "ada-all", kind: "identity", name: "Ada L" };
-        expect(await f.op(who, "member.set", input)).toMatchObject({ ok: true });
-        expect([nameOf(f, "ada-all"), inside(f, "ada-all")]).toEqual(["Ada L", ["ada", "sam"]]);
-      });
-
-      each(`the rename of ${who} and its Undo change nobody`, async (f) => {
-        const { data } = await f.op(who, "member.set", family({ name: "Clan" }));
-        expect(await f.op("owner", "change.undo", { changeId: data.changeId })).toMatchObject({ ok: true });
-        expect([nameOf(f), inside(f)]).toEqual(["Family", ALL]);
-      });
-    }
-
-    each("nobody takes out the last owner", async (f) => {
-      putMember(f.sql, { kind: "set", id: "owners", body: { name: "Owners" } } as never);
-      addMemberEdge(f.sql, "owners", "owner");
-      f.sql.exec("DELETE FROM wires WHERE id='admin'");
-      f.grant("kitshn", "owners");
-      f.changed();
-      const out = { memberId: "owners", kind: "set", remove: ["owner"] };
-      expect(await f.op("kim", "member.set", out)).toMatchObject({ ok: false });
-      expect(inside(f, "owners")).toEqual(["owner"]);
+      await test(f);
     });
 
-    each("a whole list is refused and says the new form, and a new group needs a name", async (f) => {
-      for (const list of [{ memberIds: ["ada"] }, { leafIds: ["ada"] }])
-        expect(await f.op("kim", "member.set", family({ name: "Clan", ...list }))).toMatchObject({
-          ok: false,
-          error: { code: "invalid", message: expect.stringMatching(/ add .* remove /) },
-        });
+  for (const who of ["owner", "kim", "bot"]) {
+    each(`${who} renames, adds and removes, and everybody else stays`, async (f) => {
+      const renamed = await f.op(who, "member.set", family({ name: "Clan" }));
+      expect(renamed).toMatchObject({ ok: true });
+      expect([nameOf(f), inside(f)]).toEqual(["Clan", ALL]);
+      expect(await f.op(who, "member.set", family({ add: ["new"] }))).toMatchObject({ ok: true });
+      expect(inside(f)).toEqual([...ALL, "new"].toSorted());
+      expect(await f.op(who, "member.set", family({ remove: ["new", "cat"] }))).toMatchObject({ ok: true });
+      expect([nameOf(f), inside(f)]).toEqual(["Clan", without("cat")]);
+    });
+
+    each(`${who} renames an account, and its logins stay`, async (f) => {
+      const input = { memberId: "ada-all", kind: "identity", name: "Ada L" };
+      expect(await f.op(who, "member.set", input)).toMatchObject({ ok: true });
+      expect([nameOf(f, "ada-all"), inside(f, "ada-all")]).toEqual(["Ada L", ["ada", "sam"]]);
+    });
+
+    each(`the rename of ${who} and its Undo change nobody`, async (f) => {
+      const { data } = await f.op(who, "member.set", family({ name: "Clan" }));
+      expect(await f.op("owner", "change.undo", { changeId: data.changeId })).toMatchObject({ ok: true });
       expect([nameOf(f), inside(f)]).toEqual(["Family", ALL]);
-      const crew = family({ memberId: null, add: ["ada"] });
-      expect(await f.op("owner", "member.set", crew)).toMatchObject({
-        ok: false,
-        error: { code: "invalid" },
-      });
-      const made = await f.op("owner", "member.set", { ...crew, name: "Crew" });
-      expect(inside(f, made.data.memberId)).toEqual(["ada"]);
     });
+  }
+
+  each("nobody takes out the last owner", async (f) => {
+    putMember(f.sql, { kind: "set", id: "owners", body: { name: "Owners" } } as never);
+    addMemberEdge(f.sql, "owners", "owner");
+    f.sql.exec("DELETE FROM wires WHERE id='admin'");
+    f.grant("kitshn", "owners");
+    f.changed();
+    const out = { memberId: "owners", kind: "set", remove: ["owner"] };
+    expect(await f.op("kim", "member.set", out)).toMatchObject({ ok: false });
+    expect(inside(f, "owners")).toEqual(["owner"]);
   });
+
+  each("a whole list is refused and says the new form, and a new group needs a name", async (f) => {
+    for (const list of [{ memberIds: ["ada"] }, { leafIds: ["ada"] }])
+      expect(await f.op("kim", "member.set", family({ name: "Clan", ...list }))).toMatchObject({
+        ok: false,
+        error: { code: "invalid", message: expect.stringMatching(/ add .* remove /) },
+      });
+    expect([nameOf(f), inside(f)]).toEqual(["Family", ALL]);
+    const crew = family({ memberId: null, add: ["ada"] });
+    expect(await f.op("owner", "member.set", crew)).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    const made = await f.op("owner", "member.set", { ...crew, name: "Crew" });
+    expect(inside(f, made.data.memberId)).toEqual(["ada"]);
+  });
+});
 
 /** The agent `bot` asks for everything, and owner and jo both say yes. */
 const asked = async (f: Fixture, input: object) => {

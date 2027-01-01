@@ -8,28 +8,23 @@ import {
   deciding,
   detail,
   effectiveAudience,
-  evaluateAnswer,
   isFullGrant,
   line,
   roomTarget,
   said,
   showValue,
-  type AskId,
   type AskLine,
   type CardId,
   type Graph,
   type MemberId,
-  type Requirement,
   type RoomId,
   type SiteArtifactFile,
   type Target,
 } from "@kitshn/core";
 import { createHash } from "node:crypto";
-import * as store from "../db/store.ts";
-import { approvalEnds, decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
+import { type AskSpec, type Proposal } from "./asks.ts";
 import { people, told } from "./crowd.ts";
-import { graphForProof, nameOf } from "./graph.ts";
-import { approverStillMay, askableVerdict } from "./op.ts";
+import { nameOf } from "./graph.ts";
 import { some } from "../plugins/entry-shows.ts";
 import { NAMES_SHOWN } from "../plugins/release-shows.ts";
 
@@ -179,92 +174,6 @@ function newViewers(spec: AskSpec, viewers: ReadonlyMap<string, MemberId>): Memb
   return [...viewers].filter(([login]) => !before.has(login)).map(([, leaf]) => leaf);
 }
 
-/** Whether everybody who opens the page now could do so at its approval. */
-export const opensToNobodyNew = (spec: AskSpec, viewers: ReadonlyMap<string, MemberId>) =>
-  newViewers(spec, viewers).length === 0;
-
-/** The approvals of this publisher for this page, newest first. The index `asks_page` holds only page Asks. */
-const approvalsOf = (sql: SqlStorage, caller: MemberId, cardId: CardId) =>
-  sql
-    .exec<{ id: AskId }>(
-      `SELECT id FROM asks WHERE json_extract(spec,'$.publish.cardId')=? AND caller=? AND state='approved'
-       ORDER BY created_at DESC, id DESC`,
-      cardId,
-      caller,
-    )
-    .toArray()
-    .map(({ id }) => id);
-
-/**
- * The approval that covers this release: the one of the page itself for its first files, or a day approval for new
- * versions. The caller must still ask the same approver, and the approver must still hold everything. A staged release
- * brings its approval as `consent`, so its uploads read that one row. As in `reusable`, a day approval and a release
- * that already runs on its approval do not lapse with the approver's passkey login. A one-time approval does.
- */
-export function pageConsent(
-  sql: SqlStorage,
-  graph: Graph,
-  caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  release: {
-    readonly cardId: CardId;
-    readonly requestId: string;
-    readonly addresses?: readonly string[];
-    readonly requirements: readonly Requirement[];
-    readonly askable?: readonly Requirement[];
-    readonly consent?: store.Ask | null;
-  },
-  now: number,
-): AskId | null {
-  const { cardId, requirements } = release;
-  const verdict = askableVerdict(
-    graph,
-    { caller: caller.memberId, passkey: caller.passkey },
-    requirements,
-    release.askable ?? [],
-    now,
-  );
-  if (verdict.verdict !== "ask") return null;
-  const viewers = viewersOf(graph, cardTarget(cardId), now);
-  const covers = (ask: store.Ask | null) => {
-    if (!ask || ask.caller !== caller.memberId || approvalEnds(ask, release.requestId) <= now) return false;
-    const spec = decodeSpec(ask.spec);
-    const { answer, publish } = spec;
-    if (!answer || publish?.cardId !== cardId) return false;
-    const by = answer.by as MemberId;
-    const day = answer.until !== undefined && now < answer.until;
-    const answerGraph =
-      answer.passkey === true && !day && release.consent === undefined
-        ? graphForProof(graph, answer.passkeyAt ?? 0, now)
-        : graph;
-    return (
-      publish.publisher === loginOfMember(graph, caller.memberId) &&
-      answer.login === loginOfMember(graph, by) &&
-      canonicalJson(publish.addresses) === canonicalJson(release.addresses) &&
-      (release.consent !== undefined || !newViewers(spec, viewers).length) &&
-      verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)) &&
-      // A release that started on this approval goes on.
-      (release.consent !== undefined || approverStillMay(graph, ask, spec, now, caller.passkey ? now : 0)) &&
-      evaluateAnswer(
-        answerGraph,
-        {
-          approver: by,
-          passkey: answer.passkey === true,
-          ask: {
-            caller: caller.memberId,
-            passkey: spec.callerPasskey ?? false,
-            approverId: ask.approver as MemberId,
-            requirements,
-          },
-          grant: null,
-        },
-        now,
-      ).verdict === "run"
-    );
-  };
-  if (release.consent !== undefined) return covers(release.consent) ? (release.consent!.id as AskId) : null;
-  return approvalsOf(sql, caller.memberId, cardId).find((id) => covers(store.getAsk(sql, id))) ?? null;
-}
-
 /**
  * What holds this address for another page, until its request ends or a day passes: `ask` is that request, or null when
  * nobody was asked yet.
@@ -277,27 +186,16 @@ export const reservedAddress = (
 ): { readonly ask: string | null } | undefined =>
   sql
     .exec<{ ask: string | null }>(
-      `SELECT d.ask_id AS ask FROM site_drops d LEFT JOIN asks a ON a.id=d.ask_id
+      `SELECT d.ask_id AS ask FROM site_drops d
        WHERE d.draft IS NOT NULL AND d.created>? AND json_extract(d.draft,'$.siteDrop.hostname')=?
          AND NOT (d.caller=? AND d.request_id=?)
          AND (d.card_id IS NULL OR EXISTS (SELECT 1 FROM cards WHERE id=d.card_id))
-         AND (a.id IS NULL OR (a.state IN ('pending','approved') AND a.expires_at>?))
-         ${
-           store.identityEnabled(sql)
-             ? "AND NOT EXISTS (SELECT 1 FROM request_parents WHERE id=d.ask_id AND closed IS NOT NULL AND closed<>'consumed')"
-             : ""
-         } LIMIT 1`,
+         AND (d.ask_id IS NULL OR EXISTS
+           (SELECT 1 FROM request_parents WHERE id=d.ask_id AND (closed IS NULL OR closed='consumed')))
+       LIMIT 1`,
       now - DAY_MS,
       host,
       own.caller,
       own.requestId,
-      now,
     )
     .toArray()[0];
-
-/** Lockdown ends every day approval. The published versions stay. */
-export const endDayApprovals = (sql: SqlStorage) =>
-  sql.exec(
-    `UPDATE asks SET spec=json_set(spec,'$.revoked',json('true'))
-     WHERE state='approved' AND json_extract(spec,'$.answer.until') IS NOT NULL AND json_extract(spec,'$.revoked') IS NULL`,
-  );

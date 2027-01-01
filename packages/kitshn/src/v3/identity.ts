@@ -63,8 +63,6 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
 class IdentityRefusal extends RefusedError {}
 /** The saved login ended before its time, such as by a change of the settings for verification. */
 class LoginEnded extends IdentityRefusal {}
-/** An owner turned combined approvals off, so a login of theirs means nothing any more. */
-class IdentityOff extends RefusedError {}
 
 async function post(
   fetcher: Fetch,
@@ -83,8 +81,6 @@ async function post(
     body: JSON.stringify(body),
   }).catch(() => fail("No identity reply. Check the request before acting again."));
   checkPlan(response);
-  if (response.status === 404 && response.headers.get("Kitshn-Identity") === "off")
-    throw new IdentityOff("Combined approvals are off on this kitshn. Run kitshn login once more.");
   if ((response.status === 404 || response.status === 405) && route === "capabilities") return null;
   if (response.status === 403 || response.status === 409) {
     const data: unknown = await response.json().catch(() => null);
@@ -120,11 +116,8 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
         },
       )
     : fresh();
-  const data = await asked.catch((error: unknown) => {
-    if (error instanceof IdentityOff) return undefined;
-    throw error;
-  });
-  if (data === undefined || (data === null && !previous)) return undefined;
+  const data = await asked;
+  if (data === null && !previous) return undefined;
   const login = checkedLogin(origin, data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
   return login;
@@ -265,7 +258,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     const session =
       (await personalLogin()) ??
       fail(
-        "Combined approvals are off on this kitshn, so there are no requests to answer here. Run kitshn asks to see what waits for you.",
+        "This kitshn is older than its command line, so there are no requests to answer here. Run kitshn asks to see what waits for you.",
       );
     const data = await post(fetcher, origin, session.headers, "inbox", opened ? { opened } : {}, signal);
     let result;

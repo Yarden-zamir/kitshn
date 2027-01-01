@@ -439,17 +439,6 @@ describe("a login that leaves its account", () => {
     f.changed();
   };
   const leaves = { kind: "identity", memberId: "max", remove: ["max-agent"] };
-  const rename = (f: Fixture, name: string) => f.op("bot", "room.rename", { roomId: "garden", name });
-  const agentSays = async (f: Fixture, askId: string | undefined) =>
-    (
-      await f.as({ verifier: "token", externalId: "max-agent.access" }, "ask.answer", {
-        askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      })
-    ).ok;
   for (const [what, op, input] of [
     ["taken out", "member.set", leaves],
     ["the account is deleted", "member.delete", { memberId: "max" }],
@@ -457,22 +446,6 @@ describe("a login that leaves its account", () => {
     scenario(`${what}: the page says that they can then approve for bot`, async (f) => {
       max(f);
       expect((await page(f, op, input)).text).toMatch(/approve requests/);
-    });
-    // An agent approves only where combined approvals are off.
-    scenario(`${what}: who may approve then`, async (f) => {
-      max(f);
-      f.flags.enabled = false;
-      const before = await rename(f, "Orchard");
-      expect(before.askId, JSON.stringify(before)).toBeDefined();
-      const early = await agentSays(f, before.askId);
-      const asked = await f.op("bot", op, input);
-      expect(await answer(f, "jo", asked.askId)).toMatchObject({ ok: true });
-      expect(await f.op("bot", op, input)).toMatchObject({ ok: true });
-      const old = await agentSays(f, before.askId);
-      const after = await rename(f, "Meadow");
-      const fresh = await agentSays(f, after.askId);
-      // A new request may count them, because the page of the split says so (B1). One from before may not.
-      expect({ early, old, fresh }).toEqual({ early: false, old: false, fresh: true });
     });
   }
 });

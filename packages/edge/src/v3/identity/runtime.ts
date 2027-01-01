@@ -2,7 +2,6 @@ import { safely } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
-import { identityEnabled } from "../db/store.ts";
 import { identitySnapshot, trustSettings } from "../db/identity-store.ts";
 import {
   operationKernel,
@@ -68,7 +67,7 @@ function authenticated(s: Sessions, actor: Session): Authenticated {
 export function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
   return {
     sessions: s,
-    enabled: () => identityEnabled(s.sql) && policy.enabled() === true,
+    enabled: () => policy.enabled() === true,
     stage: (change) => {
       stagePrompts(s.sql, change, s.now());
       return policy.stage(change);
@@ -333,11 +332,11 @@ export function runtimeRequests(
     },
     checkConditions(member, wire, by) {
       const now = s.now();
-      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "switched-off" });
+      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "no-approvals" });
       checkConditions(s, sharing, member, wire, now, by);
     },
     checkTrust(change) {
-      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "verification-off" });
+      allow(kernel.enabled() && sharing.extendedWrites(), { reason: "no-approvals" });
       return checkTrust(s, sharing, change, s.now());
     },
     readsSame(member, review, key, call, session) {

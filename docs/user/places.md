@@ -134,8 +134,8 @@ After the move, `_headers` and `_redirects` have no effect. Somebody who edits a
 A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` with one recipe change:
 
 1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
-2. Merge the change. The next run of GitHub Actions moves a card that the repository deploys. A card that you deployed from your computer moves with your next `kitshn deploy`. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
-3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. If a long list of deletions does not fit, read it to the end to turn on **Approve**. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
+2. Merge the change. The next run of GitHub Actions moves a card that the repository deploys. A card that you deployed from your computer moves with your next `kitshn deploy`. If the deploy needs approval, it exits with code 3 and prints a link to the request.
+3. Approve the request. Its page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. If a long list of deletions does not fit, read it to the end to turn on **Approve**.
 
 After approval, kitshn reruns the workflow. From your computer, run the same command again. The card keeps its id, Room, Wires, links and keys.
 

@@ -3,7 +3,6 @@
 // (pillar 2).
 import {
   ASK_RECOVERY_LIMIT,
-  AskIdSchema,
   REQUEST_ID,
   COMPOSE_MACHINE_OPS,
   composeOps,
@@ -101,14 +100,9 @@ function tool(name: string, input: Schema.Top, meta: ToolMeta): McpTool {
   };
 }
 
-/**
- * What `ask.answer` still does for an agent. A request of today is answered on its page, and this operation goes with the
- * requests from before combined approvals.
- */
-const withdraws = Schema.Struct({ askId: AskIdSchema, answer: Schema.Literal("revoke") });
 export const kernelTools: readonly McpTool[] = opNames.map((name) => {
   const def = kernelOps[name];
-  return tool(name, name === "ask.answer" ? withdraws : def.input, {
+  return tool(name, def.input, {
     description: def.description,
     read: def.read !== undefined,
   });

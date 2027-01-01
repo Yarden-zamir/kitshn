@@ -1,4 +1,3 @@
-import { startsOlder } from "./older-start.ts";
 import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
@@ -32,12 +31,9 @@ import {
 } from "../src/v3/db/schema.ts";
 import {
   type Member,
-  PENDING_ASKS_PER_CALLER,
   type Wire,
   addChange,
   addMemberEdge,
-  createAsk,
-  decideAsk,
   deleteCard,
   deleteMember,
   deleteRoom,
@@ -694,13 +690,6 @@ describe("migrateV3", () => {
       expect(() => wake(sql, storage)).toThrow("incomplete");
     }));
 
-  it("asks for the tables of the approvals at the start and never again", () =>
-    withDb((sql, storage) => {
-      const meter = trackSql(wake(sql, storage).handle);
-      expect(store.identityEnabled(meter.sql)).toBe(true);
-      expect(meter.cost().rowsRead).toBe(0);
-    }));
-
   it("moves the KV namespaces that kitshn 2 kept for the cards that exist, once", () =>
     withDb((sql, storage) => {
       sql.exec(
@@ -1228,47 +1217,6 @@ describe("timed wires", () => {
     }));
 });
 
-describe("asks", () => {
-  const newAsk = (id: string, argsHash = id) => ({
-    id,
-    caller: "agent",
-    shape: "call",
-    target: "card:app",
-    spec: { op: "compose.deploy" },
-    argsHash,
-    approver: "ana",
-    expiresAt: NOW + DAY,
-  });
-  const setup = (sql: SqlStorage) => {
-    putMember(sql, leaf("agent"));
-    putMember(sql, leaf("ana"));
-  };
-
-  it("return the pending duplicate instead of a second ask", () =>
-    withDb((sql) => {
-      setup(sql);
-      expect(createAsk(sql, newAsk("a1", "h"), NOW).kind).toBe("created");
-      const again = createAsk(sql, newAsk("a2", "h"), NOW);
-      expect(again).toMatchObject({ kind: "duplicate", ask: { id: "a1" } });
-      expect(createAsk(sql, newAsk("a3", "other"), NOW).kind).toBe("created");
-    }));
-
-  it("cap the pending asks of a caller, and free a slot when one expires or is answered", () =>
-    withDb((sql) => {
-      setup(sql);
-      for (let index = 0; index < PENDING_ASKS_PER_CALLER; index++)
-        expect(createAsk(sql, newAsk(`a${index}`), NOW).kind).toBe("created");
-      expect(createAsk(sql, newAsk("over"), NOW).kind).toBe("capped");
-      expect(decideAsk(sql, "a0", "denied")?.state).toBe("denied");
-      expect(decideAsk(sql, "a0", "approved")).toBeNull();
-      expect(createAsk(sql, newAsk("fits"), NOW).kind).toBe("created");
-      expect(createAsk(sql, newAsk("over"), NOW).kind).toBe("capped");
-      sql.exec("UPDATE asks SET expires_at = ? WHERE id = 'a1'", NOW);
-      // The expired ask frees its slot and its dedupe key.
-      expect(createAsk(sql, newAsk("a1-again", "a1"), NOW).kind).toBe("created");
-    }));
-});
-
 describe("pruning", () => {
   it("retains the last good backup per card and ages long Sessions from completion", () =>
     withDb((sql) => {
@@ -1768,7 +1716,6 @@ it.each([
 );
 
 it("requires a sole passkey policy and grant set for audience-wide machine proof", () => {
-  startsOlder();
   return withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
@@ -1791,13 +1738,18 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
       name: "kitshn local people-passkey",
       decision: "allow",
       updated_at: new Date(NOW - 3000).toISOString(),
-      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+      mfa_config: {
+        mfa_disabled: false,
+        allowed_authenticators: ["security_key"],
+        session_duration: "24h",
+      },
     };
     const app = {
       id: "app",
       aud: "aud",
       domain,
       name: "kitshn " + domain,
+      session_duration: "24h",
       updated_at: new Date(NOW - 5000).toISOString(),
       policies: [policy],
     };
@@ -1859,6 +1811,9 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
         policies: [{ ...policy, mfa_config: { mfa_disabled: false, allowed_authenticators: ["otp"] } }],
       },
       { ...app, updated_at: "unknown" },
+      // A login that lasts longer than a day proves no passkey of today.
+      { ...app, session_duration: "720h" },
+      { ...app, policies: [{ ...policy, mfa_config: { ...policy.mfa_config, session_duration: "720h" } }] },
       { ...app, id: "other" },
       { ...app, aud: "other" },
       { ...app, domain: "other.example.com" },
@@ -1885,7 +1840,6 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
 });
 
 it("scopes machine passkey proof to the verified people on a shared host", () => {
-  startsOlder();
   return withDb(async (sql) => {
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
     putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
@@ -1909,7 +1863,11 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
     const mfa = {
       ...policy("people-passkey", 2),
       include: [email("Ana@example.com"), email("former@example.com")],
-      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key", "biometrics"] },
+      mfa_config: {
+        mfa_disabled: false,
+        allowed_authenticators: ["security_key", "biometrics"],
+        session_duration: "24h",
+      },
     };
     const tokens = {
       ...policy("tokens", 3),
@@ -1924,6 +1882,7 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       self_hosted_domains: [domain],
       type: "self_hosted",
       name: "kitshn " + domain,
+      session_duration: "24h",
       updated_at: new Date(NOW - 8000).toISOString(),
       policies: [people, mfa, tokens],
     };
@@ -1978,6 +1937,7 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       { policies: [{ ...people, include: [email("*@example.com")] }, mfa, tokens] },
       { policies: [{ ...people, require: [email("bo@example.com")] }, mfa, tokens] },
       { policies: [people, { ...mfa, mfa_config: null }, tokens] },
+      { session_duration: "720h" },
       { policies: [people, { ...mfa, precedence: 1 }, tokens] },
       { policies: [people, { ...mfa, name: "kitshn other people-passkey" }, tokens] },
       { policies: [people, { ...mfa, id: "wrong" }, tokens] },

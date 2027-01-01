@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
 import type { MemberId } from "@kitshn/core";
 import type { ButtonProgress } from "@kitshn/core/active-site";
-import { getAsk, getJob, identityEnabled } from "../db/store.ts";
+import { getJob } from "../db/store.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
-import { askUrl, decodeSpec } from "./asks.ts";
-import { askState } from "./ask-state.ts";
-import { loadGraph } from "./graph.ts";
+import { askUrl } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import { keepPress, restartOf, type PressCall } from "./run-restarts.ts";
 
@@ -18,15 +16,13 @@ type RecordState = {
 
 /** A request to several people, for the page of the button that asked. null: this caller made none. */
 export function severalState(sql: SqlStorage, askId: string, caller: MemberId) {
-  const [row] = identityEnabled(sql)
-    ? sql
-        .exec<{ closed: string | null; end: number }>(
-          "SELECT closed, expires_at AS end FROM request_parents WHERE id=? AND caller=?",
-          askId,
-          caller,
-        )
-        .toArray()
-    : [];
+  const [row] = sql
+    .exec<{ closed: string | null; end: number }>(
+      "SELECT closed, expires_at AS end FROM request_parents WHERE id=? AND caller=?",
+      askId,
+      caller,
+    )
+    .toArray();
   if (!row) return null;
   if (row.closed === "consumed" || row.closed === "denied") return row.closed;
   // A Pause ends it, and Resume closes it (pause-end.ts).
@@ -73,8 +69,7 @@ export class SiteAction {
   progress(): ButtonProgress {
     const record = this.read();
     if (!record) return { status: "saved" };
-    let jobId = record.jobId;
-    const { askId } = record;
+    const { askId, jobId } = record;
     const approval = askId ? { askId, approved: true } : {};
     const restart = askId ? restartOf(this.sql, askId) : undefined;
     // kitshn presses it now, or once its machine is back. A second press would only be in its way.
@@ -82,29 +77,11 @@ export class SiteAction {
     // kitshn stopped in the middle of its own press, so the request still says what holds.
     const left = record.status === "checking" && restart !== undefined && !this.inFlight.has(this.scope);
     if ((record.status === "ask" || left) && askId) {
-      const ask = getAsk(this.sql, askId);
-      if (!ask) {
-        const state = severalState(this.sql, askId, this.caller);
-        if (state === null || state === "consumed") return { status: "unknown" };
-        if (state === "pending") return { status: state, askId, url: askUrl(this.host, askId) };
-        if (state !== "approved") return { askId, status: state };
-        return { ...approval, status: waits ? "checking" : state };
-      }
-      if (ask.caller !== this.caller) return { status: "unknown" };
-      const state = askState(this.sql, loadGraph(this.sql), ask, Date.now());
-      if (state === "pending") return { status: "pending", askId, url: askUrl(this.host, askId) };
-      if (state !== "approved") return { status: state, askId };
-      const spec = decodeSpec(ask.spec);
-      if (spec.applied) return { ...approval, status: "completed" };
-      if (!spec.run) {
-        if (spec.usedAt !== null || spec.superseded || spec.revoked)
-          return { ...approval, status: "unknown" };
-        if (ask.expiresAt <= Date.now()) return { ...approval, status: "expired" };
-        return { ...approval, status: waits ? "checking" : "approved" };
-      }
-      // A detached Job starts on approval. Its acknowledgement can be lost.
-      jobId = spec.jobId;
-      if (!jobId) return { ...approval, status: "unknown" };
+      const state = severalState(this.sql, askId, this.caller);
+      if (state === null || state === "consumed") return { status: "unknown" };
+      if (state === "pending") return { status: state, askId, url: askUrl(this.host, askId) };
+      if (state !== "approved") return { askId, status: state };
+      return { ...approval, status: waits ? "checking" : state };
     }
     if (jobId) {
       const job = getJob(this.sql, jobId);

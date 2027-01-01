@@ -86,7 +86,7 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import { type AskView } from "../src/v3/kernel/asks.ts";
+import type { AskView } from "./ask-view.ts";
 import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
@@ -4117,7 +4117,6 @@ describe("demo seed and /api/state", () => {
         "admin",
         "pauseMode",
         "pageClosures",
-        "pendingAsksCount",
         "placements",
         "recipeCards",
         "storesRevision",
@@ -4228,7 +4227,7 @@ describe("everyone", () => {
     for (const [path, init] of [
       ["/api/state", {}],
       ["/api/cards/app/meta", {}],
-      ["/api/asks/pending", {}],
+      ["/api/asks/any", {}],
       ["/asks/any", {}],
       ["/api/changes", {}],
       ["/api/history", {}],
@@ -4297,9 +4296,8 @@ describe("everyone", () => {
     expect(asked.status).toBe(202);
     expect((await op(object, "ana", "ask.read", { askId })).body.ok).toBe(true);
     expect((await op(object, "stranger", "ask.read", { askId })).body.error?.code).toBe("not-found");
-    // everyone neither reads, nor denies, nor cancels an Ask (all masked as fixed 403 on /public/op).
+    // everyone neither reads nor cancels a request (both masked as a fixed 403 on /public/op).
     expect((await publicOp(object, "ask.read", { askId })).status).toBe(403);
-    expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(403);
     expect((await publicOp(object, "ask.cancel", { askId })).status).toBe(403);
     const other = await op(object, "bob", "card.set_data", { cardId: "app", notes: "no" });
     expect((await op(object, "ana", "ask.answer", { askId: other.body.askId, answer: "deny" })).body.ok).toBe(
@@ -6545,10 +6543,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
         targetScope: "card",
         opScope: "op",
       };
-      expect(await read("ana", "ask.answer", answer)).toMatchObject({
-        ok: false,
-        error: { code: "refused" },
-      });
       expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
       await discover();
       const beforeRead = (await effects()).valueReads;
@@ -6612,7 +6606,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(backup.body).toMatchObject({ ok: false, error: { code: "not-found" } });
     expect(JSON.stringify(backup.body)).toContain("the backup plugin is off. Set KITSHN_V3_BACKUP=1");
     expect(byName.get("kernel")?.ops).toContainEqual({ name: "card.move", level: "control", mode: "call" });
-    expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.answer", level: null, mode: "call" });
+    expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.cancel", level: null, mode: "call" });
     expect(byName.get("secrets")).toMatchObject({
       enabled: true,
       looks: ["vault"],
@@ -7520,7 +7514,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const object = await seedDeploy();
     const newco = { verifier: "repo", externalId: "newco/thing", oidcRepoId: "4242" };
     // A read makes no leaf.
-    expect((await request(object, newco, "/api/asks/pending")).status).toBe(403);
+    expect((await request(object, newco, "/api/state")).status).toBe(403);
     expect(await inDb(object, (sql) => getMember(sql, "repo:newco/thing"))).toBeNull();
     // An op call makes the leaf with the GitHub id of its repo, even when the rule then refuses the op, and no set.
     expect((await op(object, newco, "card.set_data", { cardId: "app", notes: "x" })).status).toBe(403);

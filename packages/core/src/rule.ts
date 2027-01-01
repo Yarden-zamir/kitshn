@@ -467,7 +467,6 @@ export const RECORD_GATED_OPS = [
   "client.review",
   "client.preview",
   "client.revoke",
-  "ask.answer",
   "ask.cancel",
   "ask.read",
   "command.status",

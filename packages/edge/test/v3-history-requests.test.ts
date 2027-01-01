@@ -293,18 +293,4 @@ describe("History lists the requests that several people decide", () => {
       expect(rowsRead).toBeLessThan(100 + 30 * more);
     }
   });
-
-  scenario("not at all while combined approvals are off", async (f) => {
-    const { sam, ask } = await start(f);
-    await sam.op("ask.cancel", { askId: await ask(sam) }, undefined, "back");
-    await ask();
-    f.flags.enabled = false;
-    const off = await f.admin.historyText();
-    expect(off).toContain("request.cancel");
-    expect(off).not.toContain("several");
-    f.flags.enabled = true;
-    expect(await f.admin.historyText()).toContain("several");
-    f.sql.exec("DELETE FROM request_parents");
-    expect(await f.admin.historyText()).toBe(off);
-  });
 });

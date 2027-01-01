@@ -24,7 +24,7 @@ export function useAskedRead(byHand = "Press Show once somebody approved.") {
   const latest = useRef<{
     readonly over: AbortController;
     unfollow?: (() => void) | undefined;
-    combined?: boolean;
+    waits?: boolean;
   }>(undefined);
   const end = () => {
     latest.current?.over.abort();
@@ -43,7 +43,7 @@ export function useAskedRead(byHand = "Press Show once somebody approved.") {
     onProblem: (error: unknown) => void,
   ) => {
     // Show looks for the approvals of the request that waits here. It is no new question.
-    const looksAgain = asked.at === "waits" && latest.current?.combined === true;
+    const looksAgain = asked.at === "waits" && latest.current?.waits === true;
     end();
     const mine: NonNullable<typeof latest.current> = { over: new AbortController() };
     latest.current = mine;
@@ -65,17 +65,15 @@ export function useAskedRead(byHand = "Press Show once somebody approved.") {
           const request = error instanceof PluginOpRefused ? error.request : null;
           if (request === null) return over(() => onProblem(error));
           if (!holds()) return;
-          const { askId, combined } = request;
-          mine.combined = combined;
-          const link = `/ask/${encodeURIComponent(askId)}${combined ? "?request=1" : ""}`;
-          // An ordinary request is in no list that this page follows. There, not to be listed would mean that it ended.
-          const follow = combined ? watch : undefined;
+          const { askId } = request;
+          mine.waits = true;
+          const link = `/ask/${encodeURIComponent(askId)}?request=1`;
           const waits = (text: string, alone = false) => {
             if (holds()) setAsked({ at: "waits", link, text, byHand: alone, stop: reset });
           };
-          if (!follow) return waits(`Waiting for approval. ${byHand}`, true);
+          if (!watch) return waits(`Waiting for approval. ${byHand}`, true);
           waits("Waiting for approval.");
-          mine.unfollow = follow(askId, {
+          mine.unfollow = watch(askId, {
             retry: null,
             reader: {
               waits,

@@ -69,8 +69,6 @@ const READ_ROUTES = [
   "notifications",
   "push",
   "sessions",
-  "asks/pending",
-  "asks/mine",
 ].map((name) => "/api/" + name);
 
 const approve = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
@@ -262,8 +260,7 @@ async function heard({ sql, send, asks }: Setup, storage: DurableObjectStorage) 
       for (const each of [c1!, m1!]) putCard(sql, each);
     }
   expect(unread, "these need a real input in op-inputs.ts").toEqual([]);
-  // What their own calls left in the queue.
-  await look("GET /api/asks/mine after", send("reader", "/api/asks/mine"));
+  // What their own calls left there.
   await look("GET /api/history after", send("reader", "/api/history"));
   return found;
 }
@@ -651,13 +648,12 @@ it(
         const { askId } = await f.op("agent", "wire.share", f.share(name), `For ${name + MARK}`);
         const places = async () => [
           await (await f.send("reader", "/api/asks/" + askId)).text(),
-          await (await f.send("reader", "/api/asks/pending")).text(),
           await (await f.send("reader", "/api/history")).text(),
           JSON.stringify(await f.op("reader", "ask.read", { askId })),
         ];
         const texts = await places();
         expect(texts.join()).not.toContain(name + MARK);
-        pages.push([alike(texts[0], name), alike(texts[3], name)]);
+        pages.push([alike(texts[0], name), alike(texts[2], name)]);
         expect(await (await f.send("owner", "/api/asks/" + askId)).text()).toContain(name + MARK);
         await f.answer(askId, false);
         expect((await places()).join()).not.toContain(name + MARK);

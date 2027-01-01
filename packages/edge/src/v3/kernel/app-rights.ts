@@ -11,7 +11,7 @@ import {
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
-import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
+import { deleteWire, getWire, putWire, type Wire } from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { ownRepoId } from "./placement.ts";
 import { clientOf } from "./machine-client.ts";
@@ -104,7 +104,6 @@ export const appRight = ({ ops }: { readonly ops: readonly string[] | null }, ap
 
 /** Removes what no longer counts, so that no later app with this ID finds it. Whether it removed something. */
 export function dropAppRights(sql: SqlStorage, now: number): boolean {
-  if (!identityEnabled(sql)) return false;
   const graph = loadGraph(sql);
   let dropped = false;
   for (const { id, who, ops, targetId } of graph.wires.values()) {

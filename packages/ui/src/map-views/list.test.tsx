@@ -282,7 +282,7 @@ describe("what a card says", () => {
       await within(await room("Sites")).findByRole("button", { name: /^minecraft, Moves to Sites/ }),
     ).toBeTruthy();
     await userEvent.click(sticker);
-    expect(await screen.findByRole("dialog", { name: "Pending move" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
   });
 });
 

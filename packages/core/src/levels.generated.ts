@@ -6,7 +6,6 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "actions.configure": "control",
   "actions.schedules": "view",
   "actions.webhook_token": "control",
-  "ask.answer": "control",
   "ask.cancel": "control",
   "ask.read": "control",
   "backup.list": "use",

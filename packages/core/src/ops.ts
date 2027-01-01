@@ -1098,32 +1098,6 @@ export const kernelOps = {
       access: "forever",
     }),
   }),
-  "ask.answer": defineOp({
-    input: Schema.Union([
-      Schema.Struct({ askId: AskId, answer: Schema.Literal("deny") }),
-      Schema.Struct({ askId: AskId, answer: Schema.Literal("revoke") }),
-      Schema.Struct({
-        askId: AskId,
-        answer: Schema.Literal("approve"),
-        review: Schema.optionalKey(Schema.String),
-        duration: Schema.Literals(ASK_DURATIONS),
-        targetScope: Schema.Literals(["card", "room"]),
-        opScope: Schema.Literals(["op", "level"]),
-        /** The machine of a new card (`deploy.ensure_card`). */
-        choice: Schema.optionalKey(CardId),
-        /** Only a first deploy: its Room, instead of the one that the Ask names. */
-        room: Schema.optionalKey(ApprovedRoomSchema),
-        /** Only a first deploy: the exact Wires of the new card, instead of its suggested ones. */
-        wires: Schema.optionalKey(Schema.Array(ApprovedWireSchema).check(Schema.isMaxLength(30))),
-      }),
-    ]),
-    output: Schema.Struct({
-      grants: Schema.optionalKey(ApprovalGrants),
-      job: Schema.optionalKey(Schema.String),
-    }),
-    description:
-      "Withdraw the shares that your approval of an earlier request gave: send answer revoke with its askId. Check remaining access in grants. A person answers a request of today on its page, askUrl.",
-  }),
   "ask.cancel": defineOp({
     input: Schema.Struct({ askId: AskId }),
     output: Schema.Struct({}),
@@ -1158,7 +1132,7 @@ export const kernelOps = {
     }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome.",
     read: "caller",
   }),
   "change.undo": defineOp({

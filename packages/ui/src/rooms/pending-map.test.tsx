@@ -116,35 +116,28 @@ describe("pending moves on the map", () => {
     expect(document.querySelectorAll(".pending-line")).toHaveLength(3);
 
     await userEvent.click(ghost);
-    const dialog = await screen.findByRole("dialog", { name: "Pending move" });
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const approve = await within(dialog).findByRole("button", { name: /^Approve/ });
     expect(within(dialog).getByRole("button", { name: "Deny" })).toBeTruthy();
     expect(within(dialog).getByRole("heading", { name: /^Move docs/ })).toBeTruthy();
-    // The Why shows quoted, in its own part, as the caller's words.
-    const says = within(dialog).getByRole("region", { name: "They say" });
-    expect(within(says).getByText("“Serve the docs next to riffle on the home lab.”")).toBeTruthy();
-    expect(within(dialog).getByRole("region", { name: "Does" }).textContent).toContain("card.move");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Approve · Once" }));
+    await waitFor(() => expect(approve).toHaveProperty("disabled", false));
+    await userEvent.click(approve);
 
     await waitFor(() => expect(screen.queryByRole("button", { name: /^docs waits to move/ })).toBeNull());
-    // The demo agent retries the approved move once the answer lands.
     expect(await within(home).findByRole("button", { name: /^docs/ })).toBeTruthy();
   });
 
-  it("opens your own move from the connector or the origin sticker, and Cancel request withdraws it", async () => {
-    const { call } = renderApp(true);
+  it("opens your own move from the connector or the origin sticker, and Take back withdraws it", async () => {
+    renderApp(true);
     await room("Sites");
-    const hit = document.querySelectorAll(".pending-hit")[1];
-    if (!hit) throw new Error("no connector of the second move");
-    fireEvent.click(hit);
-    const fromLine = await screen.findByRole("dialog", { name: "Pending move" });
-    expect(within(fromLine).getByText("Waits for dana")).toBeTruthy();
-    await userEvent.click(within(fromLine).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.querySelectorAll(".pending-hit")).toHaveLength(3));
+    fireEvent.click(document.querySelectorAll(".pending-hit")[1]!);
+    const inbox = () => screen.findByRole("dialog", { name: "Inbox" });
+    expect(within(await inbox()).getByText(/Waiting for Dana/)).toBeTruthy();
+    await userEvent.click(within(await inbox()).getByRole("button", { name: "Close" }));
 
     await userEvent.click(sticker("[data-card='minecraft']"));
-    const dialog = await screen.findByRole("dialog", { name: "Pending move" });
-    expect(within(dialog).queryByRole("button", { name: /Approve/ })).toBeNull();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel request" }));
-    expect(call).toHaveBeenCalledWith("ask.cancel", { askId: "ask-move-minecraft" });
+    await userEvent.click(await within(await inbox()).findByRole("button", { name: "Take back" }));
     await waitFor(() =>
       expect(document.querySelector("[data-card='minecraft'] .pending-sticker")).toBeNull(),
     );
@@ -154,14 +147,14 @@ describe("pending moves on the map", () => {
   it("dims a Folder that waits to move, and its sticker opens the Folder move", async () => {
     renderApp(true);
     const previews = await screen.findByRole("button", {
-      name: "Folder Previews, 2 cards, Pending move to Games (asks dana)",
+      name: "Folder Previews, 2 cards, Pending move to Games (asks Dana)",
     });
     expect(previews.classList.contains("pending-out")).toBe(true);
     expect(sticker("[data-folder='previews']").textContent).toBe("⏳ → Games");
 
     await userEvent.click(sticker("[data-folder='previews']"));
-    const dialog = await screen.findByRole("dialog", { name: "Pending move" });
-    expect(within(dialog).getByText("Waits for dana")).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    expect(within(dialog).getByText(/Waiting for Dana/)).toBeTruthy();
     // The sticker click opens no Folder window.
     expect(previews.getAttribute("aria-expanded")).toBe("false");
   });

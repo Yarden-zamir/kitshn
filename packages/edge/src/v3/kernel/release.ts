@@ -14,7 +14,6 @@ import { onApprovals } from "./things.ts";
 import {
   fresh,
   askBinding,
-  askText,
   dropManifest,
   SiteHostnameSchema,
   SiteDropSchema,
@@ -27,7 +26,6 @@ import {
   capabilityConfig,
   cardHostnames,
   cardTarget,
-  evaluateAnswer,
   externalCapability,
   jobSpecHash,
   machinePlace,
@@ -41,10 +39,10 @@ import {
   showValue,
   siteFile,
   workloadDriver,
-  type AskId,
   type Card,
   type CardId,
   type Graph,
+  type AskNames,
   type JsonObject,
   type MemberId,
   type Requirement,
@@ -54,7 +52,6 @@ import {
   lost,
   said,
   withHostnames,
-  type AskNames,
   signedInLevel,
   storageText,
   RecipeEventsSchema,
@@ -97,42 +94,28 @@ import {
 } from "../plugins/release-shows.ts";
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { moveLines, approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
+import { goneLines, moveLines, callerRepo } from "./asks.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { type DeployRequests, lender, lends } from "./operation-requests.ts";
-import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller, withPlace } from "./graph.ts";
 import { approversOfGifts, type Giver, moreThanHeld } from "./gives.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
-import {
-  audienceOf,
-  loginOfMember,
-  pageAddresses,
-  pageAsk,
-  pageFiles,
-  pageConsent,
-  pageText,
-} from "./page.ts";
+import { audienceOf, pageAddresses, pageAsk, pageFiles, pageText } from "./page.ts";
 import { libraryAddress } from "./library.ts";
 import { keepsItsAddress } from "./preview-address.ts";
 import {
   askableVerdict,
-  cardLabel,
   commit,
-  askedBefore,
   behindCode,
-  pickApprover,
-  gateDeployEnsure,
+  requireDeploy,
   refusal,
   PAUSED_MESSAGE,
   pauseModeOf,
-  approvalLapsed,
   AskPendingSignal,
-  spendApproval,
 } from "./op.ts";
 import {
   DeployAppKey,
@@ -209,8 +192,6 @@ interface Plan {
   known?: boolean;
   /** Where the page answers, as its approval names it. */
   addresses?: string[];
-  /** The Ask of the page that covers this release, so it makes no Ask of its own. */
-  consentId?: AskId;
   /** The zone of a new address, which a caller may lack and still ask for. */
   askable?: Requirement[];
   principal?: string;
@@ -238,9 +219,10 @@ interface Plan {
   requirements: Requirement[];
   /** What of it the approver of a page lends: its new address. The first requirement is the page itself. */
   lent?: Requirement[];
-  /** What it started on: an ordinary approval, or a request through combined approvals. The start used it up. */
-  approvalId: AskId | null;
+  /** The request that it started on. The start used it up. */
   combinedId?: string;
+  /** The unfinished moves whose old app it removes, as its request said. */
+  removes?: readonly string[];
   /** The functions and commands that its people approved with it. kitshn stores them when it is live. */
   events?: readonly BroughtEvent[];
   preview: boolean;
@@ -328,10 +310,6 @@ const identity = (row: ReleaseRow) => ({
   manifestDigest: row.manifest,
   artifactDigest: planOf(row).artifactDigest,
 });
-const outcome = (row: ReleaseRow): SiteRelease => {
-  const { placeId, hostnames, leftOut } = planOf(row);
-  return { ...identity(row), state: row.state, placeId, hostnames, ...(leftOut && { leftOut }) };
-};
 const gate = {
   level: "control" as const,
   gate: "handler" as const,
@@ -485,6 +463,18 @@ function workerNamespaces(sql: SqlStorage, id: CardId) {
     .list(id)
     .toSorted((a, b) => a.name.localeCompare(b.name));
 }
+
+/** What goes with the app that a Site replaces, in the words of a page. */
+const goes = (retire: Exclude<Retirement, { kind: "site" }>) =>
+  retire.kind === "compose"
+    ? { retire: `Compose project ${showValue(retire.project)} (${retire.release})`, deletes: [] }
+    : {
+        retire: `Worker script ${showValue(retire.script)} (${retire.deployment})`,
+        deletes: [
+          ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
+          "any Durable Object data of the Worker",
+        ],
+      };
 
 /** What it takes to remove the app that a Site replaces, on the Card and in the Room where it is now. */
 const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirement[] =>
@@ -755,11 +745,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const { graph, card } = getCard(caller, move.card_id);
     const now = Date.now();
     const old = planOf(move);
-    const plan = { ...old, requirements: removalNeeds(card, old.retire!, old.placeId) };
-    const own = started(caller, move, plan, graph);
-    const { combinedId } = old;
+    const live = liveRow(move.card_id);
+    const by = live && planOf(live).removes?.includes(move.revision) ? live : move;
+    const plan = { ...planOf(by), requirements: removalNeeds(card, old.retire!, old.placeId) };
+    const own = started(caller, by, plan, graph);
+    const { combinedId } = plan;
     const stands = () => !combinedId || config.combined?.()?.approversStay(combinedId, now) === true;
-    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now)) && stands())
+    if (own && passes(() => approved(caller, { ...by, current: 1 }, plan, graph, now)) && stands())
       return true;
     const { memberId, passkey = false } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
@@ -784,7 +776,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       changed();
     const now = Date.now();
     // The machine keeps what a move left for a day too.
-    const ends = plan.approvalId || plan.combinedId || plan.retire?.kind === "site";
+    const ends = plan.combinedId || plan.retire?.kind === "site";
     if (!row.current && ends && startEnds(row.revision) <= now) changed();
     const needsProof = approved(caller, row, plan, graph, now, inspectOnly);
     if (row.current) {
@@ -858,86 +850,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (needsProof && !inspectOnly)
       throw new PluginError("passkey", "Confirm with your passkey.", plan.requirements);
     // Going live used up the "once" of this app. The same call still reads how that went, and finishes it.
-    if (row.current && !plan.approvalId && approvedOnce(graph, caller.memberId, row.card_id as CardId, now))
-      return false;
+    if (row.current && approvedOnce(graph, caller.memberId, row.card_id as CardId, now)) return false;
     // Proof can still leave a required Ask. Only inspection may check that hypothetical policy.
     const verdict = needsProof ? policy(true) : actual;
-    if (
-      verdict.verdict === "refuse" ||
-      (verdict.verdict === "ask" && ((!plan.approvalId && !plan.consentId) || (caller.noAsk && !inspectOnly)))
-    )
-      changed();
-    // A draft ends with the approval that it started from, also for a caller who needs none any more: the clean-up may
-    // have its files by then. The caller stages again.
-    const ask = approvalOf(plan);
-    if (!row.current && plan.consentId && approvalEnds(ask ?? null, row.request_id) <= now) changed();
-    // A live version needs no consent any more. Until then each step checks who can open the page now.
-    const live = plan.page && row.current;
-    if (
-      plan.consentId &&
-      !live &&
-      verdict.verdict === "ask" &&
-      !consentOf(graph, { ...caller, ...(needsProof ? { passkey: true } : {}) }, row, plan, now, ask)
-    )
-      changed();
-    // A move also needs its approval until the workload from before is gone.
-    if (plan.approvalId && (!row.current || plan.retire)) {
-      if (ask?.state !== "approved") changed();
-      const spec = decodeSpec(ask.spec);
-      if (
-        !spec.answer ||
-        // Who approved it, or their group, is gone.
-        ![spec.answer.by, ask.approver].every((id) => graph.members.has(id)) ||
-        (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
-        spec.revoked ||
-        spec.superseded ||
-        // What the approval says about the app, such as who can open it, is no part of `before`.
-        (!row.current && approvalLapsed(graph, ask, spec, now, true)) ||
-        (verdict.verdict === "ask" &&
-          verdict.pending.some((p) => !p.approvers.includes(ask.approver as MemberId))) ||
-        evaluateAnswer(
-          graph,
-          {
-            approver: spec.answer.by as MemberId,
-            passkey: spec.answer.passkey === true,
-            ask: {
-              caller: caller.memberId,
-              passkey: spec.callerPasskey ?? false,
-              approverId: ask.approver as MemberId,
-              requirements: plan.requirements,
-            },
-            grant: null,
-          },
-          now,
-        ).verdict !== "run"
-      )
-        changed();
-    }
+    if (verdict.verdict !== "run") changed();
     return needsProof;
   }
   /** Whoever sent the release, and whoever approved it. */
-  const behindIt = ({ memberId, passkey = false }: PluginCaller, { approvalId, combinedId }: Plan) =>
-    behindCode(sql, { memberId, passkey }, combinedId ?? approvalId ?? undefined);
-  /** The approval that a release started from. undefined: it needed none. */
-  const approvalOf = ({ approvalId, consentId }: Plan) => {
-    const id = approvalId ?? consentId;
-    return id ? store.getAsk(sql, id) : undefined;
-  };
-  const consentOf = (
-    graph: Graph,
-    caller: PluginCaller,
-    { card_id: cardId, request_id: requestId }: Pick<ReleaseRow, "card_id" | "request_id">,
-    plan: Plan,
-    now = Date.now(),
-    consent?: store.Ask | null,
-  ) =>
-    pageConsent(
-      sql,
-      graph,
-      { memberId: caller.memberId, passkey: caller.passkey ?? false },
-      { ...plan, cardId, requestId, ...(consent === undefined ? {} : { consent }) },
-      now,
-    );
+  const behindIt = ({ memberId, passkey = false }: PluginCaller, { combinedId }: Plan) =>
+    behindCode(sql, { memberId, passkey }, combinedId);
   const liveRow = (cardId: CardId) => {
     const revision = activeSiteRevision(sql, cardId);
     return revision ? findRow(cardId, revision) : undefined;
@@ -946,11 +867,21 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
   const liveApproval = (cardId: CardId) => {
     const live = liveRow(cardId);
     const plan = live && planOf(live);
-    if (plan?.combinedId) return operationReference(sql, plan.combinedId)?.review.spec;
-    const ask = plan && approvalOf(plan);
-    return ask ? decodeSpec(ask.spec) : undefined;
+    return plan?.combinedId ? operationReference(sql, plan.combinedId)?.review.spec : undefined;
   };
   /** What the publisher reads of a live page. */
+  function outcome(row: ReleaseRow): SiteRelease {
+    const { placeId, hostnames, leftOut } = planOf(row);
+    const stays = row.state === "confirmed" && openMoves(sql, row.card_id).length > 0;
+    return {
+      ...identity(row),
+      state: row.state,
+      placeId,
+      hostnames,
+      ...(leftOut && { leftOut }),
+      ...(stays && { oldAppStays: true }),
+    };
+  }
   function report(caller: PluginCaller, row: ReleaseRow): SiteRelease {
     const plan = planOf(row);
     const graph = loadGraph(sql);
@@ -1187,6 +1118,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (begun) return begun;
     const retire = await predecessor(config, card, caller, placeId);
     if (retire) requirements.push(...removalNeeds(card, retire, placeId));
+    // An app that an unfinished move left, and that this caller may not remove: whoever approves the deploy approves that.
+    const left = control.verdict === "run" ? [] : openMoves(sql, cardId);
+    const removes = left.filter((row) => !mayRemove(caller, row)).map((row) => ({ row, ...planOf(row) }));
+    const toRemove = removes.flatMap((each) => removalNeeds(card, each.retire!, each.placeId));
+    // Nobody who can say yes is an empty list. The deploy goes on without the removal then.
+    const removing =
+      toRemove.length > 0 && !!several?.readers(caller.memberId, [...requirements, ...toRemove])?.length;
+    if (removing) requirements.push(...toRemove);
     // A recipe without features keeps those of the map.
     const leaves = retire?.kind === "site" && (manifest.active ?? activeConfigOf(card) ?? {});
     if (leaves) {
@@ -1217,23 +1156,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
     const missing = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
     const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
-    // The approval of a new page also covers its first files, and one for a day its next versions.
-    const covers = () =>
-      page &&
-      id !== undefined &&
-      pageConsent(
-        sql,
-        graph,
-        { memberId: caller.memberId, passkey: caller.passkey ?? false },
-        { cardId, requestId: id, addresses: pageAddresses(hostnames, library), requirements, askable },
-        Date.now(),
-      ) !== null;
     // Only a login can verify in a request, for a share that also needs a passkey.
     const asks =
       rule.verdict !== "run" &&
-      (ruleWith(false).verdict === "ask" || (!!caller.session && ruleWith(true).verdict === "ask")) &&
-      !askedBefore(sql, caller.memberId, OP, cardId) &&
-      !covers();
+      (ruleWith(false).verdict === "ask" || (!!caller.session && ruleWith(true).verdict === "ask"));
     const combined = !pageRequest && (rests.size > 0 || missing || asks) ? several : null;
     // Whoever controls the machine reaches the app there. So somebody has to hold that, before any file goes out.
     const gives = (giver: Giver) =>
@@ -1242,11 +1168,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         : null;
     const approvers = gives({ memberId: caller.memberId, passkey: caller.passkey ?? false });
     if (approvers && !combined) {
-      const one = rule.verdict === "ask" ? pickApprover(rule.pending) : null;
-      if (one === null && !gives({ memberId: caller.memberId, passkey: true }))
+      if (!gives({ memberId: caller.memberId, passkey: true }))
         throw new PluginError("passkey", "Confirm with your passkey.", requirements);
-      if (one === null || !approvers.enough([one], requirements))
-        throw refusedFor({ reason: one === null ? "gives-more-than-held" : "approvers-hold-less" });
+      throw refusedFor({ reason: "gives-more-than-held" });
     }
     // One approver of a page who can give its new address too is enough, so nobody of another share is asked.
     const lent = page && asks && combined ? lentBy(graph, caller.memberId, combined, need, askable) : [];
@@ -1324,7 +1248,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       roomId: card.roomId,
       requirements,
       ...(lent.length > 0 ? { lent } : {}),
-      approvalId: null,
+      ...(removing ? { removes: removes.map(({ row }) => row.revision) } : {}),
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
       ...(leftOut ? { leftOut: leftOutText(leftOut, (id) => said`${id}`).map(({ text }) => text) } : {}),
@@ -1335,29 +1259,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         fromPlaceId: card.placeId,
         toPlaceId: placeId,
         hostnames,
-        retire:
-          retire.kind === "compose"
-            ? `Compose project ${showValue(retire.project)} (${retire.release})`
-            : `Worker script ${showValue(retire.script)} (${retire.deployment})`,
-        deletes:
-          retire.kind === "compose"
-            ? []
-            : [
-                ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
-                "any Durable Object data of the Worker",
-              ],
+        ...goes(retire),
       };
-    const repoRun = repoRunOf(graph, caller);
     const key = await config.askKey();
-    const reference = id
-      ? await askBinding(key, "release.request", {
-          cardId,
-          id,
-          repo: plan.repoId,
-          preview: plan.preview,
-          principal: releasePrincipal(graph, caller.memberId, id),
-        })
-      : null;
     const approvedBefore = liveApproval(cardId);
     /** What its request says, for one person and for several. */
     const pageSays = page && {
@@ -1378,7 +1282,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           text: pageText(name, addresses, !!head),
         };
       },
-      inputs: () => pageFiles(manifest.files),
     };
     const view: ReleaseView = {
       cardId,
@@ -1391,83 +1294,29 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       serves,
       manifest,
       artifactDigest,
+      removes: removing,
     };
-    const shown = cardLabel(graph, cardId);
     const render = (name: string) => releaseTitle(view, name);
-    const { text, spots } = askText(render(shown), [{ id: cardId, shown, is: "card", render }]);
-    const consentId =
-      page && id && !caller.noAsk && !combined
-        ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
-        : null;
-    if (consentId) plan.consentId = consentId;
     const bind = { plan, digest, requestId: id ?? null, ...(brought?.count ? { subscriptions } : {}) };
     const who = publicName(graph, caller.memberId);
     const after =
-      retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
-    const gateResult: { approvalId?: AskId } =
-      consentId || combined || pageRequest
-        ? {}
-        : await gateDeployEnsure(
-            storage,
-            {
-              memberId: caller.memberId,
-              passkey: caller.passkey ?? false,
-              ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
-              ...(caller.from ? { from: caller.from } : {}),
-            },
-            {
-              op: OP,
-              askKey: key,
-              requirements,
-              after: after ?? BY_CALL,
-              now: Date.now(),
-              deferUse: true,
-              onAsk: (ask: string) => {
-                const data = startedRow({ retire, previousMachineSite });
-                if (data) throw new AskPendingSignal({ result: { ok: true, data }, events: [] });
-                if (!reference) return;
-                sql.exec(
-                  "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
-                  reference,
-                  ask,
-                );
-                if (!drop) return;
-                const now = findDrop(sql, caller.memberId, drop.request_id);
-                if (!now?.draft || (now.ask_id && now.ask_id !== ask && !replacedBy(sql, now.ask_id, ask)))
-                  changed();
-                sql.exec(
-                  "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=?",
-                  ask,
-                  caller.memberId,
-                  drop.request_id,
-                );
-              },
-              text: pageSays ? pageText(card.name, addresses, !!head) : text,
-              bind,
-              release: { cardId, live: head },
-              // `plan` holds the state before the release, so the same call later has another binding.
-              sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
-              ...(pageSays
-                ? pageSays
-                : {
-                    spots,
-                    inputs: (names: AskNames) => releaseLines(view, names),
-                  }),
-              ...(repoRun ? { repoRun } : {}),
-              ...(caller.noAsk ? { noAsk: true } : {}),
-              ...(transition
-                ? {
-                    deploy: { roomId: card.roomId, missingRoom: null, wires: [], envSummary: [], transition },
-                  }
-                : {}),
-            },
-          );
-    // A new approval after expiry must not resume the old approval's staging row.
-    plan.approvalId = gateResult.approvalId ?? null;
+      retire || removing
+        ? lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.")
+        : null;
+    if (!combined && !pageRequest)
+      requireDeploy(
+        sql,
+        { memberId: caller.memberId, passkey: caller.passkey ?? false },
+        {
+          op: OP,
+          requirements,
+          ...(caller.noAsk ? { noAsk: true } : {}),
+          now: Date.now(),
+        },
+      );
     if (drop) {
       const current = findDrop(sql, caller.memberId, drop.request_id);
-      if (!current?.draft || (current.ask_id && current.ask_id !== (pageRequest ?? plan.approvalId)))
-        changed();
+      if (!current?.draft || (current.ask_id && current.ask_id !== pageRequest)) changed();
     }
     const revision =
       new Date().toISOString().replaceAll(/[^0-9]/g, "") +
@@ -1483,7 +1332,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         manifest.active &&
         granted(caller.memberId, cardId, manifest.active, fresh.graph, combinedId ?? undefined);
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
-      const at = Date.now();
       if (combinedId) plan.combinedId = combinedId;
       const events = (combinedId && brought?.on(combinedId)) || [];
       if (events.length > 0) plan.events = events;
@@ -1507,7 +1355,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         )
         .one();
       if (row.manifest !== digest) changed();
-      if (row.revision === revision && plan.approvalId) spendApproval(sql, plan.approvalId, at);
       // Combined approvals checked everything in this transaction.
       if (!combinedId) verify(caller, row);
       // From here on a Pause or a lost share ends what it brings, also before it is live.
@@ -1525,7 +1372,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const hash = await askBinding(key, OP, bind);
       const other = startedRow({ retire, previousMachineSite });
       if (other) return other;
+      const on = (names: AskNames, id: string) =>
+        id === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(id)}`.text;
       const gated = combined.gate(caller, {
+        ...pageSays,
         op: OP,
         hash,
         requirements: asked,
@@ -1537,25 +1387,31 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         // Going live changes the app, and may not end what it brought. Until then `before` compares the app.
         ...(rests.size > 0 || brought?.count ? { fields: [] } : {}),
         inputs: (names, titled, sees) => [
-          ...(transition
-            ? moveLines(
-                transition,
-                placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
+          ...(transition ? moveLines(transition, on(names, placeId)) : []),
+          ...(removing
+            ? removes.flatMap(({ retire: old }) =>
+                old!.kind === "site"
+                  ? []
+                  : goneLines(
+                      { from: old!.kind, ...goes(old!) },
+                      `the app from before the move${old!.kind === "compose" ? ` on ${on(names, old!.placeId)}` : ""}: `,
+                    ),
               )
             : []),
-          ...releaseLines(
-            view,
-            names,
-            rests.size === 0
-              ? undefined
-              : (settings, also) =>
-                  entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
-          ),
+          ...(page
+            ? pageFiles(manifest.files)
+            : releaseLines(
+                view,
+                names,
+                rests.size === 0
+                  ? undefined
+                  : (settings, also) =>
+                      entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
+              )),
           ...(brought?.adds(names, titled, sees) ?? []),
           ...(brought?.count ? [onApprovals(who)] : []),
           ...eachEnds(rests.size + (brought?.count ?? 0)),
         ],
-        ...pageSays,
       });
       if (!gated) changed();
       if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
@@ -1569,13 +1425,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         return begin(pageRequest);
       });
     if (staged.revision === revision) {
-      const ends =
-        plan.approvalId || plan.combinedId || leaves
-          ? startEnds(revision)
-          : plan.consentId
-            ? approvalEnds(approvalOf(plan) ?? null, staged.request_id)
-            : null;
-      if (ends !== null) pruneAt(sql, cardId, ends);
+      if (plan.combinedId || leaves) pruneAt(sql, cardId, startEnds(revision));
       notify();
     }
     return outcome(staged);
@@ -1770,9 +1620,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       // A page of one file becomes a release. Its old address still answers with the new file.
       delete next["file"];
       const now = Date.now();
-      // A release from before kitshn used its approval up at the start. `check` verified it.
-      if (plan.approvalId && decodeSpec(store.getAsk(sql, plan.approvalId)!.spec).usedAt === null)
-        markUsed(sql, plan.approvalId, now);
       const writer = new Writer(sql);
       if (placeId !== fresh.placeId) writer.cardRow(card.id, { ...fresh, placeId });
       writer.capability(card.id, "workload", {
@@ -1818,7 +1665,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const finishes =
         hostnames.length > 0 &&
         (placeId === PLACE_EDGE_ID || plan.tunnelId !== null) &&
-        movesOf(caller, card.id).length > 0;
+        (plan.removes !== undefined || movesOf(caller, card.id).length > 0);
       // A deploy changes nobody's access. So an address that worked goes on for the same people.
       const known =
         live !== undefined &&
@@ -2041,14 +1888,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       config.validateHostnames?.(card.id, hostnames, undefined, caller.memberId);
       validateFiles(replacement.files);
     }
-    const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;
-    // The page of a request that ended leads to the next one, so it is not answered here.
-    const pending =
-      ask !== null && ask.state === "pending" && askState(sql, graph, ask, Date.now()) === "pending";
     storage.transactionSync(() => {
-      if (pending) store.decideAsk(sql, ask.id, "denied");
-      else if (ask?.state === "approved" && decodeSpec(ask.spec).usedAt === null)
-        sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", ask.id);
       const request = requestOfDrop(sql, drop);
       // Nothing happens if it is closed already.
       if (request)
@@ -2087,13 +1927,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           drop.principal,
         );
     });
-    if (pending)
-      config.publish([
-        {
-          event: { type: "ask.answered", askId: ask.id as AskId, state: "denied" },
-          to: askAudience(graph, ask, Date.now()),
-        },
-      ]);
     notify();
     return { cardId: drop.card_id };
   }
@@ -2221,19 +2054,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         }),
         output: Schema.Unknown,
         async run({ caller }, input) {
-          const { cardId, requestId: id } = input;
           const key = await config.askKey();
-          const reference =
-            cardId && id
-              ? await askBinding(key, "release.request", {
-                  principal: releasePrincipal(loadGraph(sql), caller.memberId, id),
-                  cardId,
-                  id,
-                  repo: caller.oidcRepoId ?? null,
-                  preview: caller.preview,
-                })
-              : null;
-          return inspectReleases(sql, caller, input, reference, key, config);
+          return inspectReleases(sql, caller, input, key, config);
         },
       }),
       missing: callOp({
@@ -2360,7 +2182,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",
-              approved: !!(plan.approvalId ?? plan.combinedId),
+              approved: !!plan.combinedId,
               withPass: (job) =>
                 void sql.exec(
                   "UPDATE site_releases SET plan=json_set(plan,'$.job',?) WHERE revision=?",

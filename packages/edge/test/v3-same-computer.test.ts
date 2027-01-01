@@ -3,8 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { canonicalJson } from "@kitshn/core/client";
 import { TERMINALS, lastsAnHour, type MemberId } from "@kitshn/core";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { getCard, putCard, putJob, putMeta } from "../src/v3/db/store.ts";
+import { getCard, putCard, putJob } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
@@ -106,27 +105,6 @@ describe("a command that waits for its machine", () => {
       "The machine of tool was connected again since. Send it again.",
     );
   });
-  scenario(
-    "does not start on the yes of one person, before the first start of combined approvals",
-    async (f) => {
-      const sent = starts();
-      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-      f.flags.enabled = false;
-      machineOf(f);
-      f.grant("garden", "kim", { id: "kims", asks: "jo" });
-      f.changed();
-      const { askId } = await sendAs(f, "kim");
-      replace(f);
-      const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-      expect(await f.op("jo", "ask.answer", { askId, ...yes })).toMatchObject({ ok: false });
-      expect(await (await f.page("jo", askId!)).json()).toMatchObject({ state: "expired", why: SAYS });
-      const again = await sendAs(f, "kim");
-      expect(again.askId).not.toBe(askId);
-      expect(sent).not.toHaveBeenCalled();
-      expect(await f.op("jo", "ask.answer", { askId: again.askId, ...yes })).toMatchObject({ ok: true });
-      expect(sent).toHaveBeenCalledTimes(1);
-    },
-  );
 });
 
 describe("what opens for an hour", () => {
@@ -254,29 +232,6 @@ describe("the reason on the page stays", () => {
       f.changed();
       expect(await page()).toEqual(before);
     });
-  scenario("for one person, also after the same call asked again", async (f) => {
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    machineOf(f);
-    f.grant("garden", "kim", { id: "kims", asks: "jo" });
-    f.changed();
-    const { askId } = await sendAs(f, "kim");
-    const page = async () => (await f.page("jo", askId!)).json<{ state: string; why: string | null }>();
-    replace(f);
-    expect(await page()).toMatchObject({ state: "expired", why: SAYS });
-    expect((await sendAs(f, "kim")).askId).not.toBe(askId);
-    f.sql.exec("DELETE FROM wires WHERE id='kims'");
-    f.changed();
-    expect(await page()).toMatchObject({ state: "expired", why: SAYS });
-    // One that ended for another reason does not get this one.
-    f.grant("garden", "kim", { id: "kims", asks: "jo" });
-    f.changed();
-    const next = await sendAs(f, "kim", { ...LS, argv: ["pwd"] });
-    f.sql.exec("DELETE FROM wires WHERE id='kims'");
-    machineOf(f, "third.access");
-    f.changed();
-    expect(await (await f.page("jo", next.askId!)).json()).toMatchObject({ state: "expired", why: null });
-  });
 });
 
 for (const several of [true, false])

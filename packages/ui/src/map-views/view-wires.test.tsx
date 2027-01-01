@@ -28,7 +28,7 @@ import { askPerson, hostQuestions, openQuestions, pauseView } from "../lib/page-
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
 import { CLEAN } from "../rooms/lenses.ts";
-import { demoMoveAsks } from "../ask/demo.ts";
+import { demoMoves } from "../ask/demo-requests.ts";
 import type { ViewReads } from "../lib/state.ts";
 import { healthIssues } from "../views/health.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
@@ -154,10 +154,7 @@ async function page(
     readonly reads?: ViewReads | "all";
     readonly from?: (snapshot: RoomsSnapshot) => RoomsSnapshot;
   } & Partial<
-    Pick<
-      ComponentProps<typeof ViewFrame>,
-      "asksToAnswer" | "myAsks" | "actions" | "issues" | "activity" | "apps"
-    >
+    Pick<ComponentProps<typeof ViewFrame>, "requested" | "actions" | "issues" | "activity" | "apps">
   > = {},
 ) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
@@ -691,12 +688,18 @@ describe("the words that a view gets", () => {
     };
   };
   const [HOME, PI] = ["home-lab", "pi"] as [RoomId, CardId];
-  const { toAnswer, mine } = demoMoveAsks(Date.now());
+  const [toAnswer, ...mine] = demoMoves(Date.now());
   const claude = "claude-laptop" as MemberId;
   const says = {
     from,
-    asksToAnswer: toAnswer.map((each) => ({ ...each, caller: { ...each.caller, name: marked(claude) } })),
-    myAsks: mine.map((each) => ({ ...each, approver: marked("dana") })),
+    requested: {
+      toAnswer: [{ ...toAnswer!, names: { ...toAnswer!.names!, caller: marked(claude) } }],
+      mine: mine.map((each) => ({
+        ...each,
+        rows: each.rows.map((row) => ({ ...row, label: marked("dana") })),
+      })),
+      open: () => {},
+    },
     actions: [
       { id: 1, passkey: false, created: [], steps: [{ kind: "place", cardId: RIFFLE, placeId: PI }] },
     ],

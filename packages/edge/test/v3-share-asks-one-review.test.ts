@@ -1,7 +1,6 @@
 // Review of feat/share-asks-one at d4aeadc80. REPAIR: fails there, and passes with kitshn-share-one-repair.diff.
 import { describe, expect } from "vitest";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { addMemberEdge, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putMember, putWire } from "../src/v3/db/store.ts";
 import { sweepConnections } from "../src/v3/oauth/connections.ts";
 import { type Fixture, HOUR, scenario } from "./two-approvals.ts";
 
@@ -27,15 +26,6 @@ const start = (f: Fixture, jo: object = {}) => {
   f.unshare();
   f.grant("garden", "jo", { id: "jo", ...jo });
   f.shareWith("shop", { id: "kept", targetId: "app", level: "use" });
-};
-const flip = (f: Fixture, on: boolean) => {
-  putMeta(
-    f.sql,
-    IDENTITY_SWITCH_KEY,
-    JSON.stringify(on ? { state: "on", since: Date.now() + 1 } : { state: "off" }),
-  );
-  f.flags.enabled = on;
-  f.changed();
 };
 const shops = (f: Fixture) =>
   f.sql
@@ -125,32 +115,6 @@ describe("a change of a share that the caller holds itself asks jo, who may shar
       await f.settle();
       expect(shops(f)).toEqual(after);
     });
-});
-
-describe("a request from before keeps its page, runs once, and nothing asks beside it", () => {
-  for (const op of OPS)
-    for (const way of op === "wire.share" ? (["op", "own"] as const) : (["op"] as const))
-      for (const when of ["open", "approved"])
-        scenario(`${op}, ${way}, ${when}`, async (f) => {
-          start(f);
-          f.grant("garden", "kim", { id: "k", asks: "jo" });
-          flip(f, false);
-          const first = await f.op("kim", op, CALLS[op]);
-          if (when === "approved") await yes(f, "jo", first.askId);
-          f.advance(1000);
-          flip(f, true);
-          for (const who of ["kim", "jo"]) f.newLogin(who);
-          const again = await f[way]("kim", op, CALLS[op]);
-          expect(count(f)).toEqual([1, 0]);
-          if (when === "open") {
-            expect(again.askId).toBe(first.askId);
-            expect(await yes(f, "jo", first.askId)).toMatchObject({ ok: true });
-            await f[way]("kim", op, CALLS[op]);
-          }
-          await f.settle();
-          expect(shops(f)).toEqual(DONE[op]);
-          expect(count(f)).toEqual([1, 0]);
-        });
 });
 
 describe("a group", () => {

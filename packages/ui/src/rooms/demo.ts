@@ -49,23 +49,12 @@ import {
   targetKey,
   type Target,
   viewRights,
-  type MoveTargets,
+  type AskId,
 } from "@kitshn/core/client";
-import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
+import { DEMO_VIEWER } from "./demo-viewer.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
-import {
-  addDemoAsk,
-  answerDemoAsk,
-  isDemoQueueEvent,
-  readDemoQueue,
-  resetDemoQueue,
-  unanswered,
-  type DemoAnswer,
-} from "../ask/demo-queue.ts";
-import { statusAt } from "../ask/model.ts";
 import { actionOp, type RunAction } from "./actions.ts";
 import { cardOpGate, moveGate } from "./impact.ts";
-import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused, resultNotice } from "../lib/plugin-op.ts";
 import { demoPanelsSource, demoRouteProblem } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
@@ -125,7 +114,6 @@ const DEMO_JOIN_MS = { registered: 6000, online: 14_000, ssh: 26_000 } as const;
 const DAY = 24 * HOUR;
 const LATENCY_MS = 220;
 /** The demo announces one Ask this long after the map opens, to show the live toast. */
-export const DEMO_ASK_DELAY_MS = 2500;
 
 const room = (id: string, name: string, parent: string | null = null): Room => ({
   id: id as RoomId,
@@ -715,8 +703,6 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       return { cardId: newId as CardId, changeId };
     case "pause.set":
       return { paused };
-    case "ask.answer":
-      return {};
     case "ask.cancel":
       return {};
     default:
@@ -1306,15 +1292,15 @@ export function demoRoomsSource({
     },
   };
 
-  /** The pending move Asks: an answer or a cancel takes one out, as on the Worker. */
-  const moves = withMoves ? demoMoveAsks(Date.now()) : { toAnswer: [], mine: [] };
-  const drop = (list: AskView[], askId: string) => {
-    const at = list.findIndex((ask) => ask.id === askId);
-    return at < 0 ? null : (list.splice(at, 1)[0] ?? null);
-  };
-  // A new demo map starts a new Ask queue, which `/ask/<askId>?demo=1` shares (demo-queue.ts).
-  resetDemoQueue();
-  const askSource = { ...demoSource({ moves: withMoves }), requests: demoRequests() };
+  /** The demo plays the caller too: what somebody approved runs at once. */
+  const requests = demoRequests({
+    moved: withMoves,
+    onEnd({ op, target, movesTo }, approved) {
+      const [kind, id] = target.split(":");
+      if (approved && op === "card.move" && kind === "card" && movesTo)
+        run({ name: "card.move", input: { cardId: id as CardId, toRoomId: movesTo as RoomId } }, true);
+    },
+  });
   const issueMutes = demoIssueMutes(wait);
   const jobs = {
     ...demoJobs(wait),
@@ -1330,68 +1316,31 @@ export function demoRoomsSource({
       return { ok: true, data: { closed: jobIds.length } };
     },
   };
-  /** What an approved Ask of this map runs, as the caller retries it once the Ask is approved. */
-  const onApproved = new Map<string, () => void>();
-  /** The Asks of the queue whose answer this map has acted on. */
-  const settled = new Set<string>();
-  let asked = 0;
-
-  /** An Ask that the demo viewer makes: it waits in the shared queue until someone answers it. */
+  /** Something that the demo viewer asks somebody for. */
   const makeAsk = (
     op: string,
-    level: AskView["level"],
-    command: string,
-    target: { readonly cardId: CardId | undefined; readonly roomId: RoomId | null },
+    text: string,
+    target: { readonly cardId?: CardId | undefined; readonly roomId: RoomId | null },
     approver: string,
-    intent: string | null,
-    retry: () => void,
-    moves?: MoveTargets,
+    movesTo?: RoomId,
   ): OpResult<OpName> => {
-    asked += 1;
     const card = snapshot.graph.cards.find((each) => each.id === target.cardId);
     const room = snapshot.graph.rooms.find((each) => each.id === target.roomId);
-    const askId = `ask-demo-${asked}` as AskView["id"];
-    addDemoAsk({
-      id: askId,
-      caller: { id: DEMO_VIEWER, name: "you", verifier: "person" },
-      approver,
-      card: card === undefined ? null : { id: card.id, name: cardFace(card).title },
-      room: room === undefined ? null : { id: room.id, name: room.name },
+    const askId = requests.ask({
       op,
-      ...(moves && { moves }),
-      level,
-      command,
-      decision: says(
-        op.startsWith("action.") ? { lost: "Undo cannot take back what an action did." } : "history",
-      ),
-      intent,
-      requested: "once",
-      needsPasskey: false,
-      expiresAt: Date.now() + HOUR,
-      state: { status: "pending" },
-      placeRunsOn: null,
-      choices: null,
-      chosenPlaceId: null,
-      deploy: null,
-    });
-    onApproved.set(askId, retry);
-    emit({ type: "ask.created", askId });
+      target: card ? `card:${card.id}` : `room:${target.roomId}`,
+      name: card ? cardFace(card).title : (room?.name ?? "kitshn"),
+      text,
+      approver,
+      ...(movesTo && { movesTo }),
+      decision: {
+        headline: null,
+        lines: [],
+        undo: op.startsWith("action.") ? { lost: "Undo cannot take back what an action did." } : "history",
+        access: "none",
+      },
+    }) as AskId;
     return { ok: false, askId };
-  };
-
-  /** Acts on an answer of the queue: an approved Ask runs its call once, and the map hears that it is answered. */
-  const settle = (askId: string, answer: DemoAnswer) => {
-    if (settled.has(askId)) return;
-    settled.add(askId);
-    const queued =
-      drop(moves.toAnswer, askId) ?? readDemoQueue().made.find((ask) => ask.id === askId) ?? null;
-    // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
-    const move = queued?.moves;
-    if (answer === "approved" && !onApproved.has(askId) && move?.what.targetKind === "card")
-      run({ name: "card.move", input: { cardId: move.what.targetId, toRoomId: move.toRoomId } }, true);
-    if (answer === "approved") onApproved.get(askId)?.();
-    onApproved.delete(askId);
-    emit({ type: "ask.answered", askId: askId as AskView["id"], state: answer });
   };
 
   /** A demo Action asks first when the one rule says so, as `action.<name>` does on the Worker. */
@@ -1408,18 +1357,15 @@ export function demoRoomsSource({
       const gate = cardOpGate(graph, DEMO_VIEWER, card, action.level, op, Date.now(), options);
       return makeAsk(
         op,
-        action.level,
         `${op} ${JSON.stringify({ cardId, params })}`,
         { cardId, roomId: card.roomId },
         (gate.kind === "ask" ? gate.approverName : undefined) ?? "an owner",
-        opts.intent ?? null,
-        () => void jobs.run(cardId, action, params, opts),
       );
     }
     return jobs.run(cardId, action, params, opts);
   };
 
-  /** `approved`: the caller retries a call whose Ask was approved, so it runs with no second Ask. */
+  /** `approved`: somebody said yes to it, so it runs and asks nobody. */
   const organize = demoOrganizer();
   const run = (
     call: Call,
@@ -1427,18 +1373,7 @@ export function demoRoomsSource({
     options?: Parameters<RoomsSource["call"]>[2],
   ): OpResult<OpName> => {
     if (call.name === "ask.cancel") {
-      const queue = readDemoQueue();
-      const inQueue =
-        queue.made.some((ask) => ask.id === call.input.askId) &&
-        queue.answers[call.input.askId] === undefined;
-      if (drop(moves.mine, call.input.askId) === null && !inQueue)
-        return refuse("not-found", `No request ${call.input.askId}.`);
-      if (inQueue) {
-        settled.add(call.input.askId);
-        onApproved.delete(call.input.askId);
-        answerDemoAsk(call.input.askId, "denied");
-      }
-      emit({ type: "ask.answered", askId: call.input.askId, state: "denied" });
+      void requests.takeBack(call.input.askId);
       return { ok: true, data: {} };
     }
     // The demo misses no answer, and a read is no change of its History.
@@ -1482,19 +1417,12 @@ export function demoRoomsSource({
           snapshot,
           call,
           options?.passkey === true,
-          (text, approver, approve) =>
+          (text, approver) =>
             makeAsk(
               call.name,
-              "control",
               text,
               { cardId: cards[0]?.cardId, roomId: parentRoomId },
               approver,
-              options?.intent ?? null,
-              // As the Worker: the last approval makes the Room.
-              () => {
-                approve();
-                void make();
-              },
             ) as OpResult<typeof call.name>,
           (next, roomId) =>
             record(
@@ -1567,13 +1495,10 @@ export function demoRoomsSource({
         const input = { cardId: call.input.cardId, toRoomId: call.input.toRoomId };
         return makeAsk(
           "card.move",
-          "control",
           `move the card ${card.id} to the Room ${input.toRoomId}`,
           { cardId: card.id, roomId: card.roomId },
           gate.approverName ?? "an owner",
-          null,
-          () => void run({ name: "card.move", input }, true),
-          { what: cardTarget(card.id), toRoomId: input.toRoomId },
+          input.toRoomId,
         );
       }
     }
@@ -1612,36 +1537,17 @@ export function demoRoomsSource({
     subscribe(onEvent, onStatus) {
       listeners.add(onEvent);
       onStatus("open");
-      // An answer on `/ask/<askId>?demo=1` in another tab lands here.
-      const onStorage = (event: StorageEvent) => {
-        if (!isDemoQueueEvent(event)) return;
-        for (const [askId, answer] of Object.entries(readDemoQueue().answers)) settle(askId, answer);
-      };
-      window.addEventListener("storage", onStorage);
-      if (!live)
-        return () => {
-          listeners.delete(onEvent);
-          window.removeEventListener("storage", onStorage);
-        };
-      const ask = setTimeout(() => onEvent({ type: "ask.created", askId: "ask-deploy" }), DEMO_ASK_DELAY_MS);
+      if (!live) return () => void listeners.delete(onEvent);
       let stopJob = () => {};
       const job = setTimeout(() => (stopJob = demoJob(onEvent)), DEMO_JOB_DELAY_MS);
       return () => {
         listeners.delete(onEvent);
-        window.removeEventListener("storage", onStorage);
-        clearTimeout(ask);
         clearTimeout(job);
         stopJob();
       };
     },
-    asks: {
-      ...askSource,
-      async answer(input, options) {
-        const result = await askSource.answer(input, options);
-        settle(input.askId, input.answer === "approve" ? "approved" : "denied");
-        return result;
-      },
-    },
+    passkey: {},
+    requests,
     panels: withIssueMutes(
       issueMutes,
       demoPanelsSource({
@@ -1668,16 +1574,6 @@ export function demoRoomsSource({
             .reverse(),
       }),
     ),
-    // The Inbox and `/ask` read one queue. The Inbox holds the Asks that wait for you; the Asks that you made wait for
-    // their approver, whom `/ask/<askId>?demo=1` plays.
-    inbox: async () =>
-      (await askSource.load(null as never)).filter(
-        (ask) => ask.caller.id !== DEMO_VIEWER && statusAt(ask, Date.now()) === "pending",
-      ),
-    mine: async () => [
-      ...moves.mine,
-      ...unanswered(readDemoQueue().made).filter((ask) => ask.caller.id === DEMO_VIEWER),
-    ],
     // The demo plays live logs on each app card, as the Worker serves logs only there (K-1802).
     logs: (card) => (resourceLogs(card) === null ? null : demoLogs(card.id)),
     apps: demoAppOps(wait, () => snapshot.graph),

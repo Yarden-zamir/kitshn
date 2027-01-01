@@ -22,7 +22,7 @@ const SECOND = { jo: "jos-phone", kim: "kims-phone" };
 
 const VERIFY = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
 /** `passkeys`: some shares of a person need their passkey, also beside one that asks somebody. */
-function deal(f: Fixture, rng: Rng, several: boolean, passkeys: boolean) {
+function deal(f: Fixture, rng: Rng, passkeys: boolean) {
   const { sql } = f;
   f.unshare();
   sql.exec("DELETE FROM wires WHERE id<>'admin'");
@@ -59,7 +59,7 @@ function deal(f: Fixture, rng: Rng, several: boolean, passkeys: boolean) {
   for (const who of passkeys ? ["kim", "kim", "bot"] : ["bot", "bot", "kim"]) {
     const asked = [
       rng.pick([...PEOPLE, "team"]),
-      ...(several && rng.chance(0.6) ? [rng.pick(["owner", "jo", "kim", "crew"])] : []),
+      ...(rng.chance(0.6) ? [rng.pick(["owner", "jo", "kim", "crew"])] : []),
     ];
     const rows: WireRequirement[] = rng.chance(0.25) ? [] : [...new Set(asked)].map(approval);
     share(`asks-${who}-${rng.int(1, 1e9)}`, who, rows);
@@ -72,23 +72,15 @@ const logins = (sql: SqlStorage, who: string) =>
     .map((id) => loginRow(sql, id)!)
     .find(({ externalId }) => externalId === (who === "bot" ? "bot-client" : who + "@example.com"));
 
-async function tried(
-  map: number,
-  several: boolean,
-  ran: Map<string, number>,
-  passkeys = false,
-): Promise<string | null> {
+async function tried(map: number, ran: Map<string, number>, passkeys = false): Promise<string | null> {
   return await runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
     const f = await fixture(state, "");
     const { sql } = f;
     const rng = random(start * 100_000 + map);
-    deal(f, rng, several, passkeys);
-    f.flags.enabled = several;
+    deal(f, rng, passkeys);
     f.changed();
     const file = "v3-gives-with-approvals.test.ts";
-    const steps = new Steps(
-      `GIVES=1,${start},${map} in ${file}, combined approvals ${several ? "on" : "off"}`,
-    );
+    const steps = new Steps(`GIVES=1,${start},${map} in ${file}`);
     const changes: string[] = [];
     for (let i = 0; i < CHANGES; i++) {
       const by = passkeys ? "kim" : rng.pick(["bot", "bot", "kim", "jo"]);
@@ -156,25 +148,17 @@ async function tried(
 }
 
 describe("whoever changes the map and has to ask", () => {
-  for (const several of [false, true])
-    it(
-      `gives nobody more than they and their approvers hold, with combined approvals ${several ? "on" : "off"}`,
-      { timeout: 60_000 + maps * 2_000 },
-      async () => {
-        const ran = new Map<string, number>();
-        const findings: string[] = [];
-        for (let map = first; map < first + maps; map++) {
-          const finding = await tried(map, several, ran);
-          if (finding !== null) findings.push(finding);
-        }
-        console.warn(JSON.stringify([...ran]), findings.length);
-        expect(findings.length, findings.slice(0, 3).join("\n\n")).toBe(0);
-        if (maps >= 24)
-          expect([...ran.keys()].sort()).toEqual(
-            several ? ["alone", "one yes", "several"] : ["alone", "one yes"],
-          );
-      },
-    );
+  it("gives nobody more than they and their approvers hold", { timeout: 60_000 + maps * 2_000 }, async () => {
+    const ran = new Map<string, number>();
+    const findings: string[] = [];
+    for (let map = first; map < first + maps; map++) {
+      const finding = await tried(map, ran);
+      if (finding !== null) findings.push(finding);
+    }
+    console.warn(JSON.stringify([...ran]), findings.length);
+    expect(findings.length, findings.slice(0, 3).join("\n\n")).toBe(0);
+    if (maps >= 24) expect([...ran.keys()].sort()).toEqual(["alone", "one yes", "several"]);
+  });
   it(
     "gives nobody more than they hold, with shares that need a passkey among them",
     { timeout: 60_000 + maps * 2_000 },
@@ -182,7 +166,7 @@ describe("whoever changes the map and has to ask", () => {
       const ran = new Map<string, number>();
       const findings: string[] = [];
       for (let map = first; map < first + maps; map++) {
-        const finding = await tried(map, true, ran, true);
+        const finding = await tried(map, ran, true);
         if (finding !== null) findings.push(finding);
       }
       console.warn(JSON.stringify([...ran]), findings.length);

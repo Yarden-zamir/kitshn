@@ -209,20 +209,6 @@
 .must ul.whole [data-must] {
   display: block;
 }
-.share-person {
-  display: grid;
-  gap: 3px;
-}
-.share-person .email-address {
-  font-size: 1.05rem;
-}
-.share-person small {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  overflow-wrap: anywhere;
-}
 .must pre {
   margin: 0;
   font-size: 0.8rem;
@@ -495,23 +481,6 @@ summary.ask-row {
 }
 
 /* The map shows it in a dialog, which then has no scroll box of its own. */
-.dialog.decision-dialog[open] {
-  display: flex;
-  flex-direction: column;
-}
-.decision-dialog > .panel-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 0;
-}
-@media (max-width: 720px) {
-  .dialog.decision-dialog[open] {
-    width: calc(100vw - 12px);
-    max-width: none;
-    max-height: calc(100dvh - 12px);
-  }
-}
 .decision-again {
   display: grid;
   gap: 8px;

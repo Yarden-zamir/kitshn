@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { FIRST_TILES, screenTiles, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
+import { CHANGED_OVER } from "../src/v3/db/identity-migration.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
-import { identityEnabled } from "../src/v3/db/store.ts";
 import {
   COPY_FORM,
   COPY_MAX_BYTES,
@@ -18,7 +18,6 @@ import {
 } from "../src/v3/kernel/copy.ts";
 import { signedOutAt } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { identitySwitchedOn } from "../src/v3/kernel/identity-on.ts";
 import { block, blockedVisitors, isBlocked } from "../src/v3/kernel/visitors.ts";
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
@@ -59,100 +58,95 @@ const dump = (sql: SqlStorage) =>
     )
     .join("\n");
 
-describe.each([
-  ["without combined approvals", false],
-  ["with combined approvals", true],
-])("a copy of an installation %s", (_name, identity) => {
-  it("brings back what everybody may do, and nobody gains anything", async () => {
-    const before = await filled(identity, async ({ sql }) => ({
-      copy: await copyOf(sql),
-      rights: rights(sql),
-      rows: copiedRows(sql),
-    }));
-    expect(Object.keys(before.rights).length).toBeGreaterThan(200);
-    await inEmpty(async (storage) => {
-      const { sql } = storage;
-      await returnInto(storage, before.copy);
-      expect(rights(sql)).toEqual(before.rights);
-      const rows = copiedRows(sql);
-      // kitshn counts these up or draws them anew, on purpose.
-      const own = ({ meta, trust_settings, ...rest }: typeof rows) => ({
-        ...rest,
-        meta: meta.filter(
-          ({ key }) => key !== "signed_out_at" && !(key as string).startsWith("machine-policy:"),
-        ),
-        trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
-      });
-      expect(own(rows)).toEqual(own(before.rows));
-      expect(identitySwitchedOn(sql)).toBe(true);
+it("brings back what everybody may do, and nobody gains anything", async () => {
+  const before = await filled(true, async ({ sql }) => ({
+    copy: await copyOf(sql),
+    rights: rights(sql),
+    rows: copiedRows(sql),
+  }));
+  expect(Object.keys(before.rights).length).toBeGreaterThan(200);
+  await inEmpty(async (storage) => {
+    const { sql } = storage;
+    await returnInto(storage, before.copy);
+    expect(rights(sql)).toEqual(before.rights);
+    const rows = copiedRows(sql);
+    // kitshn counts these up or draws them anew, on purpose.
+    const own = ({ meta, trust_settings, ...rest }: typeof rows) => ({
+      ...rest,
+      meta: meta.filter(
+        ({ key }) => key !== "signed_out_at" && !(key as string).startsWith("machine-policy:"),
+      ),
+      trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
     });
+    expect(own(rows)).toEqual(own(before.rows));
+    expect(sql.exec(CHANGED_OVER).toArray()).toHaveLength(1);
   });
+});
 
-  it("brings the same rights back in another account, and nothing that belonged to the old one", async () => {
-    const before = await filled(identity, async ({ sql }) => ({
-      copy: await copyOf(sql),
-      rights: rights(sql),
-    }));
-    await inEmpty(async (storage) => {
-      const { sql } = storage;
-      await returnInto(storage, before.copy, "account-two");
-      expect(rights(sql)).toEqual(before.rights);
-      // The id with which a device signed in stays as the name of its Member. No other account knows it.
-      expect(dump(sql).replaceAll(`phone-${OLD}`, "")).not.toContain(OLD);
-      const box = store.getCapability(sql, "box", "place")!.config["machine"];
-      expect(box).toEqual({
-        joinedBy: "ana",
-        joinedPasskey: true,
-        key: { kind: "waiting", since: COPIED_AT },
-      });
-      // The files of a page on the edge stayed there. A machine still has its own.
-      expect(sql.exec("SELECT card_id, revision FROM site_heads ORDER BY card_id").toArray()).toEqual([
-        { card_id: "page", revision: "" },
-        { card_id: "site", revision: "r-site" },
-      ]);
-      // No route of the old account can confirm its version any more.
-      expect(sql.exec("SELECT revision, state FROM site_releases").toArray()).toEqual([
-        { revision: "r-site", state: "confirmed" },
-      ]);
+it("brings the same rights back in another account, and nothing that belonged to the old one", async () => {
+  const before = await filled(true, async ({ sql }) => ({
+    copy: await copyOf(sql),
+    rights: rights(sql),
+  }));
+  await inEmpty(async (storage) => {
+    const { sql } = storage;
+    await returnInto(storage, before.copy, "account-two");
+    expect(rights(sql)).toEqual(before.rights);
+    // The id with which a device signed in stays as the name of its Member. No other account knows it.
+    expect(dump(sql).replaceAll(`phone-${OLD}`, "")).not.toContain(OLD);
+    const box = store.getCapability(sql, "box", "place")!.config["machine"];
+    expect(box).toEqual({
+      joinedBy: "ana",
+      joinedPasskey: true,
+      key: { kind: "waiting", since: COPIED_AT },
     });
+    // The files of a page on the edge stayed there. A machine still has its own.
+    expect(sql.exec("SELECT card_id, revision FROM site_heads ORDER BY card_id").toArray()).toEqual([
+      { card_id: "page", revision: "" },
+      { card_id: "site", revision: "r-site" },
+    ]);
+    // No route of the old account can confirm its version any more.
+    expect(sql.exec("SELECT revision, state FROM site_releases").toArray()).toEqual([
+      { revision: "r-site", state: "confirmed" },
+    ]);
   });
+});
 
-  it("brings the view of a card back, with its Member and its shares", async () => {
-    const copy = await filled(identity, ({ sql }) => {
-      const view = { name: "Machines", needs: [] };
-      sql.exec(
-        "INSERT INTO card_capabilities(card_id,capability,config) VALUES ('site','view',?)",
-        JSON.stringify(view),
-      );
-      store.putMember(sql, {
-        id: "v",
-        kind: "leaf",
-        verifier: "view",
-        externalId: "card:site",
-        body: { name: "View: Machines" },
-      });
-      sql.exec("INSERT INTO wires(id,target_kind,target_id,who,level) VALUES ('v','card','site','v','view')");
-      return copyOf(sql);
+it("brings the view of a card back, with its Member and its shares", async () => {
+  const copy = await filled(true, ({ sql }) => {
+    const view = { name: "Machines", needs: [] };
+    sql.exec(
+      "INSERT INTO card_capabilities(card_id,capability,config) VALUES ('site','view',?)",
+      JSON.stringify(view),
+    );
+    store.putMember(sql, {
+      id: "v",
+      kind: "leaf",
+      verifier: "view",
+      externalId: "card:site",
+      body: { name: "View: Machines" },
     });
-    await inEmpty(async (storage) => {
-      await returnInto(storage, copy);
-      const { cards, members, wires } = loadGraph(storage.sql);
-      expect(cards.get("site")?.capabilities.view?.config).toMatchObject({ name: "Machines" });
-      expect(members.get("v")).toMatchObject({ verifier: "view", externalId: "card:site" });
-      expect(wires.get("v")).toMatchObject({ who: "v", targetId: "site" });
-    });
+    sql.exec("INSERT INTO wires(id,target_kind,target_id,who,level) VALUES ('v','card','site','v','view')");
+    return copyOf(sql);
   });
+  await inEmpty(async (storage) => {
+    await returnInto(storage, copy);
+    const { cards, members, wires } = loadGraph(storage.sql);
+    expect(cards.get("site")?.capabilities.view?.config).toMatchObject({ name: "Machines" });
+    expect(members.get("v")).toMatchObject({ verifier: "view", externalId: "card:site" });
+    expect(wires.get("v")).toMatchObject({ who: "v", targetId: "site" });
+  });
+});
 
-  it("holds no key, no session, no code and no readable secret", async () => {
-    const copy = await filled(identity, ({ sql }) => copyOf(sql));
-    const all = readable(copy);
-    expect(all).not.toContain(LEAK);
-    expect(all).not.toContain(SECRET);
-    expect(all).not.toContain(RECOVERY_KEY);
-    expect(all).not.toMatch(/app-connection|ci-token|w-connection|w-token|w-asks-connection|of-connection/);
-    // The search sees what is there.
-    expect(all).toContain("kept-deploy-recipe");
-  });
+it("holds no key, no session, no code and no readable secret", async () => {
+  const copy = await filled(true, ({ sql }) => copyOf(sql));
+  const all = readable(copy);
+  expect(all).not.toContain(LEAK);
+  expect(all).not.toContain(SECRET);
+  expect(all).not.toContain(RECOVERY_KEY);
+  expect(all).not.toMatch(/app-connection|ci-token|w-connection|w-token|w-asks-connection|of-connection/);
+  // The search sees what is there.
+  expect(all).toContain("kept-deploy-recipe");
 });
 
 it("leaves out the file lists of the releases, and the return still knows each release", async () => {
@@ -495,7 +489,7 @@ describe("a stored copy", () => {
       const { value } = store.getValue(sql, "vault", "TOKEN")!;
       expect(await open(await storeKey(RECOVERY_KEY), "vault", "TOKEN", value)).toBe(SECRET);
       // An approval from before "may approve their own requests" allowed it. A later one says what it says.
-      const asks = identityEnabled(sql) ? sql.exec("SELECT * FROM wire_requirements").toArray() : [];
+      const asks = sql.exec("SELECT * FROM wire_requirements").toArray();
       expect(asks.length > 0).toBe(file.includes("schema-21"));
       if (asks.length > 0) {
         const both = store.extendedWires(sql).find(({ id }) => id === "w-both");

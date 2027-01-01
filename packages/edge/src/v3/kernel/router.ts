@@ -163,7 +163,7 @@ export const LAYOUT_PATH = "/api/layout";
 /** The same write behind the passkey application, for a share that needs one. */
 export const PASSKEY_LAYOUT_PATH = `${PASSKEY_PREFIX}layout`;
 export const ASKS_PREFIX = "/api/asks/";
-/** The Ask route that `@kitshn/ui` reads (`ask/source.ts`); the Durable Object serves it as `ASKS_PREFIX`. */
+/** The short form of the same address. The Durable Object serves it as `ASKS_PREFIX`. */
 export const ASKS_ALIAS_PREFIX = "/asks/";
 /** The plugins, machines and runtime flags (`plugins.list`). */
 export const PLUGINS_PATH = "/api/plugins";

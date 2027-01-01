@@ -1,8 +1,7 @@
 // What a look at events and keys shows, and what approvals to stop something or to store a recipe cover.
 import { runtimeConfig } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
-import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { addMemberEdge, getCard, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { openLooks } from "../src/v3/kernel/looks.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -276,15 +275,7 @@ describe("the recipe that approvals store", () => {
       name: "deploy.recipe_save",
       input: { ...RECIPE, apps: Object.fromEntries(Object.keys(cards).map((k) => [k, { compose }])), cards },
     });
-  scenario("one person with combined approvals off is asked as before", async (f) => {
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    f.unshare();
-    f.grant("garden", "shop", { asks: "owner" });
-    f.changed();
-    const saved = await save(f, "1");
-    expect(saved).toMatchObject(asks);
-  });
+
   byRun("an unchanged app beside an approved one", async (f) => {
     machineOf(f);
     const command = { title: "X", level: "control", run: ["true"] };
@@ -403,34 +394,6 @@ describe("stopping and the lists of events", () => {
     expect(await f.run("1", FILES, { name: "subscriptions.list", input: { cardId } })).toMatchObject(asks);
   });
 });
-
-for (const off of [true, false])
-  scenario("a share that asks one person still asks to store a recipe, approvals off: " + off, async (f) => {
-    f.unshare();
-    if (off) {
-      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-      f.flags.enabled = false;
-    }
-    f.grant("garden", "shop", { asks: "owner" });
-    f.changed();
-    const compose = { file: "compose.yml", hostname: "x.example.com" };
-    const save = () =>
-      f.run("1", FILES, {
-        name: "deploy.recipe_save",
-        input: { ...RECIPE, apps: { app: { compose } }, cards: { app: "site" } },
-      });
-    const saved = await save();
-    expect(saved, JSON.stringify(saved)).toMatchObject(asks);
-    const answered = await f.op("owner", "ask.answer", {
-      askId: saved.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    });
-    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
-    expect(await save()).toMatchObject({ ok: true, data: { replaced: false } });
-  });
 
 scenario("site.releases asks for each read, and answers the versions and nothing else", async (f) => {
   machineOf(f);

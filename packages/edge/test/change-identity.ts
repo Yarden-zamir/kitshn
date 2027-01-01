@@ -5,7 +5,6 @@ import {
   connectionsWithoutShare,
   deleteMember,
   dropGuestsWithoutShare,
-  identityEnabled,
   insertExtendedWire,
   putWire,
   type StoredPolicyWire,
@@ -30,7 +29,7 @@ export function changeIdentity(
 ) {
   const sql = storage.sql;
   return storage.transactionSync(() => {
-    if (policy.extendedWrites !== true || !identityEnabled(sql)) throw new Error("Identity writes disabled");
+    if (policy.extendedWrites !== true) throw new Error("Identity writes disabled");
     const before = identitySnapshot(sql);
     if (change.revision !== before.revision) throw new Error("Stale graph revision");
     const current = new Map(before.wires.map((w) => [w.id, w]));

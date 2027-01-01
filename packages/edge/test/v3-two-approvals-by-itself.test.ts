@@ -1549,14 +1549,6 @@ describe("an event on approvals, step by step", () => {
         const two = await replace(f, [fn("check"), fn("lint")]);
         expect(two.error!.message).toBe(one.error!.message);
       });
-      scenario("also with combined approvals off", async (f) => {
-        ready(f);
-        f.unshare();
-        f.changed();
-        f.flags.enabled = false;
-        const two = await replace(f, [fn("check"), fn("lint")]);
-        expect(two.error!.message).not.toContain("Nobody was asked");
-      });
     });
 
     describe("what the first lines claim, and older requests", () => {
@@ -2294,28 +2286,6 @@ describe("an event on approvals, step by step", () => {
       expect(keeps).not.toBe("ok");
       expect(rows(f)).toEqual(["dropped/edge-fallback: Its approvals ended."]);
     });
-  scenario("with combined approvals off again it is over, and nobody but its people may End", async (f) => {
-    ready(f);
-    const { id } = await approved(f);
-    expect((await f.op("kim", "subscriptions.end", { subscriptionId: id })).error!.code).toBe("not-found");
-    f.flags.enabled = false;
-    f.changed();
-    tag(f);
-    expect(await claim(f)).toBeNull();
-    f.flags.enabled = true;
-    f.changed();
-    tag(f, "v2");
-    expect(await claim(f)).toBeNull();
-    expect((await seen(f)).approval.ended).toMatchObject({ why: "share" });
-  });
-  scenario("with combined approvals off a subscriber without a share is refused as before", async (f) => {
-    ready(f);
-    f.flags.enabled = false;
-    const answer = await subscribe(f);
-    expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
-    expect(answer.error!.code).toBe("refused");
-  });
-
   const only = { targetKind: "card" } as const;
   const lines = async (f: Fixture, askId: string | undefined) =>
     (await f.view("jo", askId!))!.decision!.lines.map((each) => each.text).join(" | ");
@@ -2405,17 +2375,6 @@ describe("an event on approvals, step by step", () => {
     };
     const answer = await f.op("bot", "github.set_check_run", input);
     expect(answer.ok, JSON.stringify(answer)).toBe(false);
-  });
-  scenario("with combined approvals turned off, no workflow starts that waited", async (f) => {
-    ready(f);
-    await approved(f, { fallback: "build.yml" });
-    f.sites.gone = true;
-    tag(f);
-    const leased = lease(f);
-    f.flags.enabled = false;
-    f.changed();
-    expect(keeps(f, leased)).toBe(false);
-    expect(rows(f)).toEqual(["dropped/edge-fallback: Its approvals ended."]);
   });
   scenario("no workflow starts after the share ended by its time", async (f) => {
     ready(f);
@@ -3166,20 +3125,19 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     });
   };
 
-  for (const on of [true, false])
-    scenario(`a call of an ordinary Site reads as on main, feature ${on ? "on" : "off"}`, async (f) => {
-      await ready(f);
-      expect(await set(f, active, "owner")).toMatchObject({ ok: true });
-      f.flags.enabled = on;
-      await send(f);
-      const cost = async (work: () => Promise<unknown>) => (await f.costOf(work)).rowsRead;
-      // `main` reads five for each of them.
-      expect([
-        await cost(() => send(f)),
-        await cost(() => send(f, "mail")),
-        await cost(() => calls(f)),
-      ]).toEqual([5, 5, 5]);
-    });
+  scenario("a call of an ordinary Site reads as on main, feature on", async (f) => {
+    await ready(f);
+    expect(await set(f, active, "owner")).toMatchObject({ ok: true });
+
+    await send(f);
+    const cost = async (work: () => Promise<unknown>) => (await f.costOf(work)).rowsRead;
+    // `main` reads five for each of them.
+    expect([
+      await cost(() => send(f)),
+      await cost(() => send(f, "mail")),
+      await cost(() => calls(f)),
+    ]).toEqual([5, 5, 5]);
+  });
 
   scenario("a deploy with a changed webhook asks for it, and the old one works until then", async (f) => {
     await ready(f);
@@ -4102,7 +4060,6 @@ describe("what the buttons of a Site keep to", () => {
       f.op("owner", "card.move", { cardId: "panel", toRoomId: "shed" }),
     "jo loses the Room": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
     "the share of bot goes": (f) => f.unshare(),
-    "the feature goes off": (f) => void (f.flags.enabled = false),
     "the card goes": (f) => f.op("owner", "card.delete", { cardId: "panel" }),
   };
   for (const [what, happens] of Object.entries(lost))
@@ -4290,7 +4247,7 @@ describe("what the buttons of a Site keep to", () => {
   });
   for (const kind of ["button", "webhook"])
     scenario(
-      `on: somebody on a share of one approver deploys the same recipe again, with a ${kind}`,
+      `somebody on a share of one approver deploys the same recipe again, with a ${kind}`,
       async (f) => {
         await ready(f);
         await f.op("owner", "secrets.set", { cardId: "vault", key: "CI", value: "x", preview: false });
@@ -4316,41 +4273,31 @@ describe("what the buttons of a Site keep to", () => {
           return answer;
         };
         f.grant("garden", "kim", { asks: "jo" });
-        f.flags.enabled = false;
         f.changed();
-        const before = await deploy();
-        expect(before, JSON.stringify(before)).toMatchObject({ ok: true });
-        f.flags.enabled = true;
-        f.changed();
-        const after = await deploy();
-        expect(after).toMatchObject({ ok: true });
+        for (const _ of [1, 2]) expect(await deploy()).toMatchObject({ ok: true });
       },
     );
-  for (const on of [true, false])
-    scenario(
-      `${on ? "on" : "off"}: a deploy with a passkey login on a share that needs a passkey`,
-      async (f) => {
-        await ready(f);
-        f.grant("garden", "kim", { needsPasskey: true });
-        f.flags.enabled = on;
-        f.changed();
-        const input = {
-          cardId,
-          manifest: await manifestOf(FILES, { hostnames: [], active: { ops: { lamp: kv } } as never }),
-        };
-        const answer = await f.as(
-          {
-            verifier: "person",
-            externalId: "kim@example.com",
-            passkey: true,
-            issuedAt: Math.floor(Date.now() / 1000),
-          },
-          "release.deploy",
-          input,
-        );
-        expect(answer).toMatchObject({ ok: true });
+  scenario("on: a deploy with a passkey login on a share that needs a passkey", async (f) => {
+    await ready(f);
+    f.grant("garden", "kim", { needsPasskey: true });
+
+    f.changed();
+    const input = {
+      cardId,
+      manifest: await manifestOf(FILES, { hostnames: [], active: { ops: { lamp: kv } } as never }),
+    };
+    const answer = await f.as(
+      {
+        verifier: "person",
+        externalId: "kim@example.com",
+        passkey: true,
+        issuedAt: Math.floor(Date.now() / 1000),
       },
+      "release.deploy",
+      input,
     );
+    expect(answer).toMatchObject({ ok: true });
+  });
   // A daemon from #1012 keeps `approval` of a hook and drops the one of a button. `release.confirm` compares digests.
   it("the version of a machine from #1012 is one that kitshn knows", () => {
     const hook = { target: { kind: "card", cardId: "m", path: "/in" }, grantedBy: "bot", approval: "r" };
@@ -4578,19 +4525,9 @@ describe("what the buttons of a Site keep to", () => {
     for (const [key, value] of Object.entries({ CI: "x", URL: "https://hooks.example.org/x" }))
       await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
   };
-  scenario(
-    "a passkey and an approver: with the feature on, the deploy needs a login of kitshn",
-    async (f) => {
-      await ready(f);
-      await keys(f);
-      f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
-      f.changed();
-      expect(await deploys(f, recipes["button"]!, "one")).toContain("has no login of kitshn");
-      expect(f.requests()).toEqual([]);
-    },
-  );
+
   for (const [share, more] of Object.entries(shares))
-    scenario(`${share}: the same with the feature on and off, twice, and from before`, async (f) => {
+    scenario(`${share}: the same each time`, async (f) => {
       await ready(f);
       await keys(f);
       f.grant("garden", "kim", more);
@@ -4598,19 +4535,11 @@ describe("what the buttons of a Site keep to", () => {
       const out: Record<string, string[]> = {};
       for (const [name, recipe] of Object.entries(recipes)) {
         const row: string[] = [];
-        for (const [at, on] of [
-          [1, false],
-          [2, true],
-          [3, true],
-        ] as const) {
-          f.flags.enabled = on;
-          f.changed();
-          row.push(await deploys(f, recipe, `${name}${at}`));
-        }
+        for (const at of [1, 2]) row.push(await deploys(f, recipe, `${name}${at}`));
         out[name] = row;
         await set(f, {}, "owner");
-        // New, with the feature on.
-        row.push(await deploys(f, recipe, `${name}4`));
+        // New again.
+        row.push(await deploys(f, recipe, `${name}3`));
         await set(f, {}, "owner");
       }
       for (const [name, row] of Object.entries(out))
@@ -4940,14 +4869,6 @@ describe("each entry of a request ends for itself", () => {
     f.changed();
     expect(await ended(f)).toEqual({ check: "pause", release: "pause" });
   });
-  scenario("while the feature is off, nothing runs", async (f) => {
-    await ready(f);
-    const request = await deployed(f, TWOOF);
-    f.flags.enabled = false;
-    expect(holds(f, request, "check")).toBe(false);
-    expect(await claims(f)).toEqual([]);
-  });
-
   // ── a run that goes on ──
   scenario("keys that a run reads late: the one that stays gets them, the other does not", async (f) => {
     await ready(f);
@@ -5293,16 +5214,6 @@ describe("each entry of a request ends for itself", () => {
     );
     expect(f.readsToEnd()).toBe(before);
   });
-  scenario("cost with the feature off, for an ordinary subscription", async (f) => {
-    await ready(f);
-    f.flags.enabled = false;
-    expect(await replace(f, [run("check")], "owner")).toMatchObject({ ok: true });
-    const look = f.readsToEnd();
-    f.hears({ id: "off", type: "place.wake", subject: "box", data: { placeId: "box" } });
-    expect(look).toBeLessThanOrEqual(5);
-    expect(await claims(f)).toContain(undefined as never);
-  });
-
   // The same class on `main`: a machine that joins the group later, and that the caller holds alone.
   scenario(
     "a machine of the caller alone joins the group later: it runs there too, as the page said",
@@ -5700,7 +5611,6 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
     "a Pause": (f: Fixture): void => f.pause(true),
     "another login of its owner": (f: Fixture): void =>
       putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-2", body: {} }),
-    "the feature goes off": (f: Fixture): void => void (f.flags.enabled = false),
   }))
     scenario(`held alone, it still stops with ${what}`, async (f) => {
       await alone(f);
@@ -6464,35 +6374,6 @@ describe("a deploy of a Site brings what runs by itself", () => {
       expect(await f.own("kim", "site.configure", { cardId, active: config })).toMatchObject(asks);
     },
   );
-
-  scenario("without approvals by several people, a deploy does not notice its functions", async (f) => {
-    await ready(f);
-    f.unshare();
-    f.flags.enabled = false;
-    f.grant("garden", "bot", { asks: "owner" });
-    f.changed();
-    const commit = (letter: string) => ({
-      subscriptions: {
-        source: "acme/shop",
-        specs: [{ ...welcome, handler: { ...welcome.handler, revision: letter.repeat(40) } }],
-      },
-    });
-    for (const send of [
-      (more: object) => f.deployWorker(FILES, more),
-      (more: object) => f.deployApp("a", {}, more),
-    ]) {
-      const plain = await send({});
-      expect(plain, JSON.stringify(plain)).toMatchObject(asks);
-      const page = async (id: string) => (await f.op("owner", "ask.read", { askId: id })).data;
-      const { effects, decision } = await page(plain.askId!);
-      for (const letter of ["a", "b"]) {
-        const asked = await send(commit(letter));
-        expect(asked.askId).toBe(plain.askId);
-        const now = await page(asked.askId!);
-        expect([now.effects, now.decision]).toEqual([effects, decision]);
-      }
-    }
-  });
 
   scenario("a Worker that breaks at any step brings its functions once, when it is live", async (f) => {
     await ready(f);

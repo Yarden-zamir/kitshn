@@ -29,11 +29,10 @@ import {
   type WireId,
   type AskNames,
 } from "@kitshn/core";
-import { ACCESS_WINDOW_MS, type WireRequirement } from "@kitshn/core/client";
+import { type WireRequirement } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
-import { identitySwitchedOn } from "./identity-on.ts";
 import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
 
 export const toRoom = (row: store.Room): Room => ({
@@ -408,7 +407,7 @@ export function readingGraph(sql: SqlStorage, graph: Graph, stored: Graph = grap
     readings.set(graph, (reading = { more }));
   }
   if (reading.more.length === 0) return graph;
-  const state = identitySwitchedOn(sql) ? "on" : "off";
+  const state = "on";
   const more = state === "on" ? reading.more : reading.more.filter(({ id }) => stored.wires.has(id));
   if (more.length === 0) return graph;
   return (reading[state] ??= buildGraph({
@@ -417,24 +416,6 @@ export function readingGraph(sql: SqlStorage, graph: Graph, stored: Graph = grap
     members: [...graph.members.values()],
     wires: [...graph.wires.values(), ...more],
   }));
-}
-
-/**
- * The graph for a passkey login that an Ask recorded at `provedAt`. The proof of a combined Wire ends after its window,
- * so an old one no longer opens that Wire. A Wire of the older kind asks for a passkey once, at the call or the answer.
- */
-export function graphForProof(graph: Graph, provedAt: number, now: number): Graph {
-  if (now - provedAt <= ACCESS_WINDOW_MS) return graph;
-  const verifies = (wire: Wire) =>
-    combinedRequirements(graph, wire.id)?.some((row) => row.kind === "verification") === true;
-  const wires = [...graph.wires.values()];
-  if (!wires.some(verifies)) return graph;
-  return buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
-    wires: wires.filter((wire) => !verifies(wire)),
-  });
 }
 
 /** The graph that decides. After a copy came back, it holds only the named owners until Resume (closed.ts). */

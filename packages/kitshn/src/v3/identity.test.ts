@@ -202,23 +202,6 @@ it.each([401, 403, 404, 405, 503])("never downgrades a supported login on HTTP %
   expect(f.saved()).toEqual(tokens);
   expect(f.err.join()).not.toContain("private");
 });
-it("signs in the ordinary way once kitshn says that combined approvals are off", async () => {
-  const off = () => new Response(null, { status: 404, headers: { "Kitshn-Identity": "off" } });
-  const f = fixture(off, off, () => Response.json({ ok: true, data: { viewer: { memberId: "member" } } }));
-  expect(await f.run(["requests"])).toBe(1);
-  expect(f.err.join()).toContain("Combined approvals are off on this kitshn. Run kitshn login once more.");
-  expect(f.saved()).toEqual(tokens);
-  expect(await f.run(["login"])).toBe(0);
-  expect(f.saved()?.identity).toBeUndefined();
-  expect(f.calls[2]?.headers.has("Kitshn-Login")).toBe(false);
-  // Another login changes nothing about that, so nobody is sent there again.
-  const later = fixture(off);
-  later.save(f.saved()!);
-  expect(await later.run(["requests"])).toBe(1);
-  expect(later.err).toEqual([
-    "kitshn: Combined approvals are off on this kitshn, so there are no requests to answer here. Run kitshn asks to see what waits for you.",
-  ]);
-});
 describe("a login from before combined approvals", () => {
   const before = { ...tokens, identity: undefined } as unknown as LoginTokens;
   const refusedAs = (headers: Record<string, string>) => () =>
@@ -264,7 +247,6 @@ describe("a login from before combined approvals", () => {
 
   it.each([
     ["another refusal", refusedAs({})],
-    ["a refusal while they are off", refusedAs({ "Kitshn-Identity": "off" })],
     [
       "an error with an unknown end",
       () => new Response("bad", { status: 502, headers: { "Kitshn-Identity": "on" } }),
@@ -851,20 +833,19 @@ it("does not send identity credentials to a non-operation path", async () => {
   expect(await f.run(["op", "../api/identity/logout"])).toBe(1);
   expect(f.calls).toHaveLength(0);
 });
-it.each<Refusal>([
-  { reason: "request-closed", state: "denied" },
-  { reason: "own-request", approver: "Owners" },
-  { reason: "approver-lacks-level" },
-])("prints the sentence of the map when kitshn refuses an answer: $reason", async (refusal) => {
-  const f = fixture(
-    () => inbox(),
-    () => Response.json({ requirements: [] }),
-    () => Response.json({ error: { code: "refused", ...refusalText(refusal, String) } }, { status: 409 }),
-  );
-  expect(await f.run(await approval())).toBe(1);
-  expect(f.err.join()).toContain(refusalSentence(refusal));
-  expect(f.err.join()).not.toContain("unconfirmed");
-});
+it.each<Refusal>([{ reason: "request-closed", state: "denied" }, { reason: "approver-lacks-level" }])(
+  "prints the sentence of the map when kitshn refuses an answer: $reason",
+  async (refusal) => {
+    const f = fixture(
+      () => inbox(),
+      () => Response.json({ requirements: [] }),
+      () => Response.json({ error: { code: "refused", ...refusalText(refusal, String) } }, { status: 409 }),
+    );
+    expect(await f.run(await approval())).toBe(1);
+    expect(f.err.join()).toContain(refusalSentence(refusal));
+    expect(f.err.join()).not.toContain("unconfirmed");
+  },
+);
 it("returns a service approval link without a login or personal wait", async () => {
   for (const extra of [{}, { error: "private" }, { askId: "../bad" }]) {
     const f = fixture(() =>

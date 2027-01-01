@@ -1,5 +1,6 @@
 // Test fixture: bodies as the KitshnV3 Durable Object sends them (kernel/state.ts `readState`, kernel/asks.ts
 // `askView`), for a viewer who is not an admin.
+import { line, type RequestView } from "@kitshn/core/client";
 
 /**
  * `GET /api/state`. The set `family` and the account `ana-account` name `bo`, whom this viewer does not see, so
@@ -59,7 +60,6 @@ export const stateBody = () => ({
   pauseMode: "off",
   viewer: "ana",
   admin: false,
-  pendingAsksCount: 1,
   siteMeta: {},
   siteReleases: {},
   recipeNeeds: {},
@@ -67,41 +67,61 @@ export const stateBody = () => ({
   cardAlerts: {},
 });
 
-const requirement = { targetKind: "card", targetId: "riffle", level: "use", op: null } as const;
-
-export const EXPIRES_AT = Date.UTC(2026, 11, 1, 13, 0, 0);
-
-/** One `askView`: `claude` asks the set `family` to deploy `riffle`, and a passkey Wire covers it. */
-export const askBody = (overrides: Record<string, unknown> = {}) => ({
+/** One open request: `claude-laptop` asks Ana to move the card `riffle`. */
+export const requestBody = (overrides: Partial<RequestView> = {}): RequestView => ({
   id: "ask-1",
+  installation: "home",
   caller: "claude",
-  callerName: "claude-laptop",
-  callerVerifier: "token",
-  approver: "family",
-  approverName: "Family",
-  op: "deploy.start",
-  text: 'deploy.start {"cardId":"riffle"}',
-  requirements: [requirement],
-  pending: [{ requirement, needsPasskey: true }],
-  needsPasskey: true,
-  cardId: "riffle",
-  cardName: "Riffle",
-  roomId: "home-lab",
-  roomName: "Home lab",
-  intent: "Ship the feed fix.",
-  requestedDuration: "1h",
-  answeredBy: null,
-  answeredByName: null,
-  chosenDuration: null,
+  originDevice: null,
+  op: "card.move",
+  target: "card:riffle",
+  names: { caller: "claude-laptop", target: "Riffle" },
+  text: "move the card riffle to the Room studio",
+  effects: [],
+  decision: {
+    headline: "Move Riffle to Studio",
+    lines: [line.change("Move Riffle to Studio"), line.change("Family can see it there.")],
+    undo: "history",
+    access: "none",
+  },
+  expiresAt: Date.now() + 24 * 60 * 60_000,
   state: "pending",
-  createdAt: EXPIRES_AT - 60 * 60_000,
-  expiresAt: EXPIRES_AT,
-  placeRunsOn: null,
-  choices: null,
-  chosenPlaceId: null,
-  deploy: null,
+  rows: [
+    {
+      id: "ana",
+      kind: "approval",
+      label: "Ana",
+      answered: false,
+      validUntil: null,
+      actions: ["approve", "deny"],
+      nonce: "one",
+    },
+  ],
   ...overrides,
 });
+
+/** What kitshn answers to a page of Ana with this one request. null: this path is none of these. */
+export function identityAnswer(origin: string, path: string, request: RequestView): object | null {
+  const person = { origin, installation: "home", member: "ana", email: "ana@example.com", kind: "person" };
+  switch (path.replace(/^\/api\/identity\//, "")) {
+    case "refresh":
+    case "capabilities":
+      return { person, expiresAt: Date.now() + 60 * 60_000 };
+    case "ready":
+      return {};
+    case "inbox":
+      return { ...person, person, requests: [request], devices: [], moves: {}, needs: [] };
+    case "requirements":
+      return { requirements: [] };
+    case "offer":
+      return { revision: "one", offer: null };
+    case "answer":
+    case "respond":
+      return { accepted: true };
+    default:
+      return null;
+  }
+}
 
 export const requestUrl = (url: string | URL | Request) => (url instanceof Request ? url.url : String(url));
 

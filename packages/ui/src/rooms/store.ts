@@ -551,7 +551,7 @@ export function useRooms(
       const graphNow = latestSnapshot.current?.graph ?? null;
       const passkey = options.passkey ?? needsPasskey(calls);
       // Still on the stack of the click: a popup opened after the first `await` below would be blocked.
-      const login = passkey && options.click === true ? (source.asks.preparePasskey?.() ?? null) : null;
+      const login = passkey && options.click === true ? (source.passkey.preparePasskey?.() ?? null) : null;
       running.current += 1;
       const release = holdPage();
       const batch = (batchSeq.current += 1);
@@ -667,8 +667,7 @@ export function useRooms(
               });
             const lastResult = results.at(-1);
             // The page that follows a request says whom it waits for, and stops saying so with the wait.
-            const followed =
-              lastResult && "identityRequest" in lastResult && mapRequestWatcher() !== undefined;
+            const followed = lastResult && "askId" in lastResult && mapRequestWatcher() !== undefined;
             if (reloaded.failure !== null || !followed)
               setNotice(
                 reloaded.failure ?? (options.quiet || lastResult === undefined ? null : noticeOf(lastResult)),
@@ -823,7 +822,7 @@ export function useRooms(
     const result = await holdWhile(
       (sent ?? Promise.reject(new Error("Nothing runs it here."))).catch(unreached),
     );
-    const followed = "identityRequest" in result && mapRequestWatcher() !== undefined;
+    const followed = "askId" in result && mapRequestWatcher() !== undefined;
     if (pressed && !result.ok && !followed) setNotice(noticeOf(result));
     if (result.ok) setUndo((stack) => undoAfter(stack, { name, input } as Call, result as OpResult<OpName>));
     return result;

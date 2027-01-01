@@ -36,9 +36,7 @@ import { type AccountApi, carryIngress } from "./cloudflare.ts";
 import { forgetUpdate, placeMachines } from "./connect.ts";
 import { type Giver, moreThanHeld } from "./gives.ts";
 import { loadGraph, withLogin } from "./graph.ts";
-import { decodeSpec } from "./asks.ts";
-import { isGone } from "./ask-state.ts";
-import { approvalLapsed, behindCode, commit, pauseModeOf } from "./op.ts";
+import { behindCode, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
 import { FEW } from "./crowd.ts";
@@ -102,7 +100,7 @@ const JoinRecord = Schema.Struct({
   createdPasskey: Schema.optionalKey(Schema.Boolean),
   /** Only in a code from before `request` also named the approval of one person. */
   approved: Schema.optionalKey(Schema.Boolean),
-  /** The approval of one person or of several that made this code. It works only while that holds (`codeHolds`). */
+  /** The request that made this code. It works only while its approvals hold. */
   request: Schema.optionalKey(Schema.String),
   /** The login that got the code (`Opener`), so the code ends when somebody signs that login out. */
   login: Schema.optionalKey(Schema.String),
@@ -297,35 +295,10 @@ const codeRows = (
 /** Ends the unused code of this request. Whether there was one. */
 export const endCode = (sql: SqlStorage, request: string, now: number): boolean =>
   endCodes(sql, now, (record) => record.request === request).length > 0;
-function usedIn(sql: SqlStorage, request: string): boolean {
-  const ask = store.getAsk(sql, request);
-  return (ask === null ? operationReference(sql, request) : decodeSpec(ask.spec))?.codeUsed === true;
-}
-export function noteUsed(sql: SqlStorage, request: string) {
-  if (store.getAsk(sql, request) === null)
-    return changeReference(sql, request, "json_set(projection,'$.codeUsed',json('true'))");
-  sql.exec("UPDATE asks SET spec=json_set(spec,'$.codeUsed',json('true')) WHERE id=?", request);
-}
-/**
- * Whether the approval that gave a code still holds, by one person or by several (`combined`). A Pause ends such a code,
- * while a code that needed no approval waits for Resume.
- */
-export function codeHolds(
-  sql: SqlStorage,
-  request: string,
-  now: number,
-  combined: (request: string) => boolean,
-): boolean {
-  const ask = store.getAsk(sql, request);
-  if (ask === null) return combined(request);
-  if (pauseModeOf(sql) !== "off") return false;
-  try {
-    return !approvalLapsed(loadGraph(sql), ask, decodeSpec(ask.spec), now, true);
-  } catch (error) {
-    if (isGone(error)) return false;
-    throw error;
-  }
-}
+const usedIn = (sql: SqlStorage, request: string): boolean =>
+  operationReference(sql, request)?.codeUsed === true;
+export const noteUsed = (sql: SqlStorage, request: string) =>
+  changeReference(sql, request, "json_set(projection,'$.codeUsed',json('true'))");
 /** What became of the code that this request gave, for its page. */
 export const codeOf = (sql: SqlStorage, request: string, now = Date.now()): "open" | "used" | "ended" =>
   usedIn(sql, request)

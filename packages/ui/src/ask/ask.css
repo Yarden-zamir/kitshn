@@ -34,33 +34,6 @@ body {
   }
 }
 /* In the Inbox and the map dialog the frame around it is the panel. */
-.ask-head {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 14px 0;
-}
-:not(#root) > .ask > .ask-head > .ask-map,
-:not(#root) > .ask > .ask-head:not(:has(> :not(.ask-map))) {
-  display: none;
-}
-#root > .ask > .ask-head {
-  padding: 5px 7px;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  box-shadow: var(--shadow-sm);
-}
-.ask-count {
-  color: var(--ink);
-  white-space: nowrap;
-  text-align: center;
-}
-.ask-map {
-  margin-left: auto;
-}
 .ask-out {
   flex: none;
   align-self: flex-start;
@@ -71,41 +44,12 @@ body {
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
 }
-.ask-part-note {
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 600;
-}
-.ask-intent {
-  margin: 0;
-  padding: 6px 10px;
-  font-size: 0.9rem;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-  border-left: 3px dashed var(--muted);
-  background: var(--raised);
-  /* A Why of up to 500 characters scrolls in its box, so the approve bar stays on one phone screen. */
-  max-height: 7.5rem;
-  overflow: auto;
-}
-
-.ask-caller-details {
-  overflow-wrap: anywhere;
-  color: var(--muted);
-}
-.ask-caller-details summary {
-  cursor: pointer;
-}
 .ask-op-line {
   flex-wrap: wrap;
   overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.ask-op-name {
-  font-size: 0.9rem;
-  font-weight: 600;
 }
 .ask-cmd {
   margin: 0;
@@ -119,91 +63,7 @@ body {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
-.ask-strips {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-}
-.ask-strips .seg {
-  display: flex;
-}
-.ask-scope {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, auto));
-  gap: 6px;
-}
-.ask-preview {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  margin: 2px 0 0;
-  padding: 6px 9px;
-  color: var(--ink);
-  background: var(--tint);
-  border: var(--bw) dashed var(--border);
-  border-radius: var(--r-ctl);
-}
-.ask-places {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-}
-.ask-place {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 5px;
-  padding: 8px 10px;
-  text-align: left;
-  color: var(--ink);
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  transition:
-    transform 150ms var(--spring),
-    box-shadow 150ms var(--spring);
-}
-.ask-place:hover:not(:disabled) {
-  box-shadow: var(--shadow-sm);
-}
-.ask-place:active:not(:disabled) {
-  transform: translate(2px, 2px);
-  box-shadow: none;
-}
-.ask-place[aria-checked="true"] {
-  color: var(--accent-fg);
-  background: var(--accent);
-  box-shadow: var(--shadow-sm);
-}
-.ask-place[aria-checked="true"] .muted {
-  color: var(--accent-fg);
-}
-.ask-place:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-.ask-place:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
-}
-.ask-place-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-.ask-place-detail {
-  margin-left: auto;
-  font-size: 0.75rem;
-}
-.ask-place-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
 /* Labels are exact lowercase ids: show them as typed. */
-.ask-place-tags .tag:not(.warning),
 .ask-empty .tag {
   font-family: var(--mono);
   text-transform: none;
@@ -249,11 +109,6 @@ body {
   background: var(--stone);
 }
 /* Phone hit targets of at least 36px: the queue arrows and the scope chips. */
-.ask-head .btn.icon,
-.ask-scope .seg button {
-  min-width: 36px;
-  min-height: 36px;
-}
 .ask-note {
   max-width: 30rem;
   margin: 0 auto;
@@ -269,13 +124,6 @@ body:has(.reload-prompt) .ask-body {
   padding-bottom: 64px;
 }
 /* On a phone a label wraps inside its button instead of widening the strip or the page. */
-.ask-strips .seg button {
-  min-width: 0;
-  white-space: normal;
-}
-.ask-scope .seg button {
-  flex: 1 1 auto;
-}
 
 .ask-effects {
   padding: 7px 10px;
@@ -288,9 +136,6 @@ body:has(.reload-prompt) .ask-body {
 }
 ul.ask-effects {
   padding-left: 24px;
-}
-.ask-preview {
-  overflow-wrap: anywhere;
 }
 /* A caller or target name in the Inbox that opens it in Who or on the map. Wraps inside the route on a phone.
    Focus keeps the global ink ring of tokens.css. */

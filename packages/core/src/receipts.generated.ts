@@ -3,7 +3,6 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "action.run",
   "actions.configure",
   "actions.webhook_token",
-  "ask.answer",
   "ask.cancel",
   "backup.restore",
   "backup.run",

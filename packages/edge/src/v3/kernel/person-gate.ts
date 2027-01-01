@@ -140,3 +140,9 @@ export const mapHolders = (graph: Graph, now: number): MemberId[] => [
       .map((wire) => wire.who),
   ),
 ];
+
+/** Two logins of one person. A token in the same account acts for them and does not know what they saw. */
+export const samePerson = (graph: Graph, a: MemberId, b: MemberId) =>
+  isPerson(graph, a) &&
+  isPerson(graph, b) &&
+  (a === b || (graph.identityOf.has(a) && graph.identityOf.get(a) === graph.identityOf.get(b)));

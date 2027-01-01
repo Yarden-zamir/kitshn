@@ -2,7 +2,6 @@
 // that while the run still goes on, so the restart stays in `run_restarts` until GitHub takes it, until the approval is
 // used, or until its time is over. A row belongs to an Ask or to a request through combined approvals, and has a `due`
 // only while kitshn has something left to do.
-import * as store from "../db/store.ts";
 import { GitHubError, NotInstalled, type WorkflowRun } from "../plugins/github-app.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { AskSpec } from "./asks.ts";
@@ -172,15 +171,6 @@ export const hastenCommands = (sql: SqlStorage, now: number): boolean =>
     now,
   ).rowsWritten > 0;
 
-/** The call may still come: nobody used, replaced or withdrew the approval. */
-export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
-  ask.state === "approved" &&
-  ask.expiresAt > now &&
-  spec.usedAt === null &&
-  spec.superseded !== true &&
-  spec.endedByPause !== true &&
-  spec.revoked !== true;
-
 /** A refusal is certain. After any other fault GitHub may have started the run all the same. */
 const isRefusal = (error: unknown) => error instanceof GitHubError && error.status < 500;
 
@@ -311,21 +301,6 @@ async function tryRestart(
 const withoutRuns = ({ runs: _runs, ...rest }: Restart): Restart => rest;
 const withoutAttempt = ({ attempt: _attempt, ...rest }: Restart): Restart => rest;
 
-/**
- * What the page of a request says about the run that waits for it. null: nothing waits. `changed`: the request ended, and
- * only the run can make a new one.
- */
-export function runView(
-  ask: store.Ask,
-  spec: AskSpec,
-  restart: Restart | undefined,
-  now: number,
-  changed: boolean,
-) {
-  const waits = changed || awaitsCall(ask, spec, now);
-  if (!spec.repoRun || spec.repoRun.done || (!spec.exists && (restart?.succeeded || !waits))) return null;
-  return runState(spec.repoRun, restart);
-}
 /** What kitshn does with the run now. */
 export function runState(repoRun: Run, restart: Restart | undefined) {
   const url = `https://github.com/${repoRun.repo}/actions/runs/${encodeURIComponent(repoRun.runId)}`;

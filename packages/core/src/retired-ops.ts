@@ -22,6 +22,10 @@ export const RETIRED_KINDS: ReadonlyMap<string, string> = new Map([
 ]);
 /** Each other operation that left. */
 export const RETIRED: ReadonlyMap<string, string> = new Map([
+  [
+    "ask.answer",
+    "Answer a request on its page, at its askUrl. To take access back, remove its shares one by one with wire.delete.",
+  ],
   ["files.publish", PUBLISH],
   ["files.drop_offline", "Run kitshn send once the machine is connected."],
   ["compose.deploy", WORKER],

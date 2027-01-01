@@ -868,15 +868,6 @@ export function wakeGraphSchema(sql: SqlStorage, revision: string) {
   return wake?.revision === revision ? { version: String(wake.version), additions: ADDITIONS_STAMP } : null;
 }
 
-// A start that found the tables of combined approvals. Nothing takes them away while kitshn runs, so nobody has to ask
-// again. An activation, an update or a return can still be taken back, so the first start after it says so here.
-const activated = new WeakSet<SqlStorage>();
-export const startedActivated = (sql: SqlStorage): boolean => activated.has(storageKey(sql));
-/** The first start of a new kitshn is over, so nothing takes its tables back any more. */
-export function startsActivated(sql: SqlStorage): void {
-  if (!olderKitshn.starts) activated.add(storageKey(sql));
-}
-
 function checkIdentitySchema(sql: SqlStorage) {
   // Prepare against the actual objects. EXPLAIN compiles the DROP without executing it,
   // so even a missing trigger after a partial restore is detected without a catalog scan.
@@ -915,7 +906,7 @@ const domain = `substr(${app},instr(${app},':')+1)`;
 export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${domain},1,instr(${domain}||'/','/')-1)) END`;
 export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
 
-/** An approval that its call can still use, or that made a page which waits for its first files (kernel/ask-keep.ts). */
+/** An approval that its call can still use, or that made a page which waits for its first files. Only the index of `asks` has it. */
 export const WAITING_APPROVALS =
   "state='approved' AND (json_extract(spec,'$.usedAt') IS NULL OR json_extract(spec,'$.publish') IS NOT NULL)";
 /** An approval of new versions of a page for a day. */
@@ -1372,7 +1363,7 @@ export function runAdditions(sql: SqlStorage, additions: readonly Addition[]): v
 export const NOT_CHANGED_OVER = "not-changed-over";
 /** Throws for a kitshn that never changed over, and writes nothing. It runs at each start, so it reads one row. */
 function refuseOlder(sql: SqlStorage, version: number): void {
-  if (olderKitshn.starts || version === 0) return;
+  if (version === 0) return;
   if (version < IDENTITY_SCHEMA_VERSION || sql.exec(CHANGED_OVER).toArray().length === 0)
     throw new Error(NOT_CHANGED_OVER);
 }
@@ -1383,8 +1374,6 @@ export function checkChangedOver(sql: SqlStorage): void {
   const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key=?", V3_VERSION_KEY).toArray();
   refuseOlder(sql, Number(row?.value ?? 0));
 }
-/** Only for the tests of what goes with the older way: a kitshn starts as one before 3.0 did. */
-export const olderKitshn = { starts: false };
 /**
  * Brings the stored data to the form of this version, in one transaction. A new kitshn asks for approvals in the way of
  * 3.0 from here on. One that never changed over to it stays as it is: this throws before it writes anything, so the
@@ -1413,7 +1402,7 @@ export function migrateV3(
     throw new Error(
       `v3 schema version ${from} is older than ${OLDEST_SCHEMA_VERSION}, the oldest one that this code reads`,
     );
-  const starts = requested === undefined && !olderKitshn.starts;
+  const starts = requested === undefined;
   if (starts) refuseOlder(sql, from);
   if (
     !Number.isInteger(target) ||
@@ -1432,10 +1421,7 @@ export function migrateV3(
       )
       .toArray();
     if (stamp?.value === ADDITIONS_STAMP) {
-      if (active) {
-        checkIdentitySchema(sql);
-        activated.add(storageKey(sql));
-      }
+      if (active) checkIdentitySchema(sql);
       const tables = active ? GRAPH_TABLES : GRAPH_TABLES.filter((table) => !isIdentityTable(table));
       // A repair gives another revision, so the next reader looks for itself.
       if (!repairGraphTriggers(storage, tables))

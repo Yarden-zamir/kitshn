@@ -74,19 +74,6 @@ const shares = (
 const state = async (f: Fixture, askId: string) => (await f.op("bot", "ask.read", { askId })).data.state;
 const made = (f: Fixture) =>
   f.sql.exec("SELECT 1 FROM wires WHERE who='shop' AND target_id='app'").toArray().length;
-/** The same call as today: combined approvals are off. */
-const today = async (f: Fixture, call: () => Promise<Answer>) => {
-  f.flags.enabled = false;
-  f.changed();
-  const answer = await call();
-  const approver =
-    answer.askId && f.sql.exec("SELECT approver FROM asks WHERE id=?", answer.askId).one()["approver"];
-  if (answer.askId) f.sql.exec("DELETE FROM asks WHERE id=?", answer.askId);
-  f.flags.enabled = true;
-  f.changed();
-  return { answer, approver };
-};
-
 describe("a share that asks two people now", () => {
   // Two people have to approve, and the two hold too little to do it.
   const TWO_POOR = [approval("jo"), approval("kim")];
@@ -98,7 +85,6 @@ describe("a share that asks two people now", () => {
     shares(f, "two", "garden", TWO_POOR);
     f.changed();
     // Nobody is asked for the same call now.
-    expect((await today(f, () => share(f, { level: "use" }))).answer.askId).toBeUndefined();
     expect((await share(f, { level: "use" })).askId).toBeUndefined();
     await f.approve("maxine", askId).catch(() => null);
     await f.settle();
@@ -183,26 +169,6 @@ describe("whom it asks", () => {
     });
 });
 
-describe("an Undo that gives access back", () => {
-  scenario("is not approved by the one who gets the access", async (f) => {
-    setUp(f);
-    f.grant("garden", "kim", { id: "kims" });
-    f.grant("app", "kim", { id: "back", targetKind: "card", level: "use" });
-    f.grant("garden", "bot", { id: "asks", asks: "kim" });
-    f.changed();
-    const { data } = await f.op("owner", "wire.delete", { wireId: "back" });
-    const undo = () => f.op("bot", "change.undo", { changeId: data.changeId });
-    const old = await today(f, undo);
-    const now = await undo();
-    const asked = await able(f, now.askId);
-    expect({
-      asked,
-      same: now.askId === undefined && now.error?.message === old.answer.error?.message,
-      old: old.approver,
-    }).toMatchObject(old.approver ? { asked: [old.approver] } : { same: true });
-  });
-});
-
 describe("what the caller reads", () => {
   /** Everything that kitshn says to them: the request, the map, History, their inbox and the same call again. */
   const reads = async (f: Fixture, who: string, askId: string, call: () => Promise<Answer>) => {
@@ -284,30 +250,3 @@ scenario(
     });
   },
 );
-
-describe("a repository that asks for a new app", () => {
-  const more = {
-    cardId: undefined,
-    key: "app",
-    driver: "site",
-    hostnames: ["web.example.com"],
-    suggest: { room: "Garden" },
-  };
-  scenario("reads no name of an owner", async (f) => {
-    setUp(f);
-    person(f, "kim", "Kimberley");
-    f.grant("garden", "shop", { id: "shops", asks: "kim" });
-    f.changed();
-    const { cardId: _, ...input } = more;
-    const call = () => f.run("9001", undefined, { name: "deploy.ensure_card", input });
-    const old = await today(f, call);
-    expect(old.answer.askId, JSON.stringify(old.answer)).toBeTruthy();
-    const { askId } = await call();
-    expect(await able(f, askId)).toEqual(["maxine"]);
-    const text = JSON.stringify(
-      (await f.run("9001", undefined, { name: "ask.read", input: { askId } })).data,
-    );
-    const at = text.search(/maxine|kimberley|"kim"/i);
-    expect(at < 0 ? "" : text.slice(Math.max(0, at - 90), at + 60)).toBe("");
-  });
-});

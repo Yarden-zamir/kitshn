@@ -2063,25 +2063,6 @@ test("a new Session key with the same request ID is currently rejected by the re
   });
 });
 
-test("a request from before the update should not depend on undisplayed key names", async (f) => {
-  const { exec } = machine(f);
-  f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
-  store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-  const send = () =>
-    f.run("sam", { exec, identityRequest: undefined, combined: () => null } as object, {}, "exec.run", {
-      cardId: "studio",
-      argv: ["ls"],
-      secrets: ["keys"],
-      wait: true,
-    });
-  const id = pending(await send());
-  const ask = store.getAsk(f.sql, id)!;
-  expect(ask.state).toBe("pending");
-  expect.soft(ask.spec).not.toHaveProperty("command");
-  f.sql.exec('DELETE FROM "values" WHERE card_id=? AND key=?', "keys", "STRIPE_KEY");
-  expect(pending(await send())).toBe(id);
-});
-
 test("approval holds after sign-out but stops at Pause, lockdown or loss of share", async (f) => {
   const { exec, approve } = machine(f);
   const login = await f.login();

@@ -37,62 +37,61 @@ const machine = (f: Fixture) => {
   f.changed();
 };
 
-for (const fails of [false, true])
-  describe(fails ? "a Pause that could not write what it ends" : "a Pause", () => {
-    scenario("ends an Action that runs by itself on approvals", async (f) => {
-      machine(f);
-      const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
-      const run = ["restic", "backup"];
-      const backup = { title: "Nightly backup", level: "control", run, schedule: "0 3 * * *" };
-      await send(f, "actions.configure", { cardId: "nas", actions: { backup } });
-      await cycle(f, fails);
-      f.advance(24 * HOUR);
-      await f.ticks();
-      expect(start).not.toHaveBeenCalled();
-      const [row] = f.sql
-        .exec("SELECT json_extract(projection,'$.standsUntil.why') AS why FROM request_operation_refs")
-        .toArray();
-      expect(row).toEqual({ why: "pause" });
-    });
-    scenario("ends an open look, and what it opened", async (f) => {
-      f.shareAll([
-        {
-          id: "share",
-          targetKind: "room",
-          targetId: "garden",
-          who: "bot",
-          requirements: [approval("owner"), approval("jo")],
-        },
-      ]);
-      f.changed();
-      const read = () => f.op("bot", "jobs.list", { cardId: "app" });
-      const { askId } = await read();
-      await both(f, askId);
-      await read();
-      expect(await read()).toMatchObject({ ok: true });
-      await cycle(f, fails);
-      expect(await read()).toMatchObject({ ok: false, askId: expect.any(String) });
-      const [row] = f.sql
-        .exec(
-          "SELECT json_extract(projection,'$.ended') AS ended FROM request_operation_refs WHERE parent=?",
-          askId!,
-        )
-        .toArray();
-      expect(row).toEqual({ ended: 1 });
-    });
-    scenario("ends an unused join code that rests on approvals, and no other", async (f) => {
-      const codes = () => f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='join'").toArray().length;
-      f.shareAll([{ id: "share", targetKind: "room", targetId: "garden", who: "bot", requirements: TWO }]);
-      f.changed();
-      await send(f, "machine.join", { name: "Attic", roomId: "garden" });
-      expect(await f.op("owner", "machine.join", { name: "Cellar", roomId: "garden" })).toMatchObject({
-        ok: true,
-      });
-      expect(codes()).toBe(2);
-      await cycle(f, fails);
-      expect(codes()).toBe(1);
-    });
+describe("a Pause that could not write what it ends", () => {
+  scenario("ends an Action that runs by itself on approvals", async (f) => {
+    machine(f);
+    const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
+    const run = ["restic", "backup"];
+    const backup = { title: "Nightly backup", level: "control", run, schedule: "0 3 * * *" };
+    await send(f, "actions.configure", { cardId: "nas", actions: { backup } });
+    await cycle(f, true);
+    f.advance(24 * HOUR);
+    await f.ticks();
+    expect(start).not.toHaveBeenCalled();
+    const [row] = f.sql
+      .exec("SELECT json_extract(projection,'$.standsUntil.why') AS why FROM request_operation_refs")
+      .toArray();
+    expect(row).toEqual({ why: "pause" });
   });
+  scenario("ends an open look, and what it opened", async (f) => {
+    f.shareAll([
+      {
+        id: "share",
+        targetKind: "room",
+        targetId: "garden",
+        who: "bot",
+        requirements: [approval("owner"), approval("jo")],
+      },
+    ]);
+    f.changed();
+    const read = () => f.op("bot", "jobs.list", { cardId: "app" });
+    const { askId } = await read();
+    await both(f, askId);
+    await read();
+    expect(await read()).toMatchObject({ ok: true });
+    await cycle(f, true);
+    expect(await read()).toMatchObject({ ok: false, askId: expect.any(String) });
+    const [row] = f.sql
+      .exec(
+        "SELECT json_extract(projection,'$.ended') AS ended FROM request_operation_refs WHERE parent=?",
+        askId!,
+      )
+      .toArray();
+    expect(row).toEqual({ ended: 1 });
+  });
+  scenario("ends an unused join code that rests on approvals, and no other", async (f) => {
+    const codes = () => f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='join'").toArray().length;
+    f.shareAll([{ id: "share", targetKind: "room", targetId: "garden", who: "bot", requirements: TWO }]);
+    f.changed();
+    await send(f, "machine.join", { name: "Attic", roomId: "garden" });
+    expect(await f.op("owner", "machine.join", { name: "Cellar", roomId: "garden" })).toMatchObject({
+      ok: true,
+    });
+    expect(codes()).toBe(2);
+    await cycle(f, true);
+    expect(codes()).toBe(1);
+  });
+});
 
 for (const kind of ["join", "device-invites"] as const)
   scenario(`Resume works beside a code that kitshn cannot read, and ends it (${kind})`, async (f) => {

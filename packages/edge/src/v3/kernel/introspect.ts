@@ -56,7 +56,6 @@ import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
 import { acceptProblem } from "@kitshn/core/attest";
 import {
-  AskSummary,
   CardStatusView,
   CardView,
   CfObjectView,
@@ -89,8 +88,6 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import { refuseOlderCheck, type Registry } from "../plugins/registry.ts";
-import { askView, pendingAsks } from "./asks.ts";
-import { answerableAsks, callerAsks } from "./ask-state.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
@@ -413,23 +410,6 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
 });
 
 type Requests = { readonly mine: StateSummary["myAsks"]; readonly toAnswer: StateSummary["asksToAnswer"] };
-const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId): typeof AskSummary.Type => {
-  const view = askView(ask, graph, now, { viewer });
-  return {
-    id: view.id,
-    callerName: view.callerName,
-    approverName: view.approverName,
-    op: view.op,
-    text: view.text,
-    effects: view.effects,
-    cardId: view.cardId,
-    roomId: view.roomId,
-    intent: view.intent,
-    createdAt: view.createdAt,
-    expiresAt: view.expiresAt,
-  };
-};
-
 export function readStateSummary(
   source: Pick<IntrospectSource, "repos" | "sql" | "registry" | "deployment" | "machine" | "update">,
   graph: Graph,
@@ -494,14 +474,8 @@ export function readStateSummary(
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
     })),
-    asksToAnswer: [
-      ...answerableAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
-      ...requests.toAnswer,
-    ],
-    myAsks: [
-      ...callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
-      ...requests.mine,
-    ],
+    asksToAnswer: requests.toAnswer,
+    myAsks: requests.mine,
   };
 }
 
@@ -986,7 +960,12 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
       cards: graph.cards.size,
       members: graph.members.size,
       wires: graph.wires.size,
-      pendingAsks: pendingAsks(sql, now).length,
+      pendingAsks: sql
+        .exec<{ n: number }>(
+          "SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND expires_at>?",
+          now,
+        )
+        .one().n,
     },
     cloudflare: {
       counts,

@@ -120,10 +120,10 @@ export const inside = (name: string, test: (storage: DurableObjectStorage) => Pr
     ),
   );
 
-export function setup(storage: DurableObjectStorage, on = true) {
+export function setup(storage: DurableObjectStorage) {
   const { sql } = storage;
   migrateV3(storage, "activate-identity");
-  putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
+  putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   for (const id of ["owner", "sam", "jo", "alice"])
     putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
   for (const id of ["r1", "r2"]) putRoom(sql, { id, name: id, parentRoomId: null });

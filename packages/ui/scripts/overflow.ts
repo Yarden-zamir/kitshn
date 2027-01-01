@@ -53,7 +53,6 @@ const LONG_NAMES: readonly (readonly [string, string])[] = [
   ['"ops bot"', `"kitshn test agent's devices"`],
   ['person("dana", "dana")', 'person("dana", "dana.with-a-long-surname@example-organisation.com")'],
   ['"example/riffle"', '"example-org/release-pipeline-deployer"'],
-  ['"example/trek-site"', '"example-org/trek-site-preview-builder"'],
   ['leaf("claude-laptop", "claude-laptop"', 'leaf("claude-laptop", "claude-laptop-of-the-build-machine"'],
   // Without a space or a hyphen, a line can break only inside a word.
   ['"night agent"', '"nightly_backup_verification_and_cleanup_of_previews"'],
@@ -113,63 +112,6 @@ const VISITORS: Readonly<Record<VisitorState, true>> = { some: true, none: true,
 const PANELS = ["Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
 const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
-const ASKS = [
-  "ask-deploy",
-  "ask-prune",
-  "ask-page",
-  "ask-secret",
-  "ask-move-docs",
-  "ask-first-deploy",
-  "ask-first-deploy-sites",
-  "ask-move-to-site",
-  "ask-builds",
-  "ask-wire",
-  "ask-strangers",
-  "ask-share",
-  "ask-app",
-  "ask-room",
-  "ask-device",
-  "ask-client",
-  "ask-job",
-  "ask-member",
-  "ask-delete-secret",
-  "ask-move-many",
-  "ask-go-back",
-  "ask-connect-again",
-  "ask-ten-actions",
-  "ask-long-command",
-  "ask-release-open",
-  "ask-undo-move",
-  "ask-owner-move",
-];
-/** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
-const CALLS = [
-  "ask-actions",
-  "ask-link-repo",
-  "ask-all-keys",
-  "ask-open-door",
-  "ask-remove-app",
-  "ask-site-rollback",
-  "ask-dispatch",
-  "ask-files",
-  "ask-release-files",
-  "ask-release-shares",
-  "ask-release-one",
-  "ask-worker-changes",
-  "ask-worker-same",
-];
-/** Answered requests: the first screen shows what happens with the run that waits. */
-const ANSWERED = [
-  "ask-run-starts",
-  "ask-run-waits",
-  "ask-run-failed",
-  "ask-run-by-hand",
-  "ask-app-exists",
-  "ask-changed",
-  "ask-changed-new",
-  "ask-changed-run",
-  "ask-changed-approved",
-];
 /** The consent page of an app. The end of each id picks what demo-apps.ts shows. */
 const CONNECTS = Object.entries({
   few: "a",
@@ -181,7 +123,15 @@ const CONNECTS = Object.entries({
   none: "0",
   details: "1",
 }).map(([name, end]) => [name, `00000000-0000-4000-8000-00000000000${end}`] as const);
-const REQUESTS = ["request-share", "request-verify", "request-script", "request-script-long"];
+const REQUESTS = [
+  "request-share",
+  "request-verify",
+  "request-asked",
+  "request-run",
+  "request-ran",
+  "request-script",
+  "request-script-long",
+];
 
 /** Opens the card panel of `title`, as capture.ts does. */
 async function openCard(page: Page, title: string) {
@@ -762,7 +712,7 @@ const CHECKS: readonly Check[] = [
   }),
   map("pending-move", async (page) => {
     await page.getByRole("button", { name: /^docs waits to move into Home lab/ }).press("Enter");
-    await page.getByRole("dialog", { name: "Pending move" }).waitFor();
+    await page.locator(".inbox-overlay").getByText("Move docs into Home lab").first().waitFor();
     await firstScreen(page);
   }),
   map("activity", async (page) => {
@@ -1183,26 +1133,7 @@ const CHECKS: readonly Check[] = [
       .first()
       .waitFor();
   }),
-  ...ASKS.map((id): Check => ({
-    name: `ask-${id}`,
-    path: `ask/${id}?demo=1`,
-    open: firstScreen,
-  })),
-  ...CALLS.map((id): Check => ({
-    name: `ask-${id}`,
-    path: `ask/${id}?demo=1`,
-    open: async (page) => {
-      await firstScreen(page);
-      if (await page.locator(".decision-unread").isVisible())
-        throw new Error("what decides does not fit on the first screen");
-    },
-  })),
-  ...ANSWERED.map((id): Check => ({
-    name: id,
-    path: `ask/${id}?demo=1`,
-    open: (page) => page.locator(".decision-outcome").waitFor(),
-  })),
-  ...REQUESTS.map((id): Check => ({ name: id, path: `ask/${id}?demo=1&request=1`, open: firstScreen })),
+  ...REQUESTS.map((id): Check => ({ name: id, path: `ask/${id}?demo=1`, open: firstScreen })),
   ...CONNECTS.map(([name, id]): Check => ({
     name: `connect-${name}`,
     path: `ask/oauth-${id}?demo=1`,
@@ -1262,11 +1193,6 @@ const CHECKS: readonly Check[] = [
       await apps.evaluate((region) => region.scrollIntoView({ block: "end" }));
     }),
   ),
-  {
-    name: "ask-move-details",
-    path: "ask/ask-move-to-site?demo=1",
-    open: (page) => page.getByText("Details", { exact: true }).click(),
-  },
   {
     name: "join",
     path: `join/device#code=${"0123456789abcdef".repeat(2)}`,

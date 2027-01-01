@@ -561,10 +561,10 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Created">{fullTime(item.at)}</Fact>
         <Fact label={item.state === "pending" ? "Expires" : "Expiry"}>{fullTime(item.expiresAt)}</Fact>
       </dl>
-      {item.readable && (item.several || item.state === "pending" || item.grants?.active.length) ? (
+      {item.readable && item.several ? (
         <div className="history-actions">
           <a className="btn sm primary" href={requestHref(item)} target="_blank" rel="noreferrer">
-            {item.several ? "Open request ↗" : "Open Approval ↗"}
+            Open request ↗
           </a>
         </div>
       ) : null}

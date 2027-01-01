@@ -244,13 +244,6 @@
 }
 
 /* A pending move: its headline over its mini matrix (the map dialog, the Inbox and /ask). */
-.pending-diff {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  min-width: 0;
-  font-size: 0.82rem;
-}
 
 /* A chip in a tier row never hides its Member: in a narrow matrix its tags wrap to a second line, and a long name
    wraps inside the chip instead of widening the panel. */

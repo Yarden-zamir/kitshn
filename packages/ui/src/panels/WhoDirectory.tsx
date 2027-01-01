@@ -265,7 +265,6 @@ function Row(props: {
               {account.name}
             </Tag>
           )}
-          {row.pendingAsks > 0 && <Tag tone="warning">{`${row.pendingAsks} ask`}</Tag>}
         </span>
         {(row.holds ?? row.sub) && (
           <span

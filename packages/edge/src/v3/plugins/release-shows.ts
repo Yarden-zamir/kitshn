@@ -71,6 +71,8 @@ export interface ReleaseView {
     readonly headers?: Readonly<Record<string, string>>;
   };
   readonly artifactDigest: string;
+  /** The request also says what goes for good, so it cannot say that nothing changes. */
+  readonly removes?: boolean;
 }
 
 /** The files that decide about more than one address. Only kitshn itself reads them. */
@@ -280,7 +282,9 @@ export function releaseLines(
         ? [deciding(said`Only files change: ${all.counts}. ${rest}`)]
         : all.lines.length > 0
           ? [...all.lines, deciding(rest)]
-          : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
+          : release.removes
+            ? [deciding(said`The app keeps the same files and settings.`)]
+            : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
   const files: ThingFacts = {
     kind: "files",
     name: manifest.files.length === 1 ? "1 file" : `${manifest.files.length} files`,

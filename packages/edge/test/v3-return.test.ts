@@ -151,41 +151,36 @@ const kinds = (sql: SqlStorage) =>
 
 const DONE = { state: "done", code: null };
 
-describe.each([
-  ["without combined approvals", false],
-  ["with combined approvals", true],
-])("a full installation %s", (_name, identity) => {
-  it("comes back closed, and after Resume everybody may do exactly what they could before", async () => {
-    const copy = await fullCopy(identity, undefined, (sql) => store.putMeta(sql, "oauth_apps", "off"));
-    const file = await install(copy.bytes);
-    const object = crypto.randomUUID();
-    expect(await status(object)).toEqual(DONE);
-    await quiet(object);
-    expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("lockdown");
-    // Before Resume nobody but the named owner has a right. What comes back is stored, and shown to that owner. The
-    // views of kitshn keep their Wires, because that owner looks at the map through them.
-    const [before, whole] = await inside(object, (sql) => [rights(sql), wholeGraph(sql).wires.size] as const);
-    expect(new Set(Object.keys(before).map((key) => key.split(" ")[0]))).toEqual(
-      new Set(["leaves", "acts", "ana", "view:list", "view:map"]),
-    );
-    expect(whole).toBeGreaterThan(8);
-    // With combined approvals, machines and Cloudflare read another view of the same Wires.
-    const projected = await inside(object, (sql) =>
-      currentProjection(sql)
-        ?.access("shop" as never, Date.now(), "off")
-        .allow.map(({ externalId }) => externalId),
-    );
-    expect(projected).toEqual(["ana@example.com"]);
-    expect((await resume(object)).ok).toBe(true);
-    expect(await inside(object, (sql) => rights(sql))).toEqual(copy.rights);
-    // A copy holds no request, so its Resume brings none back.
-    for (const table of ["asks", "request_parents"])
-      expect(await inside(object, (sql) => sql.exec(`SELECT 1 FROM ${table}`).toArray())).toEqual([]);
-    expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("off");
-    // An owner turned connected apps off before the copy, so no address opens by itself.
-    expect(await inside(object, (sql) => appsOn(sql))).toBe(false);
-    await vi.waitFor(async () => expect(await fileIsThere(file)).toBe(false));
-  });
+it("comes back closed, and after Resume everybody may do exactly what they could before", async () => {
+  const copy = await fullCopy(true, undefined, (sql) => store.putMeta(sql, "oauth_apps", "off"));
+  const file = await install(copy.bytes);
+  const object = crypto.randomUUID();
+  expect(await status(object)).toEqual(DONE);
+  await quiet(object);
+  expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("lockdown");
+  // Before Resume nobody but the named owner has a right. What comes back is stored, and shown to that owner. The
+  // views of kitshn keep their Wires, because that owner looks at the map through them.
+  const [before, whole] = await inside(object, (sql) => [rights(sql), wholeGraph(sql).wires.size] as const);
+  expect(new Set(Object.keys(before).map((key) => key.split(" ")[0]))).toEqual(
+    new Set(["leaves", "acts", "ana", "view:list", "view:map"]),
+  );
+  expect(whole).toBeGreaterThan(8);
+  // With combined approvals, machines and Cloudflare read another view of the same Wires.
+  const projected = await inside(object, (sql) =>
+    currentProjection(sql)
+      ?.access("shop" as never, Date.now(), "off")
+      .allow.map(({ externalId }) => externalId),
+  );
+  expect(projected).toEqual(["ana@example.com"]);
+  expect((await resume(object)).ok).toBe(true);
+  expect(await inside(object, (sql) => rights(sql))).toEqual(copy.rights);
+  // A copy holds no request, so its Resume brings none back.
+  for (const table of ["asks", "request_parents"])
+    expect(await inside(object, (sql) => sql.exec(`SELECT 1 FROM ${table}`).toArray())).toEqual([]);
+  expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("off");
+  // An owner turned connected apps off before the copy, so no address opens by itself.
+  expect(await inside(object, (sql) => appsOn(sql))).toBe(false);
+  await vi.waitFor(async () => expect(await fileIsThere(file)).toBe(false));
 });
 
 it("lets nobody but the named owner in before Resume, also no other owner of the copy", async () => {
@@ -212,7 +207,7 @@ it("lets nobody but the named owner in before Resume, also no other owner of the
       ["/api/machines", {}],
       ["/api/history", {}],
       ["/api/plugins", {}],
-      ["/api/asks/mine", {}],
+      ["/api/asks/any", {}],
       ["/api/cards/shop/meta", {}],
       ["/op/state.read", post],
       ["/op/pause.set", { method: "POST", body: '{"paused":false}' }],

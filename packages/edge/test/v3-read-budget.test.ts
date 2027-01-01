@@ -28,7 +28,6 @@ import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { Writer } from "../src/v3/kernel/changes.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
@@ -214,7 +213,6 @@ it.each([
       const sql = state.storage.sql;
       if (identity) {
         migrateV3(state.storage, "activate-identity");
-        beginProjectionDrain(sql, 0, true);
       }
       let now = Date.now();
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -1734,34 +1732,7 @@ async function measure(state: DurableObjectState, n: number) {
     expect(await request("op/state.read", {})).toMatchObject({ ok: true });
     expect(alarms).not.toHaveBeenCalled();
     cold.mark("stateRead");
-    store.createAsk(
-      db,
-      {
-        id: "pending-1",
-        caller: "owner",
-        approver: "owner",
-        target: "app0",
-        shape: "card",
-        argsHash: "sample",
-        expiresAt: now + DAY,
-        spec: {
-          op: "diagnostics.read",
-          text: "Inspect app",
-          requirements: [{ targetKind: "card", targetId: "app0", level: "control", op: "diagnostics.read" }],
-          pending: [],
-          usedAt: null,
-          intent: null,
-          requestedDuration: "once",
-          answer: null,
-        },
-      },
-      now,
-    );
     for (const [name, path, input] of [
-      ["pending", "api/asks/pending"],
-      ["mine", "api/asks/mine"],
-      ["ask", "api/asks/pending-1"],
-      ["askRead", "op/ask.read", { askId: "pending-1" }],
       ["devices", "device/machines"],
       ["access", "op/state.access", { cardId: "app0", _passive: true }],
       ["inspect", "op/release.inspect", { cardId: "site1" }],
@@ -2200,13 +2171,9 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   // Keep the older test's extra edits and reads too. The obsolete tab is a separate incident below.
   const http = {
     upload: 5300,
-    pending: 1700,
-    mine: 1400,
     map: 1300,
-    askRead: 800,
     devices: 500,
     inspect: 480,
-    ask: 360,
     access: 340,
     checks: 500,
     history: 100,
@@ -2337,7 +2304,7 @@ it("reads only the pages that a request approved to know which requests stay, ho
     expect(meter.cost().rowsRead).toBeLessThanOrEqual(5);
   }));
 
-it("uses partial indexes for placements, active History and Ask deduplication", () =>
+it("uses partial indexes for placements, active History and restarts", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
     const db = state.storage.sql;
     const plan = (query: string) =>
@@ -2356,14 +2323,6 @@ it("uses partial indexes for placements, active History and Ask deduplication", 
       ).toContain("site_visible");
     const queries = {
       cf_retry: "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
-      asks_release:
-        "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
-      asks_app:
-        "SELECT * FROM asks WHERE json_extract(spec,'$.app')='1:app' ORDER BY created_at DESC LIMIT 1",
-      // The other approvals that a change of an audience carries over (ask-keep.ts).
-      asks_state_expires:
-        "SELECT * FROM asks WHERE state='approved' AND expires_at>1 AND id<>'a' AND shape IN ('release.deploy','card.move')",
-      asks_run: "SELECT id FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1'",
       run_restarts_due: "SELECT * FROM run_restarts WHERE due IS NOT NULL ORDER BY due LIMIT 1",
       jobs_placement:
         "SELECT id FROM jobs WHERE " +

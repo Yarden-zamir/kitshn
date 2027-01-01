@@ -560,7 +560,6 @@ it("takes only the two states from /api/state", () => {
     pauseMode: "off",
     admin: true,
     viewer: "you",
-    pendingAsksCount: 0,
     siteMeta: {},
     recipeNeeds: {},
     cardHealth: {},

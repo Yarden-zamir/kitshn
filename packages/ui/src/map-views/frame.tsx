@@ -32,6 +32,7 @@ import {
   type ViewTiles,
   leftOnMachine,
   neverComesBack,
+  type ViewMove,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -58,8 +59,6 @@ import {
 } from "../lib/page-questions.ts";
 import type { Placed } from "../rooms/layout.ts";
 import type { PluginOpName } from "../lib/op.ts";
-import type { AskAnswer, AskView } from "../ask/model.ts";
-import type { AskSource } from "../ask/source.ts";
 import type { MovingRequest } from "../ask/use-identity.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
@@ -84,14 +83,7 @@ import { LensMenu } from "../rooms/LensMenu.tsx";
 import { MoveTo } from "../rooms/MoveTo.tsx";
 import { organize, organizeGate } from "../rooms/organize.ts";
 import { accessPending, type PendingAction } from "../rooms/pending-actions.ts";
-import {
-  pendingMoves,
-  requestedMoves,
-  shownMove,
-  subjectName,
-  type PendingMove,
-} from "../rooms/pending-moves.ts";
-import { PendingMoveDialog, answerMove as answerMoveAsk } from "../rooms/PendingMoves.tsx";
+import { requestedMoves, shownMove } from "../rooms/pending-moves.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import { moveCards, undoable, type useRooms, type ViewNotice } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
@@ -217,11 +209,7 @@ export interface FrameFacts {
    * them only goes to Private. Pause and the card creation gate apply to both.
    */
   readonly onDrop: (roomId: RoomId, taken: TakenDrop) => void;
-  /** The pending Asks that the viewer answers: a move among them shows in the view. */
-  readonly asksToAnswer?: readonly AskView[];
-  /** The pending Asks that the viewer made: a move among them shows in the view, and the viewer can cancel it. */
-  readonly myAsks?: readonly AskView[];
-  /** The same moves among the requests of combined approvals. A tap opens one in the Inbox. */
+  /** The open requests of the viewer: a move among them shows in the view, and a tap opens it in the Inbox. */
   readonly requested?:
     | {
         readonly mine: readonly MovingRequest[];
@@ -229,10 +217,6 @@ export interface FrameFacts {
         readonly open: (id: AskId) => void;
       }
     | undefined;
-  /** Answers an Ask from a view. Without it, the move dialog offers no Approve or Deny. */
-  readonly askSource?: AskSource;
-  /** An Ask was answered or cancelled from a view: re-read the Asks. */
-  readonly onAsksChanged?: () => void;
   /** What Health says now, "Fix now" first. */
   readonly issues?: readonly Issue[];
   /** The env of the apps, which the page reads once for Health and every view (`useEnvChecks`). */
@@ -277,7 +261,6 @@ export interface Arranged {
   readonly rooms: ViewTiles["rooms"];
 }
 
-const NO_ASKS: readonly AskView[] = [];
 const NO_ACTIONS: readonly PendingAction[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ISSUES: readonly Issue[] = [];
@@ -330,7 +313,7 @@ const nameOf = (graph: Graph, of: ViewSubject): string | undefined => {
 };
 
 /** The facts of a view (view-facts.ts of core), from what the page holds. */
-function useFacts(facts: FrameFacts, moves: readonly PendingMove[]) {
+function useFacts(facts: FrameFacts, moves: readonly ViewMove[]) {
   const { graph, snapshot, now, activity, store } = facts;
   const { admin: complete, viewer, approvers, looks } = snapshot;
   const { cardHealth: health, cardAlerts: alerts, recipeNeeds: needs, placements } = snapshot;
@@ -444,9 +427,7 @@ export function ViewFrame({
   const pausedHere = useSyncExternalStore(watchQuestions, () => isPausedView(by));
   // Whoever goes to another view answers the questions of this one with no.
   useEffect(() => () => endQuestions((question) => question.view?.id === by), [by]);
-  const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon } = facts;
-  const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
-  const myAsks = facts.myAsks ?? NO_ASKS;
+  const { onOpenHistory, onInspectMember, onChangeIcon } = facts;
   const actions = facts.actions ?? NO_ACTIONS;
   const frame = useRef<HTMLDivElement>(null);
   /** A view can hold `ask` for as long as it likes: it always works with what the last render knew (`serve`). */
@@ -455,11 +436,8 @@ export function ViewFrame({
 
   // --- what a view reads ------------------------------------------------------------------------------------
   const pending = useMemo(
-    () => [
-      ...pendingMoves(graph, asksToAnswer, myAsks, now),
-      ...requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS, now),
-    ],
-    [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
+    () => requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS, now),
+    [graph, now, requested?.mine, requested?.toAnswer],
   );
   const { shown: viewFacts, addresses } = useFacts(facts, pending);
   const settings = useSettings();
@@ -678,19 +656,6 @@ export function ViewFrame({
     moving?.chosen("refused");
     setMoving(null);
   }, [nothingToMove, moving]);
-  /** The Ask of the pending move whose dialog is open. */
-  const [openMoveId, setOpenMoveId] = useState<AskId | null>(null);
-  const openMove = pending.find((move) => move.ask.id === openMoveId);
-  const answerMove = async (move: PendingMove, input: AskAnswer) => {
-    if (!askSource) return;
-    store.setNotice(await answerMoveAsk(askSource, move, input));
-    onAsksChanged?.();
-  };
-  const cancelMove = async (move: PendingMove) => {
-    const result = await store.run("ask.cancel", { askId: move.ask.id });
-    if (result.ok) store.setNotice(`Cancelled the move of ${subjectName(move.subject)}.`);
-    onAsksChanged?.();
-  };
   /** The places as the last render drew them, for tiles that land later. */
   const drawnTiles = useRef({ graph, layout });
   useInsertionEffect(() => {
@@ -952,10 +917,8 @@ export function ViewFrame({
         return "done";
       }
       case "open-request": {
-        const move = pending.find((each) => each.ask.id === request.askId);
-        if (!move) return { refused: GONE };
-        if (move.view === null) requested?.open(request.askId);
-        else setOpenMoveId(request.askId);
+        if (!pending.some((each) => each.ask.id === request.askId)) return { refused: GONE };
+        requested?.open(request.askId);
         return "done";
       }
       case "menu":
@@ -1249,19 +1212,6 @@ export function ViewFrame({
           naming={naming}
           onRename={(name) => void ask({ ...renameOf(naming.of, name), screen })}
           onClose={() => setNaming(null)}
-        />
-      )}
-      {openMove && (
-        <PendingMoveDialog
-          move={openMove}
-          graph={graph}
-          complete={snapshot.admin}
-          viewer={snapshot.viewer}
-          now={now}
-          onAnswer={answerMove}
-          onCancel={cancelMove}
-          canAnswer={askSource !== undefined}
-          onClose={() => setOpenMoveId(null)}
         />
       )}
       {moving && firstMoving && (

@@ -10,7 +10,6 @@ import {
   commandPage,
   isRecord,
   nextPlainTime,
-  labelOf,
   type Access,
   type AskThing,
   type ThingKind,
@@ -19,7 +18,6 @@ import {
 } from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
-import { targetName, wants, type AskView } from "./model.ts";
 
 type Command = NonNullable<RequestView["command"]>;
 
@@ -372,52 +370,6 @@ export const changesOf = (decision: AskDecision): readonly string[] =>
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/**
- * The text of the call with names in place of ids, only where the Worker says that kitshn put the target (`askText`).
- * Anywhere else the same word is text of the caller, such as a part of a command. Details keep the exact text.
- */
-function named({ command, spots = [], card, room }: AskView): string {
-  let text = "";
-  let from = 0;
-  for (const { at, length, is } of spots) {
-    const target = is === "card" ? card : room;
-    const shown = command.slice(at, at + length);
-    if (!target || (shown !== target.id && shown !== labelOf(target.name, target.id))) continue;
-    text += command.slice(from, at) + target.name;
-    from = at + length;
-  }
-  return text + command.slice(from);
-}
-
-/** One sentence that says what happens. `whole`: it is the full text of the call, so nothing else must show it. */
-export function sentenceOf(ask: AskView): { readonly text: string; readonly whole: boolean } {
-  const part = (text: string) => ({ text, whole: false });
-  const target = targetName(ask);
-  if (ask.deploy?.transition) return part(`Move ${target} to a Site`);
-  if (ask.deploy && ask.card && !ask.part) return part(`Create ${target}`);
-  if (ask.decision.headline !== null) return { text: ask.decision.headline, whole: true };
-  const text = named(ask);
-  if (text.length <= 110 && !text.includes("\n") && !text.startsWith(ask.op))
-    return { text: capital(text), whole: true };
-  return part(capital(wants(ask)));
-}
-
-/** The blocks that the approver must have on screen before Approve works. */
-export function mustsOf(ask: AskView): Must[] {
-  const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
-  if (hasRows(ask.decision))
-    return [inputsOf(ask.decision), ...rowsOf(ask.decision, ask.op), ...careOf(ask.decision)];
-  // What a view of kitshn does comes before who else can change that.
-  const { view } = ask.decision;
-  return [
-    ...(view ? [inputsOf(ask.decision)] : []),
-    differsOf(ask.decision),
-    ...warningsOf(ask.decision),
-    { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },
-    ...(view ? [] : [inputsOf(ask.decision)]),
-  ];
-}
-
 /** Whether Undo in History takes all of the change back. */
 export const undoable = ({ undo, lines }: AskDecision) =>
   undo === "history" && !lines.some((line) => line.kind === "final" || isUnread(line));
@@ -464,25 +416,3 @@ export const exactEnd = (access: Access | null): string | null =>
   access === null || typeof access === "string" || !("until" in access)
     ? null
     : `${new Date(access.until).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })} · ${new Date(access.until).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-
-/**
- * What the approver read. When it differs from what the Worker holds now, the request changed and takes no decision
- * until the approver looks again. `review` covers the access behind the texts, such as a new member of a group, and
- * `choices` a machine that came, went or lost its guard.
- */
-export const revisionOf = (ask: AskView): string =>
-  JSON.stringify([
-    ask.review,
-    ask.op,
-    ask.command,
-    ask.decision,
-    ask.level,
-    ask.needsPasskey,
-    ask.oneUse,
-    ask.newVersions,
-    ask.requested,
-    ask.caller.id,
-    ask.card?.id,
-    ask.deploy,
-    ask.choices?.map((each) => [each.id, each.label, each.canApprove, each.composeGuard]),
-  ]);

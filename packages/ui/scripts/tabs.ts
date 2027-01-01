@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type BrowserContextOptions, type Page, type WebSocketRoute, chromium } from "playwright";
-import { askBody, stateBody } from "../src/lib/kernel-fixture.ts";
+import { identityAnswer, requestBody, stateBody } from "../src/lib/kernel-fixture.ts";
 import { IDLE_MS, LOGIN_COOLDOWN_MS, RULES_IDLE_MS, SETTLE_MS } from "../src/lib/reload.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" } } });
@@ -70,7 +70,7 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
     Object.defineProperty(document, "visibilityState", { get: () => (hidden() ? "hidden" : "visible") });
     Object.defineProperty(document, "hidden", { get: hidden });
   });
-  await context.routeWebSocket(/\/ws(\?|$)/, (socket) => {
+  await context.routeWebSocket(/(\/ws|\/api\/identity\/events)(\?|$)/, (socket) => {
     sockets.add(socket);
     socket.onClose(() => sockets.delete(socket));
   });
@@ -81,7 +81,13 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
     requests.push(pathname);
     const file = (build: Build, name: string) => {
       const type = TYPES[name.split(".").at(-1) as keyof typeof TYPES];
-      return route.fulfill({ contentType: type, body: rename(build, dist(name).toString()) });
+      const text = dist(name).toString();
+      // The request page signs in by itself, and the page says that it can.
+      const html =
+        name === "ask.html"
+          ? text.replace("<head>", '<head><meta name="kitshn-identity" content="1">')
+          : text;
+      return route.fulfill({ contentType: type, body: rename(build, html) });
     };
     if (pathname === "/" || pathname.startsWith("/ask/")) {
       loads += 1;
@@ -101,12 +107,11 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
       return route.fulfill({ status: 403, headers: { "Kitshn-Identity": "on" }, json: {} });
     if (pathname === "/api/state")
       return route.fulfill({ headers: { "Kitshn-Identity": "off" }, json: { ...stateBody(), admin: true } });
-    if (pathname === "/api/asks/ask-1") return route.fulfill({ json: ask });
-    if (pathname === "/api/asks/pending") return route.fulfill({ json: { asks: [ask] } });
-    if (pathname.startsWith("/api/asks")) return route.fulfill({ json: { asks: [] } });
+    const answer = identityAnswer(origin, pathname, ask);
+    if (answer) return route.fulfill({ headers: { "Kitshn-Identity": "on" }, json: answer });
     return route.fulfill({ status: 404, json: {} });
   });
-  const ask = askBody({ expiresAt: Date.now() + 86_400_000 });
+  const ask = requestBody();
   const ready = () => page.getByText("Riffle").first().waitFor();
   const settle = () => page.waitForTimeout(150);
   const pass = async (ms: number) => {
@@ -239,7 +244,7 @@ const BOTH: Readonly<Record<string, (tab: Tab) => Promise<void>>> = {
     requests.length = 0;
     for (let turn = 0; turn < 50; turn += 1) {
       send({ type: "graph.changed", changeId: `change-${turn}` });
-      send({ type: "ask.created", askId: "ask-1" });
+      send({ type: "identity.changed" });
     }
     await pass(60_000);
     assert.deepEqual(requests, []);
@@ -254,22 +259,15 @@ const BOTH: Readonly<Record<string, (tab: Tab) => Promise<void>>> = {
   },
 };
 
-/** Work outside a dialog that only this tab holds: the notes of a card, and a picked duration of an Ask. */
-const DRAFTS = {
-  "/": {
-    start: async (page: Page) => {
-      await page.getByRole("button", { name: /^Riffle, / }).click();
-      await page.getByRole("textbox", { name: /Notes/ }).fill("Feeds for the family");
-    },
-    kept: (page: Page) => page.getByRole("textbox", { name: /Notes/ }).inputValue(),
-    value: "Feeds for the family",
+/** Work outside a dialog that only this tab holds: the notes of a card. */
+const DRAFT = {
+  start: async (page: Page) => {
+    await page.getByRole("button", { name: /^Riffle, / }).click();
+    await page.getByRole("textbox", { name: /Notes/ }).fill("Feeds for the family");
   },
-  "/ask/ask-1": {
-    start: (page: Page) => page.getByRole("button", { name: "24 hours" }).click(),
-    kept: (page: Page) => page.getByRole("button", { name: "24 hours" }).getAttribute("aria-pressed"),
-    value: "true",
-  },
-} as const;
+  kept: (page: Page) => page.getByRole("textbox", { name: /Notes/ }).inputValue(),
+  value: "Feeds for the family",
+};
 
 const newScreen = async (page: Page) => {
   await page.keyboard.press("Control+k");
@@ -345,11 +343,11 @@ const MAP: typeof BOTH = {
 };
 
 const cases = [
-  ...(["/", "/ask/ask-1"] as const).map((path) => ({
+  {
     name: "the button warns about a draft, and only the person can lose it",
-    path,
-    async run({ page, deploy, show, pass, loads, build, prompt }: Tab) {
-      const { start, kept, value } = DRAFTS[path];
+    path: "/",
+    run: async ({ page, deploy, show, pass, loads, build, prompt }: Tab) => {
+      const { start, kept, value } = DRAFT;
       await start(page);
       await deploy();
       await prompt.click();
@@ -363,7 +361,7 @@ const cases = [
       await page.getByRole("button", { name: "Lose it and reload" }).click();
       assert.equal(await build(), "b");
     },
-  })),
+  },
   ...Object.entries(BOTH).flatMap(([name, run]) => ["/", "/ask/ask-1"].map((path) => ({ name, path, run }))),
   ...Object.entries(MAP).map(([name, run]) => ({ name, path: "/", run })),
 ];
@@ -406,7 +404,8 @@ try {
               const file = (label: string) =>
                 resolve(args.out!, `${name}-${width}-${colorScheme}${label}.png`);
               await page.screenshot({ path: file("") });
-              await DRAFTS[path].start(page);
+              if (path !== "/") return;
+              await DRAFT.start(page);
               await prompt.click();
               await page.getByText(/You have unfinished work here/).waitFor();
               await page.screenshot({ path: file("-draft") });

@@ -8,7 +8,6 @@ import { canonicalJson, scheduleWords, type Graph, type MemberId, type Requireme
 import { evaluateRule } from "./acting.ts";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { APPROVED_MOVES, APPROVED_PAGES, OLD_MACHINE_STAYS, RELEASE_REQUEST } from "../db/schema.ts";
-import { identityEnabled } from "../db/store.ts";
 import { changeReference, operationReference, readOnce, type Projection } from "./operation-references.ts";
 
 /** Whether something else than a person at a button starts it. Only such an Action rests on approvals. */
@@ -38,7 +37,7 @@ export interface StandingEnd {
 const write = (sql: SqlStorage, id: string, path: string, value: unknown) =>
   changeReference(sql, id, "json_set(projection,?,json(?))", path, JSON.stringify(value));
 const projectionOf = (sql: SqlStorage, id: string | undefined): Projection | null =>
-  id === undefined || !identityEnabled(sql) ? null : operationReference(sql, id);
+  id === undefined ? null : operationReference(sql, id);
 
 /** How this Action ended, or null while it runs. Missing: nobody knows its request any more. */
 export const standingEnd = (sql: SqlStorage, id: string, name: string) => endIn(projectionOf(sql, id), name);
@@ -136,31 +135,26 @@ export function countDropped(sql: SqlStorage, id: string, name: string, dropped:
 
 /** The requests that Actions rest on, also those that ended: the card still says who approved it and why it ended. */
 export const standingRequests = (sql: SqlStorage): readonly string[] =>
-  identityEnabled(sql)
-    ? sql
-        .exec<{ id: string }>(`SELECT parent AS id FROM request_operation_refs WHERE ${STANDING}`)
-        .toArray()
-        .map(({ id }) => id)
-    : [];
+  sql
+    .exec<{ id: string }>(`SELECT parent AS id FROM request_operation_refs WHERE ${STANDING}`)
+    .toArray()
+    .map(({ id }) => id);
 
 /**
  * The requests that something still reads whole, so they outlive the others: those of Actions, and the one that approved
  * the live version of a page. The page of the next version says who can open it since then.
  */
-export const keptRequests = (sql: SqlStorage): readonly string[] =>
-  identityEnabled(sql)
-    ? [
-        ...standingRequests(sql),
-        ...sql
-          .exec<{ id: string }>(
-            `SELECT ${RELEASE_REQUEST} AS id FROM site_releases WHERE ${APPROVED_PAGES}
+export const keptRequests = (sql: SqlStorage): readonly string[] => [
+  ...standingRequests(sql),
+  ...sql
+    .exec<{ id: string }>(
+      `SELECT ${RELEASE_REQUEST} AS id FROM site_releases WHERE ${APPROVED_PAGES}
              UNION ALL SELECT ${RELEASE_REQUEST} FROM site_releases WHERE ${APPROVED_MOVES}
                AND ${OLD_MACHINE_STAYS}`,
-          )
-          .toArray()
-          .map(({ id }) => id),
-      ]
-    : [];
+    )
+    .toArray()
+    .map(({ id }) => id),
+];
 
 /** One Action ends, and the others of its request go on. */
 export function endStanding(sql: SqlStorage, id: string, name: string, end: StandingEnd): boolean {
@@ -324,7 +318,6 @@ export function endLostStanding(
     readonly named: () => ReadonlyMap<string, readonly Named[]>;
   },
 ): boolean {
-  if (!identityEnabled(sql)) return false;
   const all = sql
     .exec<{ id: string; over: number }>(
       `SELECT parent AS id, json_type(projection,'$.standsUntil') IS NOT NULL AS over FROM request_operation_refs

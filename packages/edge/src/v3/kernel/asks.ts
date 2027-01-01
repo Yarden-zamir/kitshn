@@ -1,13 +1,11 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
-import type { RequestView } from "@kitshn/core/client";
 import { operationSet } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
   describedConditions,
   isGuest,
-  type AskingApp,
   type AskNames,
   said,
   Said,
@@ -43,10 +41,6 @@ import {
   PRIVATE_ROOM_ID,
   KITSHN_ROOM_ID,
   showValue,
-  isZoneCard,
-  isValueReadOp,
-  SECRETS_READ_ALL,
-  VALUES_READ_ALL,
   type Target,
   type Wire,
   type WireId,
@@ -69,27 +63,15 @@ import {
   cardTarget,
   leftOnMachine,
   machinePlace,
-  covers,
-  evaluateAnswer,
   evaluateRule,
   leavesOf,
   receivesWire,
-  allowsOwnRequest,
-  mayApprove,
-  principalOf,
-  refusalSentence,
   targetKey,
-  type AnswerRequest,
-  type AskId,
   type CardId,
-  type GrantShape,
   type Graph,
   type MemberId,
   type RoomId,
-  type Refusal,
-  type Refuse,
   type Requirement,
-  type Run,
   atLeast,
   isFullGrant,
   type Inherited,
@@ -114,31 +96,15 @@ import {
 } from "./request-impact.ts";
 import { type Names, policyWire, shareLines } from "../sharing/share-text.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
 import { computerBehind } from "./machine-client.ts";
-import {
-  fittingPlaces,
-  knownRepo,
-  runOnText,
-  type PlaceCandidate,
-  type PlaceRuntimeInfo,
-} from "./placement.ts";
+import { fittingPlaces, knownRepo, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
-import { SuggestedWireView, cardRooms, suggestedFor, suggestsSignedIn } from "./suggest.ts";
-import { canAnswer, isPerson } from "./person-gate.ts";
+import { SuggestedWireView, cardRooms } from "./suggest.ts";
+import { isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { isNewDomain, ofDomain } from "./domain-needs.ts";
-import { type Hides, publicName, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
-import {
-  STARTS_WITH_CALL,
-  recipientViews,
-  type RecipientView,
-  shareEffects,
-  shareGrant,
-  shareHolders,
-  type Sees,
-} from "./share.ts";
+import { type Hides, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
+import { STARTS_WITH_CALL, shareEffects, shareGrant, shareHolders, type Sees } from "./share.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -590,197 +556,6 @@ export const requirementsText = (op: string, requirements: readonly Requirement[
 
 export { sha256Hex } from "../shared/sha256.ts";
 
-/** The approved Ask of this exact call whose one-shot re-send has not run yet. */
-export function unusedApproval(
-  sql: SqlStorage,
-  key: { caller: MemberId; op: string; argsHash: string },
-  now: number,
-): store.Ask | null {
-  const [row] = sql
-    .exec<{ id: string }>(
-      // "+" keeps SQLite from the index of the states, where it reads each approval that did not expire.
-      `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-         AND json_extract(spec,'$.superseded') IS NULL AND json_extract(spec,'$.endedByPause') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND +expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
-       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-      key.caller,
-      key.op,
-      key.argsHash,
-      now,
-    )
-    .toArray();
-  return row === undefined ? null : store.getAsk(sql, row.id);
-}
-
-/** Whether this caller already made exactly this call on an approval, so its outcome tells the caller nothing new. */
-export const ranOnApproval = (
-  sql: SqlStorage,
-  key: { readonly caller: MemberId; readonly op: string; readonly argsHash: string },
-): boolean =>
-  sql
-    .exec(
-      `SELECT 1 FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-         AND json_extract(spec, '$.usedAt') IS NOT NULL LIMIT 1`,
-      key.caller,
-      key.op,
-      key.argsHash,
-    )
-    .toArray().length > 0;
-
-/**
- * The request whose approval made exactly this call already, with its answer. `linked`: the request that an earlier try
- * of the same command made. Any other one counts only while its Wires stand as it made them, because the same call after
- * somebody took them away is a new request.
- */
-export function appliedRequest(
-  sql: SqlStorage,
-  graph: Graph,
-  key: { readonly caller: MemberId; readonly op: string; readonly argsHash: string },
-  linked: string | undefined,
-  now: number,
-): { readonly id: AskId; readonly data: unknown } | null {
-  const id =
-    linked ??
-    sql
-      .exec<{ id: string }>(
-        `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-           AND json_extract(spec, '$.applied') IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-        key.caller,
-        key.op,
-        key.argsHash,
-      )
-      .toArray()[0]?.id;
-  const ask = id === undefined ? null : store.getAsk(sql, id);
-  if (ask === null || ask.caller !== key.caller) return null;
-  const spec = decodeSpec(ask.spec);
-  if (spec.applied === undefined) return null;
-  const made = linked === undefined ? grantStatus(graph, key.caller, spec, now) : null;
-  if (linked === undefined && (!made || made.active.length < made.wireIds.length)) return null;
-  return { id: ask.id as AskId, data: spec.applied.data };
-}
-
-/** Keeps what the page said about the repository, in the same transaction as the answer. */
-export function keepRepoLine(sql: SqlStorage, graph: Graph, ask: store.Ask): void {
-  const known = repoLine(graph, decodeSpec(ask.spec));
-  if (known !== null)
-    sql.exec("UPDATE asks SET spec=json_set(spec,'$.newApp.known',?) WHERE id=?", known.text, ask.id);
-}
-
-/** The call came, so its run needs no other start. */
-export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
-  sql.exec("UPDATE asks SET spec = json_set(spec, '$.usedAt', ?) WHERE id = ?", now, id);
-  endRestart(sql, id);
-}
-
-/** For each thing that a call needs, one share of the caller: one that allows it, else one that asks this approver. */
-function sharesOf(graph: Graph, ask: store.Ask, spec: AskSpec, now: number): string[] {
-  const leaves = callerLeaves(graph, ask.caller as MemberId);
-  const ids = spec.requirements.flatMap((need) => {
-    const [share] = effectiveAudience(graph, need, now)
-      .grants.filter(
-        (grant) =>
-          leaves.has(grant.leafId) &&
-          covers(grant, need, grant.asks !== null || spec.callerPasskey === true) &&
-          (grant.asks === null || grant.asks === ask.approver),
-      )
-      .sort(
-        (a, b) =>
-          Number(a.asks !== null) - Number(b.asks !== null) || (a.source.wireId < b.source.wireId ? -1 : 1),
-      );
-    return share ? [share.source.wireId] : [];
-  });
-  return [...new Set(ids)];
-}
-
-/**
- * From the start of a deploy on, its record compares the settings of the card, and no share ends it but the ones that it
- * runs on (`approval/bound-parts`). The approval keeps who asked and who approved, and the rest.
- */
-export function bindStarted(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
-  const ask = store.getAsk(sql, id)!;
-  const old = decodeSpec(ask.spec);
-  const spec = { ...old, shares: sharesOf(graph, ask, old, now) };
-  sql.exec(
-    "UPDATE asks SET spec=json_set(spec,'$.shares',json(?),'$.answer.review',?) WHERE id=?",
-    JSON.stringify(spec.shares),
-    reviewKey(graph, ask, spec, now, spec.answer),
-    id,
-  );
-}
-
-/** Records who answered and with which window, in the same transaction as the answer. */
-export function recordAnswer(sql: SqlStorage, id: AskId, answer: NonNullable<AskSpec["answer"]>): void {
-  sql.exec(
-    "UPDATE asks SET spec = json_set(spec, '$.answer', json(?)) WHERE id = ?",
-    JSON.stringify(answer),
-    id,
-  );
-}
-
-/** Every pending Ask that has not expired, oldest first. */
-export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
-  return sql
-    .exec<{ id: string }>(
-      "SELECT id FROM asks WHERE state = 'pending' AND expires_at > ? ORDER BY created_at, id",
-      now,
-    )
-    .toArray()
-    .flatMap((row) => store.getAsk(sql, row.id) ?? []);
-}
-
-/**
- * Run or Refuse for an approval of an Ask: `evaluateAnswer` of each Wire that it grants, or of none for a one-shot
- * approval. `ask.answer` and `askView` both read it, so the Approval page knows what the answer will need.
- */
-export function answerVerdict(
-  graph: Graph,
-  request: Omit<AnswerRequest, "grant">,
-  grants: readonly GrantShape[],
-  now: number,
-): Run | Refuse {
-  const verdicts =
-    grants.length === 0
-      ? [evaluateAnswer(graph, { ...request, grant: null }, now)]
-      : grants.map((grant) => evaluateAnswer(graph, { ...request, grant }, now));
-  return verdicts.find((verdict) => verdict.verdict === "refuse") ?? { verdict: "run" };
-}
-
-/** The approval runs only on the passkey route: it is refused without a passkey and runs with one. */
-export const answerNeedsPasskey = (
-  graph: Graph,
-  request: Omit<AnswerRequest, "grant" | "passkey">,
-  grants: readonly GrantShape[],
-  now: number,
-): boolean =>
-  answerVerdict(graph, { ...request, passkey: false }, grants, now).verdict === "refuse" &&
-  answerVerdict(graph, { ...request, passkey: true }, grants, now).verdict === "run";
-
-export interface AskViewOptions {
-  readonly viewer?: MemberId;
-  readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
-  /** The request that took the place of this one, when the viewer may read it. */
-  readonly newer?: string | null;
-  /** The connected app that asks, for this viewer. */
-  readonly app?: AskingApp | null;
-  /** How kitshn starts the workflow run again (`restartOf`). Missing: it does not, or this is a list. */
-  readonly restart?: Restart | undefined;
-  /** What became of the button press that asked (`pressed`). */
-  readonly press?: Pick<RequestView, "ran" | "why"> | null;
-  /** Why nothing leads to the call any more (`endOf`). A list of open requests leaves it out. */
-  readonly ended?: "changed" | "paused" | "time" | null;
-}
-
-export interface AskPlaceChoice {
-  readonly id: CardId;
-  readonly label: string;
-  readonly detail: string;
-  /** The names of the Member sets that hold the machine. */
-  readonly sets: readonly string[];
-  readonly online: boolean;
-  readonly canApprove: boolean;
-  /** Whether the connected daemon enforces the Compose containment guard (`K-818`, protocol 4.6). */
-  readonly composeGuard?: boolean;
-}
-
 /** What the approver answers for: the first requirement that waits for them. */
 export const askTarget = (spec: Pick<AskSpec, "pending" | "requirements">): Requirement | undefined =>
   spec.pending[0]?.requirement ?? spec.requirements[0];
@@ -822,243 +597,6 @@ export const typedFor = (
   return (value) => withoutAddresses(value, hides);
 };
 
-/**
- * Whoever asked for a new app does not learn from their own request whether kitshn has its domain. Whoever decides reads
- * the lines, so they read this too.
- */
-function domainStaysHidden(
-  graph: Graph,
-  ask: store.Ask,
-  spec: AskSpec,
-  viewer: MemberId | undefined,
-  now: number,
-) {
-  return (
-    spec.op === "deploy.ensure_card" &&
-    viewer === ask.caller &&
-    decisionDetails(graph, ask, spec, viewer, now).effects.length === 0 &&
-    // Somebody who can approve their own request may give the domain, so they read all of it.
-    approvalProblem(graph, ask, viewer, now) !== null
-  );
-}
-/** For how long they asked. A new domain is only for once, and that would tell the domain apart. */
-export const durationFor = (...of: Parameters<typeof domainStaysHidden>) =>
-  of[2].oneUse && !domainStaysHidden(...of) ? "once" : of[2].requestedDuration;
-
-/**
- * The Ask as the Approval UI reads it, with the names it shows, so `/ask/<askId>` renders without `/api/state`. Only
- * the caller and the approvers read it. A Member, card or Room that is gone shows its id. When the Ask carries
- * `placeCriteria`, matching machines are resolved LIVE from the current graph and machine status so a machine added to
- * a set appears immediately on existing pending Asks.
- */
-export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
-  const spec = decodeSpec(ask.spec);
-  const caller = graph.members.get(ask.caller);
-  const main = askTarget(spec);
-  if (main === undefined) throw new Error(`Ask ${ask.id} has no requirement`);
-  const card = main.targetKind === "card" ? (graph.cards.get(main.targetId) ?? null) : null;
-  const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);
-  const room = roomId === null ? null : (graph.rooms.get(roomId) ?? null);
-  let choices: AskPlaceChoice[] | null = null;
-  if (spec.placeCriteria !== undefined) {
-    choices = placesFor(graph, spec, options?.machineStatus).map((place) => {
-      const canApprove =
-        options?.viewer === undefined || holds(graph, options.viewer, onPlace(spec, place.id), now);
-      return {
-        id: place.id,
-        label: place.name,
-        detail: place.os ?? (place.online ? "online" : "offline"),
-        sets: [...place.sets],
-        online: place.online,
-        canApprove,
-        ...(place.composeGuard === undefined ? {} : { composeGuard: place.composeGuard }),
-      };
-    });
-  }
-  // Known limit: this checks a one-shot approval of the Ask's own requirements. A picked machine or Room, the defaults
-  // of a first deploy (new Room, new Members, approved Wires), or the Wire of a timed approval can still need a passkey
-  // at answer time; the page then retries on the passkey route in one click. Revisit if the page should follow each
-  // change of the strips.
-  const viewer = options?.viewer;
-  let approverNeedsPasskey = false;
-  if (viewer !== undefined && ask.state === "pending" && graph.members.get(viewer)?.kind === "leaf") {
-    try {
-      approverNeedsPasskey = answerNeedsPasskey(
-        graph,
-        {
-          approver: viewer,
-          ask: {
-            caller: ask.caller as MemberId,
-            passkey: spec.callerPasskey ?? false,
-            approverId: ask.approver as MemberId,
-            counts: spec.counts as readonly MemberId[] | undefined,
-            gains: spec.gains as readonly MemberId[] | undefined,
-            requirements: spec.requirements,
-            requestedWire: requestedGrant(spec),
-          },
-        },
-        spec.client?.wires ?? [],
-        now,
-      );
-    } catch (error) {
-      // A pending Ask whose card or Room was deleted stays readable in the queue (its card shows as an id).
-      if (!(error instanceof MissingError)) throw error;
-    }
-  }
-  const decision = decisionDetails(graph, ask, spec, viewer, now);
-  const hides = domainStaysHidden(graph, ask, spec, viewer, now);
-  /** Whoever sees the domain knows that it is here. */
-  const sees = (need: Requirement) =>
-    !isNewDomain(spec.op, need) &&
-    (holdsTopRoom(graph, viewer!, READ_MAP, now) ||
-      effectiveAudience(graph, asTarget(need), now).grants.some(({ leafId }) =>
-        leavesOf(graph, viewer!).has(leafId),
-      ));
-  const told = (need: Requirement) => !hides || !ofDomain(graph, spec.op, need) || sees(need);
-  /** For names only. What the request is bound to comes from `graph`. */
-  const shown = viewer === undefined ? graph : shownGraph(graph, viewer, now);
-  const view = {
-    ...decision,
-    review:
-      viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
-        ? displayReview(graph, ask, spec, now)
-        : null,
-    // The approver of a page can also allow new versions for a day, so once is not the only choice.
-    oneUse: spec.oneUse === true && spec.publish === undefined && !hides,
-    lasting: spec.lasting === true,
-    newVersions: spec.publish !== undefined,
-    id: ask.id,
-    caller: ask.caller,
-    callerName: nameOf(shown, ask.caller),
-    callerVerifier: caller?.kind === "leaf" ? caller.verifier : null,
-    app: options?.app ?? null,
-    approver: ask.approver,
-    approverName: nameOf(shown, ask.approver),
-    op: spec.op,
-    text: spec.text,
-    spots: spec.spots ?? [],
-    requirements: spec.requirements.filter(told),
-    pending: spec.pending.filter(({ requirement }) => told(requirement)),
-    pendingGrants:
-      viewer === undefined || viewer === ask.caller
-        ? []
-        : spec.pending.map(({ requirement: need, needsPasskey }) => {
-            const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : null;
-            const room = card && !isZoneCard(card) ? roomTarget(card.roomId) : need;
-            const op = need.op ?? spec.op;
-            return {
-              op,
-              level: need.level,
-              card: title(graph, need),
-              room: title(graph, room),
-              needsPasskey,
-              full: isValueReadOp(op) ? [SECRETS_READ_ALL, VALUES_READ_ALL].join(", ") : "full " + need.level,
-            };
-          }),
-    /** Why this viewer cannot approve it, although they read it and can deny it. */
-    cannotApprove:
-      viewer !== undefined && ask.state === "pending" && graph.members.get(viewer)?.kind === "leaf"
-        ? approvalProblem(graph, ask, viewer, now)
-        : null,
-    /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
-    needsPasskey:
-      spec.personPasskey === true || approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
-    cardId: main.targetKind === "card" ? main.targetId : null,
-    cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
-    roomId,
-    roomName: roomId === null ? null : (room?.name ?? roomId),
-    intent: spec.intent,
-    labels: spec.labels ?? null,
-    requestedDuration: durationFor(graph, ask, spec, viewer, now),
-    placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
-    /** Only a machine that finished its join is among `choices`. */
-    ...(spec.placeCriteria?.site && { site: true }),
-    choices,
-    chosenPlaceId: spec.answer?.choice ?? null,
-    deploy: deployView(spec, ask, shown, now, viewer, decision.effects.length > 0),
-    share: spec.share
-      ? {
-          level: spec.share.level,
-          endsAt: spec.share.endsAt,
-          timeZone: spec.share.timeZone ?? null,
-          // Only who sees every Member learns which addresses kitshn knows.
-          people: decision.effects.length > 0 ? recipientViews(shown, spec.share) : null,
-        }
-      : null,
-    answeredBy: spec.answer?.by ?? null,
-    answeredByName: spec.answer === null ? null : nameOf(shown, spec.answer.by),
-    chosenDuration: spec.answer?.duration ?? null,
-    state: options?.ended ? ("expired" as const) : ask.state,
-    /** What it decides on changed, so nobody can approve it, or use its approval, any more. */
-    changed: options?.ended === "changed" || options?.ended === "paused",
-    endedByPause: options?.ended === "paused",
-    createdAt: ask.createdAt,
-    expiresAt: ask.expiresAt,
-    /** A newer request for the same app took the place of this one. */
-    replaced: spec.replaced === true,
-    /** The request that took the place of this one: its id, for who may read it. */
-    newer: options?.newer ?? null,
-    /** The app came to exist while this request was open, so nothing is left to decide. */
-    exists: spec.exists === true,
-    /** What happens with the workflow run that waits for this approval. The run itself learns nothing about it. */
-    run:
-      viewer === undefined || viewer === ask.caller
-        ? null
-        : runView(
-            ask,
-            spec,
-            // kitshn starts no run for an approval that a Pause ended.
-            options?.ended === "paused" ? undefined : options?.restart,
-            now,
-            options?.ended === "changed" || options?.ended === "paused",
-          ),
-    /** What became of the button press that asked, once somebody approved it. */
-    ran: options?.press?.ran ?? null,
-    why: options?.press?.why ?? null,
-  };
-  const own = ownRequest(ask, spec, viewer);
-  // A repository that asks learns nothing about the map from its own request.
-  return own === null
-    ? viewer === undefined
-      ? view
-      : toldView(view, typedFor(graph, ask, spec, viewer, now, options?.ended != null))
-    : {
-        ...view,
-        text: own.text,
-        spots: [],
-        approver: own.approver,
-        approverName: own.approver,
-        requirements: [],
-        pending: [],
-        cardId: null,
-        cardName: null,
-        roomId: null,
-        roomName: null,
-        choices: null,
-        chosenPlaceId: null,
-        deploy: null,
-        answeredBy: spec.answer === null ? null : own.approver,
-        answeredByName: spec.answer === null ? null : own.approver,
-      };
-}
-
-/** Who got a share keeps a name, where an address would stand cut. */
-const toldView = <V extends { readonly share: { readonly people: readonly RecipientView[] | null } | null }>(
-  view: V,
-  tell: (value: V) => V,
-): V => {
-  const told = tell(view);
-  if (told === view) return view;
-  const people = told.share?.people?.map((each) => ({
-    ...each,
-    address: null,
-    // The same for an address that somebody has as for one that nobody has.
-    name: each.address ?? each.name,
-    notes: [],
-  }));
-  return people ? { ...told, share: { ...told.share, people } } : told;
-};
-
 /** What stands for the names in the request of a new app when its own repository reads it, or null for anyone else. */
 export const ownRequest = (
   ask: Pick<store.Ask, "caller">,
@@ -1069,108 +607,10 @@ export const ownRequest = (
     ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
     : null;
 
-/**
- * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
- * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
- */
-function deployView(
-  spec: AskSpec,
-  ask: store.Ask,
-  graph: Graph,
-  now: number,
-  viewer: MemberId | undefined,
-  showEffects: boolean,
-) {
-  const { deploy } = spec;
-  if (!deploy) return null;
-  const approver = viewer !== undefined && viewer !== ask.caller;
-  const controls = (roomId: RoomId) =>
-    viewer !== undefined &&
-    evaluateRule(
-      graph,
-      {
-        caller: viewer,
-        passkey: true,
-        requirements: [{ targetKind: "room", targetId: roomId, level: "control", op: "deploy.ensure_card" }],
-      },
-      now,
-    ).verdict === "run";
-  return {
-    roomId: deploy.roomId,
-    roomName: graph.rooms.get(deploy.roomId)?.name ?? deploy.roomId,
-    missingRoom: deploy.missingRoom,
-    wires: suggestedFor(graph, deploy.wires, viewer, now).map((wire) => ({
-      ...wire,
-      asksName: wire.asks === null ? null : nameOf(graph, wire.asks),
-    })),
-    envSummary: deploy.envSummary,
-    ...(deploy.hostAccess !== undefined && deploy.hostAccess.length > 0
-      ? { hostAccess: deploy.hostAccess }
-      : {}),
-    transition:
-      deploy.transition === undefined
-        ? null
-        : transitionView(graph, deploy.transition, spec.requirements, showEffects),
-    approvedWires: approver && ask.state === "approved" ? (spec.answer?.wires ?? null) : null,
-    approvedRoom: ask.state === "pending" ? null : (spec.answer?.room ?? null),
-    inherited: approver && controls(KITSHN_ROOM_ID) ? inheritedAccess(graph, KITSHN_ROOM_ID, now) : [],
-    open: approver && isOpen(graph, KITSHN_ROOM_ID, now),
-    rooms: approver
-      ? cardRooms(graph).map((room) => {
-          const canPlace = controls(room.id);
-          return {
-            id: room.id,
-            name: room.name,
-            parentRoomId: room.parentRoomId,
-            canPlace,
-            inherited: canPlace ? inheritedAccess(graph, room.id, now) : [],
-            open: isOpen(graph, room.id, now),
-          };
-        })
-      : [],
-    members: approver
-      ? [...graph.members.values()]
-          .filter(
-            (member) =>
-              // Its request says who gets in (`SIGNED_IN_LINE`) only when the recipe suggests it.
-              member.id !== KERNEL_SETS.signedIn.id || suggestsSignedIn(deploy.wires),
-          )
-          .map((member) => ({
-            id: member.id,
-            name: nameOf(graph, member.id),
-            kind: member.kind,
-            verifier: member.kind === "leaf" ? member.verifier : null,
-            open: leavesOf(graph, member.id).has(EVERYONE_MEMBER_ID),
-          }))
-      : [],
-  };
-}
-
-/** The retirement identifies the card even when only the Room or another card needs approval. */
-function transitionView(
-  graph: Graph,
-  move: typeof TransitionSchema.Type,
-  requirements: readonly Requirement[],
-  showEffects: boolean,
-) {
-  const card = requirements.find((need) => need.op === "cf-app.teardown" || need.op === "compose.remove");
-  if (card?.targetKind !== "card") throw new Error("Site move has no predecessor card");
-  return {
-    ...move,
-    cardId: card.targetId,
-    cardName: showEffects ? title(graph, card) : card.targetId,
-    fromPlaceName: placeTitle(graph, move.fromPlaceId),
-    toPlaceName: placeTitle(graph, move.toPlaceId),
-  };
-}
-
 const placeTitle = (graph: Graph, placeId: string | null) => {
   const place = placeId === null ? undefined : graph.cards.get(placeId);
   return place === undefined ? placeId : cardTitle(place);
 };
-
-/** What `GET /api/asks/<askId>` and each entry of `GET /api/asks/pending` hold. */
-export type AskView = ReturnType<typeof askView>;
 
 /**
  * Whether `viewer` reads `ask` and may deny it: a leaf of its approver Member. Closing a request is always safe, so
@@ -1189,107 +629,6 @@ export function readsAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: nu
   const request = { caller: viewer, passkey: canUsePasskey(leaf.verifier), requirements };
   return evaluateRule(graph, request, now).verdict === "run";
 }
-
-/**
- * Whether `ask` waits for `viewer`: they read it and the rule lets them approve it. Whoever gets a message, a count or
- * an Approve button passes here, so nobody is asked for an answer that kitshn then refuses.
- */
-export function approvesAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
-  return readsAsk(graph, ask, viewer, now) && approvalProblem(graph, ask, viewer, now) === null;
-}
-
-/** Whether one of these logins could say yes to `ask` as it is now, also with a passkey that they do not have yet. */
-export const leafCanAnswer = (
-  graph: Graph,
-  logins: readonly MemberId[],
-  ask: Pick<store.Ask, "caller" | "approver">,
-  spec: AskSpec,
-  now: number,
-) =>
-  canAnswer(
-    graph,
-    logins,
-    {
-      caller: ask.caller as MemberId,
-      passkey: spec.callerPasskey ?? false,
-      approverId: ask.approver as MemberId,
-      counts: spec.counts as readonly MemberId[] | undefined,
-      gains: spec.gains as readonly MemberId[] | undefined,
-      requestedWire: requestedGrant(spec),
-    },
-    [spec.requirements],
-    now,
-  );
-
-/**
- * Why the rule does not let this reader approve `ask`, in words, or null. Their own access counts only for a request
- * that somebody could answer as it stood (`answerable`). Another one depends on what the approver picks, such as a
- * machine, so everybody in the group is asked.
- */
-export function approvalProblem(
-  graph: Graph,
-  ask: store.Ask,
-  viewer: MemberId,
-  now: number,
-  /** What the answer adds, such as the machine that the approver picks. */
-  added: readonly Requirement[] = [],
-): string | null {
-  const spec = decodeSpec(ask.spec);
-  const refusal = approvalRefusal(
-    graph,
-    () => spec.answerable !== true || leafCanAnswer(graph, [viewer], ask, spec, now),
-    {
-      caller: ask.caller as MemberId,
-      passkey: spec.callerPasskey ?? false,
-      approverId: ask.approver as MemberId,
-      counts: spec.counts as readonly MemberId[] | undefined,
-      gains: spec.gains as readonly MemberId[] | undefined,
-      requirements: [...spec.requirements, ...added],
-    },
-    viewer,
-    now,
-  );
-  return refusal === null ? null : refusalSentence(refusal);
-}
-
-function approvalRefusal(
-  graph: Graph,
-  holdsEnough: () => boolean,
-  approval: AnswerRequest["ask"],
-  viewer: MemberId,
-  now: number,
-): Refusal | null {
-  try {
-    if (mayApprove(graph, viewer, approval, now))
-      return holdsEnough() ? null : { reason: "approver-lacks-level" };
-    if (principalOf(graph, viewer).id !== principalOf(graph, approval.caller).id)
-      return { reason: "not-an-approver" };
-    // Another login helps only if the share lets this person approve their own requests.
-    if (allowsOwnRequest(graph, approval, now)) return { reason: "app-cannot-approve" };
-    const approver = graph.members.get(approval.approverId);
-    // The request names its approver to each reader. One that is this person alone names nobody else.
-    return {
-      reason: "own-request",
-      approver: approver?.kind === "set" ? publicName(graph, approver.id) : null,
-    };
-  } catch (error) {
-    // Its Card or Room is gone, so the request ends (`endOf`).
-    if (error instanceof MissingError) return { reason: "request-gone" };
-    throw error;
-  }
-}
-
-/** Who hears of an Ask: its caller and every leaf that `readsAsk`. Never `everyone`, which has no tab. */
-export function askAudience(graph: Graph, ask: store.Ask, now: number): MemberId[] {
-  const approvers = leavesOf(graph, ask.approver as MemberId);
-  const candidates = approvers.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : approvers;
-  const leaves = [...candidates].filter((id) => readsAsk(graph, ask, id, now));
-  return [...new Set([...leaves, ask.caller as MemberId])].filter((id) => id !== EVERYONE_MEMBER_ID);
-}
-
-/** Who hears that `ask` waits for an answer: its caller and who can give it. */
-export const askedAudience = (graph: Graph, ask: store.Ask, now: number): MemberId[] =>
-  askAudience(graph, ask, now).filter((id) => id === ask.caller || approvesAsk(graph, ask, id, now));
 
 /** Synchronous so no request interleaves the graph check and the write. Keep the keyed input binding private. */
 export const fingerprint = (binding: string, value: unknown) =>
@@ -1521,28 +860,6 @@ const combinedOf = (graph: Graph, ids: readonly string[]) =>
     const requirements = combinedRequirements(graph, id);
     return requirements ? [[id, requirements] as const] : [];
   });
-
-/** Bind the form's additional Room, machine and recipient choices, including inherited access. */
-export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, now: number) {
-  const base = spec.review ?? reviewKey(ordinary, ask, spec, now);
-  if (!spec.deploy || spec.deploy.transition) return base;
-  const graph = reviewGraph(ordinary);
-  const wires = [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now));
-  const known = repoLine(ordinary, spec);
-  const combined = combinedOf(
-    graph,
-    wires.map((wire) => wire.id),
-  );
-  return fingerprint(ask.argsHash, [
-    base,
-    [...graph.rooms.values()],
-    [...graph.members.values()].map(reviewMember),
-    wires,
-    [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
-    ...(combined.length ? [combined] : []),
-    ...(known === null ? [] : [known.text]),
-  ]);
-}
 
 /** Whether `grant` gives its leaf more than it held in `before`: another way to the same access is no new access. */
 const widens = (before: Graph, held: readonly Grant[], after: Graph, grant: Grant) =>
@@ -1867,15 +1184,17 @@ export function giftLines(
 }
 const GIFTS_SHOWN = 6;
 
-/** What becomes of an app that turns into a Site on `place`. */
-export const moveLines = (
-  { from, retire, deletes }: Pick<typeof TransitionSchema.Type, "from" | "retire" | "deletes">,
-  place: string,
-): AskLine[] => [
-  line.change(`${from} → site on ${place}. Keep the Room and its Wires.`),
-  line.final(`Retire ${retire}`),
+type GoneApp = Pick<typeof TransitionSchema.Type, "from" | "retire" | "deletes">;
+/** What becomes of an app that a Site replaces. `which`: says which one, where it is not the app of now. */
+export const goneLines = ({ from, retire, deletes }: GoneApp, which = ""): AskLine[] => [
+  line.final(`Retire ${which}${retire}`),
   ...deletes.map((item) => line.final(`Permanently delete ${item}`)),
   ...(from === "compose" ? [line.change("Keep the volumes.")] : []),
+];
+/** The same for an app that turns into a Site on `place`. */
+export const moveLines = (app: GoneApp, place: string): AskLine[] => [
+  line.change(`${app.from} → site on ${place}. Keep the Room and its Wires.`),
+  ...goneLines(app),
 ];
 
 export function proposedEffects(
@@ -2105,7 +1424,7 @@ const holdsNeeds = (
     holds(graph, viewer, { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null }, now));
 /**
  * The same, also with another Room or machine that they can choose for a first deploy. That counts only where nobody could
- * approve it as it stood (`approvalProblem`).
+ * approve it as it stood.
  */
 const couldApprove = (graph: Graph, spec: AskSpec, viewer: MemberId, now: number) =>
   holdsNeeds(graph, spec, viewer, now, ({ targetKind, targetId }) => {
@@ -2211,15 +1530,4 @@ export function inheritedAccess(ordinary: Graph, id: RoomId, now: number): Inher
       people.set(leafId, { id: leafId, level, limited });
   }
   return [...people.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
-}
-
-/**
- * When an approval of a page stops covering a draft. `page` is the request of that draft.
- */
-export function approvalEnds(ask: store.Ask | null, page: string): number {
-  if (ask?.state !== "approved") return 0;
-  const spec = decodeSpec(ask.spec);
-  if (spec.revoked || spec.superseded) return 0;
-  const first = spec.op === "card.create" && spec.publish?.requestId === page;
-  return Math.max(spec.answer?.until ?? 0, first ? ask.expiresAt : 0);
 }

@@ -47,14 +47,11 @@ import {
   type JobState,
   LEVELS,
   type Level,
-  IDENTITY_SCHEMA_VERSION,
   V3_VERSION_KEY,
   wakeGraphSchema,
   TARGET_KINDS,
   type TargetKind,
   sqlList,
-  startedActivated,
-  NEWEST_FIRST,
 } from "./schema.ts";
 
 /**
@@ -408,21 +405,17 @@ const GRAPH_READS = {
   cards: { of: ["cards"], rows: (sql) => sql.exec<CardRow>("SELECT * FROM cards ORDER BY id").toArray() },
   wires: {
     of: ["wires", "wire_requirements"],
-    rows: (sql, combined) =>
-      sql
-        .exec<PolicyRow>(
-          (combined ? EXTENDED_WIRES : "SELECT * FROM wires") + " ORDER BY target_kind DESC, target_id, id",
-        )
-        .toArray(),
+    rows: (sql) =>
+      sql.exec<PolicyRow>(EXTENDED_WIRES + " ORDER BY target_kind DESC, target_id, id").toArray(),
   },
   /** The inherited verification window; null while the schema has no requirements. */
   defaultAge: {
     of: ["trust_settings"],
-    rows: (sql, combined) => (combined ? verificationAge(sql) : null),
+    rows: (sql) => verificationAge(sql),
   },
 } as const satisfies Record<
   string,
-  { readonly of: readonly GraphTable[]; readonly rows: (sql: SqlStorage, combined: boolean) => unknown }
+  { readonly of: readonly GraphTable[]; readonly rows: (sql: SqlStorage) => unknown }
 >;
 type GraphReads = typeof GRAPH_READS;
 /** What a snapshot stores. */
@@ -434,12 +427,12 @@ interface GraphMoment {
 }
 
 /** The rows of the map now. What `prior` read from a table that did not change since then is not read again. */
-function rawGraphRows(sql: SqlStorage, combined: boolean, revision?: string, prior?: GraphMoment) {
+function rawGraphRows(sql: SqlStorage, revision?: string, prior?: GraphMoment) {
   const read = ([key, { of, rows }]: [string, GraphReads[keyof GraphReads]]) => [
     key,
     prior && revision !== undefined && of.every((table) => sameRows(table, prior.revision, revision))
       ? prior.raw[key as keyof GraphReads]
-      : rows(sql, combined),
+      : rows(sql),
   ];
   return Object.fromEntries(
     (Object.entries(GRAPH_READS) as [string, GraphReads[keyof GraphReads]][]).map(read),
@@ -484,7 +477,7 @@ const readAt = new WeakMap<SqlStorage, GraphMoment>();
  * that is taken back gives the old revision again. Nobody may change these rows.
  */
 export function graphRowsAt(sql: SqlStorage, revision: string | null): RawGraphRows {
-  if (revision === null) return rawGraphRows(sql, identityEnabled(sql));
+  if (revision === null) return rawGraphRows(sql);
   const prior = readAt.get(storageKey(sql));
   if (prior?.revision === revision) return prior.raw;
   const raw = storedGraphRows(sql, revision, prior);
@@ -499,7 +492,7 @@ function storedGraphRows(sql: SqlStorage, revision: string, prior?: GraphMoment)
   // What is in memory is newer than an old snapshot, and reading that costs time.
   const kept = prior && !stored?.startsWith(prefix) ? prior : snapshotOf(stored, schema);
   if (kept?.revision === revision) return kept.raw;
-  const raw = rawGraphRows(sql, version === String(IDENTITY_SCHEMA_VERSION), revision, kept);
+  const raw = rawGraphRows(sql, revision, kept);
   const snapshot = prefix + JSON.stringify(raw);
   if (snapshot.length <= SNAPSHOT_MAX_CHARS) {
     try {
@@ -962,7 +955,6 @@ export const ordinaryWire =
 
 /** Whether a Wire holds combined requirements, which only a reviewed identity change may edit. */
 export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>
-  identityEnabled(sql) &&
   sql.exec("SELECT 1 FROM wires WHERE id=? AND requirements_id IS NOT NULL", id).toArray().length > 0;
 
 /** A Wire for History: with combined requirements it keeps them all, and `asks` and `needsPasskey` only describe them. */
@@ -980,23 +972,20 @@ export function describedWire(wire: StoredPolicyWire): RecordedWire {
 }
 
 export const recordedWire = (sql: SqlStorage, id: string): RecordedWire | null => {
-  if (!identityEnabled(sql)) return getWire(sql, id);
   const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
   return row === null ? null : recorded(row);
 };
 
 /** The Wires with combined requirements. The ordinary graph leaves out those that it cannot enforce. */
 export const extendedWires = (sql: SqlStorage) =>
-  identityEnabled(sql)
-    ? sql
-        .exec<PolicyRow>(`${EXTENDED_WIRES} WHERE w.requirements_id IS NOT NULL ORDER BY w.id`)
-        .toArray()
-        .map((row) => {
-          const wire = recorded(row);
-          const approvals = (wire.requirements ?? []).filter((each) => each.kind === "approval");
-          return { ...wire, approvals };
-        })
-    : [];
+  sql
+    .exec<PolicyRow>(`${EXTENDED_WIRES} WHERE w.requirements_id IS NOT NULL ORDER BY w.id`)
+    .toArray()
+    .map((row) => {
+      const wire = recorded(row);
+      const approvals = (wire.requirements ?? []).filter((each) => each.kind === "approval");
+      return { ...wire, approvals };
+    });
 
 /**
  * Every Wire that goes when this Room, Card or Member goes, those with combined requirements too. The only list to use
@@ -1057,11 +1046,6 @@ export type StoredPolicyWire = Omit<Wire, "needsPasskey" | "asks"> & WireConditi
 export const renewPolicyEpoch = (sql: SqlStorage): void =>
   void sql.exec("UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'");
 
-/** Whether combined approvals are installed. Whether an owner turned them on is `identitySwitchedOn`. */
-export function identityEnabled(sql: SqlStorage) {
-  return startedActivated(sql) || getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);
-}
-
 type PolicyRow = WireRow & { conditions?: string | null; scoped_ops?: string | null };
 const EXTENDED_WIRES =
   "SELECT w.*, r.conditions,r.scoped_ops FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.id";
@@ -1114,12 +1098,8 @@ export const putWire = (sql: SqlStorage, value: Wire): void => {
 };
 
 export const getWire = (sql: SqlStorage, id: string): Wire | null => {
-  if (identityEnabled(sql)) {
-    const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
-    return row === null ? null : (ordinaryWire(verificationAge(sql))(policyWire(row))[0] ?? null);
-  }
-  const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
-  return row === null ? null : wire(row);
+  const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
+  return row === null ? null : (ordinaryWire(verificationAge(sql))(policyWire(row))[0] ?? null);
 };
 
 /** Every Wire on a target, those with combined requirements too. */
@@ -1302,7 +1282,7 @@ export function pruneHistory(
   const jobs = pruneJobs(sql, now, kept);
   const changes = pruneChanges(sql, now, kept);
   if (changes > 0) forgetLayouts(sql);
-  const requests = identityEnabled(sql) ? prunePastRequests(sql, now, kept) : 0;
+  const requests = prunePastRequests(sql, now, kept);
   if (more || jobs === BATCH || changes === BATCH || requests === BATCH) deferRetention(sql, now);
   else putMeta(sql, RETENTION, String(now + DAY));
   return { jobs, changes };
@@ -1535,70 +1515,29 @@ export const ask = (row: AskRow): Ask => ({
   expiresAt: row.expires_at,
 });
 
-export type NewAsk = Omit<Ask, "state" | "createdAt">;
-export type CreateAskResult =
-  | { readonly kind: "created"; readonly ask: Ask }
-  | { readonly kind: "duplicate"; readonly ask: Ask }
-  | { readonly kind: "capped" };
-
 export const getAsk = (sql: SqlStorage, id: string): Ask | null => {
   const row = first(sql.exec<AskRow>("SELECT * FROM asks WHERE id = ?", id).toArray());
   return row === null ? null : ask(row);
 };
 
-/** The pending Ask of the same caller, target, shape and arguments that still holds at `now`. */
-export const findPendingAsk = (
-  sql: SqlStorage,
-  key: Pick<Ask, "caller" | "target" | "shape" | "argsHash">,
-  now: number,
-): Ask | null => {
-  const row = first(
-    sql
-      .exec<AskRow>(
-        `SELECT * FROM asks WHERE state = 'pending' AND caller = ? AND target = ? AND shape = ? AND args_hash = ?
-           AND expires_at > ?`,
-        key.caller,
-        key.target,
-        key.shape,
-        key.argsHash,
-        now,
-      )
-      .toArray(),
-  );
-  return row === null ? null : ask(row);
-};
-
-/** Marks pending Asks whose time is over as expired; returns them. */
-export const expireAsks = (sql: SqlStorage, now: number): ReadonlyArray<Ask> =>
-  sql
-    .exec<AskRow>(
-      "UPDATE asks SET state = 'expired' WHERE state = 'pending' AND expires_at <= ? RETURNING *",
-      now,
-    )
-    .toArray()
-    .map(ask);
-
 /** How many requests of this page wait for people now, for this visitor. */
 function openOfPage(sql: SqlStorage, caller: string, page: string, now: number): number {
-  const count = (query: string) => sql.exec<{ n: number }>(query, caller, now, page).one().n;
-  return (
-    count(
-      "SELECT count(*) AS n FROM asks WHERE state='pending' AND caller=? AND expires_at>? AND json_extract(spec,'$.page')=?",
-    ) +
-    (identityEnabled(sql)
-      ? count(
-          `SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND caller=? AND expires_at>? AND json_extract(frozen,'$.page')=?`,
-        )
-      : 0)
-  );
+  return sql
+    .exec<{ n: number }>(
+      "SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND caller=? AND expires_at>? AND json_extract(frozen,'$.page')=?",
+      caller,
+      now,
+      page,
+    )
+    .one().n;
 }
 
 const HOUR = 60 * 60 * 1000;
-/** Each request to several people waits this long, so its end says when somebody made it. */
+/** Each request waits this long, so its end says when somebody made it. */
 const WAITS = 24 * HOUR;
 /**
- * Why this caller can make no new request now, or null. It counts the ones of the last hour, of one person and of
- * several, also those that were taken back. The ones for a Pause count apart, and so do the ones that a page made for its
+ * Why this caller can make no new request now, or null. It counts the ones of the last hour, also those
+ * that were taken back. The ones for a Pause count apart, and so do the ones that a page made for its
  * visitor (`page`), which can also have only a few open at once. The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
  * what everybody asked or ended in that hour.
  */
@@ -1615,78 +1554,20 @@ export function askedTooOften(
   const several = `caller=?2 AND expires_at>?1+?3 AND json_extract(frozen,'$.op')${same}'pause.set'
     AND json_extract(frozen,'$.page') IS ?4`;
   const times = [
-    // SQLite searches by the first bound of the two, so the hour stands first. The `+` keeps it on that index: a caller
-    // has many older requests.
     ...sql.exec<{ at: number }>(
-      `SELECT created_at AS at FROM asks WHERE created_at>? AND ${NEWEST_FIRST} AND +caller=? AND shape${same}'pause.set'
-        AND json_extract(spec,'$.page') IS ?`,
-      since,
+      `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND ${several}
+       UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND ${several}`,
+      WAITS,
       caller,
+      since,
       page ?? null,
     ),
-    ...(identityEnabled(sql)
-      ? sql.exec<{ at: number }>(
-          `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND ${several}
-           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND ${several}`,
-          WAITS,
-          caller,
-          since,
-          page ?? null,
-        )
-      : []),
   ].map(({ at }) => at);
   const most = pause ? NEW_PAUSES_AN_HOUR : NEW_REQUESTS_AN_HOUR;
   if (times.length < most) return null;
   const until = times.sort((a, b) => b - a)[most - 1]! + HOUR;
   return { reason: "asked-too-often", until, by: pause ? "pause" : page === undefined ? "you" : "page" };
 }
-
-/**
- * Section 2.3 anti-spam: returns the pending duplicate instead of a second Ask, and refuses an eleventh pending
- * Ask of one caller. It expires stale Asks first, so an expired one neither counts nor blocks the dedupe index.
- */
-export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAskResult => {
-  expireAsks(sql, now);
-  const duplicate = findPendingAsk(sql, value, now);
-  if (duplicate !== null) return { kind: "duplicate", ask: duplicate };
-  const { pending } = sql
-    .exec<{ pending: number }>(
-      "SELECT count(*) AS pending FROM asks WHERE state = 'pending' AND caller = ? AND json_extract(spec,'$.page') IS NULL",
-      value.caller,
-    )
-    .one();
-  // Nobody's other requests keep them from asking for a Pause.
-  const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
-  // `askedTooOften` counts the ones of a page.
-  const ofPage = isJsonObject(value.spec) && value.spec["page"] !== undefined;
-  if (!ofPage && pending >= places) return { kind: "capped" };
-  const row = sql
-    .exec<AskRow>(
-      `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`,
-      value.id,
-      value.caller,
-      value.shape,
-      value.target,
-      JSON.stringify(value.spec),
-      value.argsHash,
-      value.approver,
-      now,
-      value.expiresAt,
-    )
-    .one();
-  return { kind: "created", ask: ask(row) };
-};
-
-/** Answers a pending Ask; returns null when it is not pending (answered, expired or unknown). */
-export const decideAsk = (sql: SqlStorage, id: string, state: "approved" | "denied"): Ask | null => {
-  const row = first(
-    sql
-      .exec<AskRow>("UPDATE asks SET state = ? WHERE id = ? AND state = 'pending' RETURNING *", state, id)
-      .toArray(),
-  );
-  return row === null ? null : ask(row);
-};
 
 // ── cf_objects (single Cloudflare reconciler) ─────────────────────────────────
 

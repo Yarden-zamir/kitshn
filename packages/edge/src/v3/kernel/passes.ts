@@ -3,9 +3,6 @@
 // spec as the Worker stored it. A Pass lives `PASS_TTL_MS`, opens one Session, and only for the key that it names.
 import {
   MissingError,
-  evaluateAnswer,
-  canonicalJson,
-  type AskId,
   type CardId,
   type Graph,
   type JobId,
@@ -42,7 +39,7 @@ import {
   verifySessionProof,
 } from "@kitshn/core";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { RequirementSchema, decodeSpec } from "./asks.ts";
+import { RequirementSchema } from "./asks.ts";
 import { placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -75,14 +72,6 @@ const SessionGate = Schema.Struct({
   request: Schema.optionalKey(Schema.String),
   /** The one of it that runs here (`RunsOn`). */
   part: Schema.optionalKey(Schema.String),
-  approval: Schema.optionalKey(
-    Schema.Struct({
-      by: Schema.String,
-      approver: Schema.String,
-      passkey: Schema.Boolean,
-      pending: Schema.Array(RequirementSchema),
-    }),
-  ),
 });
 type SessionGate = typeof SessionGate.Type;
 
@@ -242,35 +231,13 @@ export function storePass(
   if (claims.machineClient !== undefined && claims.machineClient !== machineClient)
     throw new OpFailure("refused", "Another computer took the place of this machine, so it gets no Session.");
   const { basis } = claims;
-  let context: PassContext = {
+  const context: PassContext = {
     ...claims.context,
     ...(machineClient === undefined ? {} : { machineClient }),
     ...claims.opener,
     ...(basis.kind === "request" ? { request: basis.id } : {}),
     ...(basis.kind === "request" && basis.part !== undefined ? { part: basis.part } : {}),
   };
-  if (basis.kind === "ask") {
-    const ask = store.getAsk(sql, basis.id);
-    if (!ask || ask.caller !== context.caller || ask.state !== "approved")
-      throw new OpFailure("refused", "The Session approval changed.");
-    const spec = decodeSpec(ask.spec);
-    if (
-      !spec.answer ||
-      spec.revoked ||
-      spec.superseded ||
-      canonicalJson(spec.requirements) !== canonicalJson(context.requirements)
-    )
-      throw new OpFailure("refused", "The Session requirements changed.");
-    context = {
-      ...context,
-      approval: {
-        by: spec.answer.by,
-        approver: ask.approver,
-        passkey: spec.answer.passkey === true,
-        pending: spec.pending.map((p) => p.requirement),
-      },
-    };
-  }
   const ended = prunePasses(sql, now);
   const expiresAt = now + PASS_TTL_MS;
   store.putPass(sql, {
@@ -320,7 +287,6 @@ export type Holds = (on: RunsOn, at: number) => boolean;
  */
 export type Basis =
   | { readonly kind: "shares" }
-  | { readonly kind: "ask"; readonly id: AskId }
   /** `level`: the one that was approved, for the data of a Site, whose rules show more to a higher one. */
   | { readonly kind: "request"; readonly id: string; readonly level?: Level; readonly part?: string };
 export const OWN_SHARES: Basis = { kind: "shares" };
@@ -376,7 +342,7 @@ export async function redeemPass(
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
   const spec = pass.spec as JobSpec;
   if (
-    (context.approval !== undefined || context.request !== undefined || context.start === true) &&
+    (context.request !== undefined || context.start === true) &&
     spec.kind === "op" &&
     isRecord(spec.input) &&
     spec.input["files"] !== undefined &&
@@ -467,35 +433,7 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: 
       passkey: gate.passkey,
       requirements: gate.requirements as readonly Requirement[],
     };
-    const verdict = evaluateRule(graph, request, now);
-    if (verdict.verdict !== "ask") return verdict.verdict === "run";
-    const approval = gate.approval;
-    if (
-      !approval ||
-      !verdict.pending.every(
-        ({ requirement, approvers }) =>
-          approvers.includes(approval.approver as MemberId) &&
-          approval.pending.some((need) => canonicalJson(need) === canonicalJson(requirement)),
-      )
-    )
-      return false;
-    return (
-      evaluateAnswer(
-        graph,
-        {
-          approver: approval.by as MemberId,
-          passkey: approval.passkey,
-          ask: {
-            caller: request.caller,
-            passkey: request.passkey,
-            approverId: approval.approver as MemberId,
-            requirements: request.requirements,
-          },
-          grant: null,
-        },
-        now,
-      ).verdict === "run"
-    );
+    return evaluateRule(graph, request, now).verdict === "run";
   } catch (error) {
     if (error instanceof MissingError) return false;
     throw error;

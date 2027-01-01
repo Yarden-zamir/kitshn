@@ -78,7 +78,6 @@ export interface KernelState {
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
   readonly admin: boolean;
-  readonly pendingAsksCount: number;
   /** Warm cached site metadata per visible card id. */
   readonly siteMeta: Readonly<Record<string, unknown>>;
   /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
@@ -211,8 +210,6 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: changedOver is not a time`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
-  if (typeof body.pendingAsksCount !== "number")
-    throw new Error(`${where}: pendingAsksCount is not a number`);
   for (const field of ["siteMeta", "recipeNeeds", "cardHealth", "cardAlerts"] as const)
     if (!isRecord(body[field])) throw new Error(`${where}: ${field} is not an object`);
   if (

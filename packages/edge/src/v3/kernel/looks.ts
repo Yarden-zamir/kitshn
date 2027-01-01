@@ -2,7 +2,7 @@
 // named, for the caller who asked. It is no share, so nobody can pass it on, and nothing brings it back. `until` in the
 // projection of its request is the end: `holds` (operation-requests.ts) says no from then on, to a read as to a Session.
 import { LOOK_MS, TERMINALS, type CardId, type Graph, type OpenLook } from "@kitshn/core";
-import { identityEnabled, renewPolicyEpoch } from "../db/store.ts";
+import { renewPolicyEpoch } from "../db/store.ts";
 import { reviewGraph } from "./graph.ts";
 import { changeReference, type Projection } from "./operation-references.ts";
 
@@ -20,7 +20,7 @@ export function endOf(graph: Graph, now: number, ms: number, holds: (at: number)
 /** The looks that kitshn did not end yet, also one whose time ran out just now: its Sessions still have to close. */
 export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
   // Whether the database has these tables. They stay when somebody switches combined approvals off.
-  if (!identityEnabled(sql)) return [];
+
   return sql
     .exec<{ id: string; op: string; projection: string }>(
       `SELECT p.id, json_extract(p.frozen,'$.op') AS op, r.projection FROM request_parents p JOIN request_operation_refs r ON r.parent=p.id

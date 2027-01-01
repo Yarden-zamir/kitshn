@@ -120,9 +120,7 @@ export function Infrastructure({
         text: text ?? done,
         failed: !result.ok && "error" in result,
         ...(!result.ok && "error" in result ? { needs: result.error.needs } : {}),
-        ...(!result.ok && "askId" in result
-          ? { ask: `/ask/${result.askId}${"identityRequest" in result ? "?request=1" : ""}` }
-          : {}),
+        ...(!result.ok && "askId" in result ? { ask: `/ask/${result.askId}?request=1` } : {}),
       });
       if (result.ok) refresh();
       return result.ok;

@@ -1,26 +1,7 @@
 // Whether kitshn asks for approvals in the way of 3.0. A new kitshn does from its first start, and an older one only
 // starts once 3.0 changed it over (db/schema.ts, `migrateV3`). Below that is what 3.0 noted when it did.
 import { checkK105, type Graph, type MemberId, type WireId } from "@kitshn/core";
-import { Option, Schema } from "effect";
-import { IDENTITY_SWITCH_KEY } from "../db/identity-migration.ts";
-import { getMeta, identityEnabled } from "../db/store.ts";
-
-const Stored = Schema.fromJsonString(
-  Schema.Struct({
-    state: Schema.Literals(["on", "off", "starting"]),
-    since: Schema.optionalKey(Schema.Int),
-  }),
-);
-const decode = Schema.decodeUnknownOption(Stored);
-const stored = (sql: SqlStorage) => Option.getOrNull(decode(getMeta(sql, IDENTITY_SWITCH_KEY)));
-
-export const identitySwitchedOn = (sql: SqlStorage) => identityEnabled(sql) && stored(sql)?.state === "on";
-
-/** An ordinary request from after this time never keeps another one with the ordinary requests. */
-export function switchedOnAt(sql: SqlStorage): number {
-  const now = stored(sql);
-  return (now?.state === "on" && now.since) || Number.MAX_SAFE_INTEGER;
-}
+import { getMeta } from "../db/store.ts";
 
 /** Why no passkey counts. Each message is for an owner. */
 export type PasskeyProblem = {

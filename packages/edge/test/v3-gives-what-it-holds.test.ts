@@ -348,28 +348,27 @@ const tried = (several: boolean, from: number, to: number) =>
   });
 
 describe("whoever changes the map", () => {
-  for (const several of [false, true])
-    it(
-      `gives nobody more than they hold, with combined approvals ${several ? "on" : "off"}`,
-      { timeout: 60_000 + maps * 200 },
-      async () => {
-        const findings: string[] = [];
-        const ran = new Set<string>();
-        // A new database for each part, so that no single call to one takes long on a busy computer.
-        for (let from = first; from < first + maps; from += PART) {
-          const part = await tried(several, from, Math.min(from + PART, first + maps));
-          findings.push(...part.findings);
-          for (const name of part.ran.keys()) ran.add(name);
-          vi.restoreAllMocks();
-        }
-        expect(
-          findings.length,
-          `${findings.length} findings. The first ones:\n${findings.slice(0, 3).join("\n\n")}`,
-        ).toBe(0);
-        // Each of them really ran, else this proves nothing about it.
-        if (maps >= 200) expect([...Object.keys(CALLS), LATER].filter((name) => !ran.has(name))).toEqual([]);
-      },
-    );
+  it(
+    "gives nobody more than they hold, with combined approvals on",
+    { timeout: 60_000 + maps * 200 },
+    async () => {
+      const findings: string[] = [];
+      const ran = new Set<string>();
+      // A new database for each part, so that no single call to one takes long on a busy computer.
+      for (let from = first; from < first + maps; from += PART) {
+        const part = await tried(true, from, Math.min(from + PART, first + maps));
+        findings.push(...part.findings);
+        for (const name of part.ran.keys()) ran.add(name);
+        vi.restoreAllMocks();
+      }
+      expect(
+        findings.length,
+        `${findings.length} findings. The first ones:\n${findings.slice(0, 3).join("\n\n")}`,
+      ).toBe(0);
+      // Each of them really ran, else this proves nothing about it.
+      if (maps >= 200) expect([...Object.keys(CALLS), LATER].filter((name) => !ran.has(name))).toEqual([]);
+    },
+  );
 
   it("is tried with every operation that changes the map", () => {
     expect(mapOperations.filter((name) => !(name in CALLS) && !NO_ACCESS.has(name))).toEqual([]);

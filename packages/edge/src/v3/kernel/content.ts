@@ -668,7 +668,7 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
 // same token to a unique, reconciled app and an observed interval of independent MFA.
 function observedViewer(sql: SqlStorage, card: Card, hostname: string, viewer: ContentViewer): ContentViewer {
   const { login, now, proofs } = viewer;
-  if (!login || !store.identityEnabled(sql)) return viewer;
+  if (!login) return viewer;
   if (login.issuedAt * 1000 < signedOutAt(sql) || login.expiresAt * 1000 <= now)
     return { ...viewer, login: null };
   if (!login.passkey) return viewer;
