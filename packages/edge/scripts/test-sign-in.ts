@@ -346,7 +346,7 @@ export async function ownerOf(
   waitMs = 30_000,
 ) {
   const owner = await visitor(browser, host, login, email, waitMs, say);
-  const { page } = owner;
+  const { page, way } = owner;
   const map = () => owner.goes(`https://${host}/`, "the map");
   await map();
   const press = (name: string) => page.getByRole("button", { name, exact: true }).first().click();
@@ -387,6 +387,8 @@ export async function ownerOf(
       ),
     opensMap: () =>
       step("the map opens after the update, with that Room", async () => {
+        // The page stayed open during the update, as with a person.
+        for (const each of way.filter((each) => /^[45]\d\d /.test(each))) say(`  The open page got ${each}`);
         await map();
         await showsRoom();
       }),
@@ -398,6 +400,7 @@ export async function ownerOf(
         await page.getByRole("menuitem", { name: "Settings" }).click();
         await press("Make a copy now");
         const says = page.getByText(/^(Made a copy|Nothing changed since the last copy)/).first();
+        way.length = 0;
         return (await says.innerText()).startsWith("Made");
       }),
     /** As `kitshn deploy` on a computer does it for an app that is there. */

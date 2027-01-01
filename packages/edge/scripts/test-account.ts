@@ -357,15 +357,25 @@ export class TestAccount {
       return { notChecked: `${words(error)}${words(error).includes(": 403 ") ? `, so ${right}` : ""}` };
     }
     if (events.length === 0) return { notChecked: "the log holds nothing of this time" };
-    const errors = events.flatMap((event) => {
+    const isError = (event: Row) => {
       const meta = (event["$metadata"] ?? {}) as Row;
       const { outcome } = (event["$workers"] ?? {}) as Row;
-      const broke =
-        typeof outcome === "string" && !["ok", "canceled", "responseStreamDisconnected"].includes(outcome);
-      if (meta["level"] !== "error" && !meta["error"] && !broke) return [];
-      const said = meta["message"] ?? meta["error"] ?? outcome;
-      return [typeof said === "string" ? said : JSON.stringify(said)];
-    });
+      const fine = ["ok", "canceled", "responseStreamDisconnected"];
+      return (
+        meta["level"] === "error" ||
+        Boolean(meta["error"]) ||
+        (typeof outcome === "string" && !fine.includes(outcome))
+      );
+    };
+    // With the other lines of the same call, which can say why.
+    const callOf = (event: Row) => ((event["$metadata"] ?? {}) as Row)["requestId"] ?? event;
+    const calls = new Set(events.filter(isError).map(callOf));
+    const errors = [...calls].map((call) =>
+      events
+        .filter((each) => callOf(each) === call)
+        .map(logLine)
+        .join("\n    "),
+    );
     if (errors.length === 0 && events.length >= limit)
       return { notChecked: `only ${limit} lines fit one answer` };
     return { errors: [...new Set(errors)] };
@@ -497,6 +507,31 @@ export function changes(before: string, after: string): Change[] {
 const ON_PURPOSE: readonly { readonly why: string; readonly is: (change: Change) => boolean }[] = [];
 const told = ({ table, what, row }: Change) => `${what} in ${table}: ${row.slice(0, 300)}`;
 
+/** One line of the log of a Worker, with these fields only. Everything else could hold a header or a token. */
+export function logLine(event: Row): string {
+  const at = (...path: string[]) => {
+    let value: unknown = event;
+    for (const name of path) value = (value as Row | null | undefined)?.[name];
+    return typeof value === "string" || typeof value === "number" ? String(value).split("?")[0] : undefined;
+  };
+  const [time, error] = [at("timestamp"), at("$metadata", "error")];
+  const fields = {
+    time: time === undefined ? undefined : new Date(Number(time)).toISOString(),
+    version: at("$workers", "scriptVersion", "id"),
+    in: at("$workers", "executionModel"),
+    outcome: at("$workers", "outcome"),
+    status: at("$workers", "event", "response", "status") ?? at("$metadata", "statusCode"),
+    ms: at("$workers", "wallTimeMs"),
+    level: at("$metadata", "level"),
+    exception: at("source", "exception", "message") ?? at("source", "error", "message"),
+    error,
+    says: at("$metadata", "message") ?? at("source", "message"),
+  };
+  return Object.entries(fields)
+    .flatMap(([name, value]) => (value === undefined ? [] : [`${name}=${value.slice(0, 300)}`]))
+    .join(" ");
+}
+
 /** By table, so that somebody can tell what kitshn moves with time from what a person decided. */
 export function differs(all: readonly Change[]): string {
   const columns = new Map<string, Set<string>>();
@@ -580,6 +615,7 @@ export async function update(
   }
 
   const updated = Date.now();
+  say(`  The update begins at ${new Date(updated).toISOString()}.`);
   await run.install(run.to);
   say(
     `ok: kitshn ${await run.look(version(run.to))} runs after the update, and asks a stranger for a login.`,
@@ -604,7 +640,7 @@ export async function update(
   const failed = [
     ...unknown.map((change) => `The update changed what it should not: ${told(change)}`),
     ...(unknown.length > 0 ? [`The columns that differ: ${differs(unknown)}`] : []),
-    ...("errors" in log ? log.errors.map((each) => `The Worker logged an error: ${each.slice(0, 300)}`) : []),
+    ...("errors" in log ? log.errors.map((each) => `The Worker logged an error:\n    ${each}`) : []),
   ];
   if (failed.length > 0) throw new Error(failed.join("\n"));
   return "notChecked" in log

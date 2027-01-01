@@ -420,7 +420,7 @@ describe("an update of a used kitshn", () => {
     ["a card that is missing", changed(({ cards }) => void cards!.rows.pop()), [], "gone in cards"],
     ["a share that changed", changed(({ wires }) => void (wires!.rows[0]![4] = "view")), [], "new in wires"],
     ["a table that is missing", changed((tables) => void delete tables["values"]), [], "gone in values"],
-    ["an error in the log", used, ["v3 alarm failed"], "logged an error: v3 alarm failed"],
+    ["an error in the log", used, ["v3 alarm failed"], "The Worker logged an error:\n    v3 alarm failed"],
   ])("fails for %s", async (_, after, errors, why) => {
     // The second one is for the look whether kitshn rests, and the third one comes after the update.
     const copies = [used, used, after].map((text, at) => ({ key: String(at), text }));
@@ -460,15 +460,31 @@ describe("an update of a used kitshn", () => {
     ).toThrow("holds no cards");
   });
 
-  const line = (level: string, message: string, outcome = "ok") => ({
-    $metadata: { level, message },
-    $workers: { outcome },
+  const line = (level: string, message: string, outcome = "ok", requestId?: string) => ({
+    timestamp: 0,
+    $metadata: { level, message, requestId, secret: "token" },
+    $workers: { outcome, event: { request: { headers: { cookie: "token" } }, response: { status: 503 } } },
   });
+  const told = (level: string, says: string, outcome = "ok") =>
+    `time=1970-01-01T00:00:00.000Z outcome=${outcome} status=503 level=${level} says=${says}`;
   it.each([
     ["an empty log", [], { notChecked: "the log holds nothing of this time" }],
     ["only notes", [line("info", "a")], { errors: [] }],
-    ["errors", [line("info", "a"), line("error", "b"), line("error", "b")], { errors: ["b"] }],
-    ["a Worker that broke", [line("info", "c", "exceededCpu")], { errors: ["c"] }],
+    ["an error", [line("info", "a"), line("error", "b")], { errors: [told("error", "b")] }],
+    [
+      "a Worker that broke",
+      [line("info", "c", "exceededCpu")],
+      { errors: [told("info", "c", "exceededCpu")] },
+    ],
+    [
+      "an error with the other lines of its call, and no query",
+      [
+        line("info", "GET /a?token=1", "ok", "1"),
+        line("error", "b", "ok", "1"),
+        line("info", "other", "ok", "2"),
+      ],
+      { errors: [`${told("info", "GET /a")}\n    ${told("error", "b")}`] },
+    ],
   ])("reads %s", async (_, log, result) => {
     cloudflare.log = log;
     expect(await (await open()).errors(0)).toEqual(result);
