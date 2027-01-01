@@ -1,7 +1,15 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ACCOUNT_NAME, changes, look, MARKER, TestAccount, update } from "../../scripts/test-account.ts";
+import {
+  ACCOUNT_NAME,
+  changes,
+  finish,
+  look,
+  MARKER,
+  TestAccount,
+  update,
+} from "../../scripts/test-account.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 /** The script for the real test account (`scripts/test-account.ts`), here against an account on this computer. */
@@ -18,7 +26,7 @@ const login = new Response(null, {
   status: 302,
   headers: { location: "https://t.cloudflareaccess.com/cdn-cgi/access/login" },
 });
-const open = (id = "acc", token = "cfat_token") => TestAccount.open(token, id, cloudflare.url);
+const open = (id = "acc", token = "cfat_token") => TestAccount.open(token, id, cloudflare.url, [0, 0]);
 beforeEach(async () => {
   cloudflare = (await new LocalCloudflare(release.tarball, "acc", HOST).start()).becomeNew(ACCOUNT_NAME);
 });
@@ -206,6 +214,81 @@ it("names each list that it cannot read, and all that is missing, in one go", as
   } finally {
     globalThis.fetch = real;
   }
+});
+
+describe("a bad time of Cloudflare", () => {
+  /** Answers instead of Cloudflare as long as `bad` gives something. */
+  const during = async <T>(
+    bad: (method: string, path: string) => Response | null,
+    work: () => Promise<T>,
+  ) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: string, init?: RequestInit) =>
+      bad(init?.method ?? "GET", new URL(input).pathname) ?? real(input, init)) as typeof fetch;
+    return work().finally(() => void (globalThis.fetch = real));
+  };
+  const gateway = () => new Response("<html>504</html>", { status: 504 });
+  const filled = async () => {
+    const account = await open();
+    await account.mark();
+    cloudflare.lists["policies"]!.push({ id: "p", name: "kitshn machines" });
+    return account;
+  };
+
+  it.each<[string, () => Response]>([
+    ["a 504", gateway],
+    ["a 429", () => new Response("{}", { status: 429 })],
+    [
+      "a lost connection",
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ],
+  ])("reads again after %s, and empties the account", async (_, answer) => {
+    const account = await filled();
+    let left = 1;
+    const said: string[] = [];
+    const bad = (method: string, path: string) =>
+      method === "GET" && path.endsWith("/access/service_tokens") && left-- > 0 ? answer() : null;
+    expect(await during(bad, () => finish(account, "The update is good.", (line) => said.push(line)))).toBe(
+      true,
+    );
+    expect(left).toBeLessThan(0);
+    expect(said[0]).toBe("The update is good.");
+    expect(await account.list()).toEqual([]);
+  });
+
+  it("deletes nothing while a list fails for good, and keeps the result apart from that", async () => {
+    const account = await filled();
+    const before = cloudflare.writes.length;
+    const said: string[] = [];
+    let asked = 0;
+    const bad = (_: string, path: string) =>
+      path.endsWith("/access/service_tokens") ? (asked++, gateway()) : null;
+    expect(await during(bad, () => finish(account, "The update is good.", (line) => said.push(line)))).toBe(
+      false,
+    );
+    // The first look and the clean-up, with three tries each.
+    expect(asked).toBe(6);
+    expect(said[0]).toBe("The update is good.");
+    expect(said.at(-1)).toMatch(/^The clean-up FAILED[^]*service_tokens.*504/);
+    expect(cloudflare.writes.slice(before)).toEqual([]);
+  });
+
+  it("never repeats a write blindly: what went in spite of a 504 is not deleted again", async () => {
+    const account = await filled();
+    const deleted: string[] = [];
+    const bad = (method: string, path: string) => {
+      if (method !== "DELETE") return null;
+      deleted.push(path.split("/").at(-1)!);
+      if (!path.endsWith("/policies/p")) return null;
+      cloudflare.lists["policies"]!.length = 0;
+      return gateway();
+    };
+    await during(bad, () => account.clean(quiet, 0));
+    expect(deleted.filter((id) => id === "p")).toHaveLength(1);
+    expect(await account.list()).toEqual([]);
+  });
 });
 
 it("looks at the new kitshn as a stranger, and says what it saw when that is wrong", async () => {

@@ -15,6 +15,12 @@ export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
 export const MARKER = "kitshn test account";
 type Row = Readonly<Record<string, unknown>>;
+interface Answer {
+  readonly success?: boolean;
+  readonly result?: unknown;
+  readonly result_info?: { readonly total_count?: number; readonly cursor?: string };
+  readonly errors?: readonly { readonly message: string }[];
+}
 export interface Thing {
   readonly kind: string;
   readonly name: string;
@@ -49,27 +55,36 @@ const OURS = /^kitshn([ -]|$)/;
  */
 const CLOUDFLARES = new Set(["app_launcher", "warp", "cloudflare", "onetimepin"]);
 const isCloudflares = ({ name, type = "" }: Thing) => CLOUDFLARES.has(type) && !OURS.test(name);
+/** Before each new try of a read: more than three minutes in all, because Access can answer 504 for a while. */
+const PAUSES_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000, 90_000];
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export class TestAccount {
   readonly #token: string;
   readonly #api: string;
+  readonly #pausesMs: readonly number[];
   readonly id: string;
-  private constructor(token: string, id: string, api: string) {
+  private constructor(token: string, id: string, api: string, pausesMs: readonly number[]) {
+    this.#pausesMs = pausesMs;
     this.#token = token;
     this.#api = api;
     this.id = id;
   }
 
   /** The hard stop: the only way to an account, and it changes nothing. */
-  static async open(token: string, id: string, api = "https://api.cloudflare.com/client/v4") {
+  static async open(
+    token: string,
+    id: string,
+    api = "https://api.cloudflare.com/client/v4",
+    pausesMs = PAUSES_MS,
+  ) {
     const stop = (why: string): never => {
       throw new Error(`This is not the test account: ${why}. Nothing changed.`);
     };
     if (!token || !id) stop("the token or the account ID is missing");
     // One of a person can reach each account of that person: https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/
     if (!token.startsWith("cfat_")) stop("the token is not one that an account owns");
-    const account = new TestAccount(token, id, api);
+    const account = new TestAccount(token, id, api, pausesMs);
     const owned = await account
       .#call("GET", `/accounts/${encodeURIComponent(id)}/tokens/verify`)
       .catch(() => null);
@@ -83,24 +98,44 @@ export class TestAccount {
     return account;
   }
 
+  /**
+   * A read tries again after a 429, a 5xx and a lost connection. A write never does, because it may have worked: `clean`
+   * reads the lists again and goes by them.
+   */
+  async #send(method: string, path: string, body?: object) {
+    const pauses = method === "GET" ? this.#pausesMs : [];
+    for (let tried = 0; ; tried++) {
+      const last = tried >= pauses.length;
+      try {
+        const response = await fetch(this.#api + path, {
+          method,
+          headers: {
+            authorization: `Bearer ${this.#token}`,
+            ...(body && { "content-type": "application/json" }),
+          },
+          ...(body && { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const { ok, status } = response;
+        const text = await response.text();
+        if (last || (status !== 429 && status < 500)) return { ok, status, text };
+      } catch (error) {
+        if (last) throw new Error(`${method} ${path}: ${words((error as Error).cause ?? error)}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, pauses[tried]));
+    }
+  }
   async #answer(method: string, path: string, body?: object) {
-    const response = await fetch(this.#api + path, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.#token}`,
-        ...(body && { "content-type": "application/json" }),
-      },
-      ...(body && { body: JSON.stringify(body) }),
-    });
-    const answer = (await response.json().catch(() => ({}))) as {
-      success?: boolean;
-      result?: unknown;
-      result_info?: { total_count?: number; cursor?: string };
-      errors?: { message: string }[];
-    };
-    if (!answer.success)
+    const { status, text } = await this.#send(method, path, body);
+    let answer: Answer | undefined;
+    try {
+      answer = JSON.parse(text) as Answer;
+    } catch {
+      // The page of a proxy. The status says enough.
+    }
+    if (!answer?.success)
       throw new Error(
-        `${method} ${path}: ${response.status} ${answer.errors?.map((e) => e.message).join("; ") ?? ""}`,
+        `${method} ${path}: ${status} ${answer?.errors?.map((e) => e.message).join("; ") ?? ""}`,
       );
     return answer;
   }
@@ -125,25 +160,31 @@ export class TestAccount {
     }
   }
 
-  /** All that is there, also what Cloudflare made. A list that fails does not hide what the others say. */
+  /**
+   * All that is there, also what Cloudflare made. A list that fails does not hide what the others say. All lists come at
+   * the same time, so a bad time of Cloudflare costs the pauses only once.
+   */
   async everything(): Promise<Thing[]> {
-    const things: Thing[] = [];
     const failed: string[] = [];
-    for (const [kind, path, name, id] of KINDS)
-      for (const row of await this.#all(`/accounts/${this.id}/${path}`).catch((error: unknown) => {
-        failed.push(words(error));
-        return [];
-      }))
-        // A tunnel stays in the list after it is gone.
-        if (!row["deleted_at"])
-          things.push({
-            kind,
-            name: typeof row[name] === "string" ? row[name] : "",
-            path: `${path}/${encodeURIComponent(String(row[id]))}`,
-            ...(typeof row["type"] === "string" && { type: row["type"] }),
-          });
-    if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.join("\n")}`);
-    return things;
+    const lists = await Promise.all(
+      KINDS.map(([, path]) =>
+        this.#all(`/accounts/${this.id}/${path}`).catch((error: unknown): Row[] => {
+          failed.push(words(error));
+          return [];
+        }),
+      ),
+    );
+    if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.toSorted().join("\n")}`);
+    return KINDS.flatMap(([kind, path, name, id], at) =>
+      lists[at]! // A tunnel stays in the list after it is gone.
+        .filter((row) => !row["deleted_at"])
+        .map((row) => ({
+          kind,
+          name: typeof row[name] === "string" ? row[name] : "",
+          path: `${path}/${encodeURIComponent(String(row[id]))}`,
+          ...(typeof row["type"] === "string" && { type: row["type"] }),
+        })),
+    );
   }
   async list(): Promise<Thing[]> {
     return (await this.everything()).filter((thing) => !isCloudflares(thing));
@@ -228,11 +269,9 @@ export class TestAccount {
         .toSorted()
         .at(-1);
       if (key !== undefined) {
-        const answer = await fetch(`${this.#api}${bucket}/${encodeURIComponent(key)}`, {
-          headers: { authorization: `Bearer ${this.#token}` },
-        });
-        if (!answer.ok) throw new Error(`Cannot read ${key}: ${answer.status}`);
-        return await answer.text();
+        const { ok, status, text } = await this.#send("GET", `${bucket}/${encodeURIComponent(key)}`);
+        if (!ok) throw new Error(`Cannot read ${key}: ${status}`);
+        return text;
       }
       if (Date.now() > end) throw new Error(`kitshn left no copy of its state (${reason}).`);
     }
@@ -434,6 +473,28 @@ export async function look(
   }
 }
 
+/** The result comes before the clean-up, which can fail for a reason of its own. false: the account is not empty. */
+export async function finish(
+  account: TestAccount,
+  result: string,
+  say: (line: string) => void = console.log,
+): Promise<boolean> {
+  const show = async (when: string) =>
+    say([`${when}:`, ...(await account.everything()).map((each) => `  ${named(each)}`)].join("\n"));
+  say(result);
+  await show("There after the installation").catch((error: unknown) => say(words(error)));
+  try {
+    await account.clean(say);
+    await show("There at the end");
+    return true;
+  } catch (error) {
+    say(
+      `The clean-up FAILED, so the account is not empty. Run \`clean\`. This says nothing about: ${result}\n${words(error)}`,
+    );
+    return false;
+  }
+}
+
 async function main([what, ...args]: string[]) {
   const { KITSHN_TEST_CF_TOKEN: token = "", KITSHN_TEST_CF_ACCOUNT: id = "" } = process.env;
   const account = await TestAccount.open(token, id);
@@ -470,13 +531,13 @@ async function main([what, ...args]: string[]) {
     const status = await new Promise<number | null>((resolve) => run.on("close", resolve));
     if (status !== 0) throw new Error(`The installer ended with ${String(status)}.`);
   };
-  let verdict = "The update FAILED, see above.";
+  let result = `The ${what} FAILED, see above.`;
   try {
     await account.clean();
     await account.mark();
     const host = await account.address();
     if (what === "update")
-      verdict = await update(account, file!, home, {
+      result = await update(account, file!, home, {
         from: from!,
         to: to!,
         install,
@@ -487,18 +548,15 @@ async function main([what, ...args]: string[]) {
       const start = Date.now();
       const version = await look(host);
       const seconds = Math.round((Date.now() - start) / 1000);
-      console.log(`kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`);
+      result = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
     }
   } catch (error) {
-    // The clean-up can fail too, and must not hide this.
     console.error(error);
     process.exitCode = 1;
   } finally {
     rmSync(home, { recursive: true, force: true });
-    await show("There after the installation").catch(console.error);
-    await account.clean();
-    await show("There at the end");
-    if (what === "update") console.log(`${verdict}\n${NOT_SHOWN}`);
+    if (!(await finish(account, result))) process.exitCode = 1;
+    if (what === "update") console.log(NOT_SHOWN);
   }
 }
 if (import.meta.main) await main(process.argv.slice(2));
