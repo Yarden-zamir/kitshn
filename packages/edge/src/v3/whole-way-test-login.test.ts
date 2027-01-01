@@ -398,7 +398,8 @@ it("updates a used kitshn that its owner resumed, and its owner goes on with it"
       },
       look: async (version) => version,
       owner: async () => {
-        await all.account.addLauncher();
+        // An account has at most one, and a newer installer turns it on itself.
+        if (!hasLauncher()) await all.account.addLauncher();
         return ownerOf(HOST, all.login, people.owner, browser, (line) => said.push(line), 8_000);
       },
       watchMs: 0,
