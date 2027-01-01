@@ -84,14 +84,8 @@ export function requestFor(graph: Graph, viewer: MemberId, now: number) {
   const show = shownRequest(graph, viewer, now);
   return <V extends RequestView>({ people, ...view }: V & Pick<Hides, "typed"> & { people?: People }) => {
     const { text, effects, decision, command } = view;
-    const page = people
-      ? namesFor(graph, viewer, now, view.caller === viewer, people).fill({
-          text,
-          effects,
-          decision,
-          command,
-        })
-      : {};
+    const { fill } = namesFor(graph, viewer, now, view.caller === viewer, people);
+    const page = fill({ text, effects, decision, command });
     return show({ ...view, ...page } as unknown as V & Pick<Hides, "typed">);
   };
 }
