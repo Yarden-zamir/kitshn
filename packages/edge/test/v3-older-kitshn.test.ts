@@ -14,6 +14,13 @@ const databases = import.meta.glob<string>("./databases/used/*.sql", {
   eager: true,
 });
 
+/** The same kitshn as a copy, which `scripts/test-account.ts` updates in a real account. Nothing leaves one for kitshn 2. */
+const copies = import.meta.glob<string>("./copies/used/*.txt", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const COPY_KEY = "test-stores-key-with-at-least-32-characters";
 const fileOf = (name: string) => `./databases/used/${name}.sql`;
 const ana = { verifier: "person", externalId: "ana@example.com", passkeyApp: true };
 const bob = { verifier: "person", externalId: "bob@example.com", passkeyApp: false };
@@ -178,6 +185,17 @@ it.skipIf(LEAVES)("holds a database of each of the last three supported versions
   expect(Object.keys(databases).toSorted()).toEqual(wanted("used"));
 });
 
+it.skipIf(LEAVES)(
+  "holds a copy of each of the last three supported versions, and its key opens it",
+  async () => {
+    expect(Object.keys(copies).toSorted()).toEqual(
+      supported.map((name) => `./copies/used/${name}.txt`).toSorted(),
+    );
+    for (const text of Object.values(copies))
+      await expect(openCopy(new TextEncoder().encode(text), COPY_KEY)).resolves.toBeTruthy();
+  },
+);
+
 it.runIf(LEAVES)("leaves its database, for the tests of later versions", async () => {
   const last = supported.map((name) => databases[fileOf(name)]).find((text) => text !== undefined);
   open(last!);
@@ -207,9 +225,7 @@ it.runIf(LEAVES)("leaves its database, for the tests of later versions", async (
   // The same as a copy, which the installer can bring into the test account (scripts/test-account.ts).
   // The key is the one of vitest.config.ts, which also closed its secret.
   const copy = await inDb(object, async (sql) =>
-    new TextDecoder().decode(
-      await copyOf(sql, COPIED_AT, ORIGIN, "test-stores-key-with-at-least-32-characters"),
-    ),
+    new TextDecoder().decode(await copyOf(sql, COPIED_AT, ORIGIN, COPY_KEY)),
   );
   await expect(copy).toMatchFileSnapshot(`./copies/used/${LEAVES}.txt`);
 });
