@@ -1,6 +1,7 @@
 // `wire.share`: one change that shares a Room or card with people, and creates a guest for each address that has no
 // Member (docs/internals/access.md, `access/guest`). It writes with the recipient code of a first deploy (suggest.ts).
 import {
+  UNSEEN,
   addressNotes,
   addressesOf,
   asTarget,
@@ -50,7 +51,7 @@ import {
   type CallRequest,
 } from "@kitshn/core";
 import { recipientLines, type Names, shareLines } from "../sharing/share-text.ts";
-import { cardTitle, combinedRequirements } from "./graph.ts";
+import { cardTitle, combinedRequirements, memberText } from "./graph.ts";
 import type { Writer } from "./changes.ts";
 import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
@@ -216,7 +217,9 @@ export function shareEffects(
     if (group)
       lines.push(
         line.change(
-          `${label} has ${leavesOf(graph, id).size} members now. Later members get this access too.`,
+          [...leavesOf(graph, id)].some((leaf) => memberText(graph, leaf) === UNSEEN)
+            ? `Later members of ${label} get this access too.`
+            : `${label} has ${leavesOf(graph, id).size} members now. Later members get this access too.`,
         ),
       );
     lines.push(...recipientLines(graph, id, { sees, opens: !receivesWire(wire, "everyone") }));

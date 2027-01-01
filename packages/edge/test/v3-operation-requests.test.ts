@@ -744,7 +744,7 @@ test("asks nobody for a change that cannot work, and everybody for one that give
   }
 });
 
-test("names a Room and a person only when both people may see them", async (f) => {
+test("names a Room only when both people may see it, and a person always", async (f) => {
   const { call, says } = await twoPeople(f);
   f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Rob') WHERE id='repo'");
   store.putWire(f.sql, { ...f.grant, id: "rob", who: "repo", asks: null, needsPasskey: false });
@@ -768,14 +768,16 @@ test("names a Room and a person only when both people may see them", async (f) =
       needsPasskey: false,
     });
   const hidden = says(pending(await call("card.move", move)));
-  expect(hidden.effects.join("\n")).not.toContain("Rob");
+  // Nobody can decide about an ID.
+  expect(hidden.effects.join("\n")).toContain("Rob loses control");
+  expect(hidden.effects.join("\n")).not.toContain("Garden");
   expect(hidden.text).toContain("Apple");
   // Rob gets in only once the Card is there, through the Room around it, which Jo does not see either.
   f.sql.exec("UPDATE cards SET room_id='empty' WHERE id='apple'");
   f.sql.exec("UPDATE wires SET target_id='corner' WHERE id='jo-shed'");
   const gains = says(pending(await call("card.move", { ...move, toRoomId: "corner" }))).effects.join("\n");
-  expect(gains).toContain("repo can now control Apple");
-  expect(gains).not.toMatch(/Rob|Garden/);
+  expect(gains).toContain("Rob can now control Apple");
+  expect(gains).not.toContain("Garden");
 });
 
 test("runs nothing when the finished map is not the one that both people read about", async (f) => {
@@ -898,7 +900,7 @@ test("a text names a Card only to people who see it, and shows nothing when nobo
   expect([nobody.card("sec").text, nobody.room("vault").text, nobody.member("owner").text]).toEqual([
     "sec",
     "vault",
-    "owner",
+    "somebody whom you do not see",
   ]);
 });
 

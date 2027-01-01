@@ -288,26 +288,32 @@ describe("who reads an address", () => {
     });
 });
 
-scenario("whoever may only pair devices reads no more on the page than on the map", async (f) => {
-  setUp(f);
-  person(f, "phone", "Phone", "token");
-  person(f, "rob", "rob@work");
-  account(f, "acc", "Rob", "rob", "phone");
-  f.grant("yard", "phone");
-  f.grant("kitshn", "sam", { ops: ["device.*"] });
-  f.unshare();
-  f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
-  f.changed();
-  const { askId } = await f.op("bot", "device.revoke", { memberId: "phone" });
-  const read = JSON.stringify(await f.op("sam", "ask.read", { askId }));
-  const caller = { preview: false, passkey: false, verifier: "person", externalId: "sam@example.com" };
-  const response = await f
-    .site()
-    .fetch(new Request(origin + "/api/state", { headers: { [CALLER_HEADER]: JSON.stringify(caller) } }));
-  const map = await response.text();
-  for (const word of ["Yard", "rob@example.com", "Phone"])
-    expect(!read.includes(word) || map.includes(word), `${response.status} ${word} ${read}`).toBe(true);
-});
+scenario(
+  "whoever may only pair devices reads which one goes, and nothing else that their map hides",
+  async (f) => {
+    setUp(f);
+    person(f, "phone", "Phone", "token");
+    person(f, "rob", "rob@work");
+    account(f, "acc", "Rob", "rob", "phone");
+    f.grant("yard", "phone");
+    f.grant("kitshn", "sam", { ops: ["device.*"] });
+    f.unshare();
+    f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
+    f.changed();
+    const { askId } = await f.op("bot", "device.revoke", { memberId: "phone" });
+    const read = JSON.stringify(await f.op("sam", "ask.read", { askId }));
+    const caller = { preview: false, passkey: false, verifier: "person", externalId: "sam@example.com" };
+    const response = await f
+      .site()
+      .fetch(new Request(origin + "/api/state", { headers: { [CALLER_HEADER]: JSON.stringify(caller) } }));
+    const map = await response.text();
+    // What goes away has its name, and the other logins of that person are only a number.
+    expect(read).toContain("Phone loses: Yard (control)");
+    expect(read).toContain("Goes on for the same person: 1 login");
+    for (const word of ["Yard", "rob@example.com", "rob@work"])
+      expect(!read.includes(word) || map.includes(word), `${response.status} ${word} ${read}`).toBe(true);
+  },
+);
 
 describe("two at once", () => {
   scenario("two phones with one invite", async (f) => {

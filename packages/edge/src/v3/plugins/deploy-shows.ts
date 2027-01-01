@@ -1,6 +1,8 @@
 // What a Compose deploy changes about its card besides the app itself, for the page of its request.
 import type { NotUsed } from "../kernel/claims.ts";
 import {
+  UNSEEN,
+  withoutUnseen,
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   addresses,
@@ -242,15 +244,13 @@ export function givenCardLines(
   names: AskNames,
 ): readonly AskLine[] {
   const { deployer, addresses: hosts } = card;
-  // Whom somebody who reads this may not see only counts.
-  const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
-    const known = all.flatMap(({ id, limited }) => {
-      const name = names.member(id);
-      return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
-    });
-    const more = all.length - known.length;
-    return [...known, ...(more > 0 ? [said`${more} more`] : [])];
-  };
+  const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) =>
+    withoutUnseen(
+      all.map(({ id, limited }) => {
+        const name = names.member(id);
+        return limited && name !== UNSEEN ? said`${name} (limited)` : name;
+      }),
+    );
   const people = listed(card.controllers);
   const openers = listed(card.openers.map((id) => ({ id })));
   return [
