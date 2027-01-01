@@ -8,7 +8,8 @@
 //   node test-account.ts update edge-<from> edge-<to> <file>
 //                                                      9 minutes   updates a used kitshn, a file of test/copies/used
 //
-// The last three empty the account before and after. `login` needs test-sign-in.ts and test-login.js beside this file.
+// The last three empty the account before and after. test-sign-in.ts has to be beside this file, and for `login` also
+// test-login.js.
 // Nothing runs before `open` is sure that this is the test account, and nothing goes that this script did not begin.
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
