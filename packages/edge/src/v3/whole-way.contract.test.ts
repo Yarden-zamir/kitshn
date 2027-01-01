@@ -20,7 +20,7 @@ import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
-import { lost, openPages, type Things } from "./page-changes.fixture.ts";
+import { lost, openPages, type Things, unpressed } from "./page-changes.fixture.ts";
 import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
 
 /**
@@ -996,6 +996,9 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       await op("actions.configure", { cardId: placeId, actions: null });
     });
 
+    /** What the pages sent in all their rows. */
+    const sent = new Set<string>();
+    let garden: Things;
     it("keeps what somebody changes on its pages", { timeout: 180_000 }, async () => {
       const url = `https://${HOST}/`;
       const eve = { memberId: null, kind: "leaf", verifier: "person", externalId: EVE, name: "Eve" };
@@ -1044,7 +1047,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
           ...more,
         };
       };
-      const garden = await things("Garden", { guest: "Kim", approvers: [] });
+      garden = await things("Garden", { guest: "Kim", approvers: [] });
       // Bob sees no address of the others.
       const names = [(members[people.ana]?.name ?? ANA).split("@")[0], "Kim"];
       const shed = await things("Shed", { guest: "Bob", approvers: names });
@@ -1072,11 +1075,11 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const pages = await openPages(cloudflare);
       const problems: string[] = [];
       try {
-        problems.push(...(await lost(await pages.as(EVE, url), url, garden)));
+        problems.push(...(await lost(await pages.as(EVE, url), url, garden, { sent })));
         const asBob = async () => {
           const page = await pages.as(BOB, url);
           problems.push(
-            ...(await lost(page, url, shed, { approve: approved })).map((each) => `Bob, ${each}`),
+            ...(await lost(page, url, shed, { sent, approve: approved })).map((each) => `Bob, ${each}`),
           );
         };
         await shared(null, asBob, shed.room.id, "room");
@@ -1106,7 +1109,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       });
     });
 
-    // The last one: at its end another machine runs here.
+    // The last one that needs the machine: at its end another one runs here.
     it(
       "lets a computer in with a code that people approved, while it holds",
       { timeout: 120_000 },
@@ -1187,6 +1190,21 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         } finally {
           await stop();
           rmSync(other, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it(
+      "keeps a change that ends every login, and has a row for all others",
+      { timeout: TIMEOUT },
+      async () => {
+        const pages = await openPages(cloudflare);
+        try {
+          const url = `https://${HOST}/`;
+          const problems = await lost(await pages.as(ANA, url), url, garden, { sent, ending: true });
+          expect([...problems, ...unpressed(sent)], log.slice(-3000)).toEqual([]);
+        } finally {
+          await pages.close();
         }
       },
     );
