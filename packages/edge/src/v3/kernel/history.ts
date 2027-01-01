@@ -42,15 +42,7 @@ import {
   type LinkedAsk,
   type ShareChange,
 } from "@kitshn/core/history";
-import {
-  ASK_TTL_MS,
-  decisionDetails,
-  readsAsk,
-  typedFor,
-  askTarget,
-  decodeSpec,
-  ownRequest,
-} from "./asks.ts";
+import { ASK_TTL_MS, askTarget, decodeSpec } from "./asks.ts";
 import {
   decodePatch,
   movedLogin,
@@ -65,7 +57,7 @@ import { jobsFor } from "./job-builds.ts";
 import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
 import { changeText } from "@kitshn/core/change-text";
 import { TIMES } from "./member-page.ts";
-import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
+import { readsAddresses, shownGraph, shownMembers, shownText, withoutAddresses } from "./shown-members.ts";
 import { error } from "./router.ts";
 import { seesTarget, shownCard } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
@@ -464,24 +456,42 @@ export function goneNames(
   };
 }
 
-function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary: string): LinkedAsk | null {
-  const [, askId, duration] = summary.split(" ");
-  if (askId === undefined || duration === undefined) return null;
-  const ask = store.getAsk(sql, askId);
-  if (ask === null) return null;
-  const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${askId}`);
+/**
+ * What a row says of a request from before 3.0. It has no page any more, and its row goes with its age (ask-prune.ts).
+ * An address that somebody typed reads in full only for them and for whoever reads addresses (`state/addresses`).
+ */
+function olderRequest({ graph, viewer, now }: HistoryContext, ask: store.Ask) {
+  const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${ask.id}`);
   if (spec === null) return null;
-  const told = typedFor(graph, ask, spec, viewer, now);
-  return told({
-    ...decisionDetails(graph, ask, spec, viewer, now),
-    askId,
-    op: spec.op,
-    text: ownRequest(ask, spec, viewer)?.text ?? spec.text,
-    intent: spec.intent,
-    callerId: ask.caller,
-    callerName: nameOf(shown, ask.caller),
-    duration,
-  });
+  const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
+  const told = <T>(value: T): T =>
+    own || readsAddresses(graph, viewer, now) ? value : withoutAddresses(value, { typed: spec.typed ?? [] });
+  // The repository of a new app reads no name of its owner.
+  const instead = own ? spec.newApp : undefined;
+  return {
+    spec,
+    own,
+    text: told(instead?.text ?? spec.text),
+    intent: told(spec.intent),
+    approver: instead && (instead.owner ? "an owner" : "an approver"),
+  };
+}
+
+function linkedAskOf(context: HistoryContext, summary: string): LinkedAsk | null {
+  const [, askId, duration] = summary.split(" ");
+  const ask = askId === undefined || duration === undefined ? null : store.getAsk(context.sql, askId);
+  const said = ask && olderRequest(context, ask);
+  return said
+    ? {
+        askId: ask.id,
+        op: said.spec.op,
+        text: said.text,
+        intent: said.intent,
+        callerId: ask.caller,
+        callerName: nameOf(context.shown, ask.caller),
+        duration: duration!,
+      }
+    : null;
 }
 
 function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[]): string {
@@ -719,7 +729,7 @@ export const answeredByChange = (sql: SqlStorage, id: string): boolean =>
     .toArray().length > 0;
 
 function askItems(context: Reading, scope: Scope, filter: Filter, need: number, cursor: Cursor | null) {
-  const { sql, graph, viewer, now, includeChanges } = context;
+  const { sql, graph, includeChanges } = context;
   // askState can turn a pending Ask into an expired one before the sweep. Without its name SQLite takes the index of the
   // states, reads all of them for each step and sorts.
   const states =
@@ -739,29 +749,22 @@ function askItems(context: Reading, scope: Scope, filter: Filter, need: number, 
     },
     (row): HistoryAskItem | null => {
       const ask = store.ask(row);
-      // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
-      const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
-      const readable = own || readsAsk(graph, ask, viewer, now);
-      if (!includeChanges && !readable) return null;
-      const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${ask.id}`);
-      if (spec === null) return null;
-      const mine = ownRequest(ask, spec, viewer);
-      const target = mine === null ? askTarget(spec) : undefined;
+      const said = olderRequest(context, ask);
+      if (said === null || (!includeChanges && !said.own)) return null;
+      const { spec, text, intent, approver } = said;
+      const target = approver === undefined ? askTarget(spec) : undefined;
       const cardId = target?.targetKind === "card" ? target.targetId : null;
       const roomId = target?.targetKind === "room" ? target.targetId : null;
       const callerName = context.named(ask.caller);
-      const approverName = mine?.approver ?? context.named(ask.approver);
+      const approverName = approver ?? context.named(ask.approver);
       // Nobody can answer it any more.
       const state = ask.state === "pending" ? "expired" : ask.state;
       const canceled = state === "denied" && spec.answer === null;
-      // A newer request took its place, or the app that it asked for exists now.
-      const instead = spec.exists === true || spec.replaced === true;
       const paused = state === "expired" && spec.endedByPause === true;
+      // Something that it decides on changed, a newer one took its place, or the app that it asked for exists now.
       const changed =
-        state === "expired" && (instead || paused || spec.changed === true || spec.newer !== undefined);
-      const told = typedFor(graph, ask, spec, viewer, now, state === "expired");
-      const text = told(mine?.text ?? spec.text);
-      const intent = told(spec.intent);
+        state === "expired" &&
+        (paused || [spec.exists, spec.replaced, spec.changed].includes(true) || spec.newer !== undefined);
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,
         canceled ? "canceled" : changed ? "changed" : state,
@@ -769,8 +772,8 @@ function askItems(context: Reading, scope: Scope, filter: Filter, need: number, 
       if (!inScope(scope, ask.caller, touches, `${spec.op} ${text} ${intent ?? ""} ${callerName}`))
         return null;
       if (ask.state === "approved" && scope.shownAsChange(row.id)) return null;
-      return told({
-        ...decisionDetails(graph, ask, spec, viewer, now),
+      const answeredBy = spec.answer && (approver ?? spec.answer.by);
+      return {
         kind: "ask",
         key: `ask:${ask.id}`,
         at: ask.createdAt,
@@ -783,18 +786,18 @@ function askItems(context: Reading, scope: Scope, filter: Filter, need: number, 
         canceled,
         ...(changed ? { changed } : {}),
         ...(paused ? { endedByPause: true } : {}),
-        readable,
+        readable: false,
         op: spec.op,
         text,
         intent,
-        approverId: mine?.approver ?? ask.approver,
+        approverId: approver ?? ask.approver,
         approverName,
-        answeredBy: spec.answer === null ? null : (mine?.approver ?? spec.answer.by),
-        answeredByName: spec.answer === null ? null : (mine?.approver ?? context.named(spec.answer.by)),
+        answeredBy,
+        answeredByName: spec.answer && (approver ?? context.named(spec.answer.by)),
         requestedDuration: spec.requestedDuration,
         chosenDuration: spec.answer?.duration ?? null,
         expiresAt: ask.expiresAt,
-      });
+      };
     },
     filter,
     need,

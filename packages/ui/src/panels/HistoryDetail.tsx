@@ -157,7 +157,6 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
         <section className="history-section" aria-label="Approved request">
           <span className="label">Approved request · {item.linkedAsk.duration}</span>
           <pre className="history-code mono">{item.linkedAsk.text}</pre>
-          <Review item={item.linkedAsk} />
           <span className="muted">
             Asked by{" "}
             <MemberRef
@@ -469,24 +468,6 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
 
 // ── Ask ─────────────────────────────────────────────────────────────────────
 
-function Review({ item }: { item: Pick<HistoryAskItem, "effects" | "grants" | "job"> }) {
-  const grants = item.grants;
-  const lines = [
-    ...(item.effects ?? []),
-    ...(item.job ? [item.job] : []),
-    ...(grants?.revoked ? ["Approval grants withdrawn"] : []),
-    ...(grants?.details ?? []),
-    ...(grants?.changed.length ? ["Edited separately · " + grants.changed.length] : []),
-    ...(grants?.remaining ?? []),
-  ];
-  return lines.length ? (
-    <ul aria-label="Approval effects">
-      {lines.map((line, index) => (
-        <li key={index}>{line}</li>
-      ))}
-    </ul>
-  ) : null;
-}
 function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskItem }) {
   const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId);
   return (
@@ -498,7 +479,13 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <pre className="history-code mono">
           <RequestText value={item.text} />
         </pre>
-        <Review item={item} />
+        {item.effects !== undefined && item.effects.length > 0 && (
+          <ul aria-label="Approval effects">
+            {item.effects.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+        )}
       </section>
       {item.intent !== null && (
         <div className="history-intent">

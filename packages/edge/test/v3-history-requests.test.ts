@@ -41,6 +41,70 @@ describe("History lists the requests that several people decide", () => {
     return { terminal, sam, jo, ask, answer };
   };
 
+  scenario("a request from before 3.0 says who asked, whom, what and how it ended", async (f) => {
+    const { sam, jo } = await start(f);
+    const at = Date.now() - 86_400_000;
+    const put = (id: string, state: string, more: object = {}) =>
+      f.sql.exec(
+        `INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+         VALUES(?,'sam','room.rename','room:garden',?,?,'jo',?,?,?)`,
+        id,
+        JSON.stringify({
+          op: "room.rename",
+          text: "rename Garden for max@example.com",
+          typed: ["max@example.com"],
+          effects: ["Garden gets another name."],
+          requirements: [{ targetKind: "room", targetId: "garden", level: "control", op: "room.rename" }],
+          pending: [],
+          usedAt: null,
+          intent: null,
+          requestedDuration: "once",
+          answer: null,
+          ...more,
+        }),
+        id,
+        state,
+        at,
+        at + 1000,
+      );
+    const answer = { by: "jo", duration: "once" };
+    put("old-yes", "approved", { answer });
+    put("old-no", "denied", { answer });
+    put("old-over", "expired");
+    put("old-other", "expired", { changed: true });
+    put("old-open", "pending");
+    const old = async (who: Login) =>
+      Object.fromEntries((await asks(who)).map((row) => [row.askId, row] as const));
+    const rows = await old(sam);
+    expect(
+      Object.fromEntries(Object.entries(rows).map(([id, { state, changed }]) => [id, [state, changed]])),
+    ).toEqual({
+      "old-yes": ["approved", undefined],
+      "old-no": ["denied", undefined],
+      "old-over": ["expired", undefined],
+      "old-other": ["expired", true],
+      // Nobody can answer it any more.
+      "old-open": ["expired", undefined],
+    });
+    expect(rows["old-yes"]).toMatchObject({
+      actorId: "sam",
+      approverName: "jo",
+      answeredByName: "jo",
+      op: "room.rename",
+      roomId: "garden",
+      text: "rename Garden for max@example.com",
+      readable: false,
+    });
+    // No page and no details, so a row offers none.
+    expect(rows["old-yes"]).not.toHaveProperty("effects");
+    expect(Object.keys(await old(f.admin))).toHaveLength(5);
+    // Who only answered it, and does not see the whole map.
+    expect(await old(jo)).toEqual({});
+    // Whoever sees all changes, and not the addresses, reads none that somebody else typed.
+    putWire(f.sql, { ...owner, id: "reads", who: "jo", ops: ["change.read", "state.read"] });
+    expect((await old(jo))["old-yes"]!.text).not.toContain("max@");
+  });
+
   scenario("in the rows of the ordinary ones, to exactly those who may open its page", async (f) => {
     const { sam, jo, ask, answer } = await start(f);
     const askId = await ask();
