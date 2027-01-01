@@ -1145,8 +1145,10 @@ export function gateSeveral(
   const anew = state === "stale" && !app && others.length === 0 ? again() : null;
   if (anew) return anew;
   if (!open) throw refused({ reason: "request-closed", state });
-  const { spec } = operationReference(sql, id)!.review;
+  const { spec, instead: decides } = operationReference(sql, id)!.review;
   const same =
+    // The yes of somebody who holds too little does not stand in the way of an owner.
+    (!call.owner || decides !== undefined) &&
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.

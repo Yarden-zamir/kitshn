@@ -830,24 +830,26 @@ describe("the review says whom the call then asks", () => {
     ]);
   });
 });
-scenario("the review names nobody where a free share of the sender lets the call ask nobody", async (f) => {
-  f.shareAll([
-    { id: "asks", targetId: "garden", who: "kim", requirements: [approval("owner")] },
-    { id: "free", targetId: "garden", who: "kim", ops: ["wire.set"], requirements: [] },
-  ]);
-  f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
-  f.changed();
-  const { viewer, revision } = await f.identity<Record<string, string>>("kim", "sharing/snapshot", {});
-  const wire = filled({ level: "control", requirements: [approval("jo")] });
-  const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
-  expect(await f.identity("kim", "sharing/review", proposal)).toMatchObject({
-    error: { message: expect.stringContaining(SAID["more-than-you-hold"]!) },
-  });
-  const { id: _, ...input } = wire;
-  expect((await f.own("kim", "wire.set", { ...input, wireId: null })).error!.message).toContain(
-    SAID["more-than-you-hold"],
-  );
-});
+scenario(
+  "the review and the call ask the owner also beside a free share that holds too little",
+  async (f) => {
+    f.shareAll([
+      { id: "asks", targetId: "garden", who: "kim", requirements: [approval("owner")] },
+      { id: "free", targetId: "garden", who: "kim", ops: ["wire.set"], requirements: [] },
+    ]);
+    f.grant(KITSHN_ROOM_ID, "kim", { id: "sees", ops: ["state.read"] });
+    f.changed();
+    const { viewer, revision } = await f.identity<Record<string, string>>("kim", "sharing/snapshot", {});
+    const wire = filled({ level: "control", requirements: [approval("jo")] });
+    const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
+    const review = await f.identity<{ effects: string[] }>("kim", "sharing/review", proposal);
+    expect(review.effects.join("\n")).toContain("owner decides");
+    const { id: _, ...input } = wire;
+    const asked = await f.own("kim", "wire.set", { ...input, wireId: null });
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect((await f.view("owner", asked.askId!))?.state).toBe("pending");
+  },
+);
 
 describe("a change of a share under an approval and a passkey", () => {
   const JO_AND_PASSKEY = [approval("jo"), VERIFY];
