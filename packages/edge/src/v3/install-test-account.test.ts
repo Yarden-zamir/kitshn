@@ -12,6 +12,11 @@ afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
 
 let cloudflare: LocalCloudflare;
 const quiet = () => {};
+/** What Access answers in front of the map. */
+const login = new Response(null, {
+  status: 302,
+  headers: { location: "https://t.cloudflareaccess.com/cdn-cgi/access/login" },
+});
 const open = (id = "acc", token = "cfat_token") => TestAccount.open(token, id, cloudflare.url);
 beforeEach(async () => {
   cloudflare = (await new LocalCloudflare(release.tarball, "acc", HOST).start()).becomeNew(ACCOUNT_NAME);
@@ -68,6 +73,10 @@ it("installs kitshn from nothing, and leaves the account empty", async () => {
   expect(status, text).toBe(0);
   expect((await cloudflare.map("ana@example.com")).status).toBe(200);
   await (await cloudflare.bucket()).put("files/a", "a");
+  // The version comes from the real Worker. Only the login in front of the map is Cloudflare's.
+  const stranger = (async (url: string) =>
+    new URL(url).pathname === "/" ? login : cloudflare.open(url)) as unknown as typeof fetch;
+  await expect(look(HOST, stranger, 0)).resolves.toBe(cloudflare.variable("KITSHN_VERSION"));
 
   const gone: string[] = [];
   await account.clean((line) => gone.push(line));
@@ -75,12 +84,14 @@ it("installs kitshn from nothing, and leaves the account empty", async () => {
   expect(gone).toContain("goes: login method kitshn Email one-time code");
   expect(gone.slice(-2)).toEqual([`goes: KV namespace ${MARKER}`, "The account is empty."]);
   expect(await account.list()).toEqual([]);
+  expect((await account.everything()).map(({ type }) => type)).toEqual(["cloudflare"]);
 }, 180_000);
 
 it.each([
   ["apps", { id: "x", name: "Wiki" }, 'application "Wiki"'],
   ["scripts", { id: "kitshnish" }, 'Worker "kitshnish"'],
   ["namespaces", { id: "n", title: "notes" }, 'KV namespace "notes"'],
+  ["identity_providers", { id: "o", name: "", type: "okta" }, 'login method "" (okta)'],
 ])("removes nothing at all while there is something unknown in %s", async (list, row, named) => {
   cloudflare.lists[list]!.push(row);
   cloudflare.lists["policies"]!.push({ id: "p", name: "kitshn machines" });
@@ -144,7 +155,7 @@ it.each([".", ".."])("deletes nothing in a bucket with an object called %s", asy
   await fetch(`${cloudflare.url}/accounts/acc/r2/buckets`, { method: "POST", body: "{}" });
   await (await cloudflare.bucket()).put("a", "a");
   await (await cloudflare.bucket()).put(key, "odd");
-  await expect(account.clean(quiet)).rejects.toThrow(`an object called "${key}"`);
+  await expect(account.clean(quiet, 0)).rejects.toThrow(`an object called "${key}"`);
   expect(cloudflare.writes.filter((write) => write.startsWith("DELETE"))).toEqual([]);
 });
 
@@ -153,14 +164,20 @@ it("goes on where an earlier clean-up stopped, because the marker goes last", as
   await account.mark();
   cloudflare.lists["policies"]!.push({ id: "p", name: "kitshn machines" });
   cloudflare.lists["apps"]!.push({ id: "a", name: "kitshn admin" });
+  cloudflare.lists["identity_providers"]!.push({
+    id: "k",
+    name: "kitshn Email one-time code",
+    type: "onetimepin",
+  });
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if (init?.method === "DELETE" && input.endsWith("/policies/p")) throw new Error("connection lost");
     return real(input, init);
   }) as typeof fetch;
-  await expect(account.clean(quiet).finally(() => void (globalThis.fetch = real))).rejects.toThrow(
+  await expect(account.clean(quiet, 0).finally(() => void (globalThis.fetch = real))).rejects.toThrow(
     "connection lost",
   );
+  // What Cloudflare refuses does not keep the rest from going.
   expect((await account.list()).map(({ name }) => name)).toEqual(["kitshn machines", MARKER]);
   await account.clean(quiet);
   expect(await account.list()).toEqual([]);
@@ -168,22 +185,38 @@ it("goes on where an earlier clean-up stopped, because the marker goes last", as
 
 it("leaves what Cloudflare itself made, and a tunnel that is gone already", async () => {
   cloudflare.lists["apps"]!.push({ id: "l", name: "App Launcher", type: "app_launcher" });
+  cloudflare.lists["identity_providers"]!.push({ id: "pin", name: "", type: "onetimepin" });
   cloudflare.lists["cfd_tunnel"]!.push({ id: "t", name: "kitshn box", deleted_at: "2027-01-01" });
   await (await open()).clean(quiet);
   expect(cloudflare.writes).toEqual([]);
 });
 
-it("looks at the new kitshn as a stranger, and fails when the map is open", async () => {
-  const answers = (map: Response) =>
+it("names each list that it cannot read, and all that is missing, in one go", async () => {
+  const account = await open();
+  expect(await account.missing()).toEqual([]);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init?: RequestInit) =>
+    /buckets|custom_pages|subdomain|organizations/.test(input)
+      ? Response.json({ success: false, errors: [{ message: "not on" }] }, { status: 403 })
+      : real(input, init)) as typeof fetch;
+  try {
+    await expect(account.list()).rejects.toThrow(/custom_pages.*not on\n.*buckets.*not on/);
+    expect(await account.missing()).toHaveLength(2);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+it("looks at the new kitshn as a stranger, and says what it saw when that is wrong", async () => {
+  const answers = (map: Response, version = "edge-1\n") =>
     (async (url: string) =>
-      url.endsWith("/deploy/version")
-        ? Response.json({ version: "edge-1" })
-        : map.clone()) as unknown as typeof fetch;
-  const login = new Response(null, {
-    status: 302,
-    headers: { location: "https://t.cloudflareaccess.com/cdn-cgi/access/login" },
-  });
+      url.endsWith("/deploy/version") ? new Response(version) : map.clone()) as unknown as typeof fetch;
   await expect(look(HOST, answers(login), 0)).resolves.toBe("edge-1");
-  await expect(look(HOST, answers(new Response("the map")), 0)).rejects.toThrow("without a login");
+  await expect(look(HOST, answers(login, "<p>nothing here yet</p>"), 0)).rejects.toThrow("nothing here yet");
+  await expect(look(HOST, answers(new Response("the map")), 0)).rejects.toThrow("without a login: the map");
   await expect(look(HOST, answers(new Response(null, { status: 500 })), 0)).rejects.toThrow("500");
+  const unknown = (async () => {
+    throw new TypeError("fetch failed", { cause: new Error("no such host") });
+  }) as unknown as typeof fetch;
+  await expect(look(HOST, unknown, 0)).rejects.toThrow("no such host");
 });

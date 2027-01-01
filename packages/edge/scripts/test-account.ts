@@ -18,7 +18,10 @@ export interface Thing {
   readonly kind: string;
   readonly name: string;
   readonly path: string;
+  /** What Cloudflare calls it, where it says so. */
+  readonly type?: string;
 }
+const named = ({ kind, name, type }: Thing) => `${kind} "${name}"${type ? ` (${type})` : ""}`;
 const isMarker = ({ kind, name }: Thing) => kind === "KV namespace" && name === MARKER;
 /**
  * What kitshn can make in an account, in the order in which it goes: kitshn itself first, or it makes the rest again.
@@ -38,8 +41,14 @@ const KINDS = [
 ] as const;
 /** Each name that kitshn, its installer and this script give: `ACCESS_NAME_PREFIX`, `defaultScriptName`, the map itself. */
 const OURS = /^kitshn([ -]|$)/;
-/** Cloudflare makes these itself with Zero Trust. */
-const CLOUDFLARES = new Set(["app_launcher", "warp"]);
+/**
+ * Cloudflare makes these itself with Zero Trust, the login method without a name: `cloudflare` in a new team, and
+ * `onetimepin` in an older one. The one that the installer adds has a name of ours, so it counts and goes.
+ * https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/
+ */
+const CLOUDFLARES = new Set(["app_launcher", "warp", "cloudflare", "onetimepin"]);
+const isCloudflares = ({ name, type = "" }: Thing) => CLOUDFLARES.has(type) && !OURS.test(name);
+const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export class TestAccount {
   readonly #token: string;
@@ -115,46 +124,78 @@ export class TestAccount {
     }
   }
 
-  async list(): Promise<Thing[]> {
+  /** All that is there, also what Cloudflare made. A list that fails does not hide what the others say. */
+  async everything(): Promise<Thing[]> {
     const things: Thing[] = [];
+    const failed: string[] = [];
     for (const [kind, path, name, id] of KINDS)
-      for (const row of await this.#all(`/accounts/${this.id}/${path}`))
+      for (const row of await this.#all(`/accounts/${this.id}/${path}`).catch((error: unknown) => {
+        failed.push(words(error));
+        return [];
+      }))
         // A tunnel stays in the list after it is gone.
-        if (!CLOUDFLARES.has(String(row["type"])) && !row["deleted_at"])
+        if (!row["deleted_at"])
           things.push({
             kind,
-            name: String(row[name]),
+            name: typeof row[name] === "string" ? row[name] : "",
             path: `${path}/${encodeURIComponent(String(row[id]))}`,
+            ...(typeof row["type"] === "string" && { type: row["type"] }),
           });
+    if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.join("\n")}`);
     return things;
+  }
+  async list(): Promise<Thing[]> {
+    return (await this.everything()).filter((thing) => !isCloudflares(thing));
+  }
+  /** What a person has to set up first, all of it at once. The installer would stop at each one. */
+  async missing(): Promise<string[]> {
+    const field = async (path: string, name: string) =>
+      ((await this.#call("GET", `/accounts/${this.id}/${path}`).catch(() => null)) as Row | null)?.[name];
+    return [
+      ...((await field("workers/subdomain", "subdomain")) ? [] : ["The account has no workers.dev name."]),
+      ...((await field("access/organizations", "auth_domain"))
+        ? []
+        : ["The account has no Zero Trust team."]),
+    ];
   }
 
   /**
    * Empties the account, all of it or nothing. It touches only what `mark` began: the marker goes last, so an account
    * without one is empty, or somebody else filled it. That may be a real kitshn, whatever its name and ID say.
    */
-  async clean(say: (line: string) => void = console.log): Promise<void> {
-    // The alarm of a kitshn that just went can still make something.
+  async clean(say: (line: string) => void = console.log, pauseMs = 10_000): Promise<void> {
+    let failed: string[] = [];
+    // The alarm of a kitshn that just went can still make something, and a list can lag behind.
     for (let round = 0; round < 4; round++) {
+      if (failed.length > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      failed = [];
       const things = await this.list();
       const unknown = things.filter(({ name }) => !OURS.test(name));
-      const named = (each: readonly Thing[]) => each.map(({ kind, name }) => `${kind} "${name}"`).join(", ");
       if (unknown.length > 0)
-        throw new Error(`Nobody knows who made this, so nothing went: ${named(unknown)}.`);
+        throw new Error(`Nobody knows who made this, so nothing went: ${unknown.map(named).join(", ")}.`);
       const marker = things.find(isMarker);
       const rest = things.filter((thing) => !isMarker(thing));
       if (rest.length > 0 && !marker)
-        throw new Error(`This script did not install the kitshn here, so nothing went: ${named(rest)}.`);
+        throw new Error(
+          `This script did not install the kitshn here, so nothing went: ${rest.map(named).join(", ")}.`,
+        );
       for (const { kind, name, path } of rest.length > 0 ? rest : marker ? [marker] : []) {
         say(`goes: ${kind} ${name}`);
         const full = `/accounts/${this.id}/${path}`;
-        if (kind === "bucket") await this.#emptyBucket(full);
-        // `force`: with its Durable Objects.
-        await this.#call("DELETE", full + (kind === "Worker" ? "?force=true" : ""));
+        try {
+          if (kind === "bucket") await this.#emptyBucket(full);
+          // `force`: with its Durable Objects.
+          await this.#call("DELETE", full + (kind === "Worker" ? "?force=true" : ""));
+        } catch (error) {
+          // The rest can still go, so one run tells all that Cloudflare refuses. A kitshn that runs makes it again.
+          failed.push(words(error));
+          say(`stays: ${kind} ${name}: ${words(error)}`);
+          if (kind === "Worker") break;
+        }
       }
-      if (rest.length === 0) return say("The account is empty.");
+      if (rest.length === 0 && failed.length === 0) return say("The account is empty.");
     }
-    throw new Error("The account does not stay empty.");
+    throw new Error(["The account does not get empty.", ...failed].join("\n"));
   }
   /** Before the first step of an installation, so that `clean` may remove whatever comes of it. */
   async mark(): Promise<void> {
@@ -195,26 +236,47 @@ export class TestAccount {
 }
 
 /** A stranger gets the version of the new kitshn, and the login of the team in place of the map. */
-export async function look(host: string, get: typeof fetch = fetch, waitMs = 120_000): Promise<string> {
-  for (const end = Date.now() + waitMs; ; await new Promise((resolve) => setTimeout(resolve, 2_000))) {
-    const answer = await get(`https://${host}/deploy/version`).catch(() => null);
-    const { version } = ((await answer?.json().catch(() => null)) ?? {}) as { version?: string };
-    const map = await get(`https://${host}/`, { redirect: "manual" }).catch(() => null);
-    const login = map?.headers.get("location") ?? "";
-    if (map?.status === 200) throw new Error("A stranger sees the map without a login.");
-    if (version && map?.status === 302 && new URL(login).hostname.endsWith(".cloudflareaccess.com"))
-      return version;
-    if (Date.now() > end) throw new Error(`${host} does not answer as it should: ${version}, ${map?.status}`);
+export async function look(host: string, get: typeof fetch = fetch, waitMs = 300_000): Promise<string> {
+  const start = Date.now();
+  for (;;) {
+    const read = async (path: string) => {
+      try {
+        const answer = await get(`https://${host}${path}`, { redirect: "manual" });
+        return { status: answer.status, to: answer.headers.get("location") ?? "", text: await answer.text() };
+      } catch (error) {
+        // `fetch` keeps the reason, such as an unknown host, one level deeper.
+        return { status: 0, to: "", text: words((error as Error).cause ?? error) };
+      }
+    };
+    const [version, map] = [await read("/deploy/version"), await read("/")];
+    if (map.status === 200)
+      throw new Error(`A stranger sees a page without a login: ${map.text.slice(0, 200)}`);
+    // The version is one line of text.
+    if (version.status === 200 && /^\S+\n$/.test(version.text) && map.status === 302)
+      if (/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\//.test(map.to)) return version.text.trim();
+    if (Date.now() - start >= waitMs)
+      throw new Error(
+        `${host} does not answer as it should:\n${[version, map].map((each) => `${each.status} ${each.to} ${each.text.slice(0, 200)}`).join("\n")}`,
+      );
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
 }
 
 async function main([what, build]: string[]) {
   const { KITSHN_TEST_CF_TOKEN: token = "", KITSHN_TEST_CF_ACCOUNT: id = "" } = process.env;
   const account = await TestAccount.open(token, id);
-  if (what === "list") return console.log(await account.list());
+  const show = async (when: string) =>
+    console.log([`${when}:`, ...(await account.everything()).map((each) => `  ${named(each)}`)].join("\n"));
+  if (what === "list") {
+    for (const each of await account.missing()) console.log(each);
+    return show("There now");
+  }
   if (what === "clean") return account.clean();
   if (what !== "install" || (build && !/^edge-[0-9a-f]{12}$/.test(build)))
     throw new Error("Say list, clean or install.");
+  const missing = await account.missing();
+  if (missing.length > 0) throw new Error(`${missing.join(" ")} Nothing changed.`);
+  await show("There before");
   const releases = "https://github.com/Yarden-zamir/kitshn/releases";
   const release = build ? `${releases}/download/${build}` : `${releases}/latest/download`;
   const home = mkdtempSync(join(tmpdir(), "kitshn-test-account-"));
@@ -230,14 +292,19 @@ async function main([what, build]: string[]) {
     });
     const status = await new Promise<number | null>((resolve) => run.on("close", resolve));
     if (status !== 0) throw new Error(`The installer ended with ${String(status)}.`);
-    console.log(`kitshn ${await look(await account.address())} runs, and asks a stranger for a login.`);
+    const start = Date.now();
+    const version = await look(await account.address());
+    const seconds = Math.round((Date.now() - start) / 1000);
+    console.log(`kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`);
   } catch (error) {
     // The clean-up can fail too, and must not hide this.
     console.error(error);
     process.exitCode = 1;
   } finally {
     rmSync(home, { recursive: true, force: true });
+    await show("There after the installation").catch(console.error);
     await account.clean();
+    await show("There at the end");
   }
 }
 if (import.meta.main) await main(process.argv.slice(2));

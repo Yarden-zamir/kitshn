@@ -75,7 +75,7 @@ export class LocalCloudflare {
     /** The other Workers of the account. */
     scripts: [],
   };
-  /** Nobody used this account before: no bucket, no login method, no domain, and a token that the account owns. */
+  /** Nobody used this account before: no bucket, no domain, a token that the account owns, and only Cloudflare's login method. */
   get isNew() {
     return this.newName !== null;
   }
@@ -84,7 +84,8 @@ export class LocalCloudflare {
   becomeNew(name: string): this {
     this.newName = name;
     this.hasBucket = false;
-    this.lists["identity_providers"] = [];
+    // As the real one answered on 1 January 2027: Cloudflare adds its own login method to a new team, without a name.
+    this.lists["identity_providers"] = [{ id: "cf", name: "", type: "cloudflare" }];
     return this;
   }
   /** The address of its API. */
