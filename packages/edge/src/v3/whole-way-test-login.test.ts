@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { chromium } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { ACCOUNT_NAME, TestAccount } from "../../scripts/test-account.ts";
-import { LOGIN_NAME, longer, PLAYWRIGHT, provesLogin } from "../../scripts/test-sign-in.ts";
+import { ACCOUNT_NAME, TestAccount, update } from "../../scripts/test-account.ts";
+import { LOGIN_NAME, longer, PLAYWRIGHT, ownerOf, provesLogin } from "../../scripts/test-sign-in.ts";
 import { listen, secureServer } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
@@ -55,6 +55,8 @@ async function added() {
 type Added = Awaited<ReturnType<typeof added>>;
 
 const hasLauncher = () => cloudflare.lists["apps"]!.some(({ type }) => type === "app_launcher");
+const NO_LAUNCHER =
+  "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization";
 const html = (body: string, status = 200) =>
   new Response(`<!doctype html>${body}`, { status, headers: { "content-type": "text/html" } });
 const go = (location: string, cookie?: string) =>
@@ -72,9 +74,13 @@ function access(
     /** Whether it asks for the first passkey before it takes another one. */
     guards = true,
     blank = false,
+    /** The page of kitshn itself, behind the two applications of its installer. */
+    real = false,
   } = {},
 ) {
   const tokens = new Set<string>();
+  /** The logins of the application that asks for a passkey each time. */
+  const passes = new Set<string>();
   /** Who has a passkey. */
   const passkeys = new Set<string>();
   /** Each request that holds the key of the run. */
@@ -86,10 +92,29 @@ function access(
       withKey.push(url.host);
     if (url.host === login.host) return ask(request);
     if (url.host === HOST) {
+      const passkey = url.pathname.startsWith("/op/passkey/");
+      if (url.pathname === "/cdn-cgi/access/authorized" && url.searchParams.has("to"))
+        return go(
+          url.searchParams.get("to")!,
+          `CF_Authorization=${url.searchParams.get("token")}; Path=/op/passkey; Secure`,
+        );
       if (url.pathname === "/cdn-cgi/access/authorized")
         return go("/", `CF_Authorization=${url.searchParams.get("token")}; Path=/; Secure; HttpOnly`);
       const token = /CF_Authorization=([^;]+)/.exec(request.headers.get("cookie") ?? "")?.[1] ?? "";
-      if (!tokens.has(token)) return go(`https://${TEAM}/cdn-cgi/access/login/${HOST}?meta=a`);
+      if (real && passkey && !passes.has(token))
+        return go(
+          `https://${TEAM}/cdn-cgi/access/2fa?who=${people.owner}&to=${encodeURIComponent(url.pathname + url.search)}`,
+        );
+      if (!tokens.has(token) && !passes.has(token))
+        return go(`https://${TEAM}/cdn-cgi/access/login/${HOST}?meta=a`);
+      if (real) {
+        const headers = { ...Object.fromEntries(request.headers), "cf-access-jwt-assertion": token };
+        return cloudflare.visit(url.pathname + url.search, {
+          method: request.method,
+          headers,
+          ...(body && { body }),
+        });
+      }
       if (url.pathname === "/lost") return html("", 500);
       if (url.pathname !== "/api/state")
         return html(`<title>kitshn</title><div id="root"></div><script>fetch("/lost?secret=1");
@@ -110,7 +135,13 @@ function access(
       return go(`${config["auth_url"]}?${String(new URLSearchParams(query))}`);
     }
     const who = url.searchParams.get("who") ?? "";
+    const to = url.searchParams.get("to");
     const enters = async () => {
+      if (to !== null) {
+        const pass = await cloudflare.login({ email: who }, cloudflare.variable("ACCESS_PASSKEY_AUD")!);
+        passes.add(pass);
+        return go(`https://${HOST}/cdn-cgi/access/authorized?token=${pass}&to=${encodeURIComponent(to)}`);
+      }
       const token = await cloudflare.login({ email: who }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
       tokens.add(token);
       return go(`https://${HOST}/cdn-cgi/access/authorized?token=${token}`);
@@ -121,15 +152,12 @@ function access(
         ? html(`<body>Verify with biometrics<button onclick="verify()">Verify with biometrics</button><script>
             const verify = async () => {
               await navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), userVerification: "required" } });
-              location.href = "/verified?who=${who}";
+              location.href = "/verified?who=${who}${to === null ? "" : `&to=${encodeURIComponent(to)}`}";
             }</script>`)
         : html(`<title>MFA</title>No authentication methods set up
             <a href="https://example.com/">Learn more about MFA</a><a href="/?who=${who}">Set up MFA</a>`);
     // As the real one answered on 1 January 2027, in an account where nobody turned it on.
-    if (url.pathname === "/" && !hasLauncher())
-      return html(
-        "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization",
-      );
+    if (url.pathname === "/" && !hasLauncher()) return html(NO_LAUNCHER);
     if (url.pathname === "/") return go(who === "" ? "/home" : `/AddMfaDevice?who=${who}`);
     if (url.pathname === "/AddMfaDevice" && who === "")
       return request.headers.get("cookie")?.includes("team=")
@@ -201,6 +229,7 @@ function access(
     answer,
     withKey,
     passkeys,
+    passes,
     get: (url: string, init: RequestInit) => answer(new Request(url, init)),
   };
 }
@@ -274,13 +303,15 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   without("apps", ({ type }) => type === "app_launcher");
   without("policies", ({ name }) => name === "kitshn passkey enrollment");
   await expect(proves(all, access(all))).rejects.toThrow(
-    /contact your administrator to enable the Access App Launcher/,
+    /^CLOUDFLARE WAS NOT READY[^]*met no App Launcher at Cloudflare \d+ times/,
   );
 
   await account.addLauncher();
   const good = access(all);
   // As on 1 January 2027: a place of Cloudflare does not know the address yet, first, and when the owner comes back.
   const lost = new Set(["/", "/cdn-cgi/access/authorized"]);
+  // And the App Launcher is on, but not everywhere at once.
+  let late = true;
   let plain = 2;
   const said: string[] = [];
   await proves(
@@ -289,6 +320,10 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
       ...good,
       answer: async (request) => {
         const url = new URL(request.url);
+        if (late && url.host === TEAM && url.pathname === "/") {
+          late = false;
+          return html(NO_LAUNCHER);
+        }
         return url.host === HOST && lost.delete(url.pathname) ? nothing() : good.answer(request);
       },
       get: async (url, init) =>
@@ -299,6 +334,7 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   const text = said.join("\n");
   expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(5);
   expect(said.filter((line) => line.includes("has no kitshn here yet"))).toHaveLength(2);
+  expect(said.filter((line) => line.includes("has no App Launcher here yet"))).toHaveLength(1);
   expect(text).toMatch(
     /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics[^]*pressed: Save/,
   );
@@ -355,11 +391,56 @@ it("says where it stopped when the map is blank, the address goes, or a passkey 
   const gone = access(all);
   const answer = async (request: Request) =>
     new URL(request.url).pathname === "/cdn-cgi/access/authorized" ? nothing() : gone.answer(request);
-  await expect(proves(all, { ...gone, answer })).rejects.toThrow("THE ADDRESS WAS NEVER STABLE");
+  await expect(proves(all, { ...gone, answer })).rejects.toThrow("CLOUDFLARE WAS NOT READY");
   // An earlier run left a passkey of the owner at Cloudflare. Nobody presses in circles.
   const before = access(all);
   before.passkeys.add(people.owner);
   await expect(proves(all, before)).rejects.toThrow("has a passkey of an earlier run");
+}, 240_000);
+
+it("updates a used kitshn that its owner resumed, and its owner goes on with it", async () => {
+  await cloudflare.stop();
+  const pages = join(import.meta.dirname, "../../../ui/dist");
+  cloudflare = (await new LocalCloudflare(release.tarball, "acc", HOST, pages).start()).becomeNew(
+    ACCOUNT_NAME,
+  );
+  const used = join(import.meta.dirname, "../../test/copies/used/3.0.txt");
+  const all = await added();
+  const said: string[] = [];
+  const real = access(all, { real: true });
+  const browser = await browserFor(real.answer);
+  const build = "edge-bbbbbbbbbbbb";
+  const verdict = await update(
+    all.account,
+    used,
+    {
+      // Both are the Worker of this source. Only the real account has the builds of two versions.
+      from: build,
+      to: build,
+      install: async (_, env = {}) => {
+        const { PATH: _path, KITSHN_BUNDLE: _bundle, ...settings } = await all.account.settings(release.dir);
+        const { status, text } = await cloudflare.install({ ...settings, ...env });
+        expect(status, text).toBe(0);
+      },
+      look: async (version) => version,
+      owner: async () => {
+        // An account has at most one, and a newer installer turns it on itself.
+        if (!hasLauncher()) await all.account.addLauncher();
+        return ownerOf(HOST, all.login, people.owner, browser, (line) => said.push(line), 8_000);
+      },
+      watchMs: 0,
+      restMs: 2_000,
+    },
+    (line) => said.push(line),
+  );
+  expect(said.filter((line) => line.startsWith("ok:") && !line.includes("makes a copy"))).toHaveLength(7);
+  expect(said.join("\n")).toMatch(/nothing else changed in \d+ Rooms, 15 cards, \d+ Members and \d+ shares/);
+  expect(verdict).toContain("nobody checked the log");
+  // Cloudflare asked for the passkey in the second window, and got it.
+  expect(real.passes.size).toBeGreaterThan(0);
+  expect(said.join()).not.toContain("stays open");
+  await all.account.clean(quiet, 0);
+  expect(await all.account.list()).toEqual([]);
 }, 240_000);
 
 it("ends by itself when an unknown page comes again and again", async () => {

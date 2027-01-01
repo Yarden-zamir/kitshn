@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser, Locator } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 
 /** What `addLogin` of test-account.ts made. It lives in memory, for one run. */
 export interface Login {
@@ -45,14 +45,16 @@ export async function getBrowser(home: string): Promise<Browser> {
   return chromium.launch({ env: { ...env, HOME: home } });
 }
 
-/** Cloudflare did not show the new kitshn for long enough. That says nothing about kitshn. */
+/** Cloudflare did not show for long enough what is new in the account. That says nothing about kitshn. */
 export class Unstable extends Error {
   constructor(what: string) {
-    super(`THE ADDRESS WAS NEVER STABLE, which is no fault of kitshn: ${what}`);
+    super(`CLOUDFLARE WAS NOT READY, which is no fault of kitshn: ${what}`);
   }
 }
 /** What Cloudflare itself answers, with 404, at a place that does not know a new address yet. */
 const NOT_YET = /error code: 1042|there is nothing here yet/i;
+/** The App Launcher is on, and for a while Cloudflare still says this. The run looks first whether it is on. */
+const NO_LAUNCHER = /enable the access app launcher/i;
 const short = (text: string, most = 300) => text.replaceAll(/\s+/g, " ").trim().slice(0, most);
 
 /** Where somebody stands, by the address and by Cloudflare's pages of 1 January 2027. */
@@ -89,11 +91,39 @@ async function visitor(
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(waitMs);
-  const tools = await context.newCDPSession(page);
-  await tools.send("WebAuthn.enable");
-  const options = { hasResidentKey: true, hasUserVerification: true, isUserVerified: true };
-  await tools.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", transport: "internal", ...options },
+  /** Chromium keeps a virtual passkey for one window only. A person has theirs in each. */
+  let passkey:
+    | {
+        readonly credentialId: string;
+        readonly isResidentCredential: boolean;
+        readonly privateKey: string;
+        readonly signCount: number;
+      }
+    | undefined;
+  const keepsPasskeys = async (window: Page) => {
+    const tools = await context.newCDPSession(window);
+    await tools.send("WebAuthn.enable");
+    const options = { hasResidentKey: true, hasUserVerification: true, isUserVerified: true };
+    const { authenticatorId } = await tools.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "internal", ...options },
+    });
+    if (passkey) await tools.send("WebAuthn.addCredential", { authenticatorId, credential: passkey });
+    for (const event of ["WebAuthn.credentialAdded", "WebAuthn.credentialAsserted"] as const)
+      tools.on(event, ({ credential }) => void (passkey = credential));
+  };
+  await keepsPasskeys(page);
+  // The small window in which Cloudflare asks for the passkey before a change. It closes itself.
+  context.on("page", async (window) => {
+    try {
+      await keepsPasskeys(window);
+      await window.getByRole("button", { name: /^verify with biometrics$/i }).click();
+      await window.waitForEvent("close");
+    } catch (error) {
+      if (!window.isClosed())
+        say(
+          `  The window for the passkey stays open: ${short(await window.innerText("body").catch(() => String(error)))}`,
+        );
+    }
   });
   /** Each page on the way and everything that failed there, without queries, which hold states and codes. */
   const way: string[] = [];
@@ -138,20 +168,35 @@ async function visitor(
   };
   /**
    * Opens an address and presses what a person would press, until one of these places. It always ends: after six times
-   * `waitMs` whatever happens, and it presses the same thing on the same page at most twice.
+   * `waitMs` whatever happens, and as much again while Cloudflare is not ready. It presses the same thing on the same page at most twice.
    */
   const goes = async (to: string, ...until: Place[]): Promise<Place> => {
     const pressed = new Map<string, number>();
     let [lost, again, since] = [0, false, Date.now()];
-    const end = Date.now() + 6 * waitMs;
+    const [began, most] = [Date.now(), 6 * waitMs];
+    let [waited, what] = [0, "kitshn"];
+    const notReady = async () =>
+      new Unstable(
+        (await fails(`met no ${what} at Cloudflare ${lost} times, after ${logins} logins.`)).message,
+      );
     await page.goto(to);
-    for (; Date.now() - since < waitMs && Date.now() < end; await page.waitForTimeout(250)) {
+    for (
+      ;
+      Date.now() - since < waitMs && Date.now() < began + most + waited;
+      await page.waitForTimeout(250)
+    ) {
       const text = await textOf();
-      if (new URL(page.url()).host === host && status === 404) {
-        say(`  Cloudflare has no kitshn here yet, so the browser opens the map again: ${++lost}`);
-        await page.waitForTimeout(Math.min(2_000, waitMs / 4));
+      const launcher = NO_LAUNCHER.test(text);
+      if (launcher || (new URL(page.url()).host === host && status === 404)) {
+        const now = Date.now();
+        what = launcher ? "App Launcher" : "kitshn";
+        lost++;
+        if (waited > most) throw await notReady();
+        say(`  Cloudflare has no ${what} here yet, so the browser opens the map again: ${lost}`);
+        await page.waitForTimeout(Math.min(launcher ? 8_000 : 2_000, waitMs / 4));
         await page.goto(to);
         since = Date.now();
+        waited += since - now;
         pressed.clear();
         continue;
       }
@@ -194,7 +239,7 @@ async function visitor(
         since = Date.now();
       }
     }
-    if (lost > 2) throw new Unstable(`${email} met a 404 of Cloudflare ${lost} times.`);
+    if (lost > 2) throw await notReady();
     throw await fails(`did not get to "${until.join('" or "')}", after ${logins} logins.`);
   };
   const token = async () =>
@@ -288,4 +333,84 @@ export async function provesLogin(
   if (then === "a new passkey")
     throw await second.fails("A FINDING: a browser without the first passkey registers another one.");
   say("ok: Cloudflare asks for the first passkey before the owner can add another one.");
+}
+
+export type Owner = Awaited<ReturnType<typeof ownerOf>>;
+/** The owner of a used kitshn on its page. Each step says where it stopped. */
+export async function ownerOf(
+  host: string,
+  login: Login,
+  email: string,
+  browser: Pick<Browser, "newContext">,
+  say: (line: string) => void = console.log,
+  waitMs = 30_000,
+) {
+  const owner = await visitor(browser, host, login, email, waitMs, say);
+  const { page, way } = owner;
+  const map = () => owner.goes(`https://${host}/`, "the map");
+  await map();
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).first().click();
+  const room = "The first Room after Resume";
+  const showsRoom = () => page.getByLabel(`Room ${room}`, { exact: true }).first().waitFor();
+  const step = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+    const start = Date.now();
+    const answer = await run().catch(async (error: unknown) => {
+      throw await owner.fails(`stopped at "${what}": ${String(error).split("\n")[0]}`);
+    });
+    say(`ok: ${what}, after ${Math.round((Date.now() - start) / 1000)} s.`);
+    return answer;
+  };
+  return {
+    /** A kitshn from a copy is closed until then. */
+    resumes: () =>
+      step("the owner resumes kitshn with their passkey", async () => {
+        await press("Resume kitshn");
+        await page.getByText(/kitshn runs again/).waitFor();
+        await press("Close");
+      }),
+    makesRoom: () =>
+      step("a Room that the owner makes is still there after a reload", async () => {
+        await press("New");
+        await page.getByText("New Room", { exact: true }).click();
+        await page.getByLabel("Name", { exact: true }).fill(room);
+        await press("Create Room");
+        await showsRoom();
+        await page.reload();
+        await showsRoom();
+      }),
+    /** By itself, some minutes after Resume. The page then loads again, with this marker. */
+    changesOver: () =>
+      step("kitshn changes over to the new approvals", () =>
+        page
+          .locator('meta[name="kitshn-identity"][content="1"]')
+          .waitFor({ state: "attached", timeout: 20 * waitMs }),
+      ),
+    opensMap: () =>
+      step("the map opens after the update, with that Room", async () => {
+        // The page stayed open during the update, as with a person.
+        for (const each of way.filter((each) => /^[45]\d\d /.test(each))) say(`  The open page got ${each}`);
+        await map();
+        await showsRoom();
+      }),
+    /** false: kitshn says that nothing changed since the last copy, so it made none. */
+    makesCopy: () =>
+      step("the owner makes a copy of kitshn", async () => {
+        await map();
+        await press("Menu");
+        await page.getByRole("menuitem", { name: "Settings" }).click();
+        await press("Make a copy now");
+        const says = page.getByText(/^(Made a copy|Nothing changed since the last copy)/).first();
+        way.length = 0;
+        return (await says.innerText()).startsWith("Made");
+      }),
+    /** As `kitshn deploy` on a computer does it for an app that is there. */
+    deploysAgain: (cardId: string, call: object) =>
+      step("an old app deploys again to its own card", async () => {
+        const answer = await page.evaluate<{ data?: { cardId?: string; created?: boolean } }>(
+          `fetch("/op/deploy.ensure_card", { method: "POST", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(call))} }).then((answer) => answer.json())`,
+        );
+        if (answer.data?.cardId !== cardId || answer.data.created !== false)
+          throw new Error(`it got ${JSON.stringify(answer).slice(0, 300)}`);
+      }),
+  };
 }
