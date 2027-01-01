@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { chromium } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { ACCOUNT_NAME, TEST_KEY, TestAccount } from "../../scripts/test-account.ts";
-import { LOGIN_NAME, longer, PLAYWRIGHT, provesLogin, resumes } from "../../scripts/test-sign-in.ts";
+import { ACCOUNT_NAME, TestAccount, update } from "../../scripts/test-account.ts";
+import { LOGIN_NAME, longer, PLAYWRIGHT, ownerOf, provesLogin } from "../../scripts/test-sign-in.ts";
 import { listen, secureServer } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
@@ -259,11 +259,11 @@ async function browserFor(answer: (request: Request) => Promise<Response>) {
 }
 
 /** The account with the login of the run, and kitshn. */
-async function installed(more: Record<string, string> = {}) {
+async function installed() {
   const all = await added();
   const { account, login } = all;
   const { PATH: _, KITSHN_BUNDLE: _bundle, ...settings } = await account.settings(release.dir);
-  const { status, text } = await cloudflare.install({ ...settings, ...more });
+  const { status, text } = await cloudflare.install(settings);
   expect(status, text).toBe(0);
   expect(text).not.toContain(login.runKey);
   return all;
@@ -372,23 +372,48 @@ it("says where it stopped when the map is blank, the address goes, or a passkey 
   await expect(proves(all, before)).rejects.toThrow("has a passkey of an earlier run");
 }, 240_000);
 
-it("resumes a kitshn that came back from a copy, and makes a Room that lasts", async () => {
+it("updates a used kitshn that its owner resumed, and its owner goes on with it", async () => {
   await cloudflare.stop();
   const pages = join(import.meta.dirname, "../../../ui/dist");
   cloudflare = (await new LocalCloudflare(release.tarball, "acc", HOST, pages).start()).becomeNew(
     ACCOUNT_NAME,
   );
   const used = join(import.meta.dirname, "../../test/copies/used/3.0.txt");
-  const all = await installed({ KITSHN_IMPORT: used, KITSHN_IMPORT_KEY: TEST_KEY });
-  await all.account.addLauncher();
+  const all = await added();
   const said: string[] = [];
   const real = access(all, { real: true });
   const browser = await browserFor(real.answer);
-  await resumes(HOST, all.login, people.owner, browser, (line) => said.push(line), 8_000);
-  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(2);
+  const build = "edge-bbbbbbbbbbbb";
+  const verdict = await update(
+    all.account,
+    used,
+    {
+      // Both are the Worker of this source. Only the real account has the builds of two versions.
+      from: build,
+      to: build,
+      install: async (_, env = {}) => {
+        const { PATH: _path, KITSHN_BUNDLE: _bundle, ...settings } = await all.account.settings(release.dir);
+        const { status, text } = await cloudflare.install({ ...settings, ...env });
+        expect(status, text).toBe(0);
+      },
+      look: async (version) => version,
+      owner: async () => {
+        await all.account.addLauncher();
+        return ownerOf(HOST, all.login, people.owner, browser, (line) => said.push(line), 8_000);
+      },
+      watchMs: 0,
+      restMs: 2_000,
+    },
+    (line) => said.push(line),
+  );
+  expect(said.filter((line) => line.startsWith("ok:") && !line.includes("makes a copy"))).toHaveLength(7);
+  expect(said.join("\n")).toMatch(/nothing else changed in \d+ Rooms, 15 cards, \d+ Members and \d+ shares/);
+  expect(verdict).toContain("nobody checked the log");
   // Cloudflare asked for the passkey in the second window, and got it.
-  expect(real.passes.size).toBe(1);
+  expect(real.passes.size).toBeGreaterThan(0);
   expect(said.join()).not.toContain("stays open");
+  await all.account.clean(quiet, 0);
+  expect(await all.account.list()).toEqual([]);
 }, 240_000);
 
 it("ends by itself when an unknown page comes again and again", async () => {

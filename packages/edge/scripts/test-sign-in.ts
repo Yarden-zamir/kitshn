@@ -335,8 +335,9 @@ export async function provesLogin(
   say("ok: Cloudflare asks for the first passkey before the owner can add another one.");
 }
 
-/** Signs the owner in to a kitshn that came back from a copy, resumes it and makes one change that has to last. */
-export async function resumes(
+export type Owner = Awaited<ReturnType<typeof ownerOf>>;
+/** The owner of a used kitshn on its page. Each step says where it stopped. */
+export async function ownerOf(
   host: string,
   login: Login,
   email: string,
@@ -346,28 +347,67 @@ export async function resumes(
 ) {
   const owner = await visitor(browser, host, login, email, waitMs, say);
   const { page } = owner;
-  await owner.goes(`https://${host}/`, "the map");
+  const map = () => owner.goes(`https://${host}/`, "the map");
+  await map();
   const press = (name: string) => page.getByRole("button", { name, exact: true }).first().click();
   const room = "The first Room after Resume";
-  const shows = () => page.getByLabel(`Room ${room}`, { exact: true }).first().waitFor();
-  let step = "Resume kitshn";
-  try {
-    await press(step);
-    await page.getByText(/kitshn runs again/).waitFor();
-    say("ok: the owner resumed kitshn with their passkey.");
-    step = "a new Room";
-    await press("Close");
-    await press("New");
-    await page.getByText("New Room", { exact: true }).click();
-    await page.getByLabel("Name", { exact: true }).fill(room);
-    await press("Create Room");
-    await shows();
-    step = "the new Room after a reload";
-    await page.reload();
-    await shows();
-    say("ok: a Room that the owner made is still there after a reload.");
-  } catch (error) {
-    throw await owner.fails(`stopped at ${step}: ${String(error).split("\n")[0]}`);
-  }
-  return owner;
+  const showsRoom = () => page.getByLabel(`Room ${room}`, { exact: true }).first().waitFor();
+  const step = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+    const start = Date.now();
+    const answer = await run().catch(async (error: unknown) => {
+      throw await owner.fails(`stopped at "${what}": ${String(error).split("\n")[0]}`);
+    });
+    say(`ok: ${what}, after ${Math.round((Date.now() - start) / 1000)} s.`);
+    return answer;
+  };
+  return {
+    /** A kitshn from a copy is closed until then. */
+    resumes: () =>
+      step("the owner resumes kitshn with their passkey", async () => {
+        await press("Resume kitshn");
+        await page.getByText(/kitshn runs again/).waitFor();
+        await press("Close");
+      }),
+    makesRoom: () =>
+      step("a Room that the owner makes is still there after a reload", async () => {
+        await press("New");
+        await page.getByText("New Room", { exact: true }).click();
+        await page.getByLabel("Name", { exact: true }).fill(room);
+        await press("Create Room");
+        await showsRoom();
+        await page.reload();
+        await showsRoom();
+      }),
+    /** By itself, some minutes after Resume. The page then loads again, with this marker. */
+    changesOver: () =>
+      step("kitshn changes over to the new approvals", () =>
+        page
+          .locator('meta[name="kitshn-identity"][content="1"]')
+          .waitFor({ state: "attached", timeout: 20 * waitMs }),
+      ),
+    opensMap: () =>
+      step("the map opens after the update, with that Room", async () => {
+        await map();
+        await showsRoom();
+      }),
+    /** false: kitshn says that nothing changed since the last copy, so it made none. */
+    makesCopy: () =>
+      step("the owner makes a copy of kitshn", async () => {
+        await map();
+        await press("Menu");
+        await page.getByRole("menuitem", { name: "Settings" }).click();
+        await press("Make a copy now");
+        const says = page.getByText(/^(Made a copy|Nothing changed since the last copy)/).first();
+        return (await says.innerText()).startsWith("Made");
+      }),
+    /** As `kitshn deploy` on a computer does it for an app that is there. */
+    deploysAgain: (cardId: string, call: object) =>
+      step("an old app deploys again to its own card", async () => {
+        const answer = await page.evaluate<{ data?: { cardId?: string; created?: boolean } }>(
+          `fetch("/op/deploy.ensure_card", { method: "POST", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(call))} }).then((answer) => answer.json())`,
+        );
+        if (answer.data?.cardId !== cardId || answer.data.created !== false)
+          throw new Error(`it got ${JSON.stringify(answer).slice(0, 300)}`);
+      }),
+  };
 }
