@@ -617,7 +617,7 @@ describe("over the Worker", () => {
       <SettingsPanel
         source={source}
         admin
-        owner={false}
+        copies={{ owner: false, list: false, make: false }}
         now={NOW}
         subscribeBrowser={subscribeBrowser}
         {...settingsProps}
@@ -723,7 +723,15 @@ describe("over the Worker", () => {
       },
       "POST /op/passkey/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: [] } },
     });
-    render(<SettingsPanel {...settingsProps} admin owner={false} now={NOW} source={source} />);
+    render(
+      <SettingsPanel
+        {...settingsProps}
+        admin
+        copies={{ owner: false, list: false, make: false }}
+        now={NOW}
+        source={source}
+      />,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Sign out everywhere…" }));
     await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await screen.findByText(/^Signed out of 1 sites/)).toBeTruthy();

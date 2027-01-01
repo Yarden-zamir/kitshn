@@ -81,6 +81,14 @@ Keep one outside of Cloudflare too. As an owner, open **Settings → Copies**:
 
 Each download and each look at the key asks for your passkey, and every owner gets a message about it.
 
+**Let somebody else make copies.** Listing the copies and making one are ordinary rights. Full control of kitshn includes both, also for an agent. To give only one of them, share the Room kitshn with control limited to `copies.make` or `copies.list`, with an approval or a passkey if you want one. So an agent can make a copy before a large change:
+
+```sh
+kitshn op copies.make '{}'
+```
+
+It answers the name, time and size, and never what is in the copy. While nothing changed since the last copy, it answers that one and makes no other. History names who made a copy. Downloading one, choosing a machine for them and the recovery key stay with an owner in person, and no share can give them.
+
 ### Also keep the copies on a machine
 
 A machine can keep the copies for you, so you need not remember to save one. Under **Settings → Copies**, choose **Choose a machine**. The window names everybody who can run commands on that machine, because they can read the copies there. Each program under the same account can read them too, such as an agent, and so can whoever controls or deploys one. The secrets stay locked without the recovery key. Confirm with your passkey. **Activity** has an entry, and every owner gets a message.

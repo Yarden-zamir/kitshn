@@ -1,7 +1,17 @@
 // The copies of the installation (copy.ts) that kitshn keeps in its own bucket: one a day if something changed, and one
 // before a new version changes the form of the stored data. Copies older than 30 days go, but never the newest.
 // Nothing here may stop a start or the alarm: a bucket that fails or hangs only leaves a note for Settings.
-import { ACCESS_WINDOW_MS, checkK105, utcTime, type CardId, type MemberId } from "@kitshn/core";
+import {
+  ACCESS_WINDOW_MS,
+  checkK105,
+  KITSHN_ROOM_ID,
+  lost,
+  READS,
+  roomTarget,
+  utcTime,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import { COPIES_ON_MACHINE, type CopiesForMachine, type ReturnedCopy } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { createHash } from "node:crypto";
@@ -294,12 +304,10 @@ export class Copies {
     try {
       const copies = await within(this.stored(needs.bucket));
       const captured = this.capture();
-      const { last, problem } = this.state();
-      const kept = last !== null && copies.some(({ name }) => name === last.name);
-      if (!kept || last.digest !== captured.digest) await this.keep(captured, "daily", now);
-      else if (problem !== null) this.write({ ...this.state(), problem: null });
+      const same = this.unchanged(copies, captured);
+      if (!same) await this.keep(captured, "daily", now);
       // Without a new copy the newest of the list stays, however old it is.
-      const old = copies.slice(kept && last.digest === captured.digest ? 1 : 0);
+      const old = copies.slice(same ? 1 : 0);
       // The bucket takes 1,000 names in one call.
       const gone = old.filter(({ at }) => at < now - COPIES_KEPT_MS).slice(0, 1000);
       if (gone.length > 0) await within(needs.bucket.delete(gone.map(({ name }) => COPIES_PREFIX + name)));
@@ -307,6 +315,14 @@ export class Copies {
     } catch (error) {
       this.failed(error, now);
     }
+  }
+
+  /** The last copy, if it is still in the bucket and holds what `captured` holds. Then an earlier failure is over. */
+  private unchanged<C extends StoredCopy>(copies: readonly C[], captured: OwnCopy): C | undefined {
+    const { last, problem } = this.state();
+    const same = last?.digest === captured.digest ? copies.find(({ name }) => name === last.name) : undefined;
+    if (same && problem !== null) this.write({ ...this.state(), problem: null });
+    return same;
   }
 
   /** The copies in the bucket, the newest first. */
@@ -490,6 +506,15 @@ export class Copies {
       inPerson: true,
       ownScreen: "It never becomes a request.",
     } as const;
+    /** An ordinary right on all of kitshn. Neither answer opens a copy: it has names, times and sizes. */
+    const shared = {
+      level: "control",
+      requires: () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }],
+      shows: {},
+    } as const;
+    const still = ({ authorized }: OpContext) => {
+      if (authorized?.() === false) throw new PluginError("refused", "Your access ended meanwhile.");
+    };
     return {
       kind: "copies",
       ops: {
@@ -569,29 +594,39 @@ export class Copies {
           },
         }),
         list: callOp({
-          ...inPerson,
+          ...shared,
+          read: "rule",
           description:
-            "List the copies of this installation in its storage. Only an owner in person with a fresh passkey can call it.",
+            "List the copies of this installation in its storage: the name, time, size and reason of each. It opens none of them.",
+          ask: { text: "list the copies of this kitshn" },
+          after: READS,
           input: Schema.Struct({}),
           output: Schema.Struct({ copies: Schema.Array(StoredCopy) }),
           run: async (context) => {
-            owner(context);
             const copies = await reached(this.stored(bucket()));
-            owner(context);
+            still(context);
             return { copies: copies.map(({ name, at, bytes, reason }) => ({ name, at, bytes, reason })) };
           },
         }),
         make: callOp({
-          ...inPerson,
+          ...shared,
+          // It also runs during a Pause: it opens nothing, and somebody may want a copy before they repair something.
+          lowersAccess: true,
           description:
-            "Make a copy of this installation now. Only an owner in person with a fresh passkey can call it.",
+            "Make a copy of this installation now, for example before a large change. If nothing changed since the last copy, it answers that one. It answers the name, time and size, and not the copy.",
+          ask: { text: "make a copy of this kitshn" },
+          after: lost("kitshn keeps the new copy for 30 days. Nobody gets it by this yes."),
           input: Schema.Struct({}),
           output: StoredCopy,
           run: async (context) => {
-            const memberId = owner(context);
-            bucket();
-            const copy = await reached((async () => this.keep(this.capture(), "asked", Date.now()))());
-            this.source.record(memberId, "Made a copy of this kitshn");
+            const copies = await reached(this.stored(bucket()));
+            still(context);
+            const captured = this.capture();
+            // As for `daily`, so that asking again and again fills no storage.
+            const same = this.unchanged(copies, captured);
+            if (same) return { name: same.name, at: same.at, bytes: same.bytes, reason: same.reason };
+            const copy = await reached((async () => this.keep(captured, "asked", Date.now()))());
+            this.source.record(context.caller.memberId, "Made a copy of this kitshn");
             return copy;
           },
         }),

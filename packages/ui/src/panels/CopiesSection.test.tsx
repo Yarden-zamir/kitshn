@@ -3,10 +3,10 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CopiesSection } from "./CopiesSection.tsx";
-import { httpCopies, type CopiesSource } from "./copies.ts";
+import { httpCopies, type CopiesSource, type MayCopy } from "./copies.ts";
 import { demoCopies, type CopyState } from "./demo-copies.ts";
 import { useLoad } from "./load.tsx";
-import type { InstallationRead } from "./source.ts";
+import { REFUSED_INSTALLATION, type InstallationRead } from "./source.ts";
 
 const DAY = 24 * 60 * 60_000;
 const KEY = "c2VjcmV0LXJlY292ZXJ5LWtleS1mb3ItdGhlLXRlc3Q=";
@@ -27,11 +27,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function Section({ source, status }: { readonly source: CopiesSource; readonly status: () => Status }) {
+const OWNER: MayCopy = { owner: true, list: true, make: true };
+function Section({
+  source,
+  status,
+  may = OWNER,
+}: {
+  readonly source: CopiesSource;
+  readonly status: () => Status;
+  readonly may?: MayCopy;
+}) {
   const { state, reload } = useLoad(async () => ({ copies: status() }) as InstallationRead);
   return (
     <CopiesSection
       source={source}
+      may={may}
       read={state}
       onReload={reload}
       now={Date.now()}
@@ -118,6 +128,44 @@ describe("Copies", () => {
     await show("not-now");
     expect(screen.getByText(/stricter check than a passkey login.*Ask another owner/)).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows somebody who owns nothing only what their share gives", async () => {
+    const demo = demoCopies(async () => {}, "normal");
+    const names = () => screen.getAllByRole("button").map((each) => each.textContent);
+    const open = async (may: Omit<MayCopy, "owner">, status = demo.status) => {
+      const view = render(<Section source={demo.source} status={status} may={{ owner: false, ...may }} />);
+      await waitFor(() => expect(screen.queryByText("Loading the copies…")).toBeNull());
+      return view;
+    };
+    const both = await open({ list: true, make: true });
+    expect(names()).toEqual(["Make a copy now", "Older copies"]);
+    await userEvent.click(button("Older copies"));
+    await screen.findByRole("list", { name: "Older copies" });
+    expect(screen.queryByText(/ecovery key|on a machine|Download/)).toBeNull();
+    both.unmount();
+    const one = await open({ list: false, make: true });
+    expect(names()).toEqual(["Make a copy now"]);
+    one.unmount();
+    // Without the right to read the state of this installation.
+    await open({ list: true, make: true }, () => {
+      throw new Error(REFUSED_INSTALLATION);
+    });
+    expect(names()).toEqual(["Make a copy now", "Show the copies"]);
+    await userEvent.click(button("Make a copy now"));
+    expect(await screen.findByText(/^The last copy is from today .*It holds everything\.$/)).toBeTruthy();
+  });
+
+  it("says that nothing changed when kitshn answers the last copy", async () => {
+    const { source, status } = demoCopies(async () => {}, "normal");
+    const [newest] = await source.list();
+    await show("normal", { make: async () => newest! });
+    const last = status().last!.at;
+    expect(newest!.at).toBe(last);
+    await userEvent.click(button("Make a copy now"));
+    expect(
+      await screen.findByText("Nothing changed since the last copy, so there is no new one."),
+    ).toBeTruthy();
   });
 
   it.each([
@@ -310,7 +358,7 @@ describe("the calls behind it", () => {
   it("says in plain words that the passkey login ended", async () => {
     const message = "This op needs a passkey: retry on /op/passkey/copies.read.";
     const refuse = () => Response.json({ ok: false, error: { code: "passkey", message } }, { status: 403 });
-    for (const each of [() => httpCopies.read(copy, () => {}), httpCopies.list, httpCopies.make]) {
+    for (const each of [() => httpCopies.read(copy, () => {}), () => httpCopies.list(true)]) {
       answer(refuse());
       await expect(each()).rejects.toThrow("Your passkey login ended. Try again.");
     }

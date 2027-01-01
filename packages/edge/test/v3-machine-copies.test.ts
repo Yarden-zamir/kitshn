@@ -57,6 +57,12 @@ const summaries = () =>
       .toArray()
       .map(({ summary }) => summary),
   );
+/** kitshn makes another copy only after a change. */
+async function newCopy() {
+  const room = await owner("room.create", { name: crypto.randomUUID(), parentRoomId: null });
+  expect(room).toMatchObject({ ok: true });
+  return owner("copies.make");
+}
 /** The next `copies.ready` of a daemon after `did`. */
 type Daemon = Awaited<ReturnType<Awaited<ReturnType<typeof machine>>["daemon"]>>;
 const wakes = ({ messages }: Daemon) => messages.filter(({ type }) => type === "copies.ready").length;
@@ -156,7 +162,7 @@ describe("a machine that keeps the copies of kitshn", () => {
     await keepOn("wakes-a");
     await vi.waitFor(() => expect(wakes(box.daemonNow)).toBeGreaterThan(1));
     const before = wakes(box.daemonNow);
-    await owner("copies.make");
+    await newCopy();
     await vi.waitFor(() => expect(wakes(box.daemonNow)).toBe(before + 1));
     const again = await box.connect();
     await vi.waitFor(() => expect(wakes(again)).toBe(1));
@@ -439,8 +445,8 @@ describe("a machine that keeps the copies of kitshn", () => {
     expect(await seen()).toBe(spaced);
 
     // The next copies do not arrive. The first of them counts.
-    const first = Number((await owner("copies.make")).data!["at"]);
-    await owner("copies.make");
+    const first = Number((await newCopy()).data!["at"]);
+    await newCopy();
     await box.daemonNow.says({ newest: copies[0]!.name, folder, problem: "disk-full" });
     await vi.waitFor(async () =>
       expect(await settings()).toMatchObject({ problem: "disk-full", lacksSince: first }),

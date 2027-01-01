@@ -3,6 +3,7 @@ import { MapSharing, useSharingSurface } from "../rooms/MapSharing.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
 import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
+import type { MayCopy } from "./copies.ts";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), what rings, with Mute and Snooze, and Pause and Sign out everywhere (K-110).
@@ -96,8 +97,8 @@ export interface SettingsPanelProps {
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the state of the installation. */
   readonly admin: boolean;
-  /** The viewer owns kitshn in person and for good (`ownsKitshn`), so they may have its copies. */
-  readonly owner: boolean;
+  /** What the viewer may do with the copies of kitshn. `owner`: they own it in person and for good (`ownsKitshn`). */
+  readonly copies: MayCopy;
   /** Health led to this section. */
   readonly section?: "copies" | null;
   readonly now: number;
@@ -168,7 +169,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
         )}
         <MapIdentitySettings />
         <DisplaySection theme={theme} onTheme={onTheme} rooms={props.rooms} />
-        {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
+        {(admin || mayAny(props.copies)) && (
+          <Installation {...props} onInfrastructure={() => setInfra(true)} />
+        )}
         <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
@@ -201,14 +204,17 @@ export function SettingsPanel(props: SettingsPanelProps) {
   );
 }
 
+const mayAny = ({ owner, list, make }: MayCopy) => owner || list || make;
+
 /** The two sections that read the state of the installation, from one read. */
 function Installation(props: SettingsPanelProps & { readonly onInfrastructure: () => void }) {
-  const { source, admin, owner, now, section, onInfrastructure } = props;
+  const { source, admin, copies, now, section, onInfrastructure } = props;
   const { state, reload } = useLoad(source.installation);
   return (
     <>
-      {owner && (
+      {mayAny(copies) && (
         <CopiesSection
+          may={copies}
           source={source.copies}
           read={state}
           onReload={reload}
