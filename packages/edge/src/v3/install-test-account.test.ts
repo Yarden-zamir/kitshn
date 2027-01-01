@@ -4,9 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   ACCOUNT_NAME,
   changes,
+  endsIn,
   finish,
   look,
-  ENROLLMENT_POLICY,
   MARKER,
   TestAccount,
   update,
@@ -85,8 +85,8 @@ it("installs kitshn from nothing, and leaves the account empty", async () => {
   await (await cloudflare.bucket()).put("files/a", "a");
   // The version comes from the real Worker. Only the login in front of the map is Cloudflare's.
   const stranger = (async (url: string) =>
-    new URL(url).pathname === "/" ? login : cloudflare.open(url)) as unknown as typeof fetch;
-  await expect(look(HOST, stranger, 0)).resolves.toBe(cloudflare.variable("KITSHN_VERSION"));
+    new URL(url).pathname === "/deploy/version" ? cloudflare.open(url) : login) as unknown as typeof fetch;
+  await expect(look(HOST, stranger, 0, undefined, 0)).resolves.toBe(cloudflare.variable("KITSHN_VERSION"));
 
   const gone: string[] = [];
   await account.clean((line) => gone.push(line));
@@ -193,26 +193,81 @@ it("goes on where an earlier clean-up stopped, because the marker goes last", as
   expect(await account.list()).toEqual([]);
 });
 
+it("removes the App Launcher that it turned on, before its policy, and no other one", async () => {
+  const account = await open();
+  await account.mark();
+  await account.addLauncher();
+  const gone: string[] = [];
+  await account.clean((line) => gone.push(line), 0);
+  expect(gone.map((line) => line.split(" ")[1])).toEqual(["application", "policy", "KV", "account"]);
+  expect(await account.everything()).toHaveLength(1);
+
+  await account.mark();
+  cloudflare.lists["policies"]!.push(
+    { id: "theirs", name: "Everybody" },
+    { id: "p", name: "kitshn machines" },
+  );
+  const launcher = { id: "l", type: "app_launcher", policies: [{ id: "p" }, { id: "theirs" }] };
+  cloudflare.lists["apps"]!.push(launcher);
+  cloudflare.lists["policies"]!.shift();
+  await account.clean(quiet, 0);
+  expect(cloudflare.lists["apps"]).toEqual([launcher]);
+});
+
+describe("the people of Access", () => {
+  const user = (email: string, more: object = {}) => ({
+    id: email,
+    email,
+    access_seat: true,
+    passkeys: ["k1", "k2"],
+    ...more,
+  });
+
+  it("removes the made-up ones with their passkeys, also without a marker, and then the list is empty", async () => {
+    cloudflare.lists["users"]!.push(user("ana@example.com"), user("bob@example.com", { passkeys: [] }));
+    const account = await open();
+    expect((await account.list()).map(({ name }) => name)).toEqual(["ana@example.com", "bob@example.com"]);
+    const gone: string[] = [];
+    await account.clean((line) => gone.push(line), 0);
+    expect(gone[0]).toBe("goes: user ana@example.com");
+    expect(cloudflare.writes).toEqual([
+      ...["k1", "k2"].map(
+        (id) => `DELETE /accounts/acc/access/users/ana@example.com/mfa_authenticators/${id}`,
+      ),
+      "DELETE /accounts/acc/access/users/ana@example.com",
+      "DELETE /accounts/acc/access/users/bob@example.com",
+    ]);
+    expect(await account.list()).toEqual([]);
+  });
+
+  it.each(["ana@example.org", "ana@example.com.evil.net"])(
+    "removes nothing while %s is there",
+    async (email) => {
+      cloudflare.lists["users"]!.push(user("ana@example.com"), user(email, { access_seat: false }));
+      await expect((await open()).clean(quiet, 0)).rejects.toThrow(`user "${email}"`);
+      expect(cloudflare.writes).toEqual([]);
+    },
+  );
+
+  it("still needs the marker for anything else", async () => {
+    cloudflare.lists["users"]!.push(user("ana@example.com"));
+    cloudflare.lists["policies"]!.push({ id: "p", name: "kitshn machines" });
+    await expect((await open()).clean(quiet, 0)).rejects.toThrow("did not install the kitshn here");
+    expect(cloudflare.writes).toEqual([]);
+  });
+
+  it("counts a made-up name without a seat as nothing, because Cloudflare can keep the name", async () => {
+    cloudflare.lists["users"]!.push(user("ana@example.com", { access_seat: false }));
+    expect(await (await open()).list()).toEqual([]);
+  });
+});
+
 it("leaves what Cloudflare itself made, and a tunnel that is gone already", async () => {
   cloudflare.lists["apps"]!.push({ id: "l", name: "App Launcher", type: "app_launcher" });
   cloudflare.lists["identity_providers"]!.push({ id: "pin", name: "", type: "onetimepin" });
   cloudflare.lists["cfd_tunnel"]!.push({ id: "t", name: "kitshn box", deleted_at: "2027-01-01" });
   await (await open()).clean(quiet);
   expect(cloudflare.writes).toEqual([]);
-});
-
-it("takes the App Launcher of kitshn out again, whatever Cloudflare calls it, and no other one", async () => {
-  const account = await open();
-  await account.mark();
-  const launcher = (...names: string[]) => {
-    const policies = names.map((name) => ({ id: name, name, decision: "allow" }));
-    cloudflare.lists["apps"] = [{ id: "l", name: "App Launcher", type: "app_launcher", policies }];
-  };
-  launcher(ENROLLMENT_POLICY, "Staff");
-  expect((await account.list()).map(({ name }) => name)).toEqual([MARKER]);
-  launcher(ENROLLMENT_POLICY);
-  await account.clean(quiet);
-  expect(cloudflare.lists["apps"]).toEqual([]);
 });
 
 it("names each list that it cannot read, and all that is missing, in one go", async () => {
@@ -306,18 +361,47 @@ describe("a bad time of Cloudflare", () => {
   });
 });
 
+it("waits until a new address stays there, and says it when it never does", async () => {
+  const address = (lost: (time: number) => boolean) => {
+    const start = Date.now();
+    return (async (url: string) => {
+      if (lost(Date.now() - start)) return new Response("error code: 1042", { status: 404 });
+      return url.endsWith("/deploy/version") ? new Response("edge-1\n") : login.clone();
+    }) as unknown as typeof fetch;
+  };
+  const start = Date.now();
+  // It is there, goes once after two seconds, and then stays.
+  const once = address((time) => time > 1_000 && time < 3_000);
+  await expect(look(HOST, once, 20_000, undefined, 3_000)).resolves.toBe("edge-1");
+  expect(Date.now() - start).toBeGreaterThan(5_900);
+  const never = address((time) => time % 4_000 > 1_500);
+  await expect(look(HOST, never, 6_000, undefined, 5_000)).rejects.toThrow("THE ADDRESS WAS NEVER STABLE");
+}, 60_000);
+
 it("looks at the new kitshn as a stranger, and says what it saw when that is wrong", async () => {
   const answers = (map: Response, version = "edge-1\n") =>
     (async (url: string) =>
       url.endsWith("/deploy/version") ? new Response(version) : map.clone()) as unknown as typeof fetch;
-  await expect(look(HOST, answers(login), 0)).resolves.toBe("edge-1");
-  await expect(look(HOST, answers(login, "<p>nothing here yet</p>"), 0)).rejects.toThrow("nothing here yet");
-  await expect(look(HOST, answers(new Response("the map")), 0)).rejects.toThrow("without a login: the map");
-  await expect(look(HOST, answers(new Response(null, { status: 500 })), 0)).rejects.toThrow("500");
+  await expect(look(HOST, answers(login), 0, undefined, 0)).resolves.toBe("edge-1");
+  await expect(look(HOST, answers(login, "<p>nothing here yet</p>"), 0, undefined, 0)).rejects.toThrow(
+    "nothing here yet",
+  );
+  await expect(look(HOST, answers(new Response("the map")), 0, undefined, 0)).rejects.toThrow(
+    "without a login: the map",
+  );
+  await expect(look(HOST, answers(new Response(null, { status: 500 })), 0, undefined, 0)).rejects.toThrow(
+    "500",
+  );
+  // The map asks for a login already, and the address behind it is not there yet.
+  const half = (async (url: string) =>
+    url.endsWith("/api/state")
+      ? new Response("error code: 1042", { status: 404 })
+      : answers(login)(url)) as unknown as typeof fetch;
+  await expect(look(HOST, half, 0, undefined, 0)).rejects.toThrow("404  error code: 1042");
   const unknown = (async () => {
     throw new TypeError("fetch failed", { cause: new Error("no such host") });
   }) as unknown as typeof fetch;
-  await expect(look(HOST, unknown, 0)).rejects.toThrow("no such host");
+  await expect(look(HOST, unknown, 0, undefined, 0)).rejects.toThrow("no such host");
 });
 
 describe("an update of a used kitshn", () => {
@@ -411,4 +495,14 @@ describe("an update of a used kitshn", () => {
     const result = await account.errors(0).finally(() => void (globalThis.fetch = real));
     expect(result).toEqual({ notChecked: expect.stringContaining("Workers Observability > Edit") });
   });
+});
+
+it("gives a whole run an end, and stops what still runs", async () => {
+  let stopped = 0;
+  const stop = () => void stopped++;
+  await expect(endsIn(50, new Promise(() => {}), stop)).rejects.toThrow("took more than");
+  expect(stopped).toBe(1);
+  await expect(endsIn(5_000, Promise.resolve("done"), stop)).resolves.toBe("done");
+  await expect(endsIn(5_000, Promise.reject(new Error("its own")), stop)).rejects.toThrow("its own");
+  expect(stopped).toBe(1);
 });
