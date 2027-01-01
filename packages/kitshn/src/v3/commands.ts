@@ -184,6 +184,7 @@ const SKILL_GUIDES = [
   "commit-builds",
   "connected-apps",
   "copy-site",
+  "program-access",
   "views",
   "visitor-limits",
   "deploy-app",
