@@ -26,8 +26,8 @@
 # KITSHN_IMPORT=none starts a new kitshn where one still waits for its copy.
 #
 # An update that breaks something that worked before goes back by itself. Exit status: 0 the update works, 3 the
-# previous version runs again, 4 the new version stays or nobody knows which one runs, 1 the run stopped for another
-# reason. Then the previous version runs, unless this script said that it cannot go back.
+# previous version runs again, 4 the new version stays or nobody knows which one runs, 5 a new kitshn runs and nobody can
+# register a passkey for the first login yet, 1 the run stopped for another reason. Then the previous version runs, unless this script said that it cannot go back.
 set +x
 set -eu
 
@@ -2026,7 +2026,8 @@ enrollment() {
     launcher=""
     if [ "$status" = 200 ]; then
       launcher=$(jq -r '.launcher // empty' "$WORK/enrollment" 2>/dev/null) || launcher=""
-      [ -z "$launcher" ] || break
+      # With an error beside it, this is what was true before the change that failed.
+      [ -z "$launcher" ] || jq -e '.error | type == "string"' "$WORK/enrollment" >/dev/null 2>&1 || break
       # Cloudflare refused it. kitshn tries again by itself, and waiting here changes nothing.
       ! jq -e '.refused == true' "$WORK/enrollment" >/dev/null 2>&1 || break
     fi
@@ -2039,6 +2040,7 @@ enrollment() {
 
 say "Where the people of this kitshn register a passkey"
 launcher=$(enrollment)
+problem=$(jq -r '.error // empty' "$WORK/enrollment" 2>/dev/null) || problem=""
 code=0
 case "$launcher" in
 opens) kept "the App Launcher is open for whoever needs a passkey here" ;;
@@ -2068,12 +2070,19 @@ older)
   say "Then register a passkey or a security key at https://$TEAM (K-1206), and open https://$KITSHN_HOST."
   ;;
 *)
-  printf 'kitshn: one thing is missing. Nobody can register a passkey yet, so whoever has none does not get in, you included.\n' >&2
-  problem=$(jq -r '.error // empty' "$WORK/enrollment" 2>/dev/null) || problem=""
+  printf 'kitshn: one thing is missing. People whom no policy of an App Launcher of your team allows cannot register a passkey, and that can be you. So whoever has none does not get in.\n' >&2
   [ -z "$problem" ] || printf 'kitshn: Cloudflare said: %s\n' "$problem" >&2
   printf 'kitshn: wait a few minutes and run this script again with the same settings. It changes nothing that works already.\n' >&2
   # An update works all the same for everybody who has a passkey.
   [ "$settings" != "{}" ] || code=5
+  ;;
+esac
+case "$launcher" in
+opens | foreign)
+  if [ -n "$problem" ]; then
+    printf 'kitshn: one thing is missing. Cloudflare did not take the last change of who may register a passkey, so somebody with a new share may not be able to. kitshn tries again by itself.\n' >&2
+    printf 'kitshn: Cloudflare said: %s\n' "$problem" >&2
+  fi
   ;;
 esac
 if [ -n "$COPY" ]; then

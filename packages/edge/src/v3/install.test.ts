@@ -1129,6 +1129,14 @@ describe("where the owner registers the first passkey", () => {
     expect(stdout).toContain("People whom no policy of your App Launcher allows cannot register a passkey");
     expect(stdout).toContain('add the policy "kitshn passkey enrollment"');
   });
+  it("says an error also where the App Launcher is open", () => {
+    const answer = { launcher: "opens", error: "403: no", refused: true };
+    const { status, stdout, stderr } = end(migratedRoutes, answer);
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("AddMfaDevice");
+    expect(stderr).toContain("somebody with a new share may not be able to");
+    expect(stderr).toContain("Cloudflare said: 403: no");
+  });
   it("says what Cloudflare refused, and only a new kitshn ends as failed", () => {
     const answer = { launcher: null, error: "403: no", refused: true };
     for (const [routes, code] of [
@@ -1138,7 +1146,9 @@ describe("where the owner registers the first passkey", () => {
       const { status, stdout, stderr } = end(routes, answer);
       expect(status, stderr).toBe(code);
       expect(stdout).not.toContain("AddMfaDevice");
-      expect(stderr).toContain("Nobody can register a passkey yet");
+      expect(stderr).toContain(
+        "People whom no policy of an App Launcher of your team allows cannot register",
+      );
       expect(stderr).toContain("Cloudflare said: 403: no");
     }
   });

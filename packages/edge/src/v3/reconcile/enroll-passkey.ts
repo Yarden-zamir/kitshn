@@ -47,15 +47,19 @@ const asWanted = (policy: AccessPolicyListing, people: readonly string[]) =>
   isEmpty(policy.exclude) &&
   !policy.mfa_config;
 
-/** The one App Launcher that an account can have. Ours has at least one policy, and only that of kitshn. */
+/**
+ * The one App Launcher that an account can have. Ours is only the one that kitshn made, and only while it has no other policy:
+ * somebody can add the policy of kitshn to theirs, as the installer says. Limit: with no note of any, as after an
+ * interrupted start or a return from a copy, one with only that policy counts as ours.
+ */
 function launcherOf(apps: readonly AccessAppListing[], policyId: string, known: EnrollmentKnown | null) {
   const app = apps.find((each) => each.type === "app_launcher");
   if (app?.id === undefined) return null;
   const ids = (app.policies ?? []).map(({ id }) => id);
   const opens = ids.includes(policyId);
-  // Ours also lost its policy where somebody deleted that.
-  const lost = ids.length === 0 && known?.launcher.kind === "ours" && known.launcher.id === app.id;
-  const ours = lost || (ids.length > 0 && ids.every((id) => id === policyId));
+  const made = known === null ? opens : known.launcher.kind === "ours" && known.launcher.id === app.id;
+  // Without any policy, somebody deleted that of kitshn.
+  const ours = made && ids.every((id) => id === policyId);
   return {
     id: app.id,
     kind: ours ? ("ours" as const) : ("foreign" as const),
@@ -79,9 +83,15 @@ export async function syncEnrollment(input: {
   const { people, team, host, known, client, now } = input;
   const looks = known === null || known.at + ENROLLMENT_LOOK_MS <= now;
   if (!looks && same(known.people, people)) return { known, error: null };
-  const putPolicy = async (id: string | null) =>
-    (await client.put({ kind: "access_policy", key: ENROLLMENT_POLICY_NAME, body: policyBody(people) }, id))
-      .id;
+  const put = async (...request: Parameters<CfApiClient["put"]>) => {
+    const { id } = await client.put(...request);
+    if (!id) throw new Error("Cloudflare gave no ID.");
+    return id;
+  };
+  const putPolicy = (id: string | null) =>
+    put({ kind: "access_policy", key: ENROLLMENT_POLICY_NAME, body: policyBody(people) }, id);
+  /** What kitshn knows if this run fails from here on. */
+  let seen = known;
   try {
     if (!looks)
       return { known: { ...known, people, policyId: await putPolicy(known.policyId) }, error: null };
@@ -97,6 +107,7 @@ export async function syncEnrollment(input: {
     const methods = map?.allowed_idps?.length ? map.allowed_idps : (launcher?.methods ?? []);
     const right = launcher?.opens && same((launcher.methods ?? []).toSorted(), methods.toSorted());
     const gone = launcher === null || !launcher.opens;
+    if (seen && gone) seen = { ...seen, launcher: { ...seen.launcher, opens: false } };
     if (launcher === null || (launcher.kind === "ours" && !right)) {
       const body = {
         name: LAUNCHER_NAME,
@@ -105,7 +116,7 @@ export async function syncEnrollment(input: {
         session_duration: "30m",
         policies: [{ id: policyId, precedence: 1 }],
       } as unknown as ResolvedAppBody;
-      const { id } = await client.put(
+      const id = await put(
         { kind: "access_app", key: LAUNCHER_NAME, body },
         launcher?.id ?? null,
         methods.length > 0 ? { allowed_idps: [...methods] } : undefined,
@@ -124,10 +135,14 @@ export async function syncEnrollment(input: {
       },
       error: null,
     };
-  } catch (error) {
-    if (!(error instanceof CfApiError)) throw error;
-    console.warn(`v3 could not keep the App Launcher for passkeys: ${error.message}`);
+  } catch (cause) {
+    // Such as an answer 200 with nothing in it. It waits as an outage does, and the other work of the alarm goes on.
+    const error =
+      cause instanceof CfApiError
+        ? cause
+        : new CfApiError(0, "Cloudflare gave an answer that kitshn does not know.");
+    console.warn("v3 could not keep the App Launcher for passkeys", cause);
     // One that is gone has another ID, so the next run looks again. What was ours then still is.
-    return { known: known && error.status === 404 ? { ...known, at: 0 } : known, error };
+    return { known: seen && error.status === 404 ? { ...seen, at: 0 } : seen, error };
   }
 }

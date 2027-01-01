@@ -130,6 +130,34 @@ describe("the App Launcher, where people register a passkey", () => {
     expect(await run([ANA], T0 + ENROLLMENT_LOOK_MS)).toMatchObject({ writes: [] });
     expect(known()!.launcher).toMatchObject({ kind: "foreign", opens: true });
   });
+  it.each(["one without a policy", "one in place of ours", "one whose other policy went"])(
+    "is theirs for good, also with only the policy of kitshn: %s",
+    async (way) => {
+      const first = { "one without a policy": [foreign()], "one in place of ours": [] }[way] ?? [
+        foreign("other"),
+      ];
+      const { cf, run, known, launcher } = account(...first);
+      await run([ANA]);
+      const theirs = { ...foreign(cf.accessPolicies[0]!.id), allowed_idps: ["pin"] };
+      cf.accessApps = [cf.accessApps[0]!, theirs];
+      for (const day of [1, 2])
+        expect(await run([ANA], T0 + day * ENROLLMENT_LOOK_MS)).toMatchObject({ writes: [], error: null });
+      expect(launcher()).toEqual(theirs);
+      expect(known()!.launcher).toMatchObject({ kind: "foreign", opens: true });
+    },
+  );
+  it("waits after an answer without a result, and never throws", async () => {
+    for (const part of ["listAccessPolicies", "listAccessApps", "put"] as const) {
+      const { cf, run } = account();
+      const right = cf[part];
+      cf[part] = (async () => null) as never;
+      const failed = await run([ANA]);
+      expect(failed.error, part).toMatchObject({ status: 0 });
+      expect(failed.known).toBeNull();
+      cf[part] = right as never;
+      expect((await run([ANA])).error).toBeNull();
+    }
+  });
   it("goes on where an interrupted run stopped, and makes nothing twice", async () => {
     const { cf, run, forget, launcher } = account();
     cf.fail((call) => call.op === "put" && call.kind === "access_app", 500);

@@ -8456,6 +8456,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.usage.run("update.check", null, () => this.updateCheckServed(...args));
   }
 
+  /** When the installer last began a look at the App Launcher. */
+  private enrollmentAsked: number | null = null;
   /**
    * RPC of the Worker for the end of an installation. Nobody gets in before the first passkey, so no visit starts a new kitshn:
    * this one takes its owners in and runs the reconciler. `null`: that is not done yet, so the installer asks again.
@@ -8471,15 +8473,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           error: "kitshn may not change Cloudflare. Set KITSHN_V3_RECONCILE=1.",
           refused: true,
         };
-      const known = enrollmentNow(sql, Date.now());
-      const wait = cfWaits(sql).enrollment;
-      if (known === null && !wait) await this.reconcileSoon();
-      return {
-        launcher: known && (known.launcher.opens ? "opens" : known.launcher.kind),
-        error: wait?.message ?? null,
-        // Else kitshn tries again within minutes, so the installer waits on.
-        refused: wait?.refused ?? false,
-      };
+      const now = Date.now();
+      const found = enrollmentNow(sql, now, this.enrollmentAsked);
+      if (found !== null) return found;
+      if (this.enrollmentAsked === null || this.enrollmentAsked <= now - ALARM_RETRY_MS) {
+        this.enrollmentAsked = now;
+        await this.reconcileSoon();
+      }
+      return { launcher: null, error: null, refused: false };
     });
   }
 

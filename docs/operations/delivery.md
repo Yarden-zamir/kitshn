@@ -164,6 +164,7 @@ An upload takes each secret that it does not bring from the last upload, not fro
 | 0 | The new version. | Nothing. |
 | 3 | The previous version. The output says what failed. | Wait for a version with a fix. |
 | 4 | The new version, although its check failed. Or it is not known, and the output says so. | Install a version with a fix. If the update could have gone back, you can also choose a version on the Deployments page of the Worker. The output links to it. |
+| 5 | A new kitshn. Nobody can register a passkey for the first login yet, and the output says why. | Run it again after some minutes. The second run is an update, so it ends with 0 also if this is still missing. Read its last lines. |
 | 1 | The version from before this run, unless the installer said that it cannot go back. | Fix what the output names and run it again. |
 
 The installer says before the upload when it cannot go back: the first installation, an update to a version without this check, data that the running version cannot read, a new master key, or a copy that comes back. Such an update still goes on, and a check that fails ends with status 4.

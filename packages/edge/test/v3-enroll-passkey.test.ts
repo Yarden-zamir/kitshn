@@ -81,6 +81,16 @@ function fixture(state: DurableObjectState) {
     settle,
     ask,
     says: async () => (await ask()).json(),
+    /** What the installer reads at its end: it asks until there is an answer. */
+    hears: async () => {
+      for (let tries = 0; tries < 9; tries++) {
+        const answer = await (await ask()).json<{ launcher: string | null; error: string | null }>();
+        if (answer.launcher || answer.error) return answer;
+        await state.storage.deleteAlarm();
+        await map.alarm();
+      }
+      return null;
+    },
     launcher,
     people,
     passes: clock.passes,
@@ -128,7 +138,7 @@ scenario("a new kitshn that nobody visited lets its owner register a passkey", a
   expect(f.sql.exec("SELECT id FROM members WHERE external_id=?", ANA).toArray()).toEqual([]);
   expect(await f.says()).toEqual({ launcher: null, error: null, refused: false });
   await f.settle();
-  expect(await f.says()).toEqual({ launcher: "opens", error: null, refused: false });
+  expect(await f.hears()).toEqual({ launcher: "opens", error: null, refused: false });
   expect(f.people()).toEqual([ANA]);
   const policy = f.rows.policies.find(({ name }) => name === POLICY)!;
   // No passkey for the page that registers it, and no policy of another application there.
@@ -190,7 +200,7 @@ scenario(
     }
     await f.settle();
     expect(JSON.stringify(f.launcher())).toBe(before);
-    expect(await f.says()).toEqual({ launcher: "foreign", error: null, refused: false });
+    expect(await f.hears()).toEqual({ launcher: "foreign", error: null, refused: false });
     expect(enrollmentRead(f.sql, Date.now())).toEqual({ state: "foreign", policy: POLICY });
     // The policy waits there with the right people, so adding it is one step.
     expect(f.people()).toEqual([ANA, "bob@example.com"]);
@@ -200,7 +210,7 @@ scenario(
     f.passes(2 * 60_000);
     expect(await f.says()).toEqual({ launcher: null, error: null, refused: false });
     await f.settle();
-    expect(await f.says()).toEqual({ launcher: "opens", error: null, refused: false });
+    expect(await f.hears()).toEqual({ launcher: "opens", error: null, refused: false });
     expect(enrollmentRead(f.sql, Date.now())).toBeNull();
   },
 );
@@ -222,15 +232,48 @@ scenario(
     f.take();
     f.restart();
     await f.settle();
-    expect(await f.says()).toEqual({ launcher: null, error: expect.stringContaining("no"), refused: true });
+    expect(await f.hears()).toEqual({ launcher: null, error: expect.stringContaining("no"), refused: true });
     f.at.answer = null;
-    f.passes(HOUR + 1);
-    await f.settle();
-    expect(await f.says()).toEqual({ launcher: "opens", error: null, refused: false });
+    // The refusal waits an hour, and whoever runs the installer again does not.
+    f.passes(2 * 60_000);
+    expect(await f.hears()).toEqual({ launcher: "opens", error: null, refused: false });
     // One of each: the policy from before the refusal is used again.
     expect(f.take()).toEqual([`POST policies ${POLICY}`, "POST apps kitshn App Launcher"]);
   },
 );
+
+scenario("the installer never repeats what was true before", async (f) => {
+  const refuse = (write: string) => {
+    f.at.answer = (each) =>
+      each === write
+        ? Response.json({ success: false, errors: [{ code: 1, message: "no" }] }, { status: 403 })
+        : null;
+  };
+  expect(await f.hears()).toMatchObject({ launcher: "opens", error: null });
+  // A new person whom Cloudflare does not take: it is open, for everybody from before.
+  refuse(`PUT policies ${POLICY}`);
+  person(f, "bob");
+  share(f, "bob");
+  await f.settle();
+  expect(await f.hears()).toEqual({ launcher: "opens", error: expect.stringContaining("no"), refused: true });
+  expect(f.people()).toEqual([ANA]);
+  // Somebody took it away, and Cloudflare takes no new one.
+  refuse("POST apps kitshn App Launcher");
+  f.rows.apps = f.rows.apps.filter(({ type }) => type !== "app_launcher");
+  f.passes(2 * 60_000);
+  expect(await f.hears()).toEqual({ launcher: "ours", error: expect.stringContaining("no"), refused: true });
+  f.at.answer = null;
+  f.passes(2 * 60_000);
+  expect(await f.hears()).toEqual({ launcher: "opens", error: null, refused: false });
+  expect(f.launcher()).toBeDefined();
+  expect(f.people()).toEqual([ANA, "bob@example.com"]);
+  // Several questions in one minute cost one look.
+  f.passes(2 * 60_000);
+  await f.hears();
+  const calls = f.calls.length;
+  for (let i = 0; i < 5; i++) await f.hears();
+  expect(f.calls.length).toBe(calls);
+});
 
 it("costs two calls on a quiet day", async () => {
   const day = async (f: Fixture) => {

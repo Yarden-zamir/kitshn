@@ -649,12 +649,32 @@ export function enrollmentKnown(sql: SqlStorage): EnrollmentKnown | null {
   const text = store.getMeta(sql, ENROLLMENT_KEY);
   return text === null ? null : Option.getOrNull(decodeEnrollment(text));
 }
-/** As `enrollmentKnown`, for the installer: null while a new look is due. Somebody may just have added the policy. */
-export function enrollmentNow(sql: SqlStorage, now: number): EnrollmentKnown | null {
+/**
+ * For the installer, which asks every few seconds: what a look at Cloudflare from the last minute found. null: that look is
+ * still to come, and the reconciler has to run. `asked`: when the installer began one, or null.
+ */
+export function enrollmentNow(sql: SqlStorage, now: number, asked: number | null) {
   const known = enrollmentKnown(sql);
-  if (known === null || known.at === 0) return null;
-  if (known.launcher.opens || known.at + BACKOFF_BASE_MS > now) return known;
-  store.putMeta(sql, ENROLLMENT_KEY, JSON.stringify({ ...known, at: 0 }));
+  const { enrollment: wait } = cfWaits(sql);
+  const recent = now - BACKOFF_BASE_MS;
+  const looked =
+    asked !== null && asked > recent
+      ? // It failed again, or it went through.
+        wait
+        ? wait.retryAt > asked
+        : known !== null && known.at >= asked
+      : !wait && known !== null && known.at > recent;
+  if (looked)
+    return {
+      launcher: known && (known.launcher.opens ? ("opens" as const) : known.launcher.kind),
+      error: wait?.message ?? null,
+      // Else kitshn tries again within minutes, so the installer waits on.
+      refused: wait?.refused ?? false,
+    };
+  if (asked === null || asked <= recent) {
+    if (wait) putWait(sql, "enrollment", { ...wait, retryAt: now });
+    if (known) store.putMeta(sql, ENROLLMENT_KEY, JSON.stringify({ ...known, at: 0 }));
+  }
   return null;
 }
 /** What Health says of it. */
