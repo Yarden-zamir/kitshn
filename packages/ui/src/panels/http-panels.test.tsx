@@ -525,8 +525,8 @@ describe("over the Worker", () => {
     expect(onAdd).toHaveBeenCalledOnce();
   });
 
-  it("Library reads /api/library, deletes files through files.delete and the card through card.delete", async () => {
-    const http = worker({
+  it("Library reads /api/library, and deletes a card through card.delete", async () => {
+    worker({
       "GET /api/library": {
         items: [
           {
@@ -540,7 +540,6 @@ describe("over the Worker", () => {
           } satisfies Record<keyof LibraryItem, unknown>,
         ],
       },
-      "POST /op/files.delete": { ok: true, data: {} },
     });
     const onOpenCard = vi.fn();
     const deleteCard = vi.fn(async () => ({ ok: true as const, data: { changeId: "c" as never } }));
@@ -549,18 +548,11 @@ describe("over the Worker", () => {
     expect(within(trek).getByText("2 KB")).toBeTruthy();
     await userEvent.click(within(trek).getByRole("button", { name: "Open" }));
     expect(onOpenCard).toHaveBeenCalledWith("trek-site");
-    await userEvent.click(within(trek).getByRole("button", { name: "Delete files…" }));
-    await userEvent.click(within(trek).getByRole("button", { name: "Delete files" }));
-    await screen.findByText("Deleted the files of trek-site.");
-    expect(deleteCard).not.toHaveBeenCalled();
     await userEvent.click(within(trek).getByRole("button", { name: "Delete card…" }));
+    expect(deleteCard).not.toHaveBeenCalled();
     await userEvent.click(within(trek).getByRole("button", { name: "Delete card" }));
     await screen.findByText("Deleted trek-site. Undo brings it back.");
     expect(deleteCard).toHaveBeenCalledWith("trek-site");
-    expect(http.sent).toContainEqual({
-      route: "POST /op/files.delete",
-      body: { cardId: "trek-site", path: null },
-    });
   });
 
   it("Ports & repos allows a run by id through github.rerun_on_allow and opens a door through the store", async () => {

@@ -728,9 +728,6 @@ export function demoPanelsSource({
           };
         });
     },
-    async deleteFiles() {
-      await wait();
-    },
     async notifications() {
       await wait();
       return { mutes, quietHours };
