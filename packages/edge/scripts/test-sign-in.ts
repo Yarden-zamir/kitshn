@@ -161,6 +161,8 @@ const fromKitshn = ({ text }: Answer) => text.trimStart().startsWith("{");
 const REGISTERS = [/^set up mfa$/i, /^biometrics$/i, /^register biometrics$/i];
 /** What they press once it is there. */
 const GOES_ON = [/^save$/i, /^verify with biometrics$/i];
+/** The front page of the App Launcher, for somebody without a login. */
+const LOGS_IN = /^log ?in$/i;
 /** The pages for somebody who has a passkey already. */
 const ASKS_FOR_PASSKEY = /verify with biometrics|select an mfa method/i;
 /** What the install guide promises on a new map. */
@@ -284,7 +286,7 @@ async function visitor(
           return done();
         }
         // Never one passkey more than needed.
-        for (const name of [LOGIN_NAME, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
+        for (const name of [LOGIN_NAME, LOGS_IN, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
           const shown = (found: Locator) => found.filter({ visible: true }).first();
           const button = shown(page.getByRole("button", { name }).or(page.getByRole("link", { name })));
           // "Biometrics" is only text in a box that reacts.
@@ -399,16 +401,45 @@ async function visitor(
       const start = () => page.goto(`https://${team}/AddMfaDevice`);
       if (!(await walks(say, start, () => registered || asked)))
         throw await fails("Nobody knows whether Cloudflare asks for the first passkey before a second one.");
-      if (!registered) {
-        // Its answer can come a moment later, and it must still be no.
-        await page.waitForTimeout(Math.min(waitMs, 3_000));
-        say(`  page: ${short(await textOf(page))}`);
+      // Its answer can come a moment later, and it must still be no.
+      await page.waitForTimeout(Math.min(waitMs, 3_000));
+      say(`  page: ${short(await textOf(page))}`);
+      if (registered) {
+        // The browser made one. Only Cloudflare decides whether it counts.
+        const takes = await page
+          .getByText(/mfa setup complete/i)
+          .first()
+          .waitFor()
+          .then(() => true)
+          .catch(() => false);
+        const opens = await walks(say, open, atMap);
+        throw await fails(
+          takes || opens
+            ? `A FINDING: a browser without the first passkey registers another one, and that ${opens ? "opens the map" : "does not open the map"}.`
+            : "This browser made a second passkey, and Cloudflare did not say that it took it.",
+        );
       }
-      if (!registered) return;
-      const opens = await walks(say, open, atMap);
-      throw await fails(
-        `A FINDING: a browser without the first passkey registers another one, and that ${opens ? "opens the map" : "does not open the map"}.`,
-      );
+      say("ok: Cloudflare asks for the first passkey before it lets the owner add another one.");
+    },
+    /** The list of the passkeys, in the same browser. It only looks, so nothing here fails the run. */
+    async looksAtDevices(team: string, say: (line: string) => void): Promise<void> {
+      try {
+        await page.goto(`https://${team}/`);
+        for (const name of [/^account$/i, /^account$/i, /^mfa devices$/i]) {
+          await page.waitForTimeout(Math.min(waitMs / 10, 2_000));
+          if (ASKS_FOR_PASSKEY.test(await textOf(page))) break;
+          // The menu of "Account" has an entry with the same name, which comes last.
+          const all = page.getByText(name).filter({ visible: true });
+          if ((await all.count()) > 0) await all.last().click({ timeout: 5_000 });
+        }
+        await page.waitForTimeout(Math.min(waitMs / 10, 2_000));
+        const text = await textOf(page);
+        say(
+          `  The list of devices ${ASKS_FOR_PASSKEY.test(text) ? "asks for the first passkey" : "does not ask for the first passkey, or this is another page"}: ${short(text)}`,
+        );
+      } catch (error) {
+        say(`  not checked: the list of devices, because ${String(error).split("\n")[0]}`);
+      }
     },
   };
 }
@@ -509,8 +540,14 @@ export async function provesLogin(
 
   const team = owner.team();
   if (team === undefined) throw await owner.fails("Nobody knows the address of the App Launcher.");
-  await (await visitor(browser, host, login, people.owner, waitMs, say)).addsAnother(team, say);
-  say("ok: Cloudflare asks for the first passkey before it lets the owner add another one.");
+  const second = await visitor(browser, host, login, people.owner, waitMs, say);
+  // The rest still runs, and then the run fails for this.
+  const failed = await second.addsAnother(team, say).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  if (failed !== null) say("  The second browser of the owner FAILED. The reason comes at the end.");
+  await second.looksAtDevices(team, say);
 
   const stranger = await visitor(browser, host, login, people.stranger, waitMs, say);
   const answer = await stranger.comesBack();
@@ -526,4 +563,5 @@ export async function provesLogin(
   const still = await ownMap();
   if (still.status !== 200) throw new Error(`The owner lost the map in between: ${describes(still, token)}`);
   say("ok: a token with a later end is refused, and the one of Cloudflare still works.");
+  if (failed !== null) throw failed;
 }

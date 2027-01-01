@@ -135,9 +135,20 @@ function access(
       return html(
         "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization",
       );
-    if (url.pathname === "/") return go(`/AddMfaDevice?who=${who}`);
+    if (url.pathname === "/") return go(who === "" ? "/home" : `/AddMfaDevice?who=${who}`);
     if (url.pathname === "/AddMfaDevice" && who === "")
+      return request.headers.get("cookie")?.includes("team=")
+        ? go(`/AddMfaDevice?who=${/team=([^;]+)/.exec(request.headers.get("cookie")!)![1]}`)
+        : go("/welcome");
+    if (url.pathname === "/welcome")
+      return html(`Welcome! Log in below to reach your applications behind Access<a href="/login">Login</a>`);
+    if (url.pathname === "/login")
       return html(`<a href="/cdn-cgi/access/go?idp=ours&to=launcher">${LOGIN_NAME}</a>`);
+    if (url.pathname === "/home")
+      return html(`Your applications<a href="https://${HOST}/op/passkey">kitshn passkey</a><button onclick="menu.hidden = false">Account</button>
+        <div id="menu" hidden><a href="/devices?look=1">Account</a></div>`);
+    if (url.pathname === "/devices" && url.searchParams.has("look"))
+      return html("<h1>Your account</h1><p>MFA devices</p><p>Unnamed Authenticator</p>");
     if (url.pathname === "/AddMfaDevice" && guards && passkeys.has(who))
       return html(`<body>Use your device's biometrics to continue.<button onclick="verify()">Verify with biometrics</button><script>
         const verify = () => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } });</script>`);
@@ -184,10 +195,15 @@ function access(
     expect(payload["nonce"]).toBe("n");
     const email = payload["email"] as string;
     if (!lets(email)) return html("<title>Forbidden</title>No access", 403);
-    if (url.searchParams.get("state") === "launcher") return go(`/AddMfaDevice?who=${email}`);
+    if (url.searchParams.get("state") === "launcher") return go("/home", `team=${email}; Path=/; Secure`);
     return go(`/${asksPasskey ? "cdn-cgi/access/2fa" : "verified"}?who=${email}`);
   };
-  return { answer, withKey, get: (url: string, init: RequestInit) => answer(new Request(url, init)) };
+  return {
+    answer,
+    withKey,
+    passkeys,
+    get: (url: string, init: RequestInit) => answer(new Request(url, init)),
+  };
 }
 
 /** A browser for which every address on the internet is this one server. */
@@ -216,13 +232,25 @@ async function browserFor(answer: (request: Request) => Promise<Response>) {
   return { newContext: () => browser.newContext({ ignoreHTTPSErrors: true }) };
 }
 
-it("gives the owner the map, and nobody else, and goes with the clean-up", async () => {
+/** The account with the login of the run, and kitshn. */
+async function installed() {
   const all = await added();
   const { account, login } = all;
   const { PATH: _, KITSHN_BUNDLE: _bundle, ...settings } = await account.settings(release.dir);
   const { status, text } = await cloudflare.install(settings);
   expect(status, text).toBe(0);
   expect(text).not.toContain(login.runKey);
+  return all;
+}
+const nothing = () =>
+  html(
+    "<title>Nothing</title>There is nothing here yet. If you expect something to be here, it may take some time.",
+    404,
+  );
+
+it("gives the owner the map, and nobody else, and goes with the clean-up", async () => {
+  const all = await installed();
+  const { account, login } = all;
   const admin = cloudflare.lists["apps"]!.find(({ name }) => name === "kitshn admin")!;
   const ours = cloudflare.lists["identity_providers"]!.find(({ name }) => name === LOGIN_NAME)!;
   expect(admin["allowed_idps"]).toContain(ours.id);
@@ -243,11 +271,6 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
       left-- > 0 ? new Response("error code: 1042", { status: 404 }) : answer(...asked);
   };
   // And once more in the middle of the way, as on 1 January 2027: when the owner comes back with the passkey.
-  const nothing = () =>
-    html(
-      "<title>Nothing</title>There is nothing here yet. If you expect something to be here, it may take some time.",
-      404,
-    );
   let first = true;
   const halfway = async (request: Request) => {
     if (!first || new URL(request.url).pathname !== "/cdn-cgi/access/authorized") return good.answer(request);
@@ -264,6 +287,9 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(6);
   expect(said.join("\n")).toMatch(/page of kitshn: GET \/lost 500\n/);
   expect(said.join("\n")).not.toContain("secret");
+  expect(said.join("\n")).toMatch(
+    /pressed: Login\n[^]*The list of devices does not ask .*Your account MFA devices Unnamed Authenticator/,
+  );
   expect(said).toContain("  kitshn asks for a reload, as its page does.");
   const picture = /A picture: (.+)/.exec(said.join("\n"))![1]!;
   expect(readFileSync(picture).length).toBeGreaterThan(100);
@@ -279,27 +305,48 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   expect(good.withKey.length).toBeGreaterThan(2);
   expect(new Set(good.withKey)).toEqual(new Set([login.host]));
 
+  await account.clean(quiet, 0);
+  expect(await account.list()).toEqual([]);
+}, 240_000);
+
+it("fails at the end when the owner gets a second passkey, and at once for a stranger or a token without a seal", async () => {
+  const all = await installed();
+  const { login } = all;
+  await all.account.addLauncher();
+  const careless = access(all, undefined, true, false);
+  const rest: string[] = [];
+  await expect(
+    provesLogin(
+      HOST,
+      login,
+      people,
+      await browserFor(careless.answer),
+      (line) => rest.push(line),
+      careless.get,
+      3_000,
+    ),
+  ).rejects.toThrow(
+    "A FINDING: a browser without the first passkey registers another one, and that opens the map",
+  );
+  // The stranger and the changed token came first.
+  expect(rest.at(-1)).toMatch(/^ok: a token with a later end/);
   const everybody = access(all, () => true);
   await expect(
     provesLogin(HOST, login, people, await browserFor(everybody.answer), quiet, everybody.get, 3_000),
   ).rejects.toThrow("A FINDING: the stranger is not refused");
-  const gone = access(all);
-  const never = await browserFor(async (request) =>
-    new URL(request.url).pathname === "/cdn-cgi/access/authorized" ? nothing() : gone.answer(request),
-  );
-  await expect(provesLogin(HOST, login, people, never, quiet, gone.get, 1_500)).rejects.toThrow(
-    "THE ADDRESS WAS NEVER STABLE, which is no fault of kitshn: the browser of ana@example.com",
-  );
-  // An earlier run left a passkey of the owner at Cloudflare. This time nobody presses in circles.
-  await expect(provesLogin(HOST, login, people, browser, quiet, good.get, 3_000)).rejects.toThrow(
-    "Cloudflare still knows a passkey of ana@example.com from an earlier run",
-  );
-  const careless = access(all, undefined, true, false);
+  // Somewhere the seal of a token counts for nothing.
+  const blind = async (url: string, init: RequestInit) =>
+    new Headers(init.headers).has("cookie") ? Response.json({ rooms: [{}] }) : blinded.get(url, init);
+  const blinded = access(all);
   await expect(
-    provesLogin(HOST, login, people, await browserFor(careless.answer), quiet, careless.get, 3_000),
-  ).rejects.toThrow(
-    "A FINDING: a browser without the first passkey registers another one, and that opens the map",
-  );
+    provesLogin(HOST, login, people, await browserFor(blinded.answer), quiet, blind, 3_000),
+  ).rejects.toThrow("A changed token should be refused, and got 200");
+}, 240_000);
+
+it("says where it stopped when the map is blank, the address goes, or a passkey is missing or left over", async () => {
+  const all = await installed();
+  const { login } = all;
+  await all.account.addLauncher();
   const white = access(all, undefined, true, true, true);
   await expect(
     provesLogin(HOST, login, people, await browserFor(white.answer), quiet, white.get, 3_000),
@@ -308,16 +355,20 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   await expect(
     provesLogin(HOST, login, people, await browserFor(without.answer), quiet, without.get, 3_000),
   ).rejects.toThrow("should ask the owner for a passkey, and says: map");
-  // Somewhere the seal of a token counts for nothing.
-  const blind = async (url: string, init: RequestInit) =>
-    new Headers(init.headers).has("cookie") ? Response.json({ rooms: [{}] }) : blinded.get(url, init);
-  const blinded = access(all);
-  await expect(
-    provesLogin(HOST, login, people, await browserFor(blinded.answer), quiet, blind, 3_000),
-  ).rejects.toThrow("A changed token should be refused, and got 200");
-
-  await account.clean(quiet, 0);
-  expect(await account.list()).toEqual([]);
+  const gone = access(all);
+  const never = await browserFor(async (request) =>
+    new URL(request.url).pathname === "/cdn-cgi/access/authorized" ? nothing() : gone.answer(request),
+  );
+  await expect(provesLogin(HOST, login, people, never, quiet, gone.get, 1_500)).rejects.toThrow(
+    "THE ADDRESS WAS NEVER STABLE, which is no fault of kitshn: the browser of ana@example.com",
+  );
+  // An earlier run left a passkey of the owner at Cloudflare. This time nobody presses in circles.
+  const before = access(all);
+  before.passkeys.add(people.owner);
+  const used = await browserFor(before.answer);
+  await expect(provesLogin(HOST, login, people, used, quiet, before.get, 3_000)).rejects.toThrow(
+    "Cloudflare still knows a passkey of ana@example.com from an earlier run",
+  );
 }, 240_000);
 
 it("stops at a check for robots, and leaves the text and a picture of the page", async () => {
