@@ -43,6 +43,7 @@ import { FEW } from "./crowd.ts";
 import { movedLogin, type RowPatch } from "./changes.ts";
 import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
+import { counted, marked, unmarked } from "./request-marks.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
 
@@ -67,28 +68,37 @@ export function named(
   most?: number,
 ): Said | null {
   const all = [...new Set(ids)];
-  if (most === undefined && all.length > SHOWN) return said`${all.length} ${many}`;
+  if (most === undefined && all.length > SHOWN)
+    return Said.of(
+      [
+        counted(
+          `${all.length} ${many}`,
+          all.map((id) => name(id).text),
+        ),
+      ],
+      [],
+    );
   const known = all.filter(shows);
   const shown = known.slice(0, most ?? SHOWN).map((id) => said`${name(id)}${after(id)}`);
   const more = all.length - shown.length;
   if (more === 0) return shown.length === 0 ? null : said`${shown}`;
-  return shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
+  const text =
+    shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
+  return Said.of(
+    [
+      counted(
+        text.text,
+        all.map((id) => name(id).text),
+      ),
+    ],
+    [],
+  );
 }
 
 /** The names behind a number of `named`, for the details. */
-export function behind(
-  what: Said,
-  ids: Iterable<string>,
-  name: (id: string) => Said,
-  shows: (id: string) => boolean = () => true,
-): readonly AskLine[] {
+export function behind(what: Said, ids: Iterable<string>, name: (id: string) => Said): readonly AskLine[] {
   const all = [...new Set(ids)];
-  if (all.length <= SHOWN) return [];
-  const known = all.filter(shows).map(name);
-  const hidden = all.length - known.length;
-  return known.length === 0
-    ? []
-    : [line.detail(said`${what}: ${[...known, ...(hidden > 0 ? [said`${hidden} more`] : [])]}`.text)];
+  return all.length <= SHOWN ? [] : [line.detail(said`${what}: ${all.map(name)}`.text)];
 }
 
 /** The strongest share for each place. */
@@ -125,8 +135,12 @@ export function readsOf(
   return {
     sees: allSee(graph, readers, now),
     map: leaves.length > 0 && leaves.every((leaf) => holdsTopRoom(graph, leaf, READ_MAP, now)),
-    shown: (map) =>
-      manages ? map : namedGraph(shownGraph(map, readers, now), askNames(sql, graph, readers, now, caller)),
+    shown: (real) => {
+      const map = unmarked(real) === real ? marked(real) : real;
+      return manages
+        ? map
+        : namedGraph(shownGraph(map, readers, now), askNames(sql, map, readers, now, caller));
+    },
   };
 }
 const targetOf = (graph: Graph, id: string): Target =>
@@ -1097,7 +1111,7 @@ export function memberLines(
   graph: Graph,
   caller: MemberId,
   input: MemberChange,
-  { sees, shown }: Reads,
+  { sees, shown, map }: Reads,
   now: number,
 ): readonly AskLine[] {
   const plan = planOf(sql, shown(graph), input);
@@ -1220,7 +1234,19 @@ export function memberLines(
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
     ...appsEnd(sql, plan.before, plan.after, now),
     ...(others.length > 0
-      ? [line.change(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
+      ? [
+          line.change(
+            // Whoever only manages devices reads how many there are.
+            `Goes on for the same person: ${
+              map
+                ? named(others, old, ["login", "logins"])!.text
+                : counted(
+                    many(others.length, "login").text,
+                    others.map((each) => old(each).text),
+                  )
+            }`,
+          ),
+        ]
       : []),
     ...(member?.kind === "identity"
       ? [

@@ -131,37 +131,6 @@ export function reviewMember(member: Member | undefined) {
   return name && member ? { ...member, name } : member;
 }
 
-/** The titles that threads gave themselves, by Member. No title is an empty one. */
-export type Titles = Readonly<Record<string, string>>;
-const threadTitles = new WeakMap<Member, string>();
-/** Those of the threads that this page names. */
-export const titlesIn = (graph: Graph, page: unknown): Titles => {
-  const text = JSON.stringify(page);
-  // Most lines put quotes around a name, and then its own quotes and line breaks are escaped once more.
-  const inside = (name: string) => JSON.stringify(name).slice(1, -1);
-  const names = (name: string) => text.includes(inside(name)) || text.includes(inside(inside(name)));
-  return Object.fromEntries(
-    [...graph.members.values()].flatMap((member) => {
-      const title = threadTitles.get(member);
-      return title === undefined || !names(member.name) ? [] : [[member.id, title]];
-    }),
-  );
-};
-/**
- * The map with these titles of threads, and all else as it is now, also the machine in the name of a thread. A new title makes
- * nobody another one, so a request compares its page with the titles that it was written with.
- */
-export const withTitles = (graph: Graph, titles?: Titles): Graph =>
-  titles === undefined
-    ? graph
-    : withMembers(graph, (member) => {
-        const [now, title] = [threadTitles.get(member), titles[member.id]];
-        if (now === undefined || title === undefined) return member;
-        const next = { ...member, name: threadName(member.name.slice(threadName("", now).length), title) };
-        originalNames.set(next, originalNames.get(member)!);
-        return next;
-      });
-
 /** The GitHub number of a repository, by its Member. It stays out of the Member, because requests are bound to that. */
 const repoNumbers = new WeakMap<Member, string>();
 export const repoNumberOf = (member: Member | undefined) => (member && repoNumbers.get(member)) ?? null;
@@ -175,11 +144,6 @@ export const toMember = (
   const name = displayName(row, machines);
   const named = (member: Member) => {
     if (original !== name) originalNames.set(member, original);
-    if (original !== name && member.kind === "leaf")
-      threadTitles.set(
-        member,
-        isRecord(row.body) && typeof row.body["title"] === "string" ? row.body["title"] : "",
-      );
     if (
       member.kind === "leaf" &&
       member.verifier === "repo" &&

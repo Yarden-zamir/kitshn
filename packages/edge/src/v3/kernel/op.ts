@@ -362,6 +362,8 @@ import {
   type Approved,
 } from "./standing.ts";
 import { actingPage, asIfSaid, actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
+import { marked, stored } from "./request-marks.ts";
+import { filled } from "./request-names.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
 import { placeName, quietWays } from "./quiet-ways.ts";
 import { CapabilityError } from "./capability-error.ts";
@@ -422,9 +424,6 @@ import {
   nameOf,
   serviceTokenIdOf,
   wholeGraph,
-  type Titles,
-  titlesIn,
-  withTitles,
 } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
@@ -2635,7 +2634,7 @@ async function run(
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const said = { ...asked, provers: spec.provers as readonly MemberId[] | undefined };
-        const page = describeAsk(sql, graph, caller, said, readers, hash, now, loadGraph(sql), spec.titles);
+        const page = describeAsk(sql, graph, caller, said, readers, hash, now, loadGraph(sql));
         // This throws inside the transaction, so nothing of it stays.
         if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
@@ -3739,8 +3738,15 @@ function confirmAtPage(
     finished,
   );
   if (kept(open)) return sayYes();
-  const { text, command, requirements } = spec;
-  const decision = decisionOf(spec);
+  const { command, requirements } = spec;
+  const { text, decision } = filled(
+    { text: spec.text, decision: decisionOf(spec) },
+    graph,
+    memberId,
+    true,
+    now,
+    spec.people,
+  );
   askAtPage(
     graph,
     caller,
@@ -5065,11 +5071,10 @@ export function describeAsk(
   now: number,
   /** The map with the change in it (`COMPARES_MAP`). */
   after?: Graph,
-  /** Of an open request, to say what its page would say now. */
-  titles?: Titles,
 ): AskSpec & Classified {
-  const graph = withTitles(today, titles);
-  const finished = after && withTitles(after, titles);
+  const changes = call.memberChange;
+  const graph = marked(today, changes);
+  const finished = after && marked(after, changes, today);
   // The page of a deploy says all of it itself. In any other, a name shows only to who may see it. Whoever approves a
   // share reads who gets it: without the name it would only be an ID.
   const plain =
@@ -5216,7 +5221,8 @@ export function describeAsk(
           {
             card: (id) =>
               graph.cards.has(id) && !allSee(graph, readers, now)(cardTarget(id)) ? null : names.card(id),
-            member: (id) => names.member(id),
+            // One that comes back with an Undo is not on the map yet.
+            member: (id) => (graph.members.has(id) ? names.member(id) : said`${nameOf(shared, id)}`),
           },
           now,
         )
@@ -5245,7 +5251,7 @@ export function describeAsk(
     (words !== null
       ? said`Undo: ${words}`.text
       : typeof ask.headline === "function"
-        ? ask.headline(names, (map) => reads().shown(withTitles(map, titles)))
+        ? ask.headline(names, (map) => reads().shown(marked(map, changes, today)))
         : ask.headline) ?? proposal.headline;
   const stated = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
@@ -5254,14 +5260,18 @@ export function describeAsk(
     access: unknown ? null : access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
-  const written = titlesIn(finished ?? graph, [base.text, review]);
+  const { page, people } = stored({ ...base, ...review }, today, ...(after ? [after] : []));
   return {
-    ...base,
-    ...review,
-    ...(Object.keys(written).length > 0 ? { titles: written } : {}),
+    ...page,
+    ...(Object.keys(people).length > 0 ? { people } : {}),
     ...(ask.brings ? { brings: ask.brings } : {}),
     ...(asked.size
-      ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
+      ? {
+          names: {
+            asked: [...asked.keys()],
+            heard: heardAs({ argsHash }, stored([...asked.values()], today).page),
+          },
+        }
       : {}),
   };
 }

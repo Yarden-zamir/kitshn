@@ -67,6 +67,7 @@ import {
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { workflowOf } from "./recipes.ts";
+import { isMark, marked, stored, unmarked } from "./request-marks.ts";
 import { shownGraph } from "./shown-members.ts";
 import { type Looked, lookedAt } from "./request-impact.ts";
 import { trustSettings } from "../db/identity-store.ts";
@@ -123,8 +124,8 @@ export function heardNow(
   asked: readonly string[],
 ): readonly unknown[] {
   const again: Asked = new Map();
-  const names = askNames(sql, graph, approver, now, caller, again);
-  return asked.map((key) => {
+  const names = askNames(sql, marked(graph), approver, now, caller, again);
+  const answers = asked.map((key) => {
     const [name, ...ids] = JSON.parse(key) as [keyof AskNames | typeof LOOKED, ...string[]];
     if (name === LOOKED) return readAt(sql, graph, JSON.parse(ids[0]!) as Looked, approver, now);
     // A newer version asked this. Nobody can tell whether the answer is still the same, so it is another one.
@@ -132,6 +133,7 @@ export function heardNow(
     (names[name] as (...args: unknown[]) => unknown)(...ids, ...(name === "storedActions" ? [{}] : []));
     return again.get(key);
   });
+  return stored(answers, graph).page;
 }
 
 const deployState = Schema.decodeUnknownOption(CardDeployStateSchema);
@@ -249,6 +251,8 @@ export function askNames(
       return found && [actionsOf(found), definerHolds(graph, found, now)];
     },
     // The page may not say it to everybody, and the call still depends on it.
+    // Another name makes nobody somebody else.
+    member: (id) => graph.members.has(id as MemberId),
     // A removal and a stop leave the same words behind as no version at all.
     versionAt: (id) => {
       const found = card(id);
@@ -313,11 +317,13 @@ export const allSee =
 
 function plainNames(
   sql: SqlStorage,
-  graph: Graph,
+  /** Only for the names. A machine can be found by its name, so all else reads the real one. */
+  map: Graph,
   approver: MemberId | readonly MemberId[],
   now: number,
   caller: MemberId,
 ): AskNames & { starts(change: string | Graph): readonly Said[] } {
+  const graph = unmarked(map);
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
   /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
   const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
@@ -334,7 +340,7 @@ function plainNames(
   };
   /** A name can hold an address, which not everybody who reads this may know. */
   let told: Graph["members"] | undefined;
-  const people = () => (told ??= shownGraph(graph, readers, now).members);
+  const people = () => (told ??= shownGraph(map, readers, now).members);
   const members = new Map<MemberId, ReadonlySet<string>>();
   const seesMember = (id: string) =>
     all((leaf) => {
@@ -381,13 +387,13 @@ function plainNames(
         : named(room.name, id, graph.rooms.values());
     },
     member(id) {
-      const member = graph.members.get(id);
-      return member === undefined || !seesMember(id)
+      const member = map.members.get(id);
+      return member === undefined || (!isMark(member.name) && !seesMember(id))
         ? said`${id}`
         : named(people().get(member.id)!.name, id, people().values());
     },
     starts(json) {
-      const change = typeof json === "string" ? (JSON.parse(json) as StartChange) : json;
+      const change = typeof json === "string" ? (JSON.parse(json) as StartChange) : unmarked(json);
       const finished = "cards" in change ? change : null;
       const inRoom = finished !== null || ("grant" in change && change.grant.targetKind === "room");
       const siteOf = (id: CardId) => {

@@ -85,10 +85,11 @@ import {
   readOnce,
   type RecipePart,
 } from "./operation-references.ts";
-import { graphEntities, loadGraph, nameOf, reviewGraph, type Titles, withTitles } from "./graph.ts";
+import { filled, requestFor } from "./request-names.ts";
+import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow } from "./ask-names.ts";
 import { targetText } from "./crowd.ts";
-import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
+import { type Hides, shownGraph } from "./shown-members.ts";
 import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
@@ -492,8 +493,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // A share never lasts longer because its approval came late.
       if (!started && gives && gives.endsAt !== null && gives.endsAt <= s.now()) return null;
       const { names } = spec;
-      const heard = () =>
-        heardNow(s.sql, withTitles(graph, spec.titles), readers, s.now(), caller, names!.asked);
+      const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
       if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
@@ -964,13 +964,13 @@ export function gateSeveral(
   const starts = call.run ?? call.starts;
   const newApp = deploys?.newApp ?? call.asked;
   const lent = deploys?.lent ?? call.lent;
-  const project = (finished?: Graph, titles?: Titles): Projection => ({
+  const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller, op),
     ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
       spec: {
-        ...describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished, titles),
+        ...describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished),
         ...(deploys?.passing ? { passing: [deploys.passing] } : {}),
       },
       readers,
@@ -1150,7 +1150,7 @@ export function gateSeveral(
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
     canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
-    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(project(undefined, spec.titles).review.spec));
+    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(project().review.spec));
   if (!same) return again();
   // A yes starts the newest run that asks for exactly this.
   const { run: earlier } = operationReference(sql, id)!;
@@ -1594,7 +1594,10 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
           const sees = [...cards, ...rooms].some((each) => each.id === targetId);
           return whole && !passkey && sees && !owns(false) && owns(true)
-            ? { text: `take back the request to ${spec.text}`, requirements: [all] }
+            ? {
+                text: `take back the request to ${filled(spec.text, loadGraph(sql), memberId, true, now, spec.people)}`,
+                requirements: [all],
+              }
             : result;
         }
       }
@@ -1774,7 +1777,8 @@ export function requestCommand(
   id: string,
   /** How it stands for its reader. One that ended starts nothing any more, also if its next try is still noted. */
   state?: RequestView["state"],
-): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> & Pick<Hides, "typed"> {
+): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> &
+  Pick<Hides, "typed"> & { readonly people?: Readonly<Record<string, string>> } {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
   const typed = stored?.review.spec.typed ?? [];
@@ -1811,6 +1815,7 @@ export function requestCommand(
   return {
     ...("argv" in command ? { command } : {}),
     ...(typed.length > 0 ? { typed } : {}),
+    ...(stored?.review.spec.people ? { people: stored.review.spec.people } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(why ? { why } : {}),
@@ -1921,8 +1926,17 @@ export async function requestStatus(
   );
   if (!page) return null;
   const graph = loadGraph(sessions.sql);
-  const { code, why: ended, typed = [] } = requestCommand(sessions.sql, id, page.state);
-  const view = shownRequest(graph, viewer, sessions.now())({ ...page, typed, ...(ended && { why: ended }) });
+  const { code, why: ended, typed = [], people } = requestCommand(sessions.sql, id, page.state);
+  const view = requestFor(
+    graph,
+    viewer,
+    sessions.now(),
+  )({
+    ...page,
+    typed,
+    ...(people && { people }),
+    ...(ended && { why: ended }),
+  });
   const { op, text, effects, expiresAt } = view;
   const { start, job, made } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);

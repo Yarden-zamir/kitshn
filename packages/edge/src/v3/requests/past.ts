@@ -26,6 +26,7 @@ export interface PastPage extends Pick<
   readonly caller: string;
   /** What stands where an address belongs, where its form does not say so (`plainAddresses`). */
   readonly typed?: readonly string[];
+  readonly people?: Readonly<Record<string, string>>;
   readonly state: RequestState;
   readonly rows: readonly Pick<
     RequestView["rows"][number],

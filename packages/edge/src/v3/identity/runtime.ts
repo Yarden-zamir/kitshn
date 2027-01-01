@@ -32,7 +32,7 @@ import { readsSame, sharingRoute } from "../sharing/adapter.ts";
 import { checkConditions, checkTrust, type SharingHooks } from "../sharing/policy.ts";
 import { type IdentityStore, type Session, Sessions, allow, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
-import { shownRequest } from "../kernel/shown-members.ts";
+import { requestFor } from "../kernel/request-names.ts";
 import { askingApp } from "../oauth/asking.ts";
 import { leftOpen } from "./sign-out.ts";
 import type { RequestTransport } from "./transport.ts";
@@ -237,7 +237,7 @@ export function runtimeRequests(
       const look = oneLook(s.store);
       const api = requestAdapter(look.sessions, look.kernel, authenticated(s, actor));
       const names = whoAsks(s.sql, actor.member as MemberId, s.now());
-      const shown = shownRequest(loadGraph(s.sql), actor.member as MemberId, s.now());
+      const shown = requestFor(loadGraph(s.sql), actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
       // decision without exposing the existence of an invisible or missing parent.
       const parents = s.sql
@@ -297,7 +297,7 @@ export function runtimeRequests(
         transactionSync: (look) => look(),
       });
       let names: ReturnType<typeof whoAsks> | undefined;
-      let told: ReturnType<typeof shownRequest> | undefined;
+      let told: ReturnType<typeof requestFor> | undefined;
       const look = requestAdapter(
         still,
         reads,
@@ -311,7 +311,7 @@ export function runtimeRequests(
       return (id) => {
         const named = (view: RequestView) => {
           names ??= whoAsks(still.sql, memberId, s.now());
-          told ??= shownRequest(loadGraph(still.sql), memberId, s.now());
+          told ??= requestFor(loadGraph(still.sql), memberId, s.now());
           return told({ ...view, ...names(view) });
         };
         if (!still.sql.exec(STORED_REQUEST, id).toArray().length) {

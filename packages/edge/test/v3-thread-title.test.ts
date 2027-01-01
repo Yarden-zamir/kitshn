@@ -1,7 +1,7 @@
 // A thread of an agent gives itself a title some moments after it starts, and often asks for something right then. A new
-// title makes nobody another one, so its open request goes on. Every other name that the page shows still counts.
+// name makes nobody another one, so its open request goes on, and the page shows the name of now.
 import { describe, expect } from "vitest";
-import { getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { putMember, putWire } from "../src/v3/db/store.ts";
 import { approval, type Fixture, machineOf, scenario } from "./two-approvals.ts";
 
 const thread = (f: Fixture, title?: string) => {
@@ -46,18 +46,16 @@ for (const [what, [op, input]] of Object.entries(CALLS))
     scenario("goes on with one request when its title comes and changes", async (f) => {
       setUp(f);
       const askId = (await f.op("bot", op, input)).askId!;
-      const before = await page(f, askId);
       thread(f, 'Fix the "map"');
       expect((await f.op("bot", op, input)).askId).toBe(askId);
-      // What the approver reads stays as it was written, so no title can change it.
-      expect(await page(f, askId)).toBe(before);
+      // The request is about the thread and not about its name, so the approver reads the title of now.
+      expect(await page(f, askId)).toContain('Fix the \\"map\\"');
       expect(await f.approve("owner", askId)).toEqual({ accepted: true });
       thread(f, "Fix the map and the list");
       expect(await f.op("bot", op, input)).toMatchObject({ ok: true });
       expect(requests(f)).toBe(1);
     });
     const OTHERS: Readonly<Record<string, (f: Fixture) => void>> = {
-      "the machine in its name": (f) => putCard(f.sql, { ...getCard(f.sql, "box")!, name: "Another" }),
       "the login of the thread": (f) =>
         putMember(f.sql, {
           kind: "leaf",

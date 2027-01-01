@@ -1,6 +1,7 @@
 // Who or what a sentence is about, before somebody presses: a few by name, more as a number. The names behind a number
 // come as a line for Details, right after it.
 import { type AskLine, type AskNames, type Graph, line, type MemberId } from "@kitshn/core";
+import { counted } from "./request-marks.ts";
 
 /** So many stand by name. */
 export const FEW = 3;
@@ -46,11 +47,14 @@ export function people(graph: Graph, ids: Iterable<MemberId>, name: (id: MemberI
   const all = [...new Set(ids)];
   const kinds = all.map((id) => kindOf(graph, id));
   return crowd(all.map(name), () =>
-    and(
-      Object.entries(KINDS).flatMap(([kind, [one, many]]) => {
-        const n = kinds.filter((each) => each === kind).length;
-        return n === 0 ? [] : [`${n} ${n === 1 ? one : many}`];
-      }),
+    counted(
+      and(
+        Object.entries(KINDS).flatMap(([kind, [one, many]]) => {
+          const n = kinds.filter((each) => each === kind).length;
+          return n === 0 ? [] : [`${n} ${n === 1 ? one : many}`];
+        }),
+      ),
+      all.map(name),
     ),
   );
 }

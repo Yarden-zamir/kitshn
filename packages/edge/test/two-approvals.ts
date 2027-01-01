@@ -91,6 +91,9 @@ const MARK = "@marked.example";
 async function unmarked(sql: SqlStorage, who: string, path: string, response: Response) {
   if (!response.headers.get("content-type")?.includes("json")) return response;
   const text = await response.text();
+  // The lines of a request are stored with the IDs of Members (`request-names.ts`), and nobody reads them like that.
+  const raw = /.{0,120}(\\u000[345]|m[0-9a-f]{32}x[0-9a-f]+z).{0,60}/.exec(text);
+  if (raw) throw new Error(`${who} reads a mark in ${path}: ${raw[0]}`);
   const others = [...text.matchAll(/([\w-]{1,40})@marked\.example|\b(owner|jo|kim)@example\.com/g)].filter(
     ([, name, login]) => (name ?? login) !== who,
   );

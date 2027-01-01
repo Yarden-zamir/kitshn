@@ -99,7 +99,7 @@ describe("pages", () => {
       "power: Family can then do everything here.",
       "power: In Family now: Ada (ada@example.com)",
     ],
-    "a new group": ["Create the group Crew with Sam, Ada", "change: Sam, Ada get nothing yet."],
+    "a new group": ["Create the group Crew with Ada, Sam", "change: Ada, Sam get nothing yet."],
     "a login for an account": [
       "Add Tablet to Robin",
       "power: Tablet (an agent or a device) then acts as Robin.",

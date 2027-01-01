@@ -1403,7 +1403,7 @@ describe("a new app under a share that needs two approvals", () => {
     expect(other).toContain(
       "Outside its containers: Its machine does not confirm that it checks Compose files",
     );
-    expect(other).toMatch(/Who gets in through its Room: .*\d more\./);
+    expect(other).toMatch(/Who gets in through its Room: bot \(control\), owner \(control\)\./);
   });
 
   /** Several shares of the bot at once. `share` holds one. */
@@ -5509,7 +5509,7 @@ describe("a join code that people approved", () => {
     };
     const added = await page(KINDS["a new machine"]);
     expect(added).toContain("The code goes to bot, an agent. It lets one computer in, within an hour.");
-    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/Robin and 3 more$/);
+    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/, Robin and 1 more$/);
     expect(added.join()).toMatch(/Like every machine, it can reach: Garden \(view\)/);
     const again = await page(KINDS["another computer"]);
     expect(again).toContain("The other one gets everything that this machine may do.");
@@ -5789,7 +5789,7 @@ describe("more about a join code", () => {
     expect(all.filter((text) => /^Room\d through .*: control$/.test(text))).toHaveLength(6);
   });
 
-  scenario("a hidden group counts its people", async (f) => {
+  scenario("whoever decides reads how many get in through a group that they do not see", async (f) => {
     machineOf(f);
     cloudflare(f);
     putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } } as never);
@@ -5803,9 +5803,9 @@ describe("more about a join code", () => {
     f.grant("garden", "crew");
     f.changed();
     const after = await lines(f, (await f.op("bot", "machine.join", NEW)).askId);
-    const count = (all: readonly string[]) =>
-      Number(/(\d+) (more|people)$/.exec(all.find((text) => text.startsWith("Can run commands"))!)![1]);
-    expect(count(after) - count(before)).toBe(5);
+    const who = (all: readonly string[]) => all.find((text) => text.startsWith("Can run commands"));
+    expect(who(before)).not.toContain("more");
+    expect(who(after)).toMatch(/ and 5 more$/);
   });
 
   scenario("two computers with one code at once: one gets in, the other reads why", async (f) => {

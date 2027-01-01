@@ -20,6 +20,7 @@ import { changeIdentity } from "./change-identity.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { filled } from "../src/v3/kernel/request-names.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
   NO_ASK_HINT,
@@ -596,14 +597,17 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
     const { api, response } = action(who, id, "approve");
     return api.answer(response);
   };
+  /** As whoever decides reads it. */
   const says = (id: string) =>
-    JSON.parse(
-      sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one().frozen,
-    ) as {
-      text: string;
-      effects: string[];
-      decision: { headline: string | null };
-    };
+    filled(
+      JSON.parse(
+        sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one().frozen,
+      ) as { text: string; effects: string[]; decision: { headline: string | null } },
+      loadGraph(sql),
+      member("owner"),
+      false,
+      Date.now(),
+    );
   return { call, yes, says };
 }
 
@@ -744,7 +748,7 @@ test("asks nobody for a change that cannot work, and everybody for one that give
   }
 });
 
-test("names a Room and a person only when both people may see them", async (f) => {
+test("names a Room only when both people may see it, and a person always", async (f) => {
   const { call, says } = await twoPeople(f);
   f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Rob') WHERE id='repo'");
   store.putWire(f.sql, { ...f.grant, id: "rob", who: "repo", asks: null, needsPasskey: false });
@@ -768,14 +772,16 @@ test("names a Room and a person only when both people may see them", async (f) =
       needsPasskey: false,
     });
   const hidden = says(pending(await call("card.move", move)));
-  expect(hidden.effects.join("\n")).not.toContain("Rob");
+  // Nobody can decide about an ID.
+  expect(hidden.effects.join("\n")).toContain("Rob loses control");
+  expect(hidden.effects.join("\n")).not.toContain("Garden");
   expect(hidden.text).toContain("Apple");
   // Rob gets in only once the Card is there, through the Room around it, which Jo does not see either.
   f.sql.exec("UPDATE cards SET room_id='empty' WHERE id='apple'");
   f.sql.exec("UPDATE wires SET target_id='corner' WHERE id='jo-shed'");
   const gains = says(pending(await call("card.move", { ...move, toRoomId: "corner" }))).effects.join("\n");
-  expect(gains).toContain("repo can now control Apple");
-  expect(gains).not.toMatch(/Rob|Garden/);
+  expect(gains).toContain("Rob can now control Apple");
+  expect(gains).not.toContain("Garden");
 });
 
 test("runs nothing when the finished map is not the one that both people read about", async (f) => {

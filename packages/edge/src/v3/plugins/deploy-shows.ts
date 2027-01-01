@@ -242,15 +242,8 @@ export function givenCardLines(
   names: AskNames,
 ): readonly AskLine[] {
   const { deployer, addresses: hosts } = card;
-  // Whom somebody who reads this may not see only counts.
-  const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
-    const known = all.flatMap(({ id, limited }) => {
-      const name = names.member(id);
-      return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
-    });
-    const more = all.length - known.length;
-    return [...known, ...(more > 0 ? [said`${more} more`] : [])];
-  };
+  const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) =>
+    all.map(({ id, limited }) => (limited ? said`${names.member(id)} (limited)` : names.member(id)));
   const people = listed(card.controllers);
   const openers = listed(card.openers.map((id) => ({ id })));
   return [
