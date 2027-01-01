@@ -155,6 +155,23 @@ describe("OpRegistry", () => {
       expect(() => decodeOpInput(name, input), JSON.stringify(input)).toThrow();
   });
 
+  it("says in words what the name of an operation looks like", () => {
+    const wire = {
+      wireId: null,
+      targetKind: "card",
+      targetId: "web",
+      who: "sam",
+      level: "use",
+      endsAt: null,
+    };
+    for (const op of ["compose logs", "compose.", "Compose.logs", "app.run.a-b@c"])
+      expect(
+        () => decodeOpInput("wire.set", { ...wire, ops: [op], asks: null, needsPasskey: false }),
+        op,
+      ).toThrow(
+        /^Expected the name of an operation, such as compose\.logs\. compose\.\* names every one of compose, and \* every operation/,
+      );
+  });
   it("takes an op name, a namespace pattern and `*` in the ops of a Wire", () => {
     for (const ops of [
       ["*"],
