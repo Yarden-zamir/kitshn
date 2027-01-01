@@ -805,15 +805,13 @@ export function joinLines(
   );
   const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
   const able = commanders(graph, target, now);
-  // An unseen Member has its ID for a name.
-  const shows = (id: string) => names.member(id).text !== id;
-  const who = named(able, names.member, ["person", "people"], shows, undefined, FEW);
+  const who = named(able, names.member, ["person", "people"], undefined, undefined, FEW);
   const commands =
     who === null
       ? []
       : [
           line.decides(said`Can run commands on it: ${who}`.text),
-          ...behind(said`Who can run commands on it`, able, names.member, shows),
+          ...behind(said`Who can run commands on it`, able, names.member),
         ];
   if (placeId === undefined) {
     const wires = [...machineWires(graph, now)];

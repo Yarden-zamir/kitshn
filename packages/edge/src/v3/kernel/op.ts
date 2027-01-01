@@ -7,6 +7,7 @@ import { keepsSettings } from "./repo-settings.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
+  UNSEEN,
   ACCESS_WINDOW_MS,
   ageLabel,
   methodLabel,
@@ -412,6 +413,7 @@ import { CallRefused, digest, Refused } from "../identity/session.ts";
 import type { ReviewedCall } from "../sharing/adapter.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
+  memberText,
   cardTitle,
   combinedRequirements,
   namedGraph,
@@ -5132,7 +5134,9 @@ export function describeAsk(
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
-    text: named ? named(names) : (ask.text as string),
+    text: named
+      ? named(askNames(sql, graph, readers, now, caller.memberId, asked, () => UNSEEN))
+      : (ask.text as string),
     ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     ...(ask.found?.now ? { passing: ask.found.now.map(({ text }) => text) } : {}),
@@ -5214,7 +5218,7 @@ export function describeAsk(
           {
             card: (id) =>
               graph.cards.has(id) && !allSee(graph, readers, now)(cardTarget(id)) ? null : names.card(id),
-            member: (id) => names.member(id),
+            member: (id) => (graph.members.has(id) ? names.member(id) : memberText(shared, id)),
           },
           now,
         )

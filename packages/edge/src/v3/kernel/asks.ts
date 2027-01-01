@@ -81,7 +81,7 @@ import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import type { Gift } from "./gives.ts";
 import type { Approval } from "./changes.ts";
-import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
+import { memberText, cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { people, places as listed, told } from "./crowd.ts";
 import {
   asSeen,
@@ -674,8 +674,7 @@ const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${m
 /** What the access asks for each time. */
 const termsOf = (graph: Graph, grant: Permission) => {
   const approvers = approvalsOf(graph, grant).map(
-    ({ memberId, self }) =>
-      showValue(nameOf(graph, memberId)) + (self ? "" : " (never for their own request)"),
+    ({ memberId, self }) => memberText(graph, memberId).text + (self ? "" : " (never for their own request)"),
   );
   return [
     ...(requirementsOf(graph, grant)?.map((row) => {
@@ -687,7 +686,7 @@ const termsOf = (graph: Graph, grant: Permission) => {
         ? "with passkey every time"
         : `with a passkey login from the last ${ageText(row.maxAgeMs)}`;
     }) ?? [grant.needsPasskey ? "with passkey" : null]),
-    approvers.length ? `with approval from ${approvers.join(" and ")}` : null,
+    approvers.length ? `with approval from ${[...new Set(approvers)].join(" and ")}` : null,
   ].filter((term) => term !== null);
 };
 export const permission = (graph: Graph, grant: Permission) =>
@@ -712,7 +711,7 @@ const doesWith = (graph: Graph, grant: Grant, on: Target, name: string) => {
 };
 /** The group that somebody has it from. Their own share needs no word. */
 const throughOf = (graph: Graph, { leafId, source }: Grant) =>
-  source.who === leafId ? [] : [`through ${showValue(nameOf(graph, source.who))}`];
+  source.who === leafId ? [] : [`through ${memberText(graph, source.who).text}`];
 export const LEVEL_VERBS = { view: "see", use: "use", control: "control" } as const satisfies Record<
   Level,
   string
@@ -916,7 +915,7 @@ export const COMPARES_MAP = operationSet(
 const [WHO, HERE] = ["\u0001", "\u0002"];
 const put = (text: string, who: string, what: string) =>
   text.replaceAll(WHO, () => who).replaceAll(HERE, () => what);
-const shownName = (graph: Graph) => (id: MemberId) => showValue(nameOf(graph, id));
+const shownName = (graph: Graph) => (id: MemberId) => memberText(graph, id).text;
 
 /** The names in these maps, which are the ones that the readers see. */
 export const namesOn = (before: Graph, after: Graph): Names => {
@@ -1330,7 +1329,7 @@ export function grantStatus(
     else if (isActive(current, now)) {
       active.push(id);
       details.push(
-        `${showValue(nameOf(graph, current.who))} · ${permission(graph, current)} on ${label(graph, current)}`,
+        `${memberText(graph, current.who).text} · ${permission(graph, current)} on ${label(graph, current)}`,
       );
     }
   }
@@ -1364,7 +1363,7 @@ export function grantStatus(
             ? "Pre-existing"
             : "Independent";
         const own = grant.source.who === grant.leafId;
-        const text = `${why} · ${WHO} still ${HERE} ${permission(graph, grant)} on ${label(graph, affected)} through ${own ? "a share of their own" : showValue(nameOf(graph, grant.source.who))}${targetKey(grant.source.on) === targetKey(affected) ? "" : ` on ${label(graph, grant.source.on)}`}`;
+        const text = `${why} · ${WHO} still ${HERE} ${permission(graph, grant)} on ${label(graph, affected)} through ${own ? "a share of their own" : memberText(graph, grant.source.who).text}${targetKey(grant.source.on) === targetKey(affected) ? "" : ` on ${label(graph, grant.source.on)}`}`;
         remaining.set(text, (remaining.get(text) ?? new Set()).add(grant.leafId));
       }
   }
