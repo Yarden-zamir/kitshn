@@ -10,7 +10,7 @@ import { changeIdentity } from "./change-identity.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { NO_ASK_HINT, runOp, type Caller, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { ASKS, runOp, type Caller, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
 import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins/contract.ts";
 import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -74,7 +74,7 @@ export const call = (
   name: string,
   input: unknown,
   who = "sam",
-  ask = NO_ASK_HINT,
+  ask = ASKS,
   {
     login,
     oidcPr,

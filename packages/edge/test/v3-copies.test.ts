@@ -159,8 +159,6 @@ const giveDevice = (sql: SqlStorage, id: string) =>
   ]);
 
 const OPS = [
-  ["copies.list", {}],
-  ["copies.make", {}],
   ["copies.read", { name: "2026-12-22T03-00-00-000Z-daily.json" }],
   ["copies.recovery_key", {}],
   ["copies.keep_on", { cardId: null }],
@@ -187,6 +185,69 @@ describe("who gets a copy or the key", () => {
           },
         });
     expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+  });
+
+  it("gives listing and making by a share, to an agent as to a person, and never the copy itself", async () => {
+    const object = await seed();
+    const share = (fields: Parameters<typeof wire>[1]) =>
+      inDb(object, (sql) => store.putWire(sql, wire("w-eve", { who: "eve", ...fields })));
+    // Full control of all of kitshn that asks nobody, for good or for a day, without a passkey.
+    for (const who of ["ana", "bob", "agent", "ci"] as const) {
+      const made = await op(object, who, "copies.make", {}, {});
+      expect(made, who).toMatchObject({ ok: true });
+      expect(Object.keys(made.data!).sort()).toEqual(["at", "bytes", "name", "reason"]);
+      expect((await op(object, who, "copies.list", {}, {})).data, who).toEqual({ copies: [made.data] });
+    }
+    await share({ needsPasskey: true });
+    expect(await op(object, "eve", "copies.make", {}, {})).toMatchObject({ error: { code: "passkey" } });
+    expect(await op(object, "eve", "copies.make")).toMatchObject({ ok: true });
+    // One can name a single one of them.
+    await share({ ops: ["copies.make"] });
+    const made = await op(object, "eve", "copies.make", {}, {});
+    expect(made).toMatchObject({ ok: true });
+    expect(await op(object, "eve", "copies.list", {}, {})).toMatchObject({ error: { code: "refused" } });
+    // Its name opens nothing for anybody but an owner.
+    for (const who of ["eve", "bob", "agent"] as const)
+      expect(await op(object, who, "copies.read", { name: made.data!["name"] }), who).toMatchObject({
+        error: { code: "refused" },
+      });
+    await share({ targetId: "team" });
+    for (const name of ["copies.list", "copies.make"])
+      expect(await op(object, "eve", name), name).toMatchObject({ error: { code: "refused" } });
+  });
+
+  it("makes no second copy while nothing changed, and names in History who made one", async () => {
+    const object = await seed();
+    const first = await op(object, "agent", "copies.make", {}, {});
+    expect(await op(object, "ana", "copies.make", {}, {})).toEqual(first);
+    expect(await inBucket(object)).toHaveLength(1);
+    await inDb(object, (sql) => store.putRoom(sql, { id: "new", name: "New", parentRoomId: null }));
+    const second = await op(object, "ana", "copies.make", {}, {});
+    expect(second.data!["name"]).not.toBe(first.data!["name"]);
+    expect(await inBucket(object)).toHaveLength(2);
+    expect(
+      await inDb(object, (sql) =>
+        store.recentChanges(sql, 5).map(({ member, summary }) => `${member}: ${summary}`),
+      ),
+    ).toEqual(["ana: Made a copy of this kitshn", "agent: Made a copy of this kitshn"]);
+    // Somebody deleted the last one.
+    await runInDurableObject(stub(object), (_, { id }) =>
+      ownPages((testEnv as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, id).delete(
+        COPIES_PREFIX + String(second.data!["name"]),
+      ),
+    );
+    await scheduler.wait(2);
+    expect((await op(object, "ana", "copies.make", {}, {})).data!["name"]).not.toBe(second.data!["name"]);
+  });
+
+  it("makes one copy of one state, however many ask for it at the same moment", async () => {
+    const object = await seed();
+    const all = await Promise.all(
+      Array.from({ length: 20 }, () => op(object, "agent", "copies.make", {}, {})),
+    );
+    expect(all).toEqual(all.map(() => all[0]));
+    expect(all[0]).toMatchObject({ ok: true });
+    expect(await inBucket(object)).toHaveLength(1);
   });
 
   it("copies.machines: only an owner reads who could read the files on a machine", async () => {

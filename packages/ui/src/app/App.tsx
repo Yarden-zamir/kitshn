@@ -4,6 +4,7 @@ import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
   KITSHN_ROOM_ID,
+  roomTarget,
   CARD_ICON_TYPES,
   GraphError,
   base64,
@@ -144,7 +145,7 @@ import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { gateOptionsOf, asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
+import { gateOf, gateOptionsOf, asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -924,6 +925,17 @@ export function App({
     ).kind;
   const mayPause =
     pauseGate === "allow" || pauseGate === "passkey" || (pauseGate === "ask" && pauseMode === "off");
+  /** Whether the viewer may make this call on all of kitshn, or ask for it. It also runs during a Pause. */
+  const mayOnTop = (op: string) =>
+    ready !== null &&
+    snapshot !== null &&
+    gateOf(
+      ready,
+      snapshot.viewer,
+      [{ ...roomTarget(KITSHN_ROOM_ID), level: "control", op }],
+      now,
+      gateOptionsOf(snapshot),
+    ).kind !== "deny";
   const openResume = () => (cameBack ? setReturnOpen(true) : setPauseOpen(true));
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
   const linkedId = route.view === "map" ? route.cardId : null;
@@ -1919,7 +1931,11 @@ export function App({
                 demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}
-                owner={ownsKitshn(ready, snapshot.viewer, now)}
+                copies={{
+                  owner: ownsKitshn(ready, snapshot.viewer, now),
+                  list: mayOnTop("copies.list"),
+                  make: mayOnTop("copies.make"),
+                }}
                 section={settingsAt}
                 now={now}
                 theme={theme}

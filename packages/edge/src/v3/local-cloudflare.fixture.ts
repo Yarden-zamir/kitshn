@@ -300,13 +300,20 @@ export class LocalCloudflare {
   }
 
   /** A call of a person with the login that Access gives after their code, or after their passkey. */
-  async as(email: string, path: string, input?: object, passkey = false, method = "POST") {
+  async as(
+    email: string,
+    path: string,
+    input?: object,
+    passkey = false,
+    method = "POST",
+    more: Record<string, string> = {},
+  ) {
     const token = await this.login(
       { email },
       this.variable(passkey ? "ACCESS_PASSKEY_AUD" : "ACCESS_ADMIN_AUD")!,
     );
     return await this.visit(path, {
-      headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
+      headers: { "cf-access-jwt-assertion": token, "content-type": "application/json", ...more },
       ...(input === undefined ? {} : { method, body: JSON.stringify(input) }),
     });
   }

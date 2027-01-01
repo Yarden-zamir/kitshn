@@ -32,12 +32,19 @@ export interface MachineToChoose {
   }[];
 }
 
-/** Each call but `machines` needs a passkey, asks for it by itself and never becomes a request. */
+/** What the viewer may do with the copies, by the rule of the Worker. Downloads, the key and the machine are for `owner`. */
+export interface MayCopy {
+  readonly owner: boolean;
+  readonly list: boolean;
+  readonly make: boolean;
+}
+
+/** `read`, `recoveryKey` and `keepOn` need an owner with a passkey, ask for it by themselves and never become a request. */
 export interface CopiesSource {
   /** Looks whether the passkey is still fresh, so that the first tap can open its window at once. */
   readonly prepare: () => void;
-  /** The newest first. */
-  readonly list: () => Promise<readonly StoredCopy[]>;
+  /** The newest first. `forDownload`: with the passkey that the download needs, so that it asks only once. */
+  readonly list: (forDownload?: boolean) => Promise<readonly StoredCopy[]>;
   readonly make: () => Promise<StoredCopy>;
   /** The whole file. One that stops before its end throws. */
   readonly read: (copy: StoredCopy, onBytes: (received: number) => void) => Promise<Blob>;
@@ -170,19 +177,19 @@ const inWords = (error: unknown): never => {
     ? new Error("Your passkey login ended. Try again.")
     : error;
 };
-const call = (name: `copies.${string}`, input: object = {}) =>
-  callPluginOp(name, input, null, { passkey: true }).then(pluginData).catch(inWords);
+const call = (name: `copies.${string}`, input: object = {}, passkey = true) =>
+  callPluginOp(name, input, null, { passkey }).then(pluginData).catch(inWords);
 
 export const httpCopies: CopiesSource = {
   prepare: () => void probePasskeySession(),
-  async list() {
-    const data = await call("copies.list");
+  async list(forDownload = false) {
+    const data = await call("copies.list", {}, forDownload);
     if (!isRecord(data) || !Array.isArray(data.copies) || !data.copies.every(isCopy))
       throw new Error("copies.list: bad answer");
     return data.copies;
   },
   async make() {
-    const data = await call("copies.make");
+    const data = await call("copies.make", {}, false);
     if (!isCopy(data)) throw new Error("copies.make: bad answer");
     return data;
   },

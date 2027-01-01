@@ -479,7 +479,7 @@ it.each(SHAPES)(
         return result.ok ? "ok" : result.error ? `${result.error.code}: ${result.error.message}` : "asks";
       };
       expect(await error("owner", "copies.machines")).toBe("ok");
-      for (const name of ["copies.list", "copies.recovery_key"]) {
+      for (const name of ["copies.recovery_key"]) {
         // Cloudflare keeps a passkey login for ten minutes, so no login there proves one of the last five.
         for (const minutes of shape === TIMED ? [null, 1, 11] : [])
           expect(await error("owner", name, minutes), name).toMatch(

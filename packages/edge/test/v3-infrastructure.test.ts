@@ -102,7 +102,9 @@ async function setup(state: DurableObjectState) {
     return answered ?? forward(request);
   };
   const op = async (who: Who, name: string, input: object = {}, headers = {}) =>
-    (await send(who, "/op/" + name, input, "admin-aud", headers)).json<Answer>();
+    (
+      await send(who, "/op/" + name, input, "admin-aud", { "x-kitshn-no-ask": "0", ...headers })
+    ).json<Answer>();
   await send("owner", "/api/state");
   putMember(sql, {
     kind: "leaf",

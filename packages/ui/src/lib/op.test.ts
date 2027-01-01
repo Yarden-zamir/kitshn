@@ -800,9 +800,10 @@ it("asks nobody when the page itself reads, and only then", async () => {
   expect(fetch.mock.calls.map(([, { headers }]) => new Headers(headers).get("x-kitshn-no-ask"))).toEqual([
     "1",
     "1",
-    null,
-    null,
-    null,
+    // A person pressed, so a read may ask without a reason.
+    "0",
+    "0",
+    "0",
   ]);
   vi.unstubAllGlobals();
 });

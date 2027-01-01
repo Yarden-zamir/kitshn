@@ -1,8 +1,14 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, UsageError, usage } from "../cli-error.ts";
 import type { networkInterfaces } from "node:os";
-import { shellQuote } from "./help.ts";
-import { ASK_RECOVERY_LIMIT, isRecord, type OpError, type SignalName } from "@kitshn/core/client";
+import { shellLine, shellQuote } from "./help.ts";
+import {
+  ASK_RECOVERY_LIMIT,
+  isRecord,
+  refusalMessage,
+  type OpError,
+  type SignalName,
+} from "@kitshn/core/client";
 import { named } from "@kitshn/core/discovery";
 import {
   askLink,
@@ -12,7 +18,7 @@ import {
   type OpAnswer,
   type OpClient,
 } from "./client.ts";
-import type { Scope } from "./commands.ts";
+import { INTENT_FLAG, type Scope } from "./commands.ts";
 import type { Caller } from "./completion.ts";
 import type { LoginStore } from "./login.ts";
 import type { OpenSocket, Sink } from "./session.ts";
@@ -181,7 +187,17 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
       : answer.error.needs
         ? `\nWhere: ${safeText(answer.error.needs.where)}\nThen: ${safeText(answer.error.needs.next)}`
         : "";
+  if (answer.error.canAsk)
+    throw new OpFailedError(`${name}: ${refusalMessage({ reason: "read-asks-nobody" })}`, answer.error);
   throw new OpFailedError(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`, answer.error);
+}
+
+/** The same command with the addition that makes its read ask. It goes before `--`, where the flags of kitshn end. */
+export function askWithReason(words: readonly string[]): string {
+  const end = words.indexOf("--");
+  const own = end === -1 ? words : words.slice(0, end);
+  const rest = end === -1 ? "" : " " + shellLine(words.slice(end));
+  return `To ask, run the same command and say why:\n  ${safeText(shellLine(["kitshn", ...own]))} --${INTENT_FLAG} "<why>"${safeText(rest)}`;
 }
 
 export async function callData(client: OpClient, name: string, input: unknown, options?: CallOptions) {

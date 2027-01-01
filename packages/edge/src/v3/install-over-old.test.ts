@@ -70,8 +70,12 @@ beforeAll(async () => {
 afterEach(() => cloudflare.stop());
 afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
 
+/** A read asks somebody only with a reason, and an older kitshn takes one too. */
+const WHY = { "x-kitshn-intent": "To%20sign%20a%20release" };
 const call = async (who: string, name: string, input: object, passkey = false) =>
-  (await (await cloudflare.as(who, `/op/${passkey ? "passkey/" : ""}${name}`, input, passkey)).json()) as {
+  (await (
+    await cloudflare.as(who, `/op/${passkey ? "passkey/" : ""}${name}`, input, passkey, "POST", WHY)
+  ).json()) as {
     ok: boolean;
     askId?: string;
     data: Record<string, any>;

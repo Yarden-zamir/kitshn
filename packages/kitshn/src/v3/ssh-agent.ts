@@ -262,7 +262,9 @@ async function callWithAsk(
 ): Promise<unknown> {
   const { client, io } = remote;
   if (signal?.aborted) return fail(`cancelled ${label} before sending`);
-  let answer = await client.call(op, input);
+  // SSH or Git needs it now, so it asks without a reason too.
+  const asks = { asks: true } as const;
+  let answer = await client.call(op, input, asks);
   if (!answer.ok && "askId" in answer) {
     const { askId } = answer;
     io.err(`kitshn: ${op} (${label}) waits for approval: ${askUrlOf(client.server, answer)}`);
@@ -283,7 +285,7 @@ async function callWithAsk(
     }
     if (signal?.aborted) return fail(`cancelled ${label} after approval`);
     // The approval binds this exact input, so the same call now runs once.
-    answer = await client.call(op, input);
+    answer = await client.call(op, input, asks);
   }
   return dataOf(client, op, answer);
 }

@@ -40,7 +40,7 @@ const NO_WINDOW = `${DURATION_ARG} changes nothing any more: an approval is for 
 
 const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
 with ok: false, askId and askUrl: do what message says with askUrl, read ask.read { askId } and follow its next instruction. Never retry an unconfirmed Job. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
-approver). An approval is for one call or for good. For access for a time, propose a share with an end: wire.set with endsAt.`;
+approver). A read asks nobody without it. An approval is for one call or for good. For access for a time, propose a share with an end: wire.set with endsAt.`;
 
 /** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
 export const MCP_PASSKEY_MESSAGE =
@@ -63,8 +63,17 @@ interface ToolMeta {
   readonly description: string;
   readonly read: boolean;
   readonly passive?: true | undefined;
+  /** An approval can stand before this read, and it asks only with a reason. */
+  readonly canAsk?: boolean;
 }
 
+const whyItReads = {
+  [INTENT_ARG]: {
+    type: "string",
+    maxLength: INTENT_MAX_CHARS,
+    description: "Ask for an approval if this read needs one, and say why. Without it, nobody is asked.",
+  },
+};
 const hintProperties = {
   _requestId: {
     type: "string",
@@ -88,7 +97,8 @@ function tool(name: string, input: Schema.Top, meta: ToolMeta): McpTool {
   const document = Schema.toJsonSchemaDocument(input);
   const definitions = Object.keys(document.definitions).length > 0 ? { $defs: document.definitions } : {};
   const root = document.schema as { readonly properties?: object };
-  const properties = meta.read ? {} : { properties: { ...root.properties, ...hintProperties } };
+  const hints = !meta.read ? hintProperties : meta.canAsk ? whyItReads : null;
+  const properties = hints && { properties: { ...root.properties, ...hints } };
   return {
     name,
     ...(meta.passive ? { _meta: { "kitshn.com/passive": 1 as const } } : {}),
@@ -117,14 +127,22 @@ export const kernelTools: readonly McpTool[] = opNames.map((name) => {
 // An optional key still permits a JSON answer (wait or detach).
 export const execTools: readonly McpTool[] = execOpNames.flatMap((name) => {
   const def = execOps[name];
-  const descriptor = tool(name, def.input, { description: def.description, read: def.read === true });
+  const descriptor = tool(name, def.input, {
+    description: def.description,
+    read: def.read === true,
+    canAsk: true,
+  });
   const { required } = descriptor.inputSchema as { readonly required?: readonly string[] };
   return required?.includes("key") ? [] : [descriptor];
 });
 
 /** The stats ops: reads that an agent calls like any tool (`readOnlyHint`). */
 export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
-  tool(name, statsOps[name].input, { description: statsOps[name].description, read: statsOps[name].read }),
+  tool(name, statsOps[name].input, {
+    description: statsOps[name].description,
+    read: statsOps[name].read,
+    canAsk: true,
+  }),
 );
 
 /** The event ops that an agent manages like any tool; the lease ops and `events.publish` are for machines only. */
@@ -134,6 +152,7 @@ export const eventTools: readonly McpTool[] = eventOpNames
     tool(name, eventOps[name].input, {
       description: eventOps[name].description,
       read: eventOps[name].read === true,
+      canAsk: true,
     }),
   );
 
@@ -159,7 +178,13 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...[...(registry?.ops.values() ?? [])]
     .filter(({ op }) => op.body !== "bytes" && op.inPerson !== true)
     .map(({ name, op }) =>
-      tool(name, op.input, { description: op.description, read: op.read !== undefined, passive: op.passive }),
+      tool(name, op.input, {
+        description: op.description,
+        read: op.read !== undefined,
+        passive: op.passive,
+        // One that checks its caller itself asks only for what it names there, such as `secrets.list`.
+        canAsk: op.read === "rule" || op.asksFor !== undefined,
+      }),
     ),
 ];
 
@@ -248,6 +273,10 @@ function toolResult(result: AnyOpResult, run: McpRun, window = false): object {
     structured = { ...result, state: "pending", askUrl: url, message };
   } else if (!result.ok && result.error.code === "passkey")
     structured = { ok: false, error: { code: "passkey", message: MCP_PASSKEY_MESSAGE } };
+  else if (!result.ok && result.error.canAsk) {
+    const how = `To ask, call the same tool again with ${INTENT_ARG}: "<why>".`;
+    structured = { ok: false, error: { ...result.error, message: `${result.error.message} ${how}` } };
+  }
   return {
     content: [{ type: "text", text: JSON.stringify(structured) }],
     structuredContent: structured,

@@ -221,6 +221,7 @@ export const ONLY_LOOKS: ReadonlySet<string> = new Set([
   "compose.logs",
   "compose.logs_live",
   "compose.stats",
+  "copies.list",
   "copies.machines",
   "copies.returned",
   "deliveries.list",

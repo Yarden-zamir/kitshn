@@ -129,7 +129,6 @@ const ASKED_READS = operationSet(
   "cf-app.logs",
   "cf-app.logs_live",
   // These read too. History keeps who did it.
-  "copies.list",
   "copies.read",
   "copies.recovery_key",
 );

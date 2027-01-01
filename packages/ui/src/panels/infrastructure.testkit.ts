@@ -33,7 +33,7 @@ export function fakeOps(answers: Record<string, Result>) {
     calls.push({
       op,
       passkey: path.startsWith("/op/passkey/"),
-      noAsk: new Headers(init?.headers).has("x-kitshn-no-ask"),
+      noAsk: new Headers(init?.headers).get("x-kitshn-no-ask") === "1",
       input: JSON.parse((init?.body as string | undefined) ?? "null"),
     });
     const answer = answers[op];

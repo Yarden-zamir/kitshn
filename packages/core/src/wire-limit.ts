@@ -25,9 +25,9 @@ export const NOT_ASKED: readonly {
     ops: ops("deliveries.replay"),
   },
   {
-    what: "how people approve here",
-    why: "only an owner decides that",
-    ops: ops("copies.*"),
+    what: "the download of a copy of kitshn, its recovery key and the machine that keeps it",
+    why: "only an owner does that, in person",
+    ops: ops("copies.read copies.recovery_key copies.keep_on copies.machines copies.returned"),
   },
 ];
 

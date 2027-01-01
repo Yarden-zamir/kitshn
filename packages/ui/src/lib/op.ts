@@ -491,12 +491,14 @@ export const isPasskeyRefusal = (result: PluginOpResult) =>
 function headersOf(
   name: string,
   init: RequestInit,
-  { intent, noAsk, repeats, view, yes }: CallOpOptions,
+  { intent, noAsk, interactive, repeats, view, yes }: CallOpOptions,
   requestId: string,
 ): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
   if (noAsk) headers.set(NO_ASK_HEADER, "1");
+  // A person pressed for it. Without this, a read asks nobody.
+  else if (interactive) headers.set(NO_ASK_HEADER, "0");
   if (repeats) headers.set(REPEAT_HEADER, "1");
   if (view !== undefined) headers.set(VIEW_HEADER, view);
   headers.set(PAGE_HEADER, PAGE_ID);

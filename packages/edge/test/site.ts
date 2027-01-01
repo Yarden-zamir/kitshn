@@ -18,6 +18,8 @@ export const call = (object: string, who: Identity, path: string, init: RequestI
     new Request(`https://kit.example.com${path}`, {
       ...init,
       headers: {
+        // These tests are about what somebody asks for.
+        ...(path.startsWith("/op/") ? { "x-kitshn-no-ask": "0" } : {}),
         ...Object.fromEntries(new Headers(init.headers)),
         [TEST_OBJECT_HEADER]: object,
         [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...who }),

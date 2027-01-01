@@ -21,15 +21,16 @@ import { contracts } from "../scripts/operations.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { NO_ASK_HINT, type PluginRun } from "../src/v3/kernel/op.ts";
+import { ASKS as ON_PURPOSE, NO_ASK_HINT, type PluginRun } from "../src/v3/kernel/op.ts";
 import { deployRequests } from "../src/v3/kernel/operation-requests.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { policyAccess } from "../src/v3/kernel/introspect.ts";
+import { mcpTools } from "../src/v3/kernel/mcp.ts";
 import { OWN_SHARES } from "../src/v3/kernel/passes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
-import { type PluginOp } from "../src/v3/plugins/contract.ts";
+import { onlyReads, type PluginOp } from "../src/v3/plugins/contract.ts";
 import { type Registry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
@@ -82,8 +83,6 @@ const WITHOUT_SHARE: Record<string, string> = {
   "subscriptions.create": UNATTENDED,
   "subscriptions.replace": UNATTENDED,
   "state.readiness": "reads what the caller may see",
-  "copies.list": IN_PERSON,
-  "copies.make": IN_PERSON,
   "copies.read": IN_PERSON,
   "copies.recovery_key": IN_PERSON,
   "copies.returned": IN_PERSON,
@@ -128,6 +127,8 @@ const PLUGIN_ASKS = [
   ...["list", "check", "add", "remove"].map((name) => "domains." + name),
   ...["check", "create_bucket", "test"].map((name) => "storage." + name),
   "diagnostics.set_history",
+  "copies.list",
+  "copies.make",
   "oauth.set",
   "place.update",
   "device.invite",
@@ -201,7 +202,7 @@ async function everyRefusal(storage: DurableObjectStorage, plugins: Partial<Plug
           name,
           all[name as keyof typeof all] ?? { cardId: "c1" },
           "sam",
-          NO_ASK_HINT,
+          ON_PURPOSE,
           plugins,
         ),
       ),
@@ -259,7 +260,7 @@ inside("a pull request run uses only its own preview, with every operation", asy
     const more = name === "action.run" ? inputs["ports.connect"] : {};
     const input = { ...inputs[name as keyof typeof inputs], ...more, cardId };
     const pr = { ...(oidcPr !== undefined && { oidcPr }), ...(wrongRef && { wrongRef }) };
-    return reason(await call(storage, name, input, "owner", NO_ASK_HINT, { registry, ...pr }));
+    return reason(await call(storage, name, input, "owner", ON_PURPOSE, { registry, ...pr }));
   };
   const uses = Object.keys(contracts(storage).all).filter((name) => OPERATION_LEVELS[name] === "use");
   expect(uses).toContain("action.run");
@@ -373,7 +374,7 @@ inside("each request that the login of a person starts names that login", async 
   };
   for (const name of Object.keys(contracts(storage).all)) {
     const input = live[name] ?? inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
-    await call(storage, name, input, "sam", NO_ASK_HINT, { ...plugins, login, registry });
+    await call(storage, name, input, "sam", ON_PURPOSE, { ...plugins, login, registry });
     const rows = sql
       .exec<{ op: string; by: string | null }>(
         "SELECT json_extract(frozen,'$.op') AS op, json_extract(frozen,'$.startedBy.login') AS by FROM request_parents",
@@ -488,7 +489,7 @@ inside("a page that only looks asks nobody, whatever it calls", async (storage) 
   share([approval("owner")]);
   const asks = () =>
     storage.sql.exec("SELECT id FROM asks UNION ALL SELECT id FROM request_parents").toArray().length;
-  const look = { ...NO_ASK_HINT, noAsk: true };
+  const look = { ...ON_PURPOSE, noAsk: true };
   let needs = 0;
   for (const name of Object.keys(contracts(storage).all)) {
     const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
@@ -498,7 +499,7 @@ inside("a page that only looks asks nobody, whatever it calls", async (storage) 
   }
   expect(needs).toBeGreaterThan(20);
   expect(asks()).toBe(0);
-  await call(storage, "backup.list", { cardId: "c1" }, "sam", NO_ASK_HINT, await withRequests(storage));
+  await call(storage, "backup.list", { cardId: "c1" }, "sam", ON_PURPOSE, await withRequests(storage));
   expect(asks()).toBe(1);
 });
 
@@ -662,6 +663,7 @@ inside(
 async function whomEachAsks(by: "an agent" | "a person") {
   const asked = new Map<string, string>();
   const silent = new Map<string, string>();
+  const quietReads = new Set<string>();
   await runInDurableObject(
     (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
     async (_, { storage }) => {
@@ -728,13 +730,28 @@ async function whomEachAsks(by: "an agent" | "a person") {
       };
       const { login, plugins } = await signedIn(storage);
       const registry = plainRegistry(storage);
+      const tools = mcpTools(contracts(storage).registry);
       const how = by === "a person" ? { ...plugins, login } : await withRequests(storage);
       for (const name of Object.keys(contracts(storage).all)) {
         const own = { compose: "compose", site: "site", "cf-app": "worker", place: "m1" };
         const of = own[name.split(".")[0] as keyof typeof own];
         const given = more[name] ?? { cardId: "c1" };
         const input = of && (given as { cardId?: string }).cardId === "c1" ? { ...given, cardId: of } : given;
-        const outcome = await call(storage, name, input, "sam", NO_ASK_HINT, { ...how, registry });
+        const reads = onlyReads(contracts(storage).all[name as never]);
+        const quiet = reads && (await call(storage, name, input, "sam", NO_ASK_HINT, { ...how, registry }));
+        if (quiet) expect(sql.exec("SELECT id FROM request_parents").toArray(), name).toEqual([]);
+        const outcome = await call(storage, name, input, "sam", ON_PURPOSE, { ...how, registry });
+        // A read says how to ask exactly where asking works. Else a reason changes nothing.
+        if (quiet && "askId" in outcome.result) {
+          expect(quiet.result, name).toMatchObject({ ok: false, error: { code: "approval", canAsk: true } });
+          quietReads.add(name);
+          // The answer over MCP names the argument, so the tool has it. `v3-reads-ask-on-purpose` has one with `asksFor`.
+          const tool = tools.find((each) => each.name === name);
+          if (tool)
+            expect(Object.keys((tool.inputSchema as { properties: object }).properties), name).toContain(
+              "_intent",
+            );
+        } else if (quiet) expect(quiet.result, name).toEqual(outcome.result);
         const rows = sql.exec<{ who: string }>(
           "SELECT json_extract(requirement,'$.label') AS who FROM request_rows ORDER BY 1",
         );
@@ -745,7 +762,7 @@ async function whomEachAsks(by: "an agent" | "a person") {
       }
     },
   );
-  return { asked, silent };
+  return { asked, silent, quietReads };
 }
 
 const all = (kind: string, names: string, why: string) =>
@@ -792,7 +809,7 @@ const NOT_REACHED: Readonly<Record<string, string>> = {
   "secrets.list": OWN,
   ...all("oauth", "deny disconnect grant list review", OWN),
   ...all("client", "propose status disconnect review preview grant revoke", "No matching connection."),
-  ...all("copies", "machines keep_on returned list make read recovery_key", OWN),
+  ...all("copies", "machines keep_on returned read recovery_key", OWN),
   ...all("ask", "cancel read", "No Ask a1."),
   "command.status": "No receipt for this request.",
   "state.readiness": "passive",
@@ -801,7 +818,8 @@ const NOT_REACHED: Readonly<Record<string, string>> = {
 
 for (const by of ["an agent", "a person"] as const)
   it(`one approver: ${by} asks that person, for every operation`, async () => {
-    const { asked, silent } = await whomEachAsks(by);
+    const { asked, silent, quietReads } = await whomEachAsks(by);
+    expect(quietReads.size).toBeGreaterThan(15);
     expect([...asked].filter(([, who]) => who !== "owner")).toEqual([]);
     // The key is asked for once (`exec.ssh_key`), and no signature by itself.
     const said = [...silent].map(([name, why]) => {

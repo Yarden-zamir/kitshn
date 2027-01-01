@@ -864,7 +864,7 @@ const CHECKS: readonly Check[] = [
     await copies.getByRole("button", { name: "Choose a machine" }).click();
     const dialog = page.getByRole("dialog", { name: "Keep the copies on a machine" });
     await dialog.getByRole("button", { name: "studio", exact: true }).click();
-    await dialog.getByText("studio keeps the last 14 copies.").waitFor();
+    await dialog.getByText("studio keeps the last 14 copies, and one of each of the last 14 days.").waitFor();
   }),
   ...Object.keys(RETURNS).map((state): Check => ({
     name: `returned-${state}`,

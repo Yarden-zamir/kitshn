@@ -41,7 +41,7 @@ A share with one of them asks for almost everything that its level allows. kitsh
 
 - The live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.
 - Repeating what an event started for somebody else: a run has the rights of whoever set it up, so only they start it again.
-- How people approve here: only an owner decides that.
+- The download of a copy of kitshn, its recovery key and the machine that keeps it: only an owner does that, in person.
 
 These need an owner too: the first version of a page from `kitshn publish`, and, where several people have to approve, making a Room for Cards together with new shares and Undo when it gives somebody access back.
 
