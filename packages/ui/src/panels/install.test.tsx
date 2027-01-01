@@ -17,7 +17,7 @@ const settings = () =>
       demo
       source={source}
       admin={false}
-      owner={false}
+      copies={{ owner: false, list: false, make: false }}
       now={0}
       theme="light"
       onTheme={() => {}}

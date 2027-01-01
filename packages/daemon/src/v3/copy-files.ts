@@ -1,6 +1,6 @@
 // The files of the copies of kitshn on this machine: `<root>/<installation>/<time>-<reason>.json`. This part knows only
 // a folder and bytes. A copy is whole or not there, and an older one goes only after a newer one is complete.
-import { COPIES_ON_MACHINE, COPY_NAME, INSTALLATION_ID } from "@kitshn/core/client";
+import { copiesToKeep, COPY_NAME, INSTALLATION_ID } from "@kitshn/core/client";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
@@ -75,12 +75,8 @@ async function isWhole(path: string, sha256: string): Promise<boolean> {
  */
 export async function missingCopies(folder: string, offered: readonly OfferedCopy[]): Promise<OfferedCopy[]> {
   const here = new Map((await copiesIn(folder)).map(({ name, bytes }) => [name, bytes]));
-  const stay = new Set(
-    [...new Set([...here.keys(), ...offered.map(({ name }) => name)])]
-      .sort()
-      .reverse()
-      .slice(0, COPIES_ON_MACHINE),
-  );
+  const all = new Set([...here.keys(), ...offered.map(({ name }) => name)]);
+  const stay = new Set(copiesToKeep([...all].map((name) => ({ name }))).map(({ name }) => name));
   const missing: OfferedCopy[] = [];
   for (const copy of offered)
     if (
@@ -94,7 +90,7 @@ export async function missingCopies(folder: string, offered: readonly OfferedCop
 
 /**
  * Writes one copy under another name, checks its size and SHA-256, brings it to the disk and gives it its name. Only then
- * the copies beyond the newest 14 go. When anything fails before, the folder is as it was.
+ * the older ones go (`copiesToKeep`). When anything fails before, the folder is as it was.
  */
 export async function keepCopy(
   folder: string,
@@ -114,6 +110,7 @@ export async function keepCopy(
     const entry = await open(folder, "r");
     await entry.sync().finally(() => entry.close());
   }
-  for (const old of (await copiesIn(folder)).slice(COPIES_ON_MACHINE))
-    await rm(join(folder, old.name), { force: true });
+  const here = await copiesIn(folder);
+  const stay = new Set(copiesToKeep(here));
+  for (const old of here) if (!stay.has(old)) await rm(join(folder, old.name), { force: true });
 }

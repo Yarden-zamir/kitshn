@@ -7199,6 +7199,28 @@ scenario("two people approve which plan the Cloudflare account has", async (f) =
   expect(await say()).toMatchObject(asks);
 });
 
+scenario("two people approve a copy of kitshn and a look at the list, and nobody its download", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo");
+  f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
+  f.changed();
+  let name = "";
+  for (const [op, text] of [
+    ["copies.make", "make a copy of this kitshn"],
+    ["copies.list", "list the copies of this kitshn"],
+  ] as const) {
+    const asked = await f.op("bot", op, {});
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect(JSON.stringify(await f.view("jo", asked.askId!))).toContain(text);
+    await both(f, asked.askId);
+    const { data } = await f.op("bot", op, {});
+    name ||= data.name;
+    expect(JSON.stringify(data)).toContain(name);
+  }
+  const no = await f.op("bot", "copies.read", { name });
+  expect(no).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(no.askId).toBeUndefined();
+});
+
 scenario("two people approve how long kitshn keeps its History, and read what goes for good", async (f) => {
   f.grant(KITSHN_ROOM_ID, "jo");
   f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);

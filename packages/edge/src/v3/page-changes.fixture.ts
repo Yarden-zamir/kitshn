@@ -595,7 +595,7 @@ const NO_ROW: Readonly<Record<string, string>> = {
   "another program asks first":
     "client.disconnect client.grant client.propose client.revoke machine.join oauth.deny oauth.disconnect oauth.grant",
   "copies of kitshn, which it also makes by itself":
-    "copies.keep_on copies.list copies.make copies.read copies.recovery_key",
+    "copies.keep_on copies.make copies.read copies.recovery_key",
   "shows something once": "actions.webhook_token device.invite secrets.inject",
   "needs something that waits or failed":
     "ask.cancel deliveries.cancel deliveries.replay device.revoke release.cancel release.revise subscriptions.delete subscriptions.end subscriptions.update",

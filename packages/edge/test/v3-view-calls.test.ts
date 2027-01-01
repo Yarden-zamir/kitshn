@@ -46,15 +46,9 @@ const NOT_COMPARED = {
     "events.publish",
     ...["claim", "heartbeat", "credentials", "report", "stopped", "complete"].map((op) => "deliveries." + op),
   ],
-  "takes only an owner in person": [
-    "machines",
-    "keep_on",
-    "returned",
-    "list",
-    "make",
-    "read",
-    "recovery_key",
-  ].map((op) => "copies." + op),
+  "takes only an owner in person": ["machines", "keep_on", "returned", "read", "recovery_key"].map(
+    (op) => "copies." + op,
+  ),
   "works out what it needs from the files of the deploy": [
     "deploy.ensure_card",
     ...["deploy", "revise", "upload", "bundle", "activate", "cancel", "inspect", "missing"].map(

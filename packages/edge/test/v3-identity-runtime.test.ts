@@ -2853,11 +2853,11 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const { nonce } = await (await phone.post("challenge", challenge)).json<{ nonce: string }>();
     await phone.post("/op/passkey/identity/respond", { ...challenge, nonce });
     expect(await f.call("jobs.list", { cardId: "app" }, id, own)).toMatchObject({ ok: true });
-    expect(await f.call("copies.list", {}, undefined, own)).toMatchObject({
+    expect(await f.call("copies.recovery_key", {}, undefined, own)).toMatchObject({
       ok: false,
       error: {
         code: "refused",
-        message: "copies.list needs you in person, with your passkey. Do it in the map.",
+        message: "copies.recovery_key needs you in person, with your passkey. Do it in the map.",
       },
     });
   });

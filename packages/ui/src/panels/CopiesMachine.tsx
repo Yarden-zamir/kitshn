@@ -118,8 +118,8 @@ function Readers({ machine: { name, readers } }: { readonly machine: MachineToCh
   return (
     <div className="copies-readers" role="status">
       <p>
-        <strong>{name} keeps the last 14 copies.</strong> Everybody who can run commands on {name} can read
-        them{now.length > 0 && `: ${namesOf(now)}`}.
+        <strong>{name} keeps the last 14 copies, and one of each of the last 14 days.</strong> Everybody who
+        can run commands on {name} can read them{now.length > 0 && `: ${namesOf(now)}`}.
         {later.length > 0 && ` After an approval also ${namesOf(later)}.`} So can each program that runs there
         under the account of kitshn, such as an agent, and whoever controls or deploys one.
       </p>
