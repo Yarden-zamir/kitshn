@@ -531,6 +531,7 @@ import {
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
+  ASKS,
   NO_ASK_HINT,
   NO_CHANGE,
   unchanged,
@@ -758,9 +759,16 @@ function askHint(request: Request): AskHint | string {
       return `${INTENT_HEADER} holds at most ${INTENT_MAX_CHARS} characters.`;
   }
   const noAsk = request.headers.get(NO_ASK_HEADER);
-  if (noAsk !== null && noAsk !== "1") return `${NO_ASK_HEADER} is 1 when it is set.`;
+  if (noAsk !== null && noAsk !== "1" && noAsk !== "0")
+    return `${NO_ASK_HEADER} is 1 to ask nobody, or 0 for a read that may ask.`;
   const repeats = request.headers.get(REPEAT_HEADER) === "1";
-  return { intent, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
+  return {
+    intent,
+    labels: null,
+    noAsk: noAsk === "1",
+    ...(noAsk === "0" ? { asks: true } : {}),
+    ...(repeats ? { repeats } : {}),
+  };
 }
 
 /**
@@ -902,11 +910,22 @@ function failedCall(cause: unknown): OpOutcome {
 }
 /** No cache keeps an answer: one can hold a secret or the recovery key. */
 const answer = (outcome: OpOutcome) =>
-  Response.json(outcome.result, {
+  Response.json(saysHowToAsk(outcome.result), {
     status: statusOf(outcome.result),
     headers: { "cache-control": "no-store" },
   });
 
+/** For `/op`, where each program sets the header itself. kitshn's own command prints the whole command instead. */
+const saysHowToAsk = (result: AnyOpResult): AnyOpResult =>
+  result.ok || !("error" in result) || !result.error.canAsk
+    ? result
+    : {
+        ok: false,
+        error: {
+          ...result.error,
+          message: `${result.error.message} To ask, send the same call again with the reason: the header ${INTENT_HEADER}, or --intent "<why>" on the command line.`,
+        },
+      };
 const noSuchCall = () => error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.");
 /**
  * The answer of an op that a visitor with no login called on `/public/op` as `everyone`. A refusal names no Room,
@@ -3871,7 +3890,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `proven` has checked that the login which verified goes on. Without a login, nobody could say so.
         ...(proved && session ? { ...proved, passkey: true } : { passkey: false }),
         plugin: null,
-        ask: NO_ASK_HINT,
+        ask: ASKS,
         // Each check before the start takes time, and the hour can end meanwhile.
         current: () => Date.now() < until && proven(),
         onlyOn: request,
@@ -4806,7 +4825,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId: caller.leafId,
       passkey: caller.passkey,
       preview: false,
-      ask: NO_ASK_HINT,
+      ask: ASKS,
       plugin: null,
       pressed: { site: siteId as CardId, button },
       siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },

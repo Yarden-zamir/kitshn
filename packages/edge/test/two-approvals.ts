@@ -51,6 +51,8 @@ import { accessToken, stubAccessCerts } from "./access.ts";
 import { Background } from "./background.ts";
 import { type Files, manifestOf } from "./site.ts";
 
+/** Not sent: this call says nothing of asking. */
+export const QUIET = "quiet";
 export const settings = {
   ...(env as unknown as V3Env),
   KITSHN_HOST: "home.example.com",
@@ -404,8 +406,10 @@ export async function fixture(
     body: BodyInit | null,
     headers: Record<string, string> = {},
     method = "POST",
-  ) =>
-    unmarked(
+  ) => {
+    /** As a program sends it that knows nothing of asking. */
+    const { [QUIET]: quiet, ...sent } = headers;
+    return unmarked(
       sql,
       who,
       path,
@@ -425,12 +429,15 @@ export async function fixture(
             ),
             // The CLI makes a new one for each call.
             "x-kitshn-request-id": crypto.randomUUID(),
-            ...headers,
+            // These tests are about what somebody asks for. `v3-reads-ask-on-purpose` sends reads without it.
+            ...(path.includes("/op/") && !quiet ? { "x-kitshn-no-ask": "0" } : {}),
+            ...Object.fromEntries(Object.entries(sent).map(([name, value]) => [name.toLowerCase(), value])),
           },
         }),
         bindings,
       ),
     );
+  };
   /**
    * A page of kitshn with its live connection. `answers` says what the page does with each message that it gets, and its
    * answer goes back as the page would send it.
@@ -508,6 +515,7 @@ export async function fixture(
       body?: string;
       parent?: string;
       noAsk?: boolean;
+      quiet?: boolean;
       view?: string;
       /** Names the command, as the page and the command line do each time that they send it. */
       command?: string;
@@ -517,7 +525,7 @@ export async function fixture(
     const response = await post(who, "/op/" + name, more.body ?? JSON.stringify(input), {
       ...logins.get(who),
       "Kitshn-Identity": "1",
-      ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : {}),
+      ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : more.quiet ? { [QUIET]: "1" } : {}),
       ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
       ...(more.view ? { [VIEW_HEADER]: more.view } : {}),
       ...(more.command ? { [REQUEST_HEADER]: more.command } : {}),
@@ -748,6 +756,7 @@ export async function fixture(
           "content-type": "application/json",
           [CALLER_HEADER]: JSON.stringify(caller),
           "x-kitshn-request-id": crypto.randomUUID(),
+          "x-kitshn-no-ask": "0",
         },
         body: JSON.stringify(
           other?.input ?? { cardId: "site", requestId: "github-" + runId, manifest: await manifest(files) },
@@ -762,7 +771,7 @@ export async function fixture(
       const kernel = map as unknown as {
         runOperation(...call: unknown[]): Promise<{ result: Answer }>;
       };
-      const ask = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
+      const ask = { intent: null, requestedDuration: "once", labels: null, noAsk: false, asks: true };
       return (
         await kernel.runOperation(
           { passkey: false, preview: false, plugin: null, ask, ...caller },
@@ -779,6 +788,7 @@ export async function fixture(
           "content-type": "application/json",
           [CALLER_HEADER]: JSON.stringify({ preview: false, passkey: false, ...caller }),
           "x-kitshn-request-id": crypto.randomUUID(),
+          "x-kitshn-no-ask": "0",
         },
         body: JSON.stringify(input),
       }),

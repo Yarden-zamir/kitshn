@@ -246,6 +246,10 @@ const REASONS = {
     message: `You hold a share here, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`,
     next: "Ask an owner for a share that needs one approval or none.",
   })),
+  "read-asks-nobody": says(
+    "You can read this only after an approval or with a passkey. A read does not ask by itself, so nobody was asked.",
+    "To ask, do the same again and say why.",
+  ),
   "nothing-to-look-at": says(
     "A look at this card does not open that, so nobody was asked.",
     "Ask an owner for a share that needs no approval.",

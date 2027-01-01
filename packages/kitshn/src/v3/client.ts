@@ -58,6 +58,8 @@ export interface CallOptions {
   readonly stopWaiting?: AbortSignal;
   /** Refuse where the call would ask for an approval, and spend none (`NO_ASK_HEADER`). */
   readonly noAsk?: true;
+  /** A read that the change of this command needs, so it asks without `--intent` too (`NO_ASK_HEADER` 0). */
+  readonly asks?: true;
   /** This call goes out again on its approvals: never ask anew (`REPEAT_HEADER`). */
   readonly repeats?: boolean;
   /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
@@ -327,7 +329,7 @@ export function opClient(
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
         [REQUEST_HEADER]: requestId,
-        ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
+        ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : options.asks ? { [NO_ASK_HEADER]: "0" } : {}),
         ...(options.repeats ? { [REPEAT_HEADER]: "1" } : {}),
         // The WebSocket of Node takes no certificate (session.ts).
         ...(process.versions.bun ? { [LOCAL_ROUTE_HEADER]: "1" } : {}),

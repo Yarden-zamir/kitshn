@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import type { Readable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
+import type { CallOptions } from "./client.ts";
 import {
   AskedError,
   EXIT,
@@ -79,9 +80,14 @@ interface StoreValues {
 }
 
 /** `keys` (null: every key) of a store. */
-async function readStore(remote: Remote, name: string, keys: readonly string[] | null): Promise<StoreValues> {
+async function readStore(
+  remote: Remote,
+  name: string,
+  keys: readonly string[] | null,
+  options?: CallOptions,
+): Promise<StoreValues> {
   const { id: cardId } = await storeRef(remote, name);
-  const data = await callData(remote.client, "secrets.inject", { cardId, keys });
+  const data = await callData(remote.client, "secrets.inject", { cardId, keys }, options);
   if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
   const values = Object.fromEntries(
     Object.entries(data["values"]).map(([key, value]) => [key, String(value)]),
@@ -99,7 +105,8 @@ async function injected(remote: Remote, names: readonly string[]): Promise<Store
   const values: Record<string, string> = {};
   const secretKeys = new Set<string>();
   for (const name of names) {
-    const read = await readStore(remote, name, null);
+    // The command that runs with them needs them.
+    const read = await readStore(remote, name, null, { asks: true });
     for (const [key, value] of Object.entries(read.values)) {
       values[key] = value;
       if (read.secretKeys.has(key)) secretKeys.add(key);

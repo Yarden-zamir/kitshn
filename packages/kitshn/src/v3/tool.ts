@@ -14,6 +14,7 @@ import {
   type OpAnswer,
 } from "./client.ts";
 import type { Remote } from "./remote.ts";
+import type { OpError } from "@kitshn/core/client";
 import { EXIT, askedError, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 
 /** Where `postMcp` sends: the kitshn server and the credentials of each call. */
@@ -228,6 +229,9 @@ export async function toolCall(
   if (result["isError"] === true) {
     if (options.json) io.out(JSON.stringify(result, null, 2));
     const error = isRecord(structured) && isRecord(structured["error"]) ? structured["error"] : null;
+    // The sentence of `/mcp` names its own argument, and this command has a flag.
+    if (error?.["canAsk"] === true)
+      dataOf(remote.client, name, { ok: false, error: error as unknown as OpError });
     const message = typeof error?.["message"] === "string" ? error["message"] : textOf(result) || "failed";
     const code = typeof error?.["code"] === "string" ? ` (${error["code"]})` : "";
     return fail(`${name}: ${message}${code}.`);

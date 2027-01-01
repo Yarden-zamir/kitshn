@@ -5,7 +5,7 @@ import { filesPlugin } from "../plugins/files.ts";
 import { createRegistry, type Registry } from "../plugins/registry.ts";
 import * as graph from "./graph.ts";
 import { introspectionPlugins, type IntrospectSource } from "./introspect.ts";
-import { NO_ASK_HINT, runOp } from "./op.ts";
+import { ASKS, runOp } from "./op.ts";
 import { readinessOperations } from "./readiness.ts";
 
 const owner = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
@@ -64,7 +64,7 @@ function fixture(wires: Wire[] = [], pause = "off") {
           throw new Error("Unexpected write");
         },
       },
-      { memberId: M(viewer), passkey, preview: false, ask: NO_ASK_HINT, plugin: null },
+      { memberId: M(viewer), passkey, preview: false, ask: ASKS, plugin: null },
       "state.readiness",
       { _passive: true, call },
       now,

@@ -90,7 +90,7 @@ import type { AskView } from "./ask-view.ts";
 import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
-import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
+import { ASKS, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
@@ -3120,7 +3120,7 @@ describe("alarm after an op that asks for the reconciler", () => {
     memberId: "ana" as MemberId,
     passkey: false,
     preview: false,
-    ask: NO_ASK_HINT,
+    ask: ASKS,
     plugin: null,
   };
   const exposures = (...hosts: (readonly [string, string])[]) =>
@@ -3661,7 +3661,7 @@ describe("plugin ops", () => {
           memberId: who as MemberId,
           passkey: false,
           preview: false,
-          ask: NO_ASK_HINT,
+          ask: ASKS,
           plugin: null,
           ...extra,
         };
@@ -9663,7 +9663,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       memberId: "ana" as MemberId,
       passkey: false,
       preview: false,
-      ask: NO_ASK_HINT,
+      ask: ASKS,
       plugin: null,
       siteButton: { cardId: "app" as CardId, grantedBy: "ana" as MemberId },
     };
@@ -10178,7 +10178,7 @@ describe("external app consent", () => {
                 memberId: ("place-" + place) as MemberId,
                 passkey: false,
                 preview: false,
-                ask: NO_ASK_HINT,
+                ask: ASKS,
                 plugin: { name: "studio", placeId: place as CardId },
               },
               name,

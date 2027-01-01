@@ -35,7 +35,7 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 
 - Check `kitshn whoami` for the server and Member. Preserve any supplied attestation. Use `--as-machine` only with explicit authority to act as the whole machine.
 - Search with `kitshn ls <query>`. `kitshn show <card>` says the status, machine, live version, addresses and who has access. `kitshn show <card> <action>` has the inputs. Use exact IDs for writes.
-- On ordinary MCP, a read can ask somebody for approval. Use `state.read` and `state.readiness` for discovery only with `_passive: true`, where `tools/list` marks them for it (`local-cli`). Else use known IDs or request a selection.
+- **A read asks nobody by itself.** Without the right it fails, says so, and prints the same command with `--intent "<why>"`, which asks. Ask only if you need the answer for your task, and write the real reason: the person reads it. If no such command is printed, nobody can be asked for it. Over MCP the addition is `_intent`. A command that changes something asks as ever.
 
 ## Run on a machine
 

@@ -20,6 +20,10 @@ import {
   type NextStep,
   noRequest,
   writtenConditions,
+  refusalMessage,
+  execOps,
+  statsOps,
+  eventOps,
 } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { returningCards, returnLines, returnNeeds, returnProblem, setUpAgain } from "./returning-cards.ts";
@@ -299,6 +303,7 @@ import {
   type Found,
   type Start,
   Unchanged,
+  onlyReads,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
@@ -830,6 +835,10 @@ export interface AskHint {
    * the real call, so a background read (Tab completion) can neither page an approver nor spend an approval.
    */
   readonly noAsk: boolean;
+  /** Somebody meant to ask, without a reason: a press on the page, or a read that a change needs (`NO_ASK_HEADER` 0). */
+  readonly asks?: true;
+  /** A read that says nothing of asking. It uses the approvals that are there, and asks nobody anew. */
+  readonly onlyReads?: true;
   /** `REPEAT_HEADER` of the core: use the approvals that are there, and ask nobody anew. */
   readonly repeats?: boolean;
 }
@@ -841,6 +850,8 @@ export const GONE_MESSAGE =
   "Another window used this approval, or something changed since. Nobody was asked again.";
 
 export const NO_ASK_HINT: AskHint = { intent: null, labels: null, noAsk: false };
+/** Somebody pressed for this, so it asks where it has to. */
+export const ASKS: AskHint = { ...NO_ASK_HINT, asks: true };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -1043,6 +1054,13 @@ export class OpFailure extends Error {
     this.code = code;
   }
 }
+/** A read that would ask somebody. The same call asks once it says why. */
+export class ReadAsksNobody extends OpFailure {
+  readonly canAsk = true;
+  constructor() {
+    super("approval", refusalMessage({ reason: "read-asks-nobody" }));
+  }
+}
 /** Nothing ran. The page shows the question, and sends the call again after a yes. */
 class AsksAtPage extends OpFailure {
   constructor(readonly question: PageQuestion) {
@@ -1106,6 +1124,7 @@ export function toOpError(error: unknown): OpError {
       code: error.code,
       message: error.message,
       ...("needs" in error && error.needs ? { needs: error.needs } : {}),
+      ...("canAsk" in error ? { canAsk: true as const } : {}),
     };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
     return { code: "invalid", message: error.message };
@@ -1151,6 +1170,22 @@ function withView(outcome: OpOutcome, view: string): OpOutcome {
   if (result.ok || !("error" in result) || result.error.message.includes(`"${view}"`)) return outcome;
   const message = `${result.error.message} ${refusalSentence({ reason: "view-lacks-part", view })}`;
   return { ...outcome, result: { ...result, error: { ...result.error, message } } };
+}
+
+/** A read asks only if its caller meant to. This is the one place that decides it, for every way to kitshn. */
+function asksOnPurpose(caller: Caller, name: string, registry: Registry): Caller {
+  const { ask } = caller;
+  const op = isOpName(name)
+    ? kernelOps[name]
+    : isExecOpName(name)
+      ? execOps[name]
+      : isStatsOp(name)
+        ? statsOps[name]
+        : isEventOp(name)
+          ? eventOps[name]
+          : registry.ops.get(name)?.op;
+  if (ask.asks || ask.noAsk || ask.repeats || ask.intent !== null || !op || !onlyReads(op)) return caller;
+  return { ...caller, ask: { ...ask, onlyReads: true } };
 }
 
 /** `runOp` before its refusal reads as its caller may read it (`shownRefusal`). */
@@ -1200,6 +1235,7 @@ async function runUnshown(
       )
         throw new OpFailure("refused", "This operation or caller does not support identity requests.");
     }
+    caller = asksOnPurpose(caller, name, plugins.registry);
     const look = await lookFirst(storage, caller, name, rawInput, now, plugins);
     if (look && !look.result.ok) return look;
     if (look) {
