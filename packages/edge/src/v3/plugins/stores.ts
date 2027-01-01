@@ -321,7 +321,10 @@ export function previewKeyLines(
     return [
       ...all,
       ...some,
-      ...empty.map(({ id }) => id).filter((id) => runs(cardTarget(id), "control", SECRETS_READ_ALL)),
+      // A card that the change makes, or that an Undo brings back, is not there before.
+      ...empty
+        .map(({ id }) => id)
+        .filter((id) => graph.cards.has(id) && runs(cardTarget(id), "control", SECRETS_READ_ALL)),
     ];
   };
   return [...after.members.values()].flatMap((each) => {
