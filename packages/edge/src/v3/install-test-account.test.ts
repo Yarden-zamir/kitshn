@@ -1,6 +1,7 @@
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ACCOUNT_NAME, look, MARKER, TestAccount } from "../../scripts/test-account.ts";
+import { ACCOUNT_NAME, changes, look, MARKER, TestAccount, update } from "../../scripts/test-account.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 /** The script for the real test account (`scripts/test-account.ts`), here against an account on this computer. */
@@ -219,4 +220,97 @@ it("looks at the new kitshn as a stranger, and says what it saw when that is wro
     throw new TypeError("fetch failed", { cause: new Error("no such host") });
   }) as unknown as typeof fetch;
   await expect(look(HOST, unknown, 0)).rejects.toThrow("no such host");
+});
+
+describe("an update of a used kitshn", () => {
+  const USED = join(import.meta.dirname, "../../test/copies/used/3.0.txt");
+  const used = readFileSync(USED, "utf8");
+  type Tables = Record<string, { columns: string[]; rows: unknown[][] }>;
+  const changed = (change: (tables: Tables) => void) => {
+    const copy = JSON.parse(used) as { tables: Tables };
+    change(copy.tables);
+    return JSON.stringify(copy);
+  };
+
+  it("brings the copy in, updates, and finds everything as it was", async () => {
+    const account = await open();
+    await account.mark();
+    const said: string[] = [];
+    const verdict = await update(
+      account,
+      USED,
+      release.dir,
+      {
+        // Both are the Worker of this source. Only the real account has the builds of two versions.
+        from: "edge-bbbbbbbbbbbb",
+        to: "edge-bbbbbbbbbbbb",
+        install: async (_, env = {}) => {
+          const { PATH: _path, KITSHN_BUNDLE: _bundle, ...settings } = await account.settings(release.dir);
+          const { status, text } = await cloudflare.install({ ...settings, ...env });
+          expect(status, text).toBe(0);
+        },
+        look: async (version) => {
+          expect(await (await cloudflare.open(`https://${HOST}/deploy/version`)).text()).toBe(version + "\n");
+          return version;
+        },
+        watchMs: 0,
+      },
+      (line) => said.push(line),
+    );
+    expect(said).toEqual([
+      "ok: kitshn bbbbbbbbbbbb runs after the update, and asks a stranger for a login.",
+      expect.stringContaining("not checked: the log of the Worker"),
+      expect.stringMatching(/^ok: nothing else changed in \d+ Rooms, 15 cards, \d+ Members and 20 shares\.$/),
+    ]);
+    expect(verdict).toContain("nobody checked the log");
+    await account.clean(quiet, 0);
+    expect(await account.list()).toEqual([]);
+  }, 180_000);
+
+  it.each([
+    ["a card that is missing", changed(({ cards }) => void cards!.rows.pop()), [], "gone in cards"],
+    ["a share that changed", changed(({ wires }) => void (wires!.rows[0]![4] = "view")), [], "new in wires"],
+    ["a table that is missing", changed((tables) => void delete tables["values"]), [], "gone in values"],
+    ["an error in the log", used, ["v3 alarm failed"], "logged an error: v3 alarm failed"],
+  ])("fails for %s", async (_, after, errors, why) => {
+    const account = {
+      copy: async (reason: string) => (reason === "daily" ? used : after),
+      errors: async () => ({ errors }),
+    } as unknown as TestAccount;
+    const run = { from: "edge-a", to: "edge-b", install: async () => {}, look: async () => "b", watchMs: 0 };
+    await expect(update(account, USED, release.dir, run, quiet)).rejects.toThrow(why);
+  });
+
+  it("compares no empty copy, and takes the time of a copy for no change", () => {
+    expect(changes(used, used.replace(/,"at":"[^"]+"/, ',"at":"2027-01-04T00:00:00.000Z"'))).toEqual([]);
+    expect(() =>
+      changes(
+        used,
+        changed(({ cards }) => void (cards!.rows = [])),
+      ),
+    ).toThrow("holds no cards");
+  });
+
+  const line = (level: string, message: string, outcome = "ok") => ({
+    $metadata: { level, message },
+    $workers: { outcome },
+  });
+  it.each([
+    ["an empty log", [], { notChecked: "the log holds nothing of this time" }],
+    ["only notes", [line("info", "a")], { errors: [] }],
+    ["errors", [line("info", "a"), line("error", "b"), line("error", "b")], { errors: ["b"] }],
+    ["a Worker that broke", [line("info", "c", "exceededCpu")], { errors: ["c"] }],
+  ])("reads %s", async (_, log, result) => {
+    cloudflare.log = log;
+    expect(await (await open()).errors(0)).toEqual(result);
+  });
+
+  it("names the right that the token needs for the log, and never calls that good", async () => {
+    const account = await open();
+    const real = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({ success: false, errors: [{ message: "Forbidden" }] }, { status: 403 })) as typeof fetch;
+    const result = await account.errors(0).finally(() => void (globalThis.fetch = real));
+    expect(result).toEqual({ notChecked: expect.stringContaining("Workers Observability > Edit") });
+  });
 });
