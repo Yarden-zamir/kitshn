@@ -2,6 +2,7 @@
 // read. Whoever decides reads them all. Whoever asks reads those that their own map shows, and of the rest not even how
 // many there are.
 import { type Graph, type MemberId, type RequestView, showValue } from "@kitshn/core";
+import { byName } from "./crowd.ts";
 import { reviewGraph } from "./graph.ts";
 import { nameIn } from "./member-page.ts";
 import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
@@ -52,9 +53,7 @@ function fill<T>(page: T, nameFor: (id: string) => string | null): T {
       const name = nameFor(id!);
       return name === null ? null : name + more;
     });
-    const known = all
-      .filter((each) => each !== null)
-      .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    const known = all.filter((each) => each !== null).sort(byName);
     if (known.length === all.length && whole !== null) return whole;
     if (known.length < all.length) known.push(HIDDEN);
     return (whole !== null || items.includes(" and ")) && known.length > 1

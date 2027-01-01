@@ -14,6 +14,8 @@ export const marked = (
   change?: { readonly memberId?: string | null | undefined; readonly name?: string | undefined },
   today = graph,
 ): Graph => {
+  const known = change === undefined && today === graph ? plain.get(graph) : undefined;
+  if (known) return known;
   const map = withMembers(graph, (member) =>
     member.id === change?.memberId ||
     member.name === change?.name ||
@@ -23,9 +25,12 @@ export const marked = (
       : { ...member, name: `${word()}${Buffer.from(member.id).toString("hex")}z` },
   );
   real.set(map, graph);
+  if (change === undefined && today === graph) plain.set(graph, map);
   return map;
 };
 const real = new WeakMap<Graph, Graph>();
+/** Many requests in one look mark the same map. */
+const plain = new WeakMap<Graph, Graph>();
 /** The same map with its names, to look somebody up by name. */
 export const unmarked = (graph: Graph): Graph => real.get(graph) ?? graph;
 export const isMark = (name: string) => name.startsWith(word());

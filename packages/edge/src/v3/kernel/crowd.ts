@@ -14,7 +14,8 @@ export interface Crowd {
 const and = (parts: readonly string[]) =>
   parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 
-const byName = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
+/** One for all, because each new one costs more than a whole list. */
+export const { compare: byName } = new Intl.Collator("en", { numeric: true });
 export const inOrder = (names: Iterable<string>) => [...new Set(names)].sort(byName);
 /** `names`: one for each of them, also where two have the same. `count`: what so many of them are, such as "12 cards". */
 export function crowd(names: Iterable<string>, count: (n: number) => string): Crowd {
