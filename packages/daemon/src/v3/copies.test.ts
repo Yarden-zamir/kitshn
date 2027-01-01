@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NO_COPIES_HEADER } from "@kitshn/core/client";
 import { copiesRoot, copyKeeper } from "./copies.ts";
-import { copiesIn, copyFolder, keepCopy } from "./copy-files.ts";
+import { copiesIn, copyFolder, keepCopy, missingCopies } from "./copy-files.ts";
 import { tempFolder } from "./testkit.ts";
 
 const ONE = "11111111-1111-4111-8111-111111111111";
@@ -89,6 +89,22 @@ describe("the files of the copies", () => {
     expect(days).toEqual([16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
     expect(existsSync(join(folder, "notes.txt"))).toBe(true);
     expect(names(other)).toEqual([nameOf(1), nameOf(2)]);
+  });
+
+  it("keep each night of two weeks when somebody makes 20 copies in a minute", async () => {
+    const folder = await copyFolder(join(tempFolder(), "copies"), ONE);
+    for (let day = 1; day <= 14; day++) await put(folder, offer(nameOf(day)));
+    const byHand = Array.from(
+      { length: 20 },
+      (_, i) => `2026-12-14T09-00-${String(i * 3).padStart(2, "0")}-000Z-asked.json`,
+    );
+    // Also while they only are on offer: none of the nights comes again, and none of the first six by hand comes at all.
+    const offered = [...Array.from({ length: 14 }, (_, i) => nameOf(i + 1)), ...byHand].map((name) => offer(name));
+    const newest = byHand.slice(6).toReversed();
+    expect((await missingCopies(folder, offered)).map(({ name }) => name)).toEqual(newest);
+    for (const name of byHand) await put(folder, offer(name));
+    const nights = Array.from({ length: 13 }, (_, i) => nameOf(13 - i));
+    expect((await copiesIn(folder)).map(({ name }) => name)).toEqual([...newest, ...nights]);
   });
 
   it("lie in a folder of this user only, and never behind a link or outside", async () => {

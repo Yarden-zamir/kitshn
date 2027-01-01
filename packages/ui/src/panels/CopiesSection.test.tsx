@@ -403,7 +403,7 @@ describe("the machine that also keeps them", () => {
     const dialog = within(await screen.findByRole("dialog", { name: "Keep the copies on a machine" }));
     await userEvent.click(await dialog.findByRole("button", { name: "studio" }));
     const text = dialog.getByRole("status").textContent!;
-    expect(text).toContain("studio keeps the last 14 copies.");
+    expect(text).toContain("studio keeps the last 14 copies, and one of each of the last 14 days.");
     expect(text).toContain("can run commands on studio can read them: Dana and the group family.");
     expect(text).toContain("After an approval also claude-laptop.");
     expect(text).toContain("The secrets stay locked without the recovery key.");

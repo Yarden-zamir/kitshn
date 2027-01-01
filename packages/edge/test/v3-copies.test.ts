@@ -240,6 +240,16 @@ describe("who gets a copy or the key", () => {
     expect((await op(object, "ana", "copies.make", {}, {})).data!["name"]).not.toBe(second.data!["name"]);
   });
 
+  it("makes one copy of one state, however many ask for it at the same moment", async () => {
+    const object = await seed();
+    const all = await Promise.all(
+      Array.from({ length: 20 }, () => op(object, "agent", "copies.make", {}, {})),
+    );
+    expect(all).toEqual(all.map(() => all[0]));
+    expect(all[0]).toMatchObject({ ok: true });
+    expect(await inBucket(object)).toHaveLength(1);
+  });
+
   it("copies.machines: only an owner reads who could read the files on a machine", async () => {
     const object = await seed();
     expect(await op(object, "ana", "copies.machines", {}, {})).toEqual({ ok: true, data: { machines: [] } });

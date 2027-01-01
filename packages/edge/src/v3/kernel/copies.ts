@@ -12,7 +12,7 @@ import {
   type CardId,
   type MemberId,
 } from "@kitshn/core";
-import { COPIES_ON_MACHINE, type CopiesForMachine, type ReturnedCopy } from "@kitshn/core/client";
+import { copiesToKeep, type CopiesForMachine, type ReturnedCopy } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
@@ -166,6 +166,9 @@ const messageOf = (error: unknown) =>
 
 export class Copies {
   constructor(private readonly source: CopiesSource) {}
+
+  /** The copy that somebody asked for and that is on its way into the bucket. */
+  private asked: { readonly digest: string; readonly copy: Promise<StoredCopy> } | null = null;
 
   /** What a copy needs, or null while this installation can keep none. */
   private needs() {
@@ -436,7 +439,7 @@ export class Copies {
       // The machine takes no file that it cannot check. A copy from before this rule has no sum.
       sha256 === undefined || madeBy !== installation ? [] : [{ name, bytes, sha256 }],
     );
-    return { installation, copies: copies.slice(0, COPIES_ON_MACHINE) };
+    return { installation, copies: copiesToKeep(copies) };
   }
 
   /** The file of a `copies.read` that ran. */
@@ -622,10 +625,16 @@ export class Copies {
             const copies = await reached(this.stored(bucket()));
             still(context);
             const captured = this.capture();
-            // As for `daily`, so that asking again and again fills no storage.
+            // As for `daily`: asking again makes no second copy of the same.
             const same = this.unchanged(copies, captured);
             if (same) return { name: same.name, at: same.at, bytes: same.bytes, reason: same.reason };
-            const copy = await reached((async () => this.keep(captured, "asked", Date.now()))());
+            // Until it is there, the state does not know it. So everybody who asks for the same meanwhile gets that one.
+            if (this.asked?.digest === captured.digest) return await reached(this.asked.copy);
+            const asked = { digest: captured.digest, copy: this.keep(captured, "asked", Date.now()) };
+            this.asked = asked;
+            const copy = await reached(asked.copy).finally(() => {
+              if (this.asked === asked) this.asked = null;
+            });
             this.source.record(context.caller.memberId, "Made a copy of this kitshn");
             return copy;
           },

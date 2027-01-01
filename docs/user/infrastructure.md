@@ -93,7 +93,7 @@ It answers the name, time and size, and never what is in the copy. While nothing
 
 A machine can keep the copies for you, so you need not remember to save one. Under **Settings → Copies**, choose **Choose a machine**. The window names everybody who can run commands on that machine, because they can read the copies there. Each program under the same account can read them too, such as an agent, and so can whoever controls or deploys one. The secrets stay locked without the recovery key. Confirm with your passkey. **Activity** has an entry, and every owner gets a message.
 
-- The machine keeps the newest 14 copies. It fetches each new one, and what it missed while it was offline.
+- The machine keeps the newest 14 copies, and the newest one of each of the last 14 days that have one. So copies that somebody makes by hand push out no earlier day. That is 27 copies at most. It fetches each new one, and what it missed while it was offline.
 - kitshn never picks another machine by itself. If another computer takes the place of this one, choose it again.
 - **Stop**, **Change**, the removal of the machine and `kitshn service uninstall` delete no copy there. **Stop** says where the files are, so you can delete them.
 - Health says so when the machine is online and still lacks a copy that is older than a day, and when it gets none any more because it was removed, cut off or replaced by another computer.
