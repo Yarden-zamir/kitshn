@@ -747,7 +747,11 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
     }
   for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
   return {
-    members: [...ids].map((id) => reviewMember(graph.members.get(id))),
+    members: [...ids].map((id) => {
+      const member = reviewMember(graph.members.get(id));
+      // Kitshn puts each new person into its own groups, and no request is about that.
+      return member?.kind === "set" && member.managedBy?.plugin === "kernel" ? id : member;
+    }),
     wires: [...graph.wires.values()].filter(
       (wire) => isActive(wire, now) && [wire.who, ...approversOf(graph, wire)].some((id) => ids.has(id)),
     ),
