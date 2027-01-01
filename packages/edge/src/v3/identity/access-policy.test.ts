@@ -40,10 +40,10 @@ it("coalesces observations, expires evidence and distinguishes outage from confi
   expect(() => observer.confirmed()).toThrow(Refused);
   await Promise.all([observer.prepare(), observer.prepare()]);
   expect(observer.confirmed()).toBe(true);
-  advance(59999);
+  advance(49999);
   await observer.prepare();
   expect(client.listAccessApps).toHaveBeenCalledTimes(1);
-  advance(1);
+  advance(10001);
   client.listAccessPolicies.mockRejectedValueOnce(Error("offline"));
   await expect(observer.prepare()).rejects.toThrow();
   expect(() => observer.confirmed()).toThrow(Refused);
@@ -56,6 +56,39 @@ it("coalesces observations, expires evidence and distinguishes outage from confi
   advance(60000);
   await observer.prepare();
   expect(observer.confirmed()).toBe(true);
+});
+it("holds for the whole call that prepared it, also at the end of its minute", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  advance(59999);
+  await observer.prepare();
+  expect(client.listAccessApps).toHaveBeenCalledTimes(2);
+  // The call itself takes its time. A passkey that somebody gave for it counted for nothing then.
+  advance(100);
+  expect(observer.confirmed()).toBe(true);
+});
+it("keeps a look for its minute when a new one fails, and no longer", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  advance(55000);
+  client.account.mockRejectedValueOnce(Error("offline"));
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+  // It waits with the next try.
+  await observer.prepare();
+  expect(client.account).toHaveBeenCalledTimes(2);
+  advance(5000);
+  expect(() => observer.confirmed()).toThrow(Refused);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+});
+it("counts a change in Cloudflare at once when it looks early", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  advance(55000);
+  client.listAccessApps.mockResolvedValueOnce([]);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(false);
 });
 it.each([
   { self_hosted_domains: ["other"] },
@@ -121,10 +154,10 @@ it("sees a change of the account within a minute, in both directions", async () 
   const { client, observer, advance } = fixture();
   await observer.prepare();
   client.account.mockResolvedValue({ mfa_config: { ...limits, amr_matching_enabled: true } });
-  advance(59_999);
+  advance(49_999);
   await observer.prepare();
   expect(observer.confirmed()).toBe(true);
-  advance(1);
+  advance(10_001);
   expect(() => observer.confirmed()).toThrow(Refused);
   await observer.prepare();
   expect(observer.confirmed()).toBe(false);

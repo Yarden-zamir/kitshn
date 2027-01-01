@@ -78,6 +78,12 @@ function bounded(host: string, audience: string, apps: readonly App[], policies:
   );
 }
 
+/**
+ * A look counts for a minute, and a call that needs it takes a part of that. So `prepare` looks again before the end, or a
+ * call could begin with a look that is over when the call uses the passkey.
+ */
+const COUNTS_MS = 60_000;
+const LEFT_FOR_A_CALL_MS = 10_000;
 /** How many API reads one observation takes from the budget of a request. */
 export const POLICY_READS = 3;
 export function policyInventory(plain: Api, account: string): Listings {
@@ -142,12 +148,18 @@ export class AccessPolicy {
   takesProvider = () => this.observation?.provider === true;
   async prepare() {
     const now = this.now();
-    if (this.observation && now < this.observation.until) return;
-    if (now < this.retryAt) throw this.unknown();
-    this.pending ??= this.observe(now).finally(() => {
-      this.pending = undefined;
-    });
-    return this.pending;
+    const left = (this.observation?.until ?? 0) - now;
+    if (left > LEFT_FOR_A_CALL_MS) return;
+    try {
+      if (now < this.retryAt) throw this.unknown();
+      this.pending ??= this.observe(now).finally(() => {
+        this.pending = undefined;
+      });
+      await this.pending;
+    } catch (error) {
+      // The look from before still counts until its end.
+      if (left <= 0) throw error;
+    }
   }
   private async observe(start: number) {
     try {
@@ -163,7 +175,7 @@ export class AccessPolicy {
       this.found(provider, this.now());
       const confirmed =
         !provider && (this.audience === null || bounded(this.host, this.audience, apps, policies));
-      this.observation = { until: start + 60_000, confirmed, provider };
+      this.observation = { until: start + COUNTS_MS, confirmed, provider };
       this.unreadable = false;
     } catch (error) {
       this.unreadable = error instanceof Unreadable;
