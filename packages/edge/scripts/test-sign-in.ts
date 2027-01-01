@@ -249,6 +249,8 @@ export async function provesLogin(
   for (const name of ["Private", "Cloudflare edge"])
     await owner.page
       .getByText(name, { exact: true })
+      // Beside each name stands a hidden tooltip with the same text.
+      .filter({ visible: true })
       .first()
       .waitFor()
       .catch(async () => {

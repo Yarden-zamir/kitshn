@@ -93,7 +93,7 @@ function access(
       if (url.pathname === "/lost") return html("", 500);
       if (url.pathname !== "/api/state")
         return html(`<title>kitshn</title><div id="root"></div><script>fetch("/lost?secret=1");
-          if (!${blank}) setTimeout(() => (root.innerHTML = "<h2>Private</h2><p>Cloudflare edge</p>"), 300);</script>`);
+          if (!${blank}) setTimeout(() => (root.innerHTML = "<h2>Private</h2><span hidden>Cloudflare edge</span><p>Cloudflare edge</p>"), 300);</script>`);
       return cloudflare.visit(url.pathname, { headers: { "cf-access-jwt-assertion": token } });
     }
     // As Cloudflare does it: the page makes its buttons itself.
