@@ -69,7 +69,28 @@ export class LocalCloudflare {
     domains: [],
     service_tokens: [],
     cfd_tunnel: [],
+    identity_providers: [{ id: "pin", type: "onetimepin" }],
+    custom_pages: [],
+    namespaces: [],
+    /** The other Workers of the account. */
+    scripts: [],
   };
+  /** Nobody used this account before: no bucket, no login method, no domain, and a token that the account owns. */
+  get isNew() {
+    return this.newName !== null;
+  }
+  private newName: string | null = null;
+  private hasBucket = true;
+  becomeNew(name: string): this {
+    this.newName = name;
+    this.hasBucket = false;
+    this.lists["identity_providers"] = [];
+    return this;
+  }
+  /** The address of its API. */
+  get url(): string {
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}/api`;
+  }
   /** Each write of the installer and of kitshn, as "METHOD path". */
   readonly writes: string[] = [];
   /** Each path of kitshn that the installer asked for. */
@@ -385,6 +406,23 @@ export class LocalCloudflare {
       await (await this.bucket()).put(object, await request.arrayBuffer());
       return answer({});
     }
+    if (object !== undefined && method === "DELETE") {
+      await (await this.bucket()).delete(object);
+      return answer({});
+    }
+    if (path === `/accounts/${this.account}/r2/buckets/kitshn/objects`)
+      return answer((await (await this.bucket()).list()).objects.map(({ key }) => ({ key })));
+    if (path === `/accounts/${this.account}/r2/buckets/kitshn` && method === "DELETE") {
+      if ((await (await this.bucket()).list()).objects.length > 0) return refuse(409, 10008, "not empty");
+      this.hasBucket = false;
+      return answer({});
+    }
+    if (path === `/accounts/${this.account}/r2/buckets` && method === "POST") this.hasBucket = true;
+    if (path === `${script}/kitshn` && method === "DELETE") {
+      this.versions = 0;
+      this.secrets.clear();
+      return answer(null);
+    }
     if (path === `${script}/kitshn` && method === "PUT") {
       const before = this.beforeUpload;
       this.beforeUpload = null;
@@ -435,26 +473,29 @@ export class LocalCloudflare {
     }
     switch (`${method} ${path}`) {
       case "GET /user/tokens/verify":
+        return this.isNew ? refuse(401, 1000, "Invalid API Token") : answer({ status: "active" });
+      case `GET /accounts/${this.account}/tokens/verify`:
         return answer({ status: "active" });
       case "GET /accounts":
-        return answer([{ id: this.account, name: "Account" }]);
+        return answer([{ id: this.account, name: this.newName ?? "Account" }]);
       case "GET /zones":
-        return answer([{ id: "zone", name: this.host.slice(this.host.indexOf(".") + 1) }]);
+        return answer(this.isNew ? [] : [{ id: "zone", name: this.host.slice(this.host.indexOf(".") + 1) }]);
       case `GET /accounts/${this.account}/access/organizations`:
         return answer({ auth_domain: TEAM });
-      case `GET /accounts/${this.account}/access/identity_providers`:
-        return answer([{ id: "pin", type: "onetimepin" }]);
       case `GET /accounts/${this.account}/access/custom_pages`:
-        return refuse(403, 10000, "Authentication error");
+        return this.isNew ? answer(this.lists["custom_pages"]) : refuse(403, 10000, "Authentication error");
       case `GET /accounts/${this.account}/workers/subdomain`:
         return answer({ subdomain: this.host.split(".")[1] });
       // The Worker of a page with a free address.
       case `POST /accounts/${this.account}/workers/workers`:
         return answer({ id: `worker-${++this.made}` });
       case `GET ${script}`:
-        return answer(
-          installed ? [{ id: "kitshn", tag: "t", etag: String(this.versions), migration_tag: "v2" }] : [],
-        );
+        return answer([
+          ...(installed
+            ? [{ id: "kitshn", tag: "t", etag: String(this.versions), migration_tag: "v2" }]
+            : []),
+          ...this.lists["scripts"]!,
+        ]);
       case `GET ${script}/kitshn/settings`:
         return installed
           ? answer({
@@ -478,7 +519,7 @@ export class LocalCloudflare {
       case `POST ${script}/kitshn/assets-upload-session`:
         return answer({ jwt: "jwt", buckets: [] });
       case `GET /accounts/${this.account}/r2/buckets`:
-        return answer({ buckets: [{ name: "kitshn" }] });
+        return answer({ buckets: this.hasBucket ? [{ name: "kitshn" }] : [] });
       case `GET /accounts/${this.account}/r2/buckets/kitshn/lifecycle`:
         return answer({ rules: [{ id: "kitshn deploys" }] });
     }
@@ -502,6 +543,7 @@ export class LocalCloudflare {
         client_id: `client-${this.made}`,
         client_secret: `secret-${this.made}`,
       }),
+      ...(name === "custom_pages" && { uid: known?.id ?? `custom_pages-${this.made}` }),
       ...body,
     };
     if (name === "apps" && list.some((app) => app.id !== next.id && app["domain"] === next["domain"]))
