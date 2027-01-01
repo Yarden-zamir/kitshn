@@ -82,6 +82,52 @@ async function shows(page: Page): Promise<string> {
   ].join("\n");
 }
 
+/** A new Worker does not reach every place of Cloudflare at once, and the others answer 404. It says how often. */
+async function past404<T>(ask: () => Promise<T>, statusOf: (answer: T) => number | undefined, forMs: number) {
+  for (let [times, end] = [0, Date.now() + forMs]; ; times++) {
+    const answer = await ask();
+    if (statusOf(answer) !== 404 || Date.now() > end) return { answer, times };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, forMs / 4)));
+  }
+}
+
+interface Answer {
+  readonly status: number;
+  readonly to: string | null;
+  readonly text: string;
+  readonly server: string | null;
+  /** How many answers before this one were 404. */
+  readonly times: number;
+}
+/** The names of the claims of a token and its times, never a value that says who or opens something. */
+export function claimsOf(token: string | undefined): string {
+  if (token === undefined) return "without a token";
+  try {
+    const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString()) as Record<
+      string,
+      unknown
+    >;
+    const times = ["iat", "nbf", "exp"].flatMap((name) => {
+      const at = claims[name];
+      return typeof at === "number" ? [`${name} ${new Date(at * 1000).toISOString()}`] : [];
+    });
+    return `with a token that has ${Object.keys(claims).join(", ")} (${times.join(", ")})`;
+  } catch {
+    return "with a token that nobody can read";
+  }
+}
+const describes = ({ status, to, text, server, times }: Answer, token: string | undefined) =>
+  [
+    `${status}, asked ${claimsOf(token)}`,
+    `  404 before that: ${times} times`,
+    `  points to: ${to === null ? "nothing" : to.split(/[?#]/)[0]}`,
+    `  server: ${server ?? "none"}`,
+    `  body: ${short(text).slice(0, 200)}`,
+  ].join("\n");
+const atLogin = ({ status, to }: Answer) => status === 302 && to !== null && new URL(to).host.endsWith(TEAM);
+/** kitshn answers /api/state in JSON, also a refusal. Access never does. */
+const fromKitshn = ({ text }: Answer) => text.trimStart().startsWith("{");
+
 /** What a person presses on the way to a passkey. Cloudflare's guide names some of these, and nobody has seen all pages. */
 const REGISTERS = [
   /^set up mfa/i,
@@ -110,7 +156,12 @@ async function visitor(
   });
   const fails = async (why: string) =>
     new Error([why, ...way.map((each) => `  ${each}`), await shows(page)].join("\n"));
-  const open = () => page.goto(`https://${host}/`);
+  const open = () =>
+    past404(
+      () => page.goto(`https://${host}/`),
+      (answer) => answer?.status(),
+      2 * waitMs,
+    );
   /** The form of our provider, which alone gets the key. */
   const signsIn = async () => {
     await page.getByLabel("Email").fill(email);
@@ -147,8 +198,12 @@ async function visitor(
     /** Whether another tab of the same browser gets the map now. */
     async getsMap(): Promise<boolean> {
       const tab = await context.newPage();
-      await tab.goto(`https://${host}/api/state`);
-      const got = atMap(new URL(tab.url()));
+      const { answer } = await past404(
+        () => tab.goto(`https://${host}/api/state`),
+        (each) => each?.status(),
+        2 * waitMs,
+      );
+      const got = atMap(new URL(tab.url())) && answer?.ok() === true;
       await tab.close();
       return got;
     },
@@ -239,21 +294,29 @@ export async function provesLogin(
   get: Get = fetch,
   waitMs = 30_000,
 ): Promise<void> {
-  const map = async (token?: string) => {
+  const map = async (token?: string): Promise<Answer> => {
     const cookie = token === undefined ? {} : { cookie: `${TOKEN}=${token}` };
     const headers = { "kitshn-identity": "1", ...cookie };
-    const answer = await get(`https://${host}/api/state`, { redirect: "manual", headers });
-    return { status: answer.status, to: answer.headers.get("location"), text: await answer.text() };
+    const { answer, times } = await past404(
+      () => get(`https://${host}/api/state`, { redirect: "manual", headers }),
+      (each) => each.status,
+      2 * waitMs,
+    );
+    if (times > 0) say(`  /api/state answered 404 ${times} times before ${answer.status}.`);
+    return {
+      status: answer.status,
+      to: answer.headers.get("location"),
+      server: answer.headers.get("server"),
+      text: await answer.text(),
+      times,
+    };
   };
   const refused = async (who: string, token?: string) => {
-    const { status, to } = await map(token);
-    // An error is no refusal.
-    if (
-      status !== 401 &&
-      status !== 403 &&
-      !(status === 302 && to !== null && new URL(to).host.endsWith(TEAM))
-    )
-      throw new Error(`${who} should be refused, and got ${status}.`);
+    const answer = await map(token);
+    // An error is no refusal, and a 404 is nothing at all.
+    if (!atLogin(answer) && answer.status !== 401 && answer.status !== 403)
+      throw new Error(`${who} should be refused, and got ${describes(answer, token)}`);
+    say(`  ${who}: refused by ${fromKitshn(answer) ? "kitshn" : "Cloudflare"} with ${answer.status}.`);
   };
 
   const owner = await visitor(browser, host, login, people.owner, waitMs);
@@ -261,7 +324,16 @@ export async function provesLogin(
   if (first !== "passkey")
     throw await owner.fails(`Cloudflare should ask the owner for a passkey, and says: ${first}.`);
   if (await owner.getsMap()) throw await owner.fails("The owner gets the map without a passkey.");
-  await refused("The owner without a passkey", await owner.token());
+  const early = await owner.token();
+  if (early !== undefined) {
+    say(`  Before the passkey, the browser came ${claimsOf(early)}.`);
+    const answer = await map(early);
+    if (answer.status === 200 || fromKitshn(answer))
+      throw new Error(
+        `A FINDING: Cloudflare lets a login through before the passkey: ${describes(answer, early)}`,
+      );
+  }
+  await refused("The owner without a passkey", early);
   say("ok: Cloudflare takes the login of the owner, and gives no map without a passkey.");
 
   await owner.registersPasskey(say);
@@ -275,7 +347,7 @@ export async function provesLogin(
     // No map. The status says what came.
   }
   if (seen.status !== 200 || !Array.isArray(rooms) || rooms.length === 0)
-    throw await owner.fails(`The owner got in, but not the map: ${seen.status}.`);
+    throw await owner.fails(`The owner got in, but not the map: ${describes(seen, token)}`);
   say(`ok: the owner registers a virtual passkey and gets the map, with ${rooms.length} Rooms.`);
 
   const stranger = await visitor(browser, host, login, people.stranger, waitMs);
@@ -289,6 +361,7 @@ export async function provesLogin(
 
   await refused("A changed token", longer(token));
   // The same request with the token as it was, so the change alone was the reason.
-  if ((await map(token)).status !== 200) throw new Error("The owner lost the map in between.");
+  const still = await map(token);
+  if (still.status !== 200) throw new Error(`The owner lost the map in between: ${describes(still, token)}`);
   say("ok: a token with a later end is refused, and the one of Cloudflare still works.");
 }

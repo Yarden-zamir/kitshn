@@ -84,7 +84,7 @@ it("installs kitshn from nothing, and leaves the account empty", async () => {
   await (await cloudflare.bucket()).put("files/a", "a");
   // The version comes from the real Worker. Only the login in front of the map is Cloudflare's.
   const stranger = (async (url: string) =>
-    new URL(url).pathname === "/" ? login : cloudflare.open(url)) as unknown as typeof fetch;
+    new URL(url).pathname === "/deploy/version" ? cloudflare.open(url) : login) as unknown as typeof fetch;
   await expect(look(HOST, stranger, 0)).resolves.toBe(cloudflare.variable("KITSHN_VERSION"));
 
   const gone: string[] = [];
@@ -299,6 +299,12 @@ it("looks at the new kitshn as a stranger, and says what it saw when that is wro
   await expect(look(HOST, answers(login, "<p>nothing here yet</p>"), 0)).rejects.toThrow("nothing here yet");
   await expect(look(HOST, answers(new Response("the map")), 0)).rejects.toThrow("without a login: the map");
   await expect(look(HOST, answers(new Response(null, { status: 500 })), 0)).rejects.toThrow("500");
+  // The map asks for a login already, and the address behind it is not there yet.
+  const half = (async (url: string) =>
+    url.endsWith("/api/state")
+      ? new Response("error code: 1042", { status: 404 })
+      : answers(login)(url)) as unknown as typeof fetch;
+  await expect(look(HOST, half, 0)).rejects.toThrow("404  error code: 1042");
   const unknown = (async () => {
     throw new TypeError("fetch failed", { cause: new Error("no such host") });
   }) as unknown as typeof fetch;

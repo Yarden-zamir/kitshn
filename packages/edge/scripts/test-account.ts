@@ -509,16 +509,19 @@ export async function look(
         return { status: 0, to: "", text: words((error as Error).cause ?? error) };
       }
     };
-    const [version, map] = [await read("/deploy/version"), await read("/")];
-    if (map.status === 200)
-      throw new Error(`A stranger sees a page without a login: ${map.text.slice(0, 200)}`);
+    const [version, map, state] = [await read("/deploy/version"), await read("/"), await read("/api/state")];
+    for (const { status, text } of [map, state])
+      if (status === 200) throw new Error(`A stranger sees a page without a login: ${text.slice(0, 200)}`);
+    const atLogin = [map, state].every(
+      ({ status, to }) => status === 302 && /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\//.test(to),
+    );
     // The version is one line of text.
-    const says = version.status === 200 && /^\S+\n$/.test(version.text) && map.status === 302;
-    if (says && (wanted === undefined || version.text === `${wanted}\n`))
-      if (/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\//.test(map.to)) return version.text.trim();
+    const says = version.status === 200 && /^\S+\n$/.test(version.text);
+    if (atLogin && says && (wanted === undefined || version.text === `${wanted}\n`))
+      return version.text.trim();
     if (Date.now() - start >= waitMs)
       throw new Error(
-        `${host} does not answer as it should:\n${[version, map].map((each) => `${each.status} ${each.to} ${each.text.slice(0, 200)}`).join("\n")}`,
+        `${host} does not answer as it should:\n${[version, map, state].map((each) => `${each.status} ${each.to} ${each.text.slice(0, 200)}`).join("\n")}`,
       );
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }

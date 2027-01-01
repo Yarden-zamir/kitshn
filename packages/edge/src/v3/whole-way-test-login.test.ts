@@ -5,7 +5,7 @@ import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { chromium } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { ACCOUNT_NAME, TestAccount } from "../../scripts/test-account.ts";
-import { LOGIN_NAME, longer, PLAYWRIGHT, provesLogin } from "../../scripts/test-sign-in.ts";
+import { claimsOf, LOGIN_NAME, longer, PLAYWRIGHT, provesLogin } from "../../scripts/test-sign-in.ts";
 import { listen, secureServer } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
@@ -194,8 +194,16 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
 
   const said: string[] = [];
   const good = access(all);
-  const browser = await browserFor(good.answer);
-  await provesLogin(HOST, login, people, browser, (line) => said.push(line), good.get, 3_000);
+  // At first some places of Cloudflare do not know the new address yet.
+  const late = <T extends unknown[]>(times: number, answer: (...asked: T) => Promise<Response>) => {
+    let left = times;
+    return async (...asked: T) =>
+      left-- > 0 ? new Response("error code: 1042", { status: 404 }) : answer(...asked);
+  };
+  const browser = await browserFor(late(2, good.answer));
+  await provesLogin(HOST, login, people, browser, (line) => said.push(line), late(2, good.get), 3_000);
+  expect(said).toContain("  /api/state answered 404 2 times before 302.");
+  expect(said).toContain("  A changed token: refused by Cloudflare with 302.");
   expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(4);
   expect(said.join("\n")).toMatch(
     /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics/,
@@ -245,6 +253,44 @@ it("stops at a check for robots, and leaves the text and a picture of the page",
   expect(readFileSync(join(folder, "page.png")).length).toBeGreaterThan(100);
   rmSync(folder, { recursive: true });
 }, 60_000);
+
+it.each<[string, () => Response, string | RegExp]>([
+  ["a refusal of kitshn itself", () => Response.json({ ok: false }, { status: 403 }), "A FINDING"],
+  ["the map", () => Response.json({ rooms: [{}] }), "A FINDING"],
+  [
+    "a 404 for good",
+    () => new Response("error code: 1042", { status: 404, headers: { server: "cloudflare" } }),
+    /should be refused, and got 404, asked with a token that has exp, email[^]*before that: [1-9]\d* times[^]*server: cloudflare\n  body: error code: 1042$/,
+  ],
+])(
+  "tells what a login before the passkey gets: %s",
+  async (_, gets, why) => {
+    const all = await added();
+    const { answer } = access(all);
+    const early = `h.${Buffer.from(JSON.stringify({ exp: 1, email: people.owner })).toString("base64url")}.s`;
+    // Here the address of kitshn has a token already when Cloudflare asks for the passkey.
+    const browser = await browserFor(async (request) => {
+      const given = await answer(request);
+      if (new URL(request.url).host === HOST)
+        given.headers.append("set-cookie", `CF_Authorization=${early}; Path=/; Secure`);
+      return given;
+    });
+    const get = async () => gets();
+    const error = await provesLogin(HOST, all.login, people, browser, quiet, get, 1_500).catch(
+      (each: Error) => each,
+    );
+    expect((error as Error).message).toMatch(why);
+    expect((error as Error).message).not.toContain(people.owner);
+    expect((error as Error).message).not.toContain(early);
+  },
+  60_000,
+);
+
+it("says of a token only the names of its claims and its times", () => {
+  const token = `h.${Buffer.from(JSON.stringify({ email: "ana@example.com", exp: 0 })).toString("base64url")}.s`;
+  expect(claimsOf(token)).toBe("with a token that has email, exp (exp 1970-01-01T00:00:00.000Z)");
+  expect(claimsOf("broken")).toBe("with a token that nobody can read");
+});
 
 it("presses nothing at a check for robots on the way to the passkey", async () => {
   const all = await added();
