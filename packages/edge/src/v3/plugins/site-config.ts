@@ -116,7 +116,8 @@ export function refuseBorrowedHookGrants(
 
 /**
  * Refuses a webhook or button that would stop without a word: one on approvals, any that somebody could approve
- * (`instead`), and a new one that could never work (`never`). Every other one goes on as before there were approvals: each call asks whoever set it up.
+ * (`instead`), and a new one that could never work (`never`). Every other one goes on as before there were approvals:
+ * each call asks whoever set it up.
  */
 function keepsWorking(
   old: SiteEntry | undefined,
