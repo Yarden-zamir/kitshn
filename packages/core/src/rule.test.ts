@@ -6,7 +6,6 @@ import {
   evaluateAnswer,
   evaluateRule,
   evaluateWireSet,
-  keepRequirements,
   kernelRequirements,
   movedBy,
   type AnswerRequest,
@@ -174,8 +173,8 @@ describe("a share with conditions that this answer cannot say", () => {
   /** Bob holds these shares, each with these conditions. */
   const answer = (shares: readonly (readonly WireRequirement[])[], passkey = false) => {
     const wires = shares.map((_, i) => wire("w" + i, onRoom("work"), "bob", { level: "control" }));
-    const graph = buildGraph(world(wires));
-    keepRequirements(graph, new Map(shares.map((rows, i) => ["w" + i, rows])));
+    const stored = { wires, requirements: new Map(shares.map((rows, i) => ["w" + i, rows])) };
+    const graph = { ...buildGraph(world(wires)), stored };
     return evaluateRule(graph, { caller: M("bob"), passkey, requirements: app }, 0);
   };
   const two = [person("alice"), person("ci")];

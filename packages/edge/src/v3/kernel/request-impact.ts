@@ -2,7 +2,7 @@
 import {
   type AskLine,
   asTarget,
-  buildGraph,
+  rebuild,
   canonicalJson,
   cardHostnames,
   cardPort,
@@ -73,14 +73,7 @@ function side(real: Graph, shown: Graph, ageMs: number, without?: string, more?:
   const { projection } = reviewGraphs({ ...entities, members: [...review.members.values()], wires }, ageMs);
   const map = reviewGraph(shown);
   const display =
-    without === undefined && more === undefined
-      ? map
-      : buildGraph({
-          rooms: [...map.rooms.values()],
-          cards: [...map.cards.values()],
-          members: [...map.members.values()],
-          wires: add([...map.wires.values()]),
-        });
+    without === undefined && more === undefined ? map : rebuild(map, { wires: add([...map.wires.values()]) });
   return { projection, display };
 }
 

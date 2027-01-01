@@ -255,7 +255,7 @@ import {
   workloadDriver,
   afterOf,
   leavesNothing,
-  buildGraph,
+  rebuild,
   line,
   isPlaceCard,
   defaultPlaceOf,
@@ -5046,10 +5046,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
     .filter((id) => graph.members.has(id))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
   const old = "wireId" in share ? share.wireId : null;
-  return buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
+  return rebuild(graph, {
     wires: [...[...graph.wires.values()].filter(({ id }) => id !== old), ...added],
   });
 }

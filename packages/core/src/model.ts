@@ -2,6 +2,7 @@
 // Pure: no I/O. The `effect` import is type-only, so the UI bundle stays free of `effect`.
 import type { Brand } from "effect";
 import type { CardParts } from "./card.ts";
+import type { WireRequirement } from "./wire-requirements.ts";
 import { type Level, type Verifier } from "./levels.ts";
 
 export {
@@ -319,6 +320,11 @@ export interface Graph {
   readonly leavesOf: ById<MemberId, ReadonlySet<MemberId>>;
   /** The identity of each leaf that sits in one. */
   readonly identityOf: ById<MemberId, MemberId>;
+  /** Every stored share, also one that the rule of one approver cannot enforce, and what those with more ask for. */
+  readonly stored?: {
+    readonly wires: readonly Wire[];
+    readonly requirements: ReadonlyMap<string, readonly WireRequirement[]>;
+  };
 }
 
 export type Noun = "room" | "card" | "wire" | "member";

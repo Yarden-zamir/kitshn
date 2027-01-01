@@ -5,7 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
-  buildGraph,
+  rebuild,
   canUsePasskey,
   coversGrant,
   effectiveWires,
@@ -359,9 +359,7 @@ function approversOf(
 }
 /** The map with these people, and only with the shares that let somebody act alone. */
 const aloneMap = (graph: Graph, members: Members): Graph =>
-  buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
+  rebuild(graph, {
     // Whoever is deleted can still stand in a group here.
     members: [...members.values()].map((member) =>
       member.kind === "set"
