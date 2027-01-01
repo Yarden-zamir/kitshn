@@ -1653,14 +1653,14 @@ describe("wire.set grant cap", () => {
     expect(
       (await op(object, "stranger", "wire.set", wireOn("team", "bob", { ops: ["exec.*"] }))).body.ok,
     ).toBe(true);
-    // A Wire narrowed to leave exec out cannot pass exec on.
+    // A Wire narrowed to leave exec out cannot pass exec on. Another one of theirs asks, so somebody can say yes to it.
     expect(
       (await op(object, "ana", "wire.set", wireOn("kitshn", "agent", { ops: ["wire.set", "card.*"] }))).body
         .ok,
     ).toBe(true);
     expect(
-      (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["exec.*"] }))).body.error?.code,
-    ).toBe("refused");
+      (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["exec.*"] }))).body,
+    ).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(
       (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["card.move"] }))).body.ok,
     ).toBe(true);

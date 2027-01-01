@@ -133,7 +133,7 @@ import {
 
 export interface OperationHooks {
   sessions: Sessions;
-  stillValid?: Kernel["stillValid"];
+  stillValid: Kernel["stillValid"];
   stage: Kernel["stage"];
   browser?: Kernel["browser"];
   /** For a call that runs and only takes access away: a Pause does not end its approvals. */
@@ -146,8 +146,6 @@ export interface OperationHooks {
   providerLeaf?(id: string, ...args: Parameters<Source["providers"]>): MemberId | null;
 }
 export interface OperationRequest extends OperationHooks {
-  /** Whoever calls is still the one who was let in. */
-  stillValid(): boolean;
   login: Authenticated["login"];
   parentId?: string;
   /** A call of the map. Its page confirms a passkey by itself, so only an approval that is missing makes a request. */
@@ -1025,7 +1023,7 @@ export function gateSeveral(
       return isShareCall(op) && !caller.over ? projection : project(finished);
     });
   const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
-  if (hooks.stillValid?.() === false || !currentIdentity(sql, projection.identity))
+  if (!hooks.stillValid() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, {
     identity: projection.identity,
@@ -1145,8 +1143,10 @@ export function gateSeveral(
   const anew = state === "stale" && !app && others.length === 0 ? again() : null;
   if (anew) return anew;
   if (!open) throw refused({ reason: "request-closed", state });
-  const { spec } = operationReference(sql, id)!.review;
+  const { spec, instead: decides } = operationReference(sql, id)!.review;
   const same =
+    // The yes of somebody who holds too little does not stand in the way of an owner.
+    (!call.owner || decides !== undefined) &&
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
@@ -1393,13 +1393,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     prepare: (name?: string) =>
       name === undefined ? sessions.preparePlanning() : prepareCall(sessions, name),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
-      gateSeveral(
-        // A deploy checks its caller by its shares, each time.
-        { ...hooks, stillValid: hooks.stillValid ?? (() => true), login: caller.session ?? null },
-        caller,
-        call,
-        command,
-      ),
+      gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
     goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
     /** Whether a share of the caller covers this, also where nobody can say yes to it now. */

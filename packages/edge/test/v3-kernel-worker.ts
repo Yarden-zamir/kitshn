@@ -281,9 +281,19 @@ export class TestKitshnV3 extends KitshnV3 {
   }
 
   /** Only `ring` runs the alarm. Else the one that kitshn plans for itself can come between any two steps of a test. */
-  alarmsByHand = false;
-  override alarm(): Promise<void> {
-    return this.alarmsByHand ? Promise.resolve() : this.ring();
+  get alarmsByHand(): boolean {
+    return this.held !== null;
+  }
+  /** One that came meanwhile rings once they are free again, because no other follows by itself. */
+  set alarmsByHand(on: boolean) {
+    const missed = this.held?.missed === true;
+    this.held = on ? { missed } : null;
+    if (!on && missed) void this.ring();
+  }
+  private held: { missed: boolean } | null = null;
+  override async alarm(): Promise<void> {
+    if (this.held) this.held.missed = true;
+    else await this.ring();
   }
   ring(): Promise<void> {
     return this.background.track(super.alarm());

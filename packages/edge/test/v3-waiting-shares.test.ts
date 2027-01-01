@@ -162,4 +162,47 @@ describe("an approver who has to hold what the change gives", () => {
       await approvesAsPage(f, "owner", again.askId!);
       expect(await undo()).toMatchObject({ ok: true });
     });
+
+  // What a group gives is on another card than the group, so nothing that the request rests on changes.
+  for (const when of ["before", "after"])
+    scenario(
+      `the yes of somebody who holds too little does not keep an owner out: ${when} the yes`,
+      async (f) => {
+        deleteWire(f.sql, "jo");
+        f.unshare();
+        const ops = ["member.*", "change.*"];
+        putMember(f.sql, {
+          id: "lee",
+          kind: "leaf",
+          verifier: "person",
+          externalId: "lee@example.com",
+          body: {},
+        });
+        putMember(f.sql, { id: "team", kind: "set", body: { name: "Team" } });
+        addMemberEdge(f.sql, "team", "lee");
+        f.grant("app", "team", { id: "of-team", targetKind: "card", level: "view" });
+        f.grant(KITSHN_ROOM_ID, "kim", { id: "says-yes", ops });
+        f.grant("app", "kim", { id: "holds", targetKind: "card", level: "view" });
+        f.grant(KITSHN_ROOM_ID, "bot", { id: "asks", ops, asks: "kim" });
+        f.changed();
+        const leaves = { memberId: "team", kind: "set", name: "Team", remove: ["lee"] };
+        const { data } = await f.op("owner", "member.set", leaves);
+        const undo = () => f.op("bot", "change.undo", { changeId: data.changeId });
+        const { askId } = await undo();
+        const lose = () => {
+          deleteWire(f.sql, "holds");
+          f.changed();
+        };
+        if (when === "before") lose();
+        await approvesAsPage(f, "kim", askId!);
+        if (when === "after") lose();
+        const next = await undo();
+        expect(next).toMatchObject({ ok: false, askId: expect.any(String) });
+        expect(next.askId).not.toBe(askId);
+        // The same call again waits for the same owner.
+        expect((await undo()).askId).toBe(next.askId);
+        await approvesAsPage(f, "owner", next.askId!);
+        expect(await undo()).toMatchObject({ ok: true });
+      },
+    );
 });
