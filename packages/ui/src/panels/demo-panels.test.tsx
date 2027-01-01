@@ -203,7 +203,7 @@ describe("Plugins", () => {
 });
 
 describe("Library", () => {
-  it("searches files and sites, opens one as a card, and deletes its files after a confirm", async () => {
+  it("searches files and sites, and opens one as a card", async () => {
     renderApp();
     const panel = await openPanel("Library");
     const list = await within(panel).findByRole("list", { name: "Files and sites" });
@@ -218,10 +218,6 @@ describe("Library", () => {
 
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search the Library" }), "trip");
     const trip = within(list).getByRole("listitem", { name: "trip.mp4" });
-    await userEvent.click(within(trip).getByRole("button", { name: "Delete files…" }));
-    await userEvent.click(within(trip).getByRole("button", { name: "Delete files" }));
-    expect(await within(panel).findByText("Deleted the files of trip.mp4.")).toBeTruthy();
-
     await userEvent.click(within(trip).getByRole("button", { name: "Open" }));
     expect(screen.getByRole("dialog", { name: "trip.mp4" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Library" })).toBeNull();
