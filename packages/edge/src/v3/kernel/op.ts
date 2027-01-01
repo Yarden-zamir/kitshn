@@ -5243,8 +5243,11 @@ export function describeAsk(
           sql,
           [graph, shared],
           {
-            card: (id) =>
-              graph.cards.has(id) && !allSee(graph, readers, now)(cardTarget(id)) ? null : names.card(id),
+            card: (id) => {
+              const fresh = graph.cards.has(id) ? undefined : shared.cards.get(id);
+              if (!allSee(fresh ? shared : graph, readers, now)(cardTarget(id))) return null;
+              return fresh ? said`${cardTitle(fresh)}` : names.card(id);
+            },
             member: (id) => (graph.members.has(id) ? names.member(id) : memberText(shared, id)),
           },
           now,
