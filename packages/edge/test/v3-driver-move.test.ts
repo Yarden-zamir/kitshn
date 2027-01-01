@@ -1788,6 +1788,8 @@ describe("Site release recovery", () => {
       kitshn.online.add("box");
       kitshn.account.fail = "/deployments";
     });
+    // One that came while they were held is gone, and no other follows by itself.
+    await runInDurableObject(stub(object), (kitshn) => kitshn.alarm());
     expect(await finish(object, ana, next)).toBe("cleanup");
     await runInDurableObject(stub(object), (kitshn) => {
       kitshn.online.delete("box");
