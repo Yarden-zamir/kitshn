@@ -598,7 +598,10 @@ it("says where nobody can register a passkey, and that kitshn keeps the App Laun
   const found = (state: "foreign" | "again" | null) =>
     only("passkey_enrollment", healthIssues(input({ enrollment: state && { state, policy } })));
   const [foreign] = found("foreign");
-  expect(foreign).toMatchObject({ when: "now", name: "New passkeys cannot be registered" });
+  expect(foreign).toMatchObject({
+    when: "now",
+    text: expect.stringContaining("whom no policy there allows"),
+  });
   expect(foreign!.advice.steps[0]).toContain(`add the policy "${policy}"`);
   const [again] = found("again");
   expect(again).toMatchObject({

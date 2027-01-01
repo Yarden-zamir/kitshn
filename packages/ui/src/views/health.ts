@@ -1653,12 +1653,12 @@ const enrollmentIssues = ({ enrollment }: HealthInput): Issue[] => {
         issue({
           ...shared,
           when: "now",
-          name: "New passkeys cannot be registered",
-          text: "Your team has an App Launcher of its own, and it does not let in everybody who needs a passkey here.",
+          name: "Some people may not register a passkey",
+          text: "Your team has an App Launcher of its own. People whom no policy there allows cannot register a passkey.",
           detail:
             "Whoever has a passkey already gets in as before. kitshn never changes an App Launcher that it did not make.",
           advice: look(
-            `In Cloudflare, open Access controls, Access settings, App Launcher, and add the policy "${policy}". kitshn keeps its list of people.`,
+            `In Cloudflare, open Access controls, Access settings, App Launcher, and add the policy "${policy}". It allows whoever needs a passkey here, and kitshn keeps its list of people. Or remove your App Launcher, if nothing else needs it: kitshn then makes one.`,
             "kitshn looks once a day, and this entry is gone then.",
           ),
         }),

@@ -2056,9 +2056,10 @@ opens)
   ;;
 foreign)
   say ""
-  say "ONE STEP IS LEFT, or whoever has no passkey yet does not get in, you included:"
+  say "ONE STEP IS LEFT. People whom no policy of your App Launcher allows cannot register a passkey, and that can be you."
   say "  Cloudflare dashboard, Zero Trust, Access controls, Access settings, App Launcher, Manage:"
-  say "  add the policy \"kitshn passkey enrollment\". kitshn keeps its list of people."
+  say "  add the policy \"kitshn passkey enrollment\". It allows whoever needs a passkey here, and kitshn keeps its list of"
+  say "  people. Or remove your App Launcher, if nothing else needs it: kitshn then makes one within a day."
   say "Then register a passkey or a security key at https://$TEAM/AddMfaDevice (K-1206), and open https://$KITSHN_HOST."
   ;;
 older)

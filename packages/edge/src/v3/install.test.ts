@@ -1126,9 +1126,7 @@ describe("where the owner registers the first passkey", () => {
     const { status, stdout, stderr } = end(freshRoutes, { launcher: "foreign", error: null });
     expect(status, stderr).toBe(0);
     expect(stdout).toContain("kitshn does not change it");
-    expect(stdout).toContain(
-      "ONE STEP IS LEFT, or whoever has no passkey yet does not get in, you included:",
-    );
+    expect(stdout).toContain("People whom no policy of your App Launcher allows cannot register a passkey");
     expect(stdout).toContain('add the policy "kitshn passkey enrollment"');
   });
   it("says what Cloudflare refused, and only a new kitshn ends as failed", () => {

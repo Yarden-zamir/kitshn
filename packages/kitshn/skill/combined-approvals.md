@@ -26,7 +26,7 @@ If you skip a step, the new version does not start and changes none of your data
 
 If your share needs a passkey, open `https://<team>.cloudflareaccess.com/AddMfaDevice` with the team name of your kitshn, which stands in the address of its login page. Confirm your email and add a **Security key** or **Biometrics**. kitshn lets exactly the people in whose share needs a passkey. A new share counts there after about a minute.
 
-kitshn turns on the App Launcher of Cloudflare for this and keeps it on. If your team has one of its own, kitshn never changes it. Then add the policy `kitshn passkey enrollment` to it once, in Cloudflare under **Access controls → Access settings → App Launcher**. kitshn keeps its list of people.
+kitshn turns on the App Launcher of Cloudflare for this and keeps it on. If your team has one of its own, also one that you turned on by hand for an older kitshn, kitshn never changes it. People whom no policy there allows cannot register a passkey. So add the policy `kitshn passkey enrollment` to it once, in Cloudflare under **Access controls → Access settings → App Launcher**. kitshn keeps its list of people. Or remove your App Launcher, if nothing else needs it: kitshn then makes one within a day.
 
 ## If the passkey login does not work
 
