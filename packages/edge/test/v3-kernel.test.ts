@@ -235,6 +235,8 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
       headers: {
         [TEST_OBJECT_HEADER]: object,
         [TEST_IDENTITY_HEADER]: JSON.stringify({ ...identityOf(who), passkeyApp }),
+        // These tests are about what somebody asks for.
+        ...(path.startsWith("/op/") ? { "x-kitshn-no-ask": "0" } : {}),
         ...Object.fromEntries(new Headers(init.headers)),
       },
     }),

@@ -85,7 +85,7 @@ const asks = (name: string): Before => ({
 });
 const lee = (name: string): Before => ({ ...asks(name), by: "lee" });
 
-/** Where a share asks before a read, it opens a request as every call does. The rows of `jobs` and `vault get` show it. */
+/** With a reason, a read asks as every call does. The rows of `jobs`, `vault get` and `domains check` show it. */
 const READS = "It only reads.";
 const HERE = "It changes only this computer.";
 const MACHINE = "It needs a machine that is online.";
@@ -156,11 +156,11 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
     },
   ],
   "vault set": [{ run: (me) => `vault set box-${me} KEY`, there: holdsKey, leaves: 1 }],
-  "vault get": [{ run: (me) => `vault get box-${me} KEY`, says: /^from stdin$/ }],
+  "vault get": [{ run: (me) => `vault get box-${me} KEY --intent why`, says: /^from stdin$/ }],
   "vault delete": [{ run: (me) => `vault delete box-${me} KEY`, there: holdsKey, leaves: 0 }],
-  jobs: [{ run: (me) => `jobs act-${me}`, says: /^$/, answers: { sam: "done" } }],
+  jobs: [{ run: (me) => `jobs act-${me} --intent why`, says: /^$/, answers: { sam: "done" } }],
   // To add or remove a domain needs an account at Cloudflare.
-  domains: [{ run: () => "domains check free.example.com", says: /is a domain of kitshn/ }],
+  domains: [{ run: () => "domains check free.example.com --intent why", says: /is a domain of kitshn/ }],
   limits: [
     { run: (me) => `limits page-${me} --per-minute 3`, there: page(() => '"perMinute":3'), leaves: true },
   ],
