@@ -11,32 +11,41 @@ import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 const HIDDEN = "people whom you do not see";
 const MARK = "\u0003([^\u0003]+)\u0003";
 /** One of a list, such as `Ann (control)`. */
-const ITEM = `${MARK}( \\([^()]*\\))?`;
+const ITEM = `${MARK}( \\([^()\u0003]*\\))?`;
 const RUN = new RegExp(`${ITEM}(?:(?:, | and )${ITEM})*`, "g");
 const [EDGE, THEN] = ["\u0004", "\u0005"];
 const COUNT = new RegExp(`${EDGE}([^${THEN}]*)${THEN}([^${EDGE}]*)${EDGE}`, "g");
-/** Fills the names in. `asks`: for whoever asks, who reads no more than on their own map. */
-export function filled<T>(
-  page: T,
-  graph: Graph,
-  viewer: MemberId,
-  asks: boolean,
-  now: number,
-  people: Readonly<Record<string, string>> = {},
-): T {
-  if (!/\\u000[34]/.test(JSON.stringify(page))) return page;
-  const shown = shownGraph(graph, viewer, now);
-  const nameOf = nameIn(shown, shown.members);
-  const seen =
-    asks && !holdsTopRoom(graph, viewer, READ_MAP, now)
-      ? new Set<string>(visibleGraph(reviewGraph(graph), viewer, now, graph).members.map(({ id }) => id))
-      : null;
-  const nameFor = (id: string) =>
-    seen && !seen.has(id)
+/**
+ * Fills the names in for this reader. `asks`: for whoever asks, who reads no more than on their own map. Many requests
+ * share one reader, so it looks at the map once.
+ */
+export function namesFor(graph: Graph, viewer: MemberId, now: number) {
+  const read = () => {
+    const shown = shownGraph(graph, viewer, now);
+    const all = [...shown.members.values()].map(({ name }) => name);
+    const twice = new Set(all.filter((name, at) => all.indexOf(name) !== at));
+    const own = holdsTopRoom(graph, viewer, READ_MAP, now)
       ? null
-      : shown.members.has(id as MemberId)
-        ? nameOf(id).text
-        : showValue(people[id] ?? id);
+      : new Set<string>(visibleGraph(reviewGraph(graph), viewer, now, graph).members.map(({ id }) => id));
+    return { shown, twice, own, clear: nameIn(shown, shown.members) };
+  };
+  let map: ReturnType<typeof read> | undefined;
+  return <T>(page: T, asks: boolean, people: Readonly<Record<string, string>> = {}): T =>
+    /\\u000[34]/.test(JSON.stringify(page)) ? fill(page, nameFor(asks, people)) : page;
+
+  function nameFor(asks: boolean, people: Readonly<Record<string, string>>) {
+    const { shown, twice, own, clear } = (map ??= read());
+    const seen = asks ? own : null;
+    return (id: string): string | null => {
+      if (seen && !seen.has(id)) return null;
+      const name = shown.members.get(id as MemberId)?.name;
+      return name !== undefined && twice.has(name) ? clear(id).text : showValue(name ?? people[id] ?? id);
+    };
+  }
+}
+
+/** `nameFor`: null for somebody whom the reader does not see. */
+function fill<T>(page: T, nameFor: (id: string) => string | null): T {
   /** Sorted here, because the place of a hidden name would tell something about it. `whole`: what stands there for whoever sees all of them. */
   const list = (items: string, whole: string | null = null) => {
     const all = [...items.matchAll(new RegExp(ITEM, "g"))].map(([, id, more = ""]) => {
@@ -52,7 +61,7 @@ export function filled<T>(
       ? `${known.slice(0, -1).join(", ")} and ${known.at(-1)}`
       : known.join(", ");
   };
-  const fill = (text: string) =>
+  const filled = (text: string) =>
     text
       .replace(COUNT, (_, all: string, count: string) => list(all, count))
       .replace(RUN, (run) => list(run))
@@ -66,7 +75,7 @@ export function filled<T>(
       .replace(new RegExp(`(${HIDDEN}.*): ${HIDDEN}$`), "$1")
       .replace(/^people(?= whom)/, "People");
   /** Two lines about two hidden people read alike, and would count them. */
-  const once = (lines: readonly (string | { readonly text: string })[]) => {
+  const distinct = (lines: readonly (string | { readonly text: string })[]) => {
     const said = new Set<string>();
     return lines.filter((each) => {
       const text = typeof each === "string" ? each : each.text;
@@ -75,29 +84,22 @@ export function filled<T>(
   };
   return JSON.parse(JSON.stringify(page), (key, value: unknown) =>
     typeof value === "string"
-      ? fill(value)
+      ? filled(value)
       : key === "effects" || key === "lines"
-        ? once(value as never)
+        ? distinct(value as never)
         : value,
   ) as T;
 }
 
 /** `shownRequest`, with the names. */
 export function requestFor(graph: Graph, viewer: MemberId, now: number) {
-  const show = shownRequest(graph, viewer, now);
+  const [show, names] = [shownRequest(graph, viewer, now), namesFor(graph, viewer, now)];
   return <V extends RequestView>({
     people,
     ...view
   }: V & Pick<Hides, "typed"> & { people?: Readonly<Record<string, string>> }) => {
     const { text, effects, decision, command } = view;
-    const page = filled(
-      { text, effects, decision, command },
-      graph,
-      viewer,
-      view.caller === viewer,
-      now,
-      people,
-    );
+    const page = names({ text, effects, decision, command }, view.caller === viewer, people);
     return show({ ...view, ...(JSON.parse(JSON.stringify(page)) as typeof page) } as unknown as V &
       Pick<Hides, "typed">);
   };

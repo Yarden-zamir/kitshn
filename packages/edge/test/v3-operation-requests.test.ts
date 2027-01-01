@@ -20,7 +20,7 @@ import { changeIdentity } from "./change-identity.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { filled } from "../src/v3/kernel/request-names.ts";
+import { namesFor } from "../src/v3/kernel/request-names.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
   NO_ASK_HINT,
@@ -599,14 +599,15 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
   };
   /** As whoever decides reads it. */
   const says = (id: string) =>
-    filled(
+    namesFor(
+      loadGraph(sql),
+      member("owner"),
+      Date.now(),
+    )(
       JSON.parse(
         sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one().frozen,
       ) as { text: string; effects: string[]; decision: { headline: string | null } },
-      loadGraph(sql),
-      member("owner"),
       false,
-      Date.now(),
     );
   return { call, yes, says };
 }

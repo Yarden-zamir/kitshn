@@ -85,7 +85,7 @@ import {
   readOnce,
   type RecipePart,
 } from "./operation-references.ts";
-import { filled, requestFor } from "./request-names.ts";
+import { namesFor, requestFor } from "./request-names.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow } from "./ask-names.ts";
 import { targetText } from "./crowd.ts";
@@ -1595,7 +1595,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           const sees = [...cards, ...rooms].some((each) => each.id === targetId);
           return whole && !passkey && sees && !owns(false) && owns(true)
             ? {
-                text: `take back the request to ${filled(spec.text, loadGraph(sql), memberId, true, now, spec.people)}`,
+                text: `take back the request to ${namesFor(loadGraph(sql), memberId, now)(spec.text, true, spec.people)}`,
                 requirements: [all],
               }
             : result;

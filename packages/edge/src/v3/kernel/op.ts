@@ -363,7 +363,7 @@ import {
 } from "./standing.ts";
 import { actingPage, asIfSaid, actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
 import { marked, stored } from "./request-marks.ts";
-import { filled } from "./request-names.ts";
+import { namesFor } from "./request-names.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
 import { placeName, quietWays } from "./quiet-ways.ts";
 import { CapabilityError } from "./capability-error.ts";
@@ -3739,12 +3739,9 @@ function confirmAtPage(
   );
   if (kept(open)) return sayYes();
   const { command, requirements } = spec;
-  const { text, decision } = filled(
+  const { text, decision } = namesFor(graph, memberId, now)(
     { text: spec.text, decision: decisionOf(spec) },
-    graph,
-    memberId,
     true,
-    now,
     spec.people,
   );
   askAtPage(
