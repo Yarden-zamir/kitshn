@@ -617,6 +617,24 @@ describe("what the panel says of a share that waits", () => {
     ).toBeTruthy();
   });
 });
+it("says what the share of one app gives in words, and offers only its removal", async () => {
+  const ops = ["app.run.app-shop-777-prod@0a1b_access"];
+  const identity = identityFixture();
+  const { open, click, read } = fixture();
+  const answer = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => {
+    const said = await answer(query);
+    if (said.kind !== "card") return said;
+    return { ...said, wires: said.wires.map((each) => (each.id === direct.id ? { ...each, ops } : each)) };
+  });
+  open(graph, { ...identity, wires: new Map(identity.wires).set(direct.id, { ...direct, ops }) });
+  expect(await screen.findByText(/run the code of one app/)).toBeTruthy();
+  expect(document.body.textContent).not.toContain("app-shop-777");
+  await click(/^bob/);
+  expect(screen.getByText(/kitshn made this share with the yes to one app/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review removal" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Review access" })).toBeNull();
+});
 it("reviews the call that it sends, also for a share with an empty list of conditions", async () => {
   const identity = identityFixture();
   const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;

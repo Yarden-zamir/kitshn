@@ -34,6 +34,7 @@ import {
   AT_PAGE,
   screenOf,
   askedMember,
+  isAppRight,
 } from "@kitshn/core/client";
 import { Address } from "../primitives/Address.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
@@ -104,7 +105,7 @@ const COMMON_OPS = ["exec.run", "compose.logs", "deploy.start", "secrets.read.*"
 /** The op names to offer: the common ones and every op that a Wire of the graph names. */
 export function opSuggestions(graph: Graph): string[] {
   const named = [...graph.wires.values()].flatMap((wire) => wire.ops ?? []);
-  return [...new Set([...COMMON_OPS, ...named])].sort();
+  return [...new Set([...COMMON_OPS, ...named])].filter((op) => !isAppRight(op)).sort();
 }
 
 /** Whether any leaf of `who` can prove a passkey (guardrail 1: only a person can). */
@@ -676,11 +677,18 @@ export function WireEditor(props: WireEditorProps) {
       </div>
     );
   const holder = wire ? graph.members.get(wire.who) : undefined;
-  if (wire && (props.canEdit === false || !holder || !canAssignMember(holder))) {
+  const ofApp = wire?.ops?.some(isAppRight) === true;
+  if (wire && (ofApp || props.canEdit === false || !holder || !canAssignMember(holder))) {
     return (
       <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
         {props.currentAccess}
         {!props.review && <strong>{memberName(wire.who)}</strong>}
+        {ofApp && (
+          <p className="matrix-note">
+            kitshn made this share with the yes to one app, so only its removal is here. The next deploy of
+            the app asks again.
+          </p>
+        )}
         <div className="matrix-actions">{dismiss}</div>
       </div>
     );

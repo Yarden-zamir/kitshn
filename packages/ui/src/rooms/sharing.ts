@@ -15,6 +15,7 @@ import {
   type Wire,
   AT_PAGE,
   AT_PAGE_NAME,
+  scopeWords,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
 import { gateOf } from "./impact.ts";
@@ -69,7 +70,7 @@ export function limits(graph: Graph, wire: Limits) {
   // `asks` names only the first of several.
   const all = (wire.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
   return [
-    wire.ops?.join(", "),
+    wire.ops?.map(scopeWords).join(", "),
     all.length > 1
       ? "Approval by " + approverList(all as MemberId[], (id) => nameOf(graph, id))
       : wire.asks === AT_PAGE

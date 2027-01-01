@@ -226,6 +226,61 @@ describe("the builds of a repository", () => {
     expect(attic()).toContain(`["app.before.${id}"]`);
     expect(attic().join()).not.toContain("first_access");
   });
+  scenario(
+    "whoever looks at the access of the machine and of the keys sees it, in each way, and can end it",
+    async (f) => {
+      begin(f);
+      const machine = {
+        clientId: "first-1a2b.access",
+        key: { kind: "public", publicKey: "x", fingerprint: "first" },
+      };
+      putCard(f.sql, card("attic", { roomId: "shed", capabilities: { place: { machine } } }));
+      f.changed();
+      await f.approve("owner", (await deploy(f)).askId);
+      expect(await deploy(f)).toMatchObject({ ok: true });
+      const { id } = f.sql.exec<{ id: string }>(ID).one();
+      const right = `app.run.${id}@first-1a2b_access`;
+      const read = { _passive: true } as const;
+      for (const [on, op] of [
+        [{ cardId: "attic" }, right],
+        [{ cardId: "signing" }, "app.keys." + id],
+        [{ roomId: "shed" }, right],
+      ] as const) {
+        // An agent, and a person with their login.
+        const plain = await f.op("owner", "state.access", { ...read, ...on });
+        const signed = await f.own("owner", "state.access", { ...read, ...on });
+        for (const answer of [plain, signed]) {
+          expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+          expect(JSON.stringify(answer.data)).toContain(op);
+        }
+        // Both answers have the same shape. Only a login learns the number of the map, and what its passkey could show.
+        const { revision: _, ...data } = signed.data;
+        expect(data).toEqual(plain.data);
+      }
+      // Nobody writes such a right by hand, and nobody changes one.
+      const wireId = `w:attic:app.run.${id}`;
+      const share = {
+        targetKind: "card",
+        targetId: "attic",
+        who: "shop",
+        level: "control",
+        ops: [right],
+      } as const;
+      const conditions = { asks: null, needsPasskey: false, endsAt: null };
+      for (const each of [null, wireId])
+        expect(await f.own("owner", "wire.set", { wireId: each, ...share, ...conditions })).toMatchObject({
+          ok: false,
+          error: { code: "invalid" },
+        });
+      const call = { op: "wire.delete", input: { wireId } };
+      const { effects } = await f.identity<{ effects: string[] }>("owner", "sharing/review", {
+        viewer: "owner",
+        call,
+      });
+      expect(effects).toEqual(["acme/shop loses this share: control on attic, run the code of one app."]);
+      expect(await f.own("owner", "wire.delete", { wireId })).toMatchObject({ ok: true });
+    },
+  );
   scenario("once: they do not start by themselves", async (f) => {
     begin(f);
     const { askId } = await deploy(f);

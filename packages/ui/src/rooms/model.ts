@@ -32,6 +32,7 @@ import {
   type Wire,
   cardLook,
   type PlainWireSet,
+  scopeWords,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
 import {
@@ -76,7 +77,7 @@ export const wiresBelowTop = (graph: Graph, target: Target): Wire[] =>
 export const opsLabel = (ops: readonly string[]) => {
   if (ops.includes(EVERY_OP)) return "every op";
   const [only] = ops;
-  return ops.length === 1 && only !== undefined ? only : `${ops.length} ops`;
+  return ops.length === 1 && only !== undefined ? scopeWords(only) : `${ops.length} ops`;
 };
 
 const COMPACT_KINDS = new Set(["file", "page", "folder"]);

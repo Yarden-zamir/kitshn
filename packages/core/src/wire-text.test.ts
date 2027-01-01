@@ -34,6 +34,12 @@ it("says all operations only when the requirements do not limit them", () => {
   expect(operations([approval("a")])).toBe("All operations at this level");
   expect(operations([approval("a"), approval("b")])).toBe("Operations limited by its requirements");
   expect(operations([approval("a"), approval("b")], ["card.set_tags"])).toBe("card.set_tags");
+  // A right that kitshn gives an app names it by IDs, which say nothing to a person.
+  expect(
+    operations([], ["app.run.app-shop-1-prod@0a1b_access", "app.before.a", "app.keys.a", "exec.run"]),
+  ).toBe(
+    "run the code of one app, ask to run the code of one app, give the builds of one app all keys, exec.run",
+  );
 });
 
 it("adds the id when two members share a name", () => {

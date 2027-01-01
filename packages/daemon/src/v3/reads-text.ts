@@ -1,7 +1,7 @@
 // The terminal text of `kitshn state`, `kitshn plugins` and `kitshn inspect`: short, aligned lines that an agent or a
 // person scans without the JSON. `--json` prints the op answer instead.
 import type { Diagnostics, PluginsList, StateSummary } from "@kitshn/edge/reads";
-import { approverText } from "@kitshn/core/client";
+import { approverText, scopeWords } from "@kitshn/core/client";
 import { askLine, machineFacts, machineText as stateOf, nameWithId, safeText } from "kitshn/v3";
 
 type Wire = StateSummary["rooms"][number]["wires"][number];
@@ -20,7 +20,7 @@ const asksText = ({ asks, self }: Pick<Wire, "asks" | "self">, members: Readonly
 function wireText(wire: Wire, members: ReadonlyMap<string, string>): string {
   return [
     `${safeText(wire.whoName || wire.who)} ${wire.level}`,
-    wire.ops === null ? "" : ` (${wire.ops.join(", ")})`,
+    wire.ops === null ? "" : ` (${wire.ops.map(scopeWords).join(", ")})`,
     wire.needsPasskey ? " passkey" : "",
     asksText(wire, members),
     wire.endsAt === null ? "" : ` until ${time(wire.endsAt)}`,
@@ -177,7 +177,7 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
       "grants",
       card.grants.map(
         (grant) =>
-          `${safeText(grant.name || grant.leafId)} (${grant.verifier}) ${grant.level}${grant.ops === null ? "" : ` (${grant.ops.join(", ")})`}${asksText(grant, members)} via ${nameWithId(targets.get(grant.on), grant.on)}`,
+          `${safeText(grant.name || grant.leafId)} (${grant.verifier}) ${grant.level}${grant.ops === null ? "" : ` (${grant.ops.map(scopeWords).join(", ")})`}${asksText(grant, members)} via ${nameWithId(targets.get(grant.on), grant.on)}`,
       ),
     );
     section(lines, "cloudflare", diagnosis.cloudflare.map(cfText));

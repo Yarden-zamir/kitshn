@@ -16,6 +16,7 @@ import {
   type Wire,
   AT_PAGE,
   AT_PAGE_NAME,
+  scopeWords,
 } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
 import {
@@ -115,7 +116,7 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
   return [
     named(w.who),
     w.level,
-    w.ops?.join(", ") ?? "unrestricted",
+    w.ops?.map(scopeWords).join(", ") ?? "unrestricted",
     ...(conditions.length ? conditions : ["no requirements"]),
     w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
   ].join(" · ");

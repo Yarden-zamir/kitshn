@@ -4623,9 +4623,11 @@ function selfCheckedRefusal(
   return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
-function pluginResult(call: PreparedCall, output: unknown): OpOutcome {
+const pluginResult = ({ op }: PreparedCall, output: unknown) => answerOf(op, output);
+/** Every answer of such an operation goes through this, whoever calls. */
+export function answerOf({ output: schema }: Pick<PluginOp, "output">, output: unknown): OpOutcome {
   // Encoding drops every field that the output schema does not name, so a handler cannot leak more than it declares.
-  const data = Schema.encodeUnknownSync(call.op.output as Schema.Codec<unknown, unknown>)(output);
+  const data = Schema.encodeUnknownSync(schema as Schema.Codec<unknown, unknown>)(output);
   return { result: { ok: true, data }, events: [] };
 }
 

@@ -532,6 +532,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  answerOf,
   NO_CHANGE,
   unchanged,
   commit,
@@ -1219,7 +1220,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     waits: looked.waits || map !== looked.map,
                   }),
                 };
-          return { result: { ok: true, data }, events: [] };
+          return answerOf(this.registry().ops.get(name)!.op, data);
         }
         // It reads what is there and asks nobody.
         if (requestsPassive(input, name)) return this.op(caller, name, input, body, requestId);
