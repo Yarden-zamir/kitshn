@@ -19,6 +19,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { checkView } from "../src/v3/kernel/commit-checks.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { pruneAsks } from "../src/v3/kernel/ask-prune.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Holds, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { restartOf } from "../src/v3/kernel/run-restarts.ts";
@@ -152,6 +153,25 @@ describe("an event that runs something by itself on the approvals of several peo
     });
     // The spec itself never shows the request.
     expect(JSON.stringify((await seen(f)).spec)).not.toContain(request);
+  });
+
+  scenario("goes on after the days of History, and its request stays until it ends", async (f) => {
+    ready(f);
+    const { id, request } = await approved(f);
+    const requests = () =>
+      f.sql
+        .exec("SELECT id FROM request_parents")
+        .toArray()
+        .map((row) => row["id"]);
+    // Much later, the daily clean-up looks at each request that ended so long ago.
+    f.sql.exec("UPDATE request_parents SET closed_at=closed_at-?", 400 * 24 * HOUR);
+    pruneAsks(f.sql, Date.now());
+    expect(requests()).toEqual([request]);
+    expect(tag(f)).toEqual({ deliveries: 1, skipped: 0 });
+    expect(await claim(f)).toMatchObject({ handler: { kind: "command", run: "make release" } });
+    expect(await f.op("bot", "subscriptions.delete", { subscriptionId: id })).toMatchObject({ ok: true });
+    pruneAsks(f.sql, Date.now());
+    expect(requests()).toEqual([]);
   });
 
   scenario("costs two rows more at each event and each heartbeat than an ordinary one", async (f) => {

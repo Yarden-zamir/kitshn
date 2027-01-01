@@ -87,7 +87,14 @@ export const holdsNeed = (
   now: number,
 ): boolean =>
   approved.has(canonicalJson(need)) ||
-  evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict === "run";
+  // It runs with nobody at a page, so a yes to this change is none for the share of the caller (as in `checkActions`).
+  evaluateRule(graph, { caller, passkey: false, page: undefined, requirements: [need] }, now).verdict ===
+    "run";
+/** Whether their share asks the person at the page for this. Nobody is there later, so it would never hold. */
+export const asksAtPage = (graph: Graph, caller: MemberId, need: Requirement, now: number): boolean => {
+  const rule = evaluateRule(graph, { caller, passkey: false, page: undefined, requirements: [need] }, now);
+  return rule.verdict === "refuse" && rule.reason === "missing" && rule.missing[0]?.atPage !== undefined;
+};
 
 /** From now on this request keeps these Actions running, and no sweep deletes it. */
 export const standsFor = (sql: SqlStorage, id: string, all: readonly StandingNeeds[]) =>
