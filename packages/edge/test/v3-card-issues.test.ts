@@ -399,7 +399,7 @@ describe("the push of a new issue (K-1907)", () => {
       tag: "issue:claude:manager.logged_out",
       title: "An issue on Claude seats needs attention",
       body: "",
-      path: "/",
+      path: "/#health",
     });
     expect(JSON.stringify(account)).not.toMatch(/anthropic|yarden|claude_max|revoked/);
     expect(issuePushPayload("claude", "Claude seats", issue("manager.quota_low"))).toMatchObject({
