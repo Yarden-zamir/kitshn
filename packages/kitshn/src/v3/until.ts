@@ -7,6 +7,8 @@ const HOURS: Readonly<Record<string, number>> = { h: 1, d: 24, w: 168 };
 const EXACT =
   /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
+const DATE = /^\d{4}-\d\d-\d\d$/;
+
 /** The next `day` here that is not over yet at `now`, at the given time or at its last second. */
 function nextDay(day: number, time: readonly [number, number] | null, now: number): number {
   const today = new Date(now);
@@ -32,23 +34,24 @@ export function endTime(typed: string, now: number): number {
   const named = /^([a-z]+)(?: +([01]?\d|2[0-3]):([0-5]\d))?$/.exec(text);
   const day = named ? DAYS.findIndex((each) => each === named[1] || each.slice(0, 3) === named[1]) : -1;
   if (day >= 0) return nextDay(day, named![2] ? [Number(named![2]), Number(named![3])] : null, now);
-  const time = Date.parse(value);
+  // Without a zone this is the time here.
+  const time = Date.parse(DATE.test(value) ? `${value}T23:59:59` : value);
   // Date.parse accepts invalid calendar dates and silently rolls them into the next month.
   if (
-    !EXACT.test(value) ||
+    !(EXACT.test(value) || DATE.test(value)) ||
     !Number.isFinite(time) ||
     time <= now ||
     new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)
   )
     return usage(
-      'Use a future --until time: 3d, friday, "friday 18:00", or an exact time with a time zone, such as 2035-01-01T12:00Z.',
+      'Use a future --until time: 3d, friday, "friday 18:00", a date such as 2035-01-01, or an exact time with a time zone, such as 2035-01-01T12:00Z.',
     );
   return time;
 }
 
-/** What to change in a command before it runs again: later, `3d` or a day may mean another time. null: nothing. */
+/** What to change in a command before it runs again: later, `3d` or `friday` may mean another time. null: nothing. */
 export const exactUntil = (typed: string | undefined, endsAt: number | null): string | null =>
-  typed === undefined || endsAt === null || EXACT.test(typed.trim())
+  typed === undefined || endsAt === null || EXACT.test(typed.trim()) || DATE.test(typed.trim())
     ? null
     : `with --until ${new Date(endsAt).toISOString()} instead of --until ${JSON.stringify(typed)}`;
 

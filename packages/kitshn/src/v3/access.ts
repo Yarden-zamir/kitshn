@@ -16,6 +16,8 @@ import {
   type VisibleState,
   type Wire,
   AT_PAGE,
+  UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
 import { pickNamed } from "./common.ts";
@@ -196,16 +198,18 @@ export function machineOf(text: string): string | null {
   return name === "" ? usage("Name the machine, such as machine:attic.") : name;
 }
 
-/** The Member ID of a repository, or null when `text` is no full one. The server decides, also for a hidden one. */
-export const repositoryId = (text: string) =>
-  /^repo:[\w.-]+\/[\w.-]+$/i.test(text) ? text.toLowerCase() : null;
+/** The full ID of a Member or a repository, or null when `text` is none. The server decides, also for a hidden one. */
+export const memberIdOf = (text: string) =>
+  /^(?:repo:[\w.-]+\/[\w.-]+|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(text)
+    ? text.toLowerCase()
+    : null;
 const NAME_REPOSITORY = "Name a repository in full: repo:owner/name.";
 
 /** `missing`: what to say when nothing has this name; by default how to find the ID. */
 export function exact(state: VisibleState, kind: "card" | "member", text: string, missing?: string) {
-  // Before the names, so that nobody gets the share by taking the name of a repository.
-  const repository = kind === "member" ? repositoryId(text) : null;
-  if (repository !== null) return repository;
+  // Before the names, so that nobody gets the share by taking the ID of somebody else as a name.
+  const id = kind === "member" ? memberIdOf(text) : null;
+  if (id !== null) return id;
   const match = findTargets(state, { kind, text }).exact;
   if (!match || match.kind !== kind) {
     // Several of one name: this names them all.
@@ -222,10 +226,22 @@ export function exact(state: VisibleState, kind: "card" | "member", text: string
       );
     return fail(
       missing ??
-        `Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.${kind === "member" ? " " + NAME_REPOSITORY : ""}`,
+        (kind === "member"
+          ? `You see no Member with this name. Use the full Member ID, or list those you see with kitshn ls --kind member. ${NAME_REPOSITORY}`
+          : "Choose an exact visible card ID with kitshn ls --kind card."),
     );
   }
   return match.id;
+}
+
+/** What to say about the people of a change whom the caller does not see. Leave out whoever the share names already. */
+export function unseenIn(
+  members: VisibleState["members"],
+  { who, asks }: { readonly who?: string | undefined; readonly asks?: string | null | undefined },
+): readonly string[] {
+  const hidden = (id: string | null | undefined) =>
+    typeof id === "string" && id !== AT_PAGE && !members?.some((member) => member.id === id);
+  return [...(hidden(who) ? [UNSEEN_RECIPIENT] : []), ...(hidden(asks) ? [UNSEEN_APPROVER] : [])];
 }
 
 export function grantInput<C extends string, M extends string>(

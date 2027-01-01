@@ -5,6 +5,8 @@ import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
 import {
   CHANGED_SINCE_READ,
+  UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
   refusalSentence,
   refusalText,
   type Refusal,
@@ -998,6 +1000,28 @@ it("requires explicit consent and verifies personal grants and revocations witho
   const revoke = await f.preview(["revoke", "made"]);
   expect(await f.run(revoke), f.err.join(" ")).toBe(0);
   expect(f.commits[1]).toMatchObject({ op: "wire.delete", input: { wireId: "made" } });
+});
+it("reviews a share with a Member whom the person does not see, and says so", async () => {
+  const f = sharingFixture();
+  const out: string[] = [];
+  const say = { ...f.io, out: (text: string) => void out.push(text) };
+  const group = "591adfbf-3a98-4754-8e5c-ed4096d7f2b4";
+  const grant = (who: string) => [
+    "access",
+    "grant",
+    "book",
+    who,
+    "--level",
+    "use",
+    "--permanent",
+    "--preview",
+  ];
+  expect(await runCli([...grant(group), "--approver", group], say), f.err.join(" ")).toBe(0);
+  expect(f.reviews.at(-1)).toMatchObject({ call: { op: "wire.set", input: { who: group } } });
+  expect(out).toEqual(expect.arrayContaining([UNSEEN_RECIPIENT, UNSEEN_APPROVER]));
+  out.length = 0;
+  expect(await runCli(grant("sam"), say), f.err.join(" ")).toBe(0);
+  expect(out.join()).not.toContain("You do not see");
 });
 it("sends the very call that it reviewed", async () => {
   const f = sharingFixture();

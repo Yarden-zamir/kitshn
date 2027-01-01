@@ -8,8 +8,6 @@ import {
   approverText,
   normalizeWireRequirements,
   type PolicyWire,
-  UNSEEN_APPROVER,
-  UNSEEN_RECIPIENT,
   parseWireRequirements,
   type BuiltinOutput,
   UNSEEN_PERSON,
@@ -20,7 +18,14 @@ import {
   AT_PAGE_NAME,
 } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
-import { executeAccess, parseAccess, resolveAccess, type AccessCommand, type AccessFlags } from "./access.ts";
+import {
+  executeAccess,
+  parseAccess,
+  resolveAccess,
+  unseenIn,
+  type AccessCommand,
+  type AccessFlags,
+} from "./access.ts";
 import type { OpClient } from "./client.ts";
 import { shareAccess } from "./access-share.ts";
 import { AskedError, EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
@@ -272,6 +277,11 @@ async function personalAccess(
     // A span such as 1h means another time later, and so another share.
     const exact = command.kind === "revoke" ? null : exactUntil(flags.until, command.change.endsAt ?? null);
     line(person.member + " on " + person.origin + " · " + person.installation);
+    if (!("delete" in wire)) {
+      const asks = wire.requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))[0];
+      const named = command.kind !== "revoke" && command.change.approver ? asks : null;
+      unseenIn(state.members, { who: before ? undefined : wire.who, asks: named }).forEach(line);
+    }
     for (const [at, effect] of effects.entries()) {
       line(effect);
       const detail = details[at];
@@ -385,12 +395,11 @@ export async function access(
       const named = namesOf(state.members);
       line(state.viewerId + " on " + new URL(client.server).origin);
       if (before) line("Previous " + before.id + " · " + conditions(before, named));
-      if (op === "wire.set" && !before) {
-        const sees = (id: string) => state.members?.some((member) => member.id === id) === true;
-        if (!sees(input.who)) line(UNSEEN_RECIPIENT);
-        if (typeof input.asks === "string" && input.asks !== AT_PAGE && !sees(input.asks))
-          line(UNSEEN_APPROVER);
-      }
+      if (op === "wire.set")
+        unseenIn(
+          state.members,
+          before ? { asks: input.asks === before.asks ? null : input.asks } : input,
+        ).forEach(line);
       line(
         op === "wire.set"
           ? "Proposed · " + conditions(input as Parameters<typeof conditions>[0], named)
