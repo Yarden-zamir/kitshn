@@ -20,7 +20,11 @@ export interface Thing {
   readonly path: string;
 }
 const isMarker = ({ kind, name }: Thing) => kind === "KV namespace" && name === MARKER;
-/** What an account can hold, in the order in which it goes: kitshn itself first, or it makes the rest again. */
+/**
+ * What kitshn can make in an account, in the order in which it goes: kitshn itself first, or it makes the rest again.
+ * "Empty" means only these. Nobody looks for anything else, such as D1, Queues, Pages and buckets of another
+ * jurisdiction, and the script leaves it alone.
+ */
 const KINDS = [
   ["Worker", "workers/scripts", "id", "id"],
   ["application", "access/apps", "name", "id"],
@@ -81,7 +85,7 @@ export class TestAccount {
     const answer = (await response.json().catch(() => ({}))) as {
       success?: boolean;
       result?: unknown;
-      result_info?: { total_pages?: number };
+      result_info?: { total_count?: number; cursor?: string };
       errors?: { message: string }[];
     };
     if (!answer.success)
@@ -95,14 +99,19 @@ export class TestAccount {
   }
   async #all(path: string): Promise<Row[]> {
     const rows: Row[] = [];
+    let next = "";
     for (let page = 1; ; page++) {
-      const { result, result_info } = await this.#answer("GET", `${path}?page=${page}&per_page=50`);
+      const { result, result_info } = await this.#answer("GET", `${path}?page=${page}&per_page=50${next}`);
       // R2 puts its list one level deeper.
       const list = Array.isArray(result) ? result : (result as { buckets?: Row[] } | null)?.buckets;
       // An answer that is no list must never look like an empty account.
       if (!list) throw new Error(`${path} gave no list.`);
       rows.push(...list);
-      if (page >= (result_info?.total_pages ?? 1)) return rows;
+      // Not every list says how many pages it has, and the one of R2 goes on with a cursor.
+      const { total_count: total, cursor } = result_info ?? {};
+      if (total === undefined ? !cursor : rows.length >= total) return rows;
+      if (list.length === 0) throw new Error(`${path} gave ${rows.length} of ${total ?? "more"}.`);
+      next = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
     }
   }
 
@@ -156,6 +165,9 @@ export class TestAccount {
     for (;;) {
       const objects = (await this.#call("GET", `${bucket}/objects?per_page=1000`)) as { key: string }[];
       if (objects.length === 0) return;
+      // In a URL these two name the folder above, so a DELETE would hit something else.
+      const odd = objects.find(({ key }) => key === "." || key === "..");
+      if (odd) throw new Error(`The bucket holds an object called "${odd.key}". Delete it by hand.`);
       for (const { key } of objects)
         await this.#call("DELETE", `${bucket}/objects/${encodeURIComponent(key)}`);
     }

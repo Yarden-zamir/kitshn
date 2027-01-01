@@ -89,6 +89,41 @@ it.each([
   expect(cloudflare.writes).toEqual([]);
 });
 
+it.each([
+  ["namespaces", true],
+  ["buckets", true],
+  ["buckets", false],
+])("finds something unknown behind the first page of %s too, with a total: %s", async (what, total) => {
+  const all = Array.from({ length: 51 }, (_, n) => {
+    const name = n === 50 ? "notes" : `kitshn-${n}`;
+    return { id: name, name, title: name };
+  });
+  if (what === "buckets") await (await open()).mark();
+  else all[0] = { id: "m", name: MARKER, title: MARKER };
+  const before = cloudflare.writes.length;
+  const account = await open();
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    const { pathname, searchParams } = new URL(input);
+    if (init?.method !== "GET" || !pathname.endsWith("/" + what)) return real(input, init);
+    // As Cloudflare documents them: neither says how many pages there are, and only R2 has a cursor.
+    const from =
+      what === "buckets" ? Number(searchParams.get("cursor")) : (Number(searchParams.get("page")) - 1) * 50;
+    const rows = all.slice(from, from + 50);
+    return Response.json({
+      success: true,
+      result: what === "buckets" ? { buckets: rows } : rows,
+      result_info: {
+        per_page: 50,
+        ...(total && { total_count: 51 }),
+        ...(what === "buckets" && from === 0 && { cursor: "50" }),
+      },
+    });
+  }) as typeof fetch;
+  await expect(account.clean(quiet).finally(() => void (globalThis.fetch = real))).rejects.toThrow('"notes"');
+  expect(cloudflare.writes.slice(before)).toEqual([]);
+});
+
 it("never empties a kitshn that this script did not install, whatever its name and ID say", async () => {
   // Somebody's own kitshn, in an account that passes the hard stop.
   const installed = await cloudflare.install({});
@@ -102,6 +137,16 @@ it("never empties a kitshn that this script did not install, whatever its name a
   expect(cloudflare.writes.slice(before).filter((write) => !write.startsWith("PUT"))).toEqual([]);
   expect((await cloudflare.map("ana@example.com")).status).toBe(200);
 }, 180_000);
+
+it.each([".", ".."])("deletes nothing in a bucket with an object called %s", async (key) => {
+  const account = await open();
+  await account.mark();
+  await fetch(`${cloudflare.url}/accounts/acc/r2/buckets`, { method: "POST", body: "{}" });
+  await (await cloudflare.bucket()).put("a", "a");
+  await (await cloudflare.bucket()).put(key, "odd");
+  await expect(account.clean(quiet)).rejects.toThrow(`an object called "${key}"`);
+  expect(cloudflare.writes.filter((write) => write.startsWith("DELETE"))).toEqual([]);
+});
 
 it("goes on where an earlier clean-up stopped, because the marker goes last", async () => {
   const account = await open();
