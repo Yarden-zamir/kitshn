@@ -423,12 +423,6 @@ export class LocalCloudflare {
       this.secrets.clear();
       return answer(null);
     }
-    const other = new RegExp(`^${script}/([^/]+)$`).exec(path)?.[1];
-    if (other !== undefined && other !== "kitshn" && method === "PUT") {
-      await request.arrayBuffer();
-      this.lists["scripts"]!.push({ id: other });
-      return answer({ id: other });
-    }
     if (path === `${script}/kitshn` && method === "PUT") {
       const before = this.beforeUpload;
       this.beforeUpload = null;

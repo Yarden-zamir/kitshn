@@ -1,7 +1,6 @@
 import { rmSync } from "node:fs";
-import { decodeJwt, createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ACCOUNT_NAME, look, TestAccount } from "../../scripts/test-account.ts";
+import { ACCOUNT_NAME, look, MARKER, TestAccount } from "../../scripts/test-account.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 /** The script for the real test account (`scripts/test-account.ts`), here against an account on this computer. */
@@ -13,13 +12,16 @@ afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
 
 let cloudflare: LocalCloudflare;
 const quiet = () => {};
-const open = (id = "acc") => TestAccount.open("token", id, cloudflare.url);
+const open = (id = "acc", token = "cfat_token") => TestAccount.open(token, id, cloudflare.url);
 beforeEach(async () => {
   cloudflare = (await new LocalCloudflare(release.tarball, "acc", HOST).start()).becomeNew(ACCOUNT_NAME);
 });
 afterEach(() => cloudflare.stop());
 
 describe("the hard stop", () => {
+  it("refuses the token of a person", async () => {
+    await expect(open("acc", "token")).rejects.toThrow("not one that an account owns");
+  });
   const answers = (path: string, result: unknown) => {
     const real = globalThis.fetch;
     globalThis.fetch = (async (input: string, init?: RequestInit) =>
@@ -30,9 +32,22 @@ describe("the hard stop", () => {
   };
   const ours = { id: "acc", name: ACCOUNT_NAME };
   it.each([
-    ["another ID", "other", "/none", null, "belongs to another account"],
+    ["another ID", "other", "/none", null, "does not belong to the account"],
+    [
+      "another account behind it",
+      "acc",
+      "/accounts",
+      [{ id: "b", name: ACCOUNT_NAME }],
+      "reaches another account",
+    ],
     ["no ID", "", "/none", null, "is missing"],
-    ["the token of a person", "acc", "/user/tokens/verify", { status: "active" }, "belongs to a person"],
+    [
+      "a token that this account does not know",
+      "acc",
+      "/accounts/acc/tokens/verify",
+      null,
+      "does not belong",
+    ],
     ["two accounts", "acc", "/accounts", [ours, { id: "b", name: "b" }], "reaches 2 accounts"],
     ["another name", "acc", "/accounts", [{ id: "acc", name: "Home" }], "its name is not"],
     ["a domain", "acc", "/zones", [{ id: "zone" }], "it has a domain"],
@@ -43,34 +58,24 @@ describe("the hard stop", () => {
   });
 });
 
-it("installs kitshn from nothing, with its own login, and leaves the account empty", async () => {
+it("installs kitshn from nothing, and leaves the account empty", async () => {
   const account = await open();
   expect(await account.list()).toEqual([]);
-  const { runKey, host } = await account.addLogin();
+  await account.mark();
+  await expect(account.mark()).rejects.toThrow("not empty");
   const { PATH: _, ...settings } = await account.settings(release.dir);
   const { status, text } = await cloudflare.install(settings);
   expect(status, text).toBe(0);
-  expect(text).not.toContain(runKey);
-  expect(host).toBe("kitshn-test-login.studio.workers.dev");
-
-  // Each application with a login offers the one of the run too.
-  const login = cloudflare.lists["identity_providers"]!.find((each) => each["type"] === "oidc")!;
-  const people = cloudflare.lists["apps"]!.filter(
-    (app) => (app["allowed_idps"] as string[] | undefined)?.length,
-  );
-  expect(people.length).toBeGreaterThan(1);
-  for (const app of people) expect(app["allowed_idps"], String(app["name"])).toContain(login.id);
   expect((await cloudflare.map("ana@example.com")).status).toBe(200);
   await (await cloudflare.bucket()).put("files/a", "a");
 
   const gone: string[] = [];
   await account.clean((line) => gone.push(line));
   expect(gone[0]).toBe("goes: Worker kitshn");
-  expect(gone).toContain("goes: login method kitshn test login");
   expect(gone).toContain("goes: login method kitshn Email one-time code");
-  expect(gone.at(-1)).toBe("The account is empty.");
+  expect(gone.slice(-2)).toEqual([`goes: KV namespace ${MARKER}`, "The account is empty."]);
   expect(await account.list()).toEqual([]);
-}, 120_000);
+}, 180_000);
 
 it.each([
   ["apps", { id: "x", name: "Wiki" }, 'application "Wiki"'],
@@ -84,74 +89,43 @@ it.each([
   expect(cloudflare.writes).toEqual([]);
 });
 
+it("never empties a kitshn that this script did not install, whatever its name and ID say", async () => {
+  // Somebody's own kitshn, in an account that passes the hard stop.
+  const installed = await cloudflare.install({});
+  expect(installed.status, installed.text).toBe(0);
+  const before = cloudflare.writes.length;
+  const account = await open();
+  await expect(account.clean(quiet)).rejects.toThrow(
+    'did not install the kitshn here, so nothing went: Worker "kitshn"',
+  );
+  await expect(account.mark()).rejects.toThrow("not empty");
+  expect(cloudflare.writes.slice(before).filter((write) => !write.startsWith("PUT"))).toEqual([]);
+  expect((await cloudflare.map("ana@example.com")).status).toBe(200);
+}, 180_000);
+
+it("goes on where an earlier clean-up stopped, because the marker goes last", async () => {
+  const account = await open();
+  await account.mark();
+  cloudflare.lists["policies"]!.push({ id: "p", name: "kitshn machines" });
+  cloudflare.lists["apps"]!.push({ id: "a", name: "kitshn admin" });
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    if (init?.method === "DELETE" && input.endsWith("/policies/p")) throw new Error("connection lost");
+    return real(input, init);
+  }) as typeof fetch;
+  await expect(account.clean(quiet).finally(() => void (globalThis.fetch = real))).rejects.toThrow(
+    "connection lost",
+  );
+  expect((await account.list()).map(({ name }) => name)).toEqual(["kitshn machines", MARKER]);
+  await account.clean(quiet);
+  expect(await account.list()).toEqual([]);
+});
+
 it("leaves what Cloudflare itself made, and a tunnel that is gone already", async () => {
   cloudflare.lists["apps"]!.push({ id: "l", name: "App Launcher", type: "app_launcher" });
   cloudflare.lists["cfd_tunnel"]!.push({ id: "t", name: "kitshn box", deleted_at: "2027-01-01" });
   await (await open()).clean(quiet);
   expect(cloudflare.writes).toEqual([]);
-});
-
-describe("the login without a person", () => {
-  /** What Cloudflare Access does with a provider, by its documentation: three requests, and the seal of the answer. */
-  async function signIn(key: string | null, change: (code: string) => string = (code) => code) {
-    const sent: { url: string; form: FormData }[] = [];
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (input: string, init?: RequestInit) => {
-      if (init?.body instanceof FormData) sent.push({ url: input, form: init.body });
-      return real(input, init);
-    }) as typeof fetch;
-    const account = await open();
-    const { runKey, host } = await account.addLogin().finally(() => void (globalThis.fetch = real));
-    const { bindings } = JSON.parse(await (sent[0]!.form.get("metadata") as Blob).text()) as {
-      bindings: { name: string; text: string }[];
-    };
-    const env = Object.fromEntries(bindings.map(({ name, text }) => [name, text]));
-    // @ts-expect-error A Worker of plain JavaScript.
-    const provider = (await import("../../scripts/test-login.js")).default as {
-      fetch(request: Request, env: object): Promise<Response>;
-    };
-    const config = cloudflare.lists["identity_providers"]!.at(-1)!["config"] as Record<string, string>;
-    const ask = new URL(config["auth_url"]!);
-    const callback = "https://team.cloudflareaccess.com/cdn-cgi/access/callback";
-    const query = {
-      client_id: "kitshn-test",
-      redirect_uri: callback,
-      state: "s",
-      nonce: "n",
-      response_type: "code",
-    };
-    ask.search = String(new URLSearchParams(query));
-    const headers = { "x-test-key": key ?? runKey, "x-test-email": "ana@example.com" };
-    const page = await provider.fetch(new Request(ask, { headers }), env);
-    if (page.status !== 302) return page.status;
-    const back = new URL(page.headers.get("location")!);
-    expect([back.origin + back.pathname, back.searchParams.get("state")]).toEqual([callback, "s"]);
-    const form = {
-      code: change(back.searchParams.get("code")!),
-      client_secret: config["client_secret"]!,
-      grant_type: "authorization_code",
-    };
-    const body = new URLSearchParams({ ...form, client_id: "kitshn-test", redirect_uri: callback });
-    const given = await provider.fetch(new Request(config["token_url"]!, { method: "POST", body }), env);
-    if (given.status !== 200) return given.status;
-    const { id_token } = (await given.json()) as { id_token: string };
-    const keys = (await (
-      await provider.fetch(new Request(config["certs_url"]!), env)
-    ).json()) as JSONWebKeySet;
-    expect(JSON.stringify(keys)).not.toContain('"d"');
-    await jwtVerify(id_token, createLocalJWKSet(keys), {
-      issuer: `https://${host}`,
-      audience: "kitshn-test",
-    });
-    return decodeJwt(id_token);
-  }
-  it("tells Access who the run says it is", async () => {
-    expect(await signIn(null)).toMatchObject({ email: "ana@example.com", nonce: "n" });
-  });
-  it("lets nobody in without the key of the run, or with a changed code", async () => {
-    expect(await signIn("another key")).toBe(403);
-    expect(await signIn(null, (code) => code.slice(0, -4) + "AAAA")).toBe(400);
-  });
 });
 
 it("looks at the new kitshn as a stranger, and fails when the map is open", async () => {
