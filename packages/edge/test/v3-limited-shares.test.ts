@@ -25,6 +25,7 @@ import { ASKS as ON_PURPOSE, NO_ASK_HINT, type PluginRun } from "../src/v3/kerne
 import { deployRequests } from "../src/v3/kernel/operation-requests.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { policyAccess } from "../src/v3/kernel/introspect.ts";
+import { mcpTools } from "../src/v3/kernel/mcp.ts";
 import { OWN_SHARES } from "../src/v3/kernel/passes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -729,6 +730,7 @@ async function whomEachAsks(by: "an agent" | "a person") {
       };
       const { login, plugins } = await signedIn(storage);
       const registry = plainRegistry(storage);
+      const tools = mcpTools(contracts(storage).registry);
       const how = by === "a person" ? { ...plugins, login } : await withRequests(storage);
       for (const name of Object.keys(contracts(storage).all)) {
         const own = { compose: "compose", site: "site", "cf-app": "worker", place: "m1" };
@@ -743,6 +745,12 @@ async function whomEachAsks(by: "an agent" | "a person") {
         if (quiet && "askId" in outcome.result) {
           expect(quiet.result, name).toMatchObject({ ok: false, error: { code: "approval", canAsk: true } });
           quietReads.add(name);
+          // The answer over MCP names the argument, so the tool has it. `v3-reads-ask-on-purpose` has one with `asksFor`.
+          const tool = tools.find((each) => each.name === name);
+          if (tool)
+            expect(Object.keys((tool.inputSchema as { properties: object }).properties), name).toContain(
+              "_intent",
+            );
         } else if (quiet) expect(quiet.result, name).toEqual(outcome.result);
         const rows = sql.exec<{ who: string }>(
           "SELECT json_extract(requirement,'$.label') AS who FROM request_rows ORDER BY 1",

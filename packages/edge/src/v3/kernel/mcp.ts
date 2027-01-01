@@ -182,7 +182,8 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
         description: op.description,
         read: op.read !== undefined,
         passive: op.passive,
-        canAsk: op.read === "rule",
+        // One that checks its caller itself asks only for what it names there, such as `secrets.list`.
+        canAsk: op.read === "rule" || op.asksFor !== undefined,
       }),
     ),
 ];

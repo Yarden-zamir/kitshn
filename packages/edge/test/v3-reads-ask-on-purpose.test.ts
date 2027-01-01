@@ -44,6 +44,18 @@ describe("a read", () => {
         }
       ).result.structuredContent;
     const quiet = await call();
+    // The answer names the argument, so the tool has it.
+    const tools = await f.post(
+      "bot",
+      "/mcp",
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    );
+    const { result } = await tools.json<{
+      result: { tools: { name: string; inputSchema: { properties: object } }[] };
+    }>();
+    expect(result.tools.find(({ name }) => name === KEYS[0])!.inputSchema.properties).toHaveProperty(
+      "_intent",
+    );
     expect(quiet).toMatchObject({ ok: false, error: { code: "approval", canAsk: true } });
     expect(quiet.error!.message).toMatch(
       /nobody was asked\. To ask, call the same tool again with _intent: "<why>"\.$/,
