@@ -13,8 +13,6 @@ import {
   higherLevel,
   line,
   type AskLine,
-  type AskNames,
-  type Said,
   type CapabilityKey,
   type CardId,
   type ChangeId,
@@ -57,7 +55,7 @@ import {
   sweep,
   tradeOnce,
 } from "./join.ts";
-import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
+import { gainersOf, joinRows, memberLines, withMembers, type Reads } from "./member-page.ts";
 import { type Giver, moreThanHeld } from "./gives.ts";
 import { behindCode, commit, pauseModeOf } from "./op.ts";
 import { hex, readBody } from "./parity.ts";
@@ -268,12 +266,6 @@ function forgetServiceToken(writer: Writer, leafId: MemberId): void {
   };
 }
 
-/** A Member that not everybody who reads the page sees has its ID for a name. */
-function memberName(names: AskNames, graph: Graph, id: string): Said {
-  const seen = names.member(id);
-  return seen.text === id ? seen : nameIn(reviewGraph(graph), graph.members)(id);
-}
-
 /** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need control on the top Room, as `member.set`. */
 export function devicePlugin(config: DevicePluginConfig): Plugin {
   const { storage, publish } = config;
@@ -312,7 +304,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         headline:
           ({ name, identityId, memberSetId }) =>
           (names) => {
-            const member = (id: string) => memberName(names, loadGraph(sql), id);
+            const member = (id: string) => names.member(id);
             return (
               identityId !== undefined
                 ? said`Pair ${name} as ${member(identityId)}`
@@ -409,7 +401,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         headline:
           ({ memberId }) =>
           (names) =>
-            said`Remove ${memberName(names, wholeGraph(sql), memberId)}`.text,
+            said`Remove ${names.member(memberId)}`.text,
         oneTimeReview:
           ({ memberId }, _binding, caller) =>
           (reads) =>

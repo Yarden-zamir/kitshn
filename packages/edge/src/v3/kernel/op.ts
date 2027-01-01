@@ -7,6 +7,7 @@ import { keepsSettings } from "./repo-settings.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import {
+  UNSEEN,
   ACCESS_WINDOW_MS,
   ageLabel,
   methodLabel,
@@ -412,6 +413,7 @@ import { CallRefused, digest, Refused } from "../identity/session.ts";
 import type { ReviewedCall } from "../sharing/adapter.ts";
 import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
+  memberText,
   cardTitle,
   combinedRequirements,
   namedGraph,
@@ -5070,8 +5072,27 @@ export function describeAsk(
   const finished = after && withTitles(after, titles);
   // The page of a deploy says all of it itself. In any other, a name shows only to who may see it. Whoever approves a
   // share reads who gets it: without the name it would only be an ID.
+  const given = [
+    ...[call.requestedWire, call.wireChange].flatMap((wire) => (wire ? [wire.who, wire.asks] : [])),
+    ...(call.share ? peopleOf(call.share) : []),
+  ];
+  const alsoAsks = readers.some((id) => leavesOf(graph, id).has(caller.memberId));
   const plain =
-    readers.length > 0 && !isShareCall(call.op) ? askNames(sql, graph, readers, now, caller.memberId) : null;
+    readers.length > 0 && (!isShareCall(call.op) || alsoAsks)
+      ? askNames(
+          sql,
+          graph,
+          readers,
+          now,
+          caller.memberId,
+          undefined,
+          // Who gets it stands in the call itself.
+          isShareCall(call.op)
+            ? (id) =>
+                given.includes(id as MemberId) ? memberText(shownGraph(graph, readers, now), id) : UNSEEN
+            : undefined,
+        )
+      : null;
   const shown = shownGraph(graph, readers, now);
   const known = plain ? namedGraph(shown, plain) : shown;
   const ask = call.page ? { ...call, ...call.page(graph, known) } : call;
@@ -5132,7 +5153,9 @@ export function describeAsk(
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
-    text: named ? named(names) : (ask.text as string),
+    text: named
+      ? named(askNames(sql, graph, readers, now, caller.memberId, asked, () => UNSEEN))
+      : (ask.text as string),
     ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     ...(ask.found?.now ? { passing: ask.found.now.map(({ text }) => text) } : {}),
@@ -5214,7 +5237,7 @@ export function describeAsk(
           {
             card: (id) =>
               graph.cards.has(id) && !allSee(graph, readers, now)(cardTarget(id)) ? null : names.card(id),
-            member: (id) => names.member(id),
+            member: (id) => (graph.members.has(id) ? names.member(id) : memberText(shared, id)),
           },
           now,
         )

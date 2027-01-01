@@ -1,6 +1,9 @@
 // What a change of people says to whoever approves it, and who gets more by it. `member.set`, `member.delete` and
 // `device.invite` share it, for one approver as for several.
 import {
+  OTHERS,
+  UNSEEN,
+  withoutUnseen,
   type ById,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -41,7 +44,15 @@ import { allSee, askNames } from "./ask-names.ts";
 import { approvalsOf, permission, requirementsOf } from "./asks.ts";
 import { FEW } from "./crowd.ts";
 import { movedLogin, type RowPatch } from "./changes.ts";
-import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
+import {
+  memberText,
+  cardTitle,
+  findLeaf,
+  nameOf,
+  namedGraph,
+  reviewGraph,
+  serviceTokenIdOf,
+} from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
@@ -67,6 +78,8 @@ export function named(
   most?: number,
 ): Said | null {
   const all = [...new Set(ids)];
+  const names = withoutUnseen(all.map(name));
+  if (names.at(-1) === OTHERS) return said`${names}`;
   if (most === undefined && all.length > SHOWN) return said`${all.length} ${many}`;
   const known = all.filter(shows);
   const shown = known.slice(0, most ?? SHOWN).map((id) => said`${name(id)}${after(id)}`);
@@ -83,7 +96,7 @@ export function behind(
   shows: (id: string) => boolean = () => true,
 ): readonly AskLine[] {
   const all = [...new Set(ids)];
-  if (all.length <= SHOWN) return [];
+  if (all.length <= SHOWN || withoutUnseen(all.map(name)).at(-1) === OTHERS) return [];
   const known = all.filter(shows).map(name);
   const hidden = all.length - known.length;
   return known.length === 0
@@ -115,11 +128,11 @@ export function readsOf(
   { op, readers, caller }: { op: string; readers: MemberId | readonly MemberId[]; caller: MemberId },
   now: number,
 ): Reads {
-  // Of a group of approvers, only the ones who can give this approval read what it does.
+  // Of a group of approvers, only the ones who can give this approval read what it does. Whoever confirms it reads it too.
   const leaves = [readers]
     .flat()
     .flatMap((id) => [...leavesOf(graph, id)])
-    .filter((leaf) => holdsTopRoom(graph, leaf, op, now));
+    .filter((leaf) => leaf === caller || holdsTopRoom(graph, leaf, op, now));
   // Whoever manages all Members sees them all, with their addresses.
   const manages = leaves.length > 0 && leaves.every((leaf) => holdsTopRoom(graph, leaf, "member.set", now));
   return {
@@ -162,7 +175,7 @@ export const shareTerms = (graph: Graph, wires: Iterable<Wire>, sees: Sees): rea
     .filter((wire) => sees(targetOf(graph, wire.targetId)))
     .map((wire) =>
       line.detail(
-        said`${placeName(graph)(wire.targetId)} through ${nameOf(graph, wire.who)}: `.text +
+        said`${placeName(graph)(wire.targetId)} through ${memberText(graph, wire.who)}: `.text +
           permission(graph, wire),
       ),
     );
@@ -428,7 +441,7 @@ function stopLines(
         ]),
     ...groups.flatMap((id) => {
       const parts = of(id).filter(({ whole }) => !whole);
-      const less = new Set(parts.map((each) => each.id)).size;
+      const less = parts.map((each) => each.id);
       const wires = [...wiresIn(of(id))];
       const each = wires.map((wire) =>
         approversOf(
@@ -440,11 +453,11 @@ function stopLines(
       );
       const rest = each[0]!.all.filter((login) => each.every(({ all }) => all.includes(login)));
       return [
-        ...(less === 0
+        ...(less.length === 0
           ? []
           : [
               line.power(
-                said`${name(id)} has ${many(less, "person", "people")} less to approve requests for: ${placesOf(graph, [...wiresIn(parts)], sees)!}`
+                said`${name(id)} has ${sizeOf(less, name)} less to approve requests for: ${placesOf(graph, [...wiresIn(parts)], sees)!}`
                   .text,
               ),
             ]),
@@ -462,7 +475,7 @@ function stopLines(
       .filter((wire) => sees(targetOf(graph, wire.targetId)))
       .map((wire) =>
         line.detail(
-          said`No longer approves for ${placeName(graph)(wire.targetId)}: requests of ${nameOf(graph, wire.who)}`
+          said`No longer approves for ${placeName(graph)(wire.targetId)}: requests of ${memberText(graph, wire.who)}`
             .text,
         ),
       ),
@@ -578,6 +591,7 @@ export const nameIn =
   (id: string): Said => {
     const member = members.get(id);
     const known = graph.members.has(id);
+    if (memberText(graph, id) === UNSEEN) return UNSEEN;
     const name = known ? nameOf(graph, id) : (member?.name ?? "");
     // A device that is not there yet has nothing else.
     if (!(known || id === NEW) || !isUnclear(graph, id, name)) return said`${name}`;
@@ -619,13 +633,18 @@ const allOf = (ids: readonly MemberId[], name: (id: string) => Said, words: Said
     : said`${words}: ${ids.map(name)}`.text;
 const eachOf = (ids: readonly MemberId[], most: number, name: (id: string) => Said): readonly AskLine[] =>
   ids.length > most ? ids.map((id) => line.detail(said`Joins: ${name(id)}`.text)) : [];
+/** "3 people", where everybody who reads it may know who they are. */
+const sizeOf = (ids: Iterable<string>, name: (id: string) => Said): Said => {
+  const names = withoutUnseen([...new Set(ids)].map(name));
+  return names.at(-1) === OTHERS ? OTHERS : many(names.length, "person", "people");
+};
 /** `Crew (3 people)`, so that nobody takes a group for one of them. */
 const sized =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
     const name = nameIn(graph, members)(id);
     if (members.get(id)?.kind !== "set") return name;
-    return said`${name} (${many(loginsOf(members, id as MemberId).length, "person", "people")})`;
+    return said`${name} (${sizeOf(loginsOf(members, id as MemberId), nameIn(graph, members))})`;
   };
 /** Who gets the power, for each group that gets it too. Nobody approves it for somebody whom the page only counts. */
 function insideOf({ graph, after }: Pick<Plan, "graph" | "after">, ids: readonly MemberId[]) {
@@ -641,7 +660,7 @@ function insideOf({ graph, after }: Pick<Plan, "graph" | "after">, ids: readonly
               inside,
               who,
               inside.length > NAMED
-                ? said`In ${who(id)} now are ${inside.length} people`
+                ? said`In ${who(id)} now are ${sizeOf(inside, who)}`
                 : said`In ${who(id)} now`,
             ),
       ),
@@ -752,7 +771,8 @@ const dutyLines = (graph: Graph, duties: readonly Wire[], sees: Sees): readonly 
     .filter((wire) => sees(targetOf(graph, wire.targetId)))
     .map((wire) =>
       line.detail(
-        said`Approves for ${placeName(graph)(wire.targetId)}: requests of ${nameOf(graph, wire.who)}`.text,
+        said`Approves for ${placeName(graph)(wire.targetId)}: requests of ${memberText(graph, wire.who)}`
+          .text,
       ),
     );
 
@@ -994,7 +1014,7 @@ export function undoLines(
       [leaves, said`Take out of ${name(member.id)}`],
     ] as const) {
       if (ids.length === 0) continue;
-      add(said`${says}: ${ids.length > SHOWN ? said`${ids.length} ${oneOf("people")}` : allBy(ids, name)}`);
+      add(said`${says}: ${ids.length > SHOWN ? sizeOf(ids, name) : allBy(ids, name)}`);
       lines.push(...behind(says, ids, name));
     }
   }
@@ -1014,8 +1034,10 @@ export function saysInRed(map: Graph, finished: Graph, now: number): (grant: Gra
 }
 
 /** `Ann, Ben and Cleo` */
-const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said =>
-  ids.length < 2 ? said`${ids.map(name)}` : said`${ids.slice(0, -1).map(name)} and ${name(ids.at(-1)!)}`;
+const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said => {
+  const names = withoutUnseen(ids.map(name));
+  return names.length < 2 ? said`${names}` : said`${names.slice(0, -1)} and ${names.at(-1)!}`;
+};
 
 export const TIMES = { full: utcTime, clock: utcTime };
 /** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
@@ -1024,8 +1046,7 @@ export function changeWords(map: Graph, finished: Graph, summary: string): Said 
   const { graph: old, before: after, after: before } = undone(map, finished);
   const graph = reviewGraph(map);
   const name = (id: string) => (graph.members.has(id) ? nameIn(graph, after) : nameIn(old, before))(id);
-  const several = (ids: readonly MemberId[]) =>
-    ids.length > 2 ? oneOf(`${ids.length} people`) : allBy(ids, name);
+  const several = (ids: readonly MemberId[]) => (ids.length > 2 ? sizeOf(ids, name) : allBy(ids, name));
   const away = gone(before, after);
   const changed = differences(before, after);
   const [first] = changed;
@@ -1095,7 +1116,7 @@ export function memberLines(
   graph: Graph,
   caller: MemberId,
   input: MemberChange,
-  { sees, shown }: Reads,
+  { sees, shown, map }: Reads,
   now: number,
 ): readonly AskLine[] {
   const plan = planOf(sql, shown(graph), input);
@@ -1218,7 +1239,13 @@ export function memberLines(
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
     ...appsEnd(sql, plan.before, plan.after, now),
     ...(others.length > 0
-      ? [line.change(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
+      ? [
+          line.change(
+            // Whoever only manages devices reads how many there are.
+            said`Goes on for the same person: ${map ? named(others, old, ["login", "logins"])! : many(others.length, "login")}`
+              .text,
+          ),
+        ]
       : []),
     ...(member?.kind === "identity"
       ? [

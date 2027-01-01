@@ -1,5 +1,8 @@
 // The bridge from the v3 store (plain string ids) to a validated `@kitshn/core` Graph (branded ids).
 import {
+  UNSEEN,
+  said,
+  Said,
   isRecord,
   AT_PAGE,
   AT_PAGE_NAME,
@@ -304,8 +307,12 @@ export function withLogin(graph: Graph, login: LeafMember, homes: readonly Membe
   });
 }
 
+const unseen = new WeakSet<object>();
+/** The name of a Member on a map for readers (`namedGraph`), for a line. */
+export const memberText = (graph: Graph, id: string): Said =>
+  unseen.has(graph.members.get(id) ?? {}) ? UNSEEN : said`${nameOf(graph, id)}`;
 /**
- * `reviewGraph` for lines that several people read: `seen` gives each name, or the id where one of them may not see it.
+ * `reviewGraph` for lines that several people read: `seen` gives each name, or what stands in its place where one of them may not see it.
  * Like that one, it never decides. `before`: the map before the change that gives `graph`. Whoever approves a new thing, or
  * one that comes back, may read its name.
  */
@@ -324,8 +331,10 @@ export function namedGraph(
       [...all].map(([id, each]) => {
         if (!old.has(id)) return [id, each];
         // Every line puts the quotes around a name itself.
-        const shown = seen[is](id).text.replace(showValue(each.name), () => each.name);
-        return [id, { ...each, name: shown }];
+        const { text } = seen[is](id);
+        const named = { ...each, name: text.replace(showValue(each.name), () => each.name) };
+        if (text === UNSEEN.text) unseen.add(named);
+        return [id, named];
       }),
     );
   return {

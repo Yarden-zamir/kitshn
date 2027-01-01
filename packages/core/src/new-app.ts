@@ -1,7 +1,7 @@
 // What the page of a new app says, whoever approves it: one person, who can still change its Room, its shares and its
 // machine there, or several, who read exactly one choice. The page and the Worker call this with the choice of the
 // moment, so both say the same. No `effect` here, because the page imports it.
-import { Said, said, type AskNames } from "./ask-inputs.ts";
+import { UNSEEN, withoutUnseen, Said, said, type AskNames } from "./ask-inputs.ts";
 import { line, type AskLine } from "./ask.ts";
 import type { Level, MemberId } from "./model.ts";
 
@@ -108,12 +108,14 @@ export function newAppPage(
     const more = wire.open && wire.whoKind !== "everyone" ? " That includes anyone without a login." : "";
     return { open: wire.open, text: text + more };
   });
-  // Whom somebody who reads this may not see only counts.
-  const known = app.inherited.slice(0, INHERITED_SHOWN).flatMap(({ id, level, limited }) => {
-    const name = names.member(id);
-    return name.text === id ? [] : [said`${name} (${said`${level}`}${limited ? said`, limited` : said``})`];
-  });
-  const more = app.inherited.length - known.length;
+  const inherited = withoutUnseen(
+    app.inherited.map(({ id, level, limited }) => {
+      const name = names.member(id);
+      return name === UNSEEN ? name : said`${name} (${said`${level}`}${limited ? said`, limited` : said``})`;
+    }),
+  );
+  const known = inherited.slice(0, INHERITED_SHOWN);
+  const more = inherited.length - known.length;
   return {
     opens: [
       ...(app.openRoom

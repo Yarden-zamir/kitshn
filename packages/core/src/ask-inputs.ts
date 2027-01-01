@@ -53,6 +53,14 @@ export const said = (words: TemplateStringsArray, ...values: readonly Sayable[])
 export const command = (argv: readonly string[]): Said =>
   argv.map((word) => said`${word}`).reduce((before, word) => said`${before} ${word}`);
 
+/** Stands for a Member whom not everybody who reads this may see. A real name of several words has quotes around it. */
+export const UNSEEN = Said.of(["somebody whom you do not see"], []);
+export const OTHERS = Said.of(["people whom you do not see"], []);
+/** The names that everybody may read, and `OTHERS` at the end for all others, which does not tell how many they are. */
+export const withoutUnseen = (names: readonly Said[]): readonly Said[] => {
+  const seen = names.filter(({ text }) => text !== UNSEEN.text);
+  return seen.length === names.length ? names : [...seen, OTHERS];
+};
 /** Words of kitshn that start a sentence, for the middle of one. */
 export const lower = ({ text }: Said): Said => word(text.charAt(0).toLowerCase() + text.slice(1));
 /** Parts of one line with `between` in between, where a comma would not tell them apart. */

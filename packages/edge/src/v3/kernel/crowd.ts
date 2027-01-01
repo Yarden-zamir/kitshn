@@ -1,6 +1,15 @@
 // Who or what a sentence is about, before somebody presses: a few by name, more as a number. The names behind a number
 // come as a line for Details, right after it.
-import { type AskLine, type AskNames, type Graph, line, type MemberId } from "@kitshn/core";
+import {
+  type AskLine,
+  type AskNames,
+  type Graph,
+  line,
+  type MemberId,
+  OTHERS,
+  Said,
+  withoutUnseen,
+} from "@kitshn/core";
 
 /** So many stand by name. */
 export const FEW = 3;
@@ -17,7 +26,10 @@ const byName = (a: string, b: string) => a.localeCompare(b, "en", { numeric: tru
 export const inOrder = (names: Iterable<string>) => [...new Set(names)].sort(byName);
 /** `names`: one for each of them, also where two have the same. `count`: what so many of them are, such as "12 cards". */
 export function crowd(names: Iterable<string>, count: (n: number) => string): Crowd {
-  const all = [...names].sort(byName);
+  const seen = withoutUnseen([...names].sort(byName).map((name) => Said.of([name], [])));
+  const all = seen.map(({ text }) => text);
+  // A number would tell how many they are.
+  if (seen.at(-1) === OTHERS) return { text: and(all), many: true, names: [] };
   return all.length > FEW
     ? { text: count(all.length), many: true, names: all }
     : { text: and(all), many: all.length !== 1, names: [] };
@@ -63,7 +75,7 @@ export function told(
 ): readonly AskLine[] {
   const names = crowds.filter((each) => each.names.length > 0).map((each) => each.names.join(", "));
   return [
-    as(text),
+    as(text.replace(/^people(?= whom)/, "People")),
     ...(names.length === 0 ? [] : [line.detail(`${text.replace(/\.$/, "")}: ${names.join(" · ")}`)]),
   ];
 }
