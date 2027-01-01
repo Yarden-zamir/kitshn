@@ -44,6 +44,9 @@ interface Change {
 }
 
 const ACTION = "Look at the disk";
+/** A picture of one point. */
+const DOT =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const tileOf = (page: Page, { id }: Named) => page.locator(`[data-card="${id}"]`).first();
 const gridOf = (page: Page, { room }: Things) => page.locator(`[data-grid="${room.id}"]`);
 const texts = async (page: Page, where: string) =>
@@ -122,6 +125,14 @@ async function folderMenu(page: Page, line: string) {
   await page.getByRole("menuitem", { name: line }).click();
 }
 const capabilities = (page: Page) => page.getByRole("region", { name: "Capabilities" });
+const planOf = (page: Page) =>
+  page
+    .getByRole("group", { name: "Cloudflare plan of this account" })
+    .getByRole("button", { name: "Paid", exact: true });
+async function appMenu(page: Page, line: string) {
+  await page.locator("header").getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: line }).click();
+}
 /** The person "Ada", who the rows add and delete. */
 const ada = (page: Page) => page.getByRole("option", { name: /^Ada/ });
 async function members(page: Page) {
@@ -141,10 +152,7 @@ async function keys(page: Page, card: Named) {
 }
 async function settings(page: Page) {
   const panel = page.getByRole("dialog", { name: /^Settings/ });
-  if (!(await panel.isVisible())) {
-    await page.locator("header").getByRole("button", { name: "Menu", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Settings" }).click();
-  }
+  if (!(await panel.isVisible())) await appMenu(page, "Settings");
   await panel.waitFor();
   return panel;
 }
@@ -289,6 +297,21 @@ export const CHANGES: Readonly<Record<string, Change>> = {
     },
     there: async (page, things) => (await texts(page, "[data-card]")).includes(things.page),
   },
+  "give a card an icon": {
+    owner: true,
+    async press(page, { bell }) {
+      await open(page, bell);
+      await page.getByRole("button", { name: "Change icon" }).click();
+      const dialog = page.getByRole("dialog", { name: "Card icon" });
+      await dialog.getByRole("button", { name: "Custom" }).click();
+      const buffer = Buffer.from(DOT, "base64");
+      await dialog
+        .locator('input[type="file"]')
+        .setInputFiles({ name: "dot.png", mimeType: "image/png", buffer });
+      await dialog.getByRole("button", { name: "Save icon" }).click();
+    },
+    there: async (page, { bell }) => (await tileOf(page, bell).locator("img").count()) > 0,
+  },
   "delete a card with an Action, and Undo": {
     owner: true,
     async press(page, { bell }) {
@@ -407,6 +430,34 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       await page.getByRole("button", { name: "Save", exact: true }).last().click();
     },
     there: async (page) => (await (await settings(page)).getByText("Keeps History for 91 days").count()) > 0,
+  },
+  "turn connected apps off": {
+    owner: true,
+    async press(page) {
+      await page.getByRole("button", { name: "Turn off…" }).click();
+      await page.getByRole("button", { name: "Yes, turn off" }).click();
+    },
+    there: async (page) => (await settings(page)).getByRole("button", { name: /^Turn on/ }).isVisible(),
+  },
+  "turn connected apps on": {
+    owner: true,
+    press: (page) => page.getByRole("button", { name: /^Turn on/ }).click(),
+    there: async (page) => (await settings(page)).getByRole("button", { name: "Turn off…" }).isVisible(),
+  },
+  "mute a kind of notification": {
+    owner: true,
+    press: (page) => page.getByRole("button", { name: "Mute" }).first().click(),
+    there: async (page) => (await settings(page)).getByText("Muted").first().isVisible(),
+  },
+  "say which plan Cloudflare has": {
+    owner: true,
+    press: (page) => planOf(page).click(),
+    async there(page) {
+      const health = page.getByRole("button", { name: "Health", exact: true }).first();
+      if (!(await planOf(page).isVisible())) await health.click();
+      await planOf(page).waitFor();
+      return (await planOf(page).getAttribute("aria-pressed")) === "true";
+    },
   },
   "set a schedule": {
     owner: true,
@@ -529,25 +580,25 @@ const settingOf = (page: Page, { name }: Named, setting: (typeof SETTINGS)[numbe
 const PAGES = join(import.meta.dirname, "../../../ui/src");
 /** Why no row makes a change that the pages name. Each operation stands under one reason. */
 const NO_ROW: Readonly<Record<string, string>> = {
-  "It needs an app that runs on the machine. The other tests of this file send it without a page.":
+  "It needs an app that runs on the machine or at Cloudflare, and no row has one.":
     "backup.restore backup.run card.set_place cf-app.deploy cf-app.teardown compose.remove compose.restart compose.rollback deploy.redeploy deploy.start jobs.attach jobs.stop place.update stores.set_bindings",
   "It opens a way to a machine, or looks into an app, and ends with the page.":
     "card.look card.look_end exec.forward exec.ssh exec.ssh_key ports.connect",
   "It needs the real Cloudflare account or the real GitHub.":
-    "deploy.ask_again diagnostics.set_plan domains.add domains.remove github.link_repo github.rerun_on_allow localhost.share oauth.set ports.set storage.create_bucket storage.test",
+    "deploy.ask_again domains.add domains.remove github.link_repo github.rerun_on_allow localhost.share ports.set storage.create_bucket storage.test",
   "It needs an Active Site with data and visitors.":
     "site.block_visitor site.configure site.go_back site.import site.kv_set site.remove site.replay site.rows_mutate site.unblock_visitor site.undo_go_back",
   "Another program has to ask or to connect first.":
     "client.disconnect client.grant client.propose client.revoke machine.join oauth.deny oauth.disconnect oauth.grant",
-  "It needs a machine that keeps the copies.":
+  "kitshn makes a copy each day by itself, and only a machine can keep more.":
     "copies.keep_on copies.list copies.make copies.read copies.recovery_key",
   "The page shows a secret or a code once, and keeps nothing to compare.":
     "actions.webhook_token device.invite secrets.inject",
   "It needs something that went wrong or waits first.":
-    "ask.cancel deliveries.cancel deliveries.replay device.revoke files.delete release.cancel release.revise subscriptions.delete subscriptions.end subscriptions.update",
-  "It belongs to another change, which has a row.": "card.stage_icon",
+    "ask.cancel deliveries.cancel deliveries.replay device.revoke release.cancel release.revise subscriptions.delete subscriptions.end subscriptions.update",
   "The pages only name it. They send another one, or nobody does.":
     "card.set_tags deploy.ensure_card deploy.preview_ensure exec.run subscriptions.create",
+  "Only a few files from before releases have it.": "files.delete",
 };
 /** What the pages can send and no row sent, and each reason of `NO_ROW` that is not true any more. */
 export function unpressed(sent: ReadonlySet<string>): string[] {
