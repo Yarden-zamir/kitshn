@@ -72,6 +72,8 @@ export class LocalCloudflare {
     identity_providers: [{ id: "pin", type: "onetimepin" }],
     custom_pages: [],
     namespaces: [],
+    /** Who signed in through Access. `passkeys`: the IDs of theirs. */
+    users: [],
     /** The other Workers of the account. */
     scripts: [],
   };
@@ -467,6 +469,12 @@ export class LocalCloudflare {
       await this.release();
       return answer({ deployment_id: version.replaceAll("-", "") });
     }
+    // Another Worker of the account. Nothing here runs it.
+    const other = /\/workers\/scripts\/([^/]+)$/.exec(path)?.[1];
+    if (other !== undefined && method === "PUT") {
+      this.lists["scripts"]!.push({ id: other });
+      return answer({ id: other });
+    }
     // The installers from before 22 December 2026 write each secret on its own.
     if (path === `${script}/kitshn/secrets` && method === "PUT") {
       const { name, text } = (await request.json()) as { name: string; text: string };
@@ -540,6 +548,20 @@ export class LocalCloudflare {
         return answer({ buckets: this.hasBucket ? [{ name: "kitshn" }] : [] });
       case `GET /accounts/${this.account}/r2/buckets/kitshn/lifecycle`:
         return answer({ rules: [{ id: "kitshn deploys" }] });
+    }
+    const [, user, what] =
+      /\/access\/users\/([^/]+)\/(last_seen_identity|mfa_authenticators\/.+)$/.exec(path) ?? [];
+    if (user !== undefined) {
+      const passkeys = this.lists["users"]!.find(({ id }) => id === user)?.["passkeys"] as
+        string[] | undefined;
+      if (method === "GET")
+        return passkeys === undefined
+          ? refuse(404, 7003, "not found")
+          : answer({ mfa_authenticators: passkeys.map((id) => ({ id })) });
+      const index = passkeys?.indexOf(what!.split("/")[1]!) ?? -1;
+      if (index < 0) return refuse(404, 7003, "not found");
+      passkeys!.splice(index, 1);
+      return answer({});
     }
     if (/\/cfd_tunnel\/[^/]+\/token$/.test(path)) return answer("tunnel-token");
     // Everything else is a list of things that somebody makes, changes and deletes.
