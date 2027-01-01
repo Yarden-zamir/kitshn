@@ -7,6 +7,7 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 | Task | Guide |
 | --- | --- |
 | Log in, check access, call an op, wait for an approval, use a vault | `local-cli` |
+| Give a script or service that runs by itself its own access | `program-access` |
 | Run commands, copy files, SSH, builds on a machine, pages | `remote` |
 | Deploy an app, supply its values, recover a deploy | `deploy-app` |
 | Choose the edge or a machine | `places` |
