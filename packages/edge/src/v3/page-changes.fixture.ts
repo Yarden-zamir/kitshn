@@ -202,7 +202,8 @@ export const CHANGES: Readonly<Record<string, Change>> = {
     owner: true,
     async press(page) {
       await folderMenu(page, "Move to…");
-      await page.getByRole("menuitem", { name: "Attic", exact: true }).click();
+      // A key behind the name says that the passkey is asked.
+      await page.getByRole("menuitem", { name: /^Attic/ }).click();
     },
     there: async (page) => (await roomOf(page, "Attic").locator(".tile.folder").count()) > 0,
   },
@@ -581,8 +582,9 @@ const PAGES = join(import.meta.dirname, "../../../ui/src");
 /** Why no row makes a change that the pages name. Each operation stands under one reason. */
 const NO_ROW: Readonly<Record<string, string>> = {
   "needs a running app":
-    "backup.restore backup.run card.set_place cf-app.deploy cf-app.teardown compose.remove compose.restart compose.rollback deploy.redeploy deploy.start jobs.attach jobs.stop place.update stores.set_bindings",
-  "ends with the page": "card.look card.look_end exec.forward exec.ssh exec.ssh_key ports.connect",
+    "backup.restore backup.run card.set_place cf-app.deploy cf-app.teardown compose.remove compose.restart compose.rollback deploy.redeploy deploy.start jobs.stop place.update stores.set_bindings",
+  "ends with the page":
+    "card.look card.look_end exec.forward exec.ssh exec.ssh_key jobs.attach ports.connect",
   "needs the real Cloudflare or GitHub":
     "deploy.ask_again domains.add domains.remove github.link_repo github.rerun_on_allow localhost.share ports.set storage.create_bucket storage.test",
   "needs an Active Site with data":
@@ -595,7 +597,7 @@ const NO_ROW: Readonly<Record<string, string>> = {
   "needs something that waits or failed":
     "ask.cancel deliveries.cancel deliveries.replay device.revoke release.cancel release.revise subscriptions.delete subscriptions.end subscriptions.update",
   "only a name in a text":
-    "card.set_tags deploy.ensure_card deploy.preview_ensure exec.run subscriptions.create",
+    "action.run card.set_tags deploy.ensure_card deploy.preview_ensure exec.run subscriptions.create",
 };
 /** What the pages can send and no row sent, and each reason of `NO_ROW` that is not true any more. */
 export function unpressed(sent: ReadonlySet<string>): string[] {
@@ -604,6 +606,8 @@ export function unpressed(sent: ReadonlySet<string>): string[] {
     .map((file) => readFileSync(join(PAGES, file), "utf8").replaceAll(/^\s*(\/\/|\/?\*).*$/gm, ""))
     .join("\n");
   const reasons = new Set(Object.values(NO_ROW).flatMap((each) => each.split(" ")));
+  // A row can also open what ends with the page, such as the output of a Job that still runs.
+  const ends = NO_ROW["ends with the page"]!.split(" ");
   const named = [...builtinOperations].filter(
     (op) => !readOperations.has(op) && !ONLY_LOOKS.has(op) && code.includes(`"${op}"`),
   );
@@ -611,7 +615,9 @@ export function unpressed(sent: ReadonlySet<string>): string[] {
     ...named
       .filter((op) => !sent.has(op) && !reasons.has(op))
       .map((op) => `${op}: no row sends it. Add one to CHANGES, or say in NO_ROW why not.`),
-    ...[...reasons].filter((op) => sent.has(op)).map((op) => `${op}: a row sends it, so NO_ROW is wrong.`),
+    ...[...reasons]
+      .filter((op) => sent.has(op) && !ends.includes(op))
+      .map((op) => `${op}: a row sends it, so NO_ROW is wrong.`),
     ...[...reasons]
       .filter((op) => !named.includes(op))
       .map((op) => `${op}: the pages do not name it any more, so it goes from NO_ROW.`),

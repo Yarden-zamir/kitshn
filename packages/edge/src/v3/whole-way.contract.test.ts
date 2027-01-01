@@ -1074,6 +1074,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const sent = new Set<string>();
       try {
         problems.push(...(await lost(await pages.as(EVE, url), url, garden, { sent })));
+        // Her last change ended every login.
+        logins.clear();
         const asBob = async () => {
           const page = await pages.as(BOB, url);
           problems.push(
