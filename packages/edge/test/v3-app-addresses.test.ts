@@ -528,7 +528,9 @@ scenario("turning it off, and a lockdown, take exactly those two away again", as
   await f.set(false);
   expect(f.names()).toEqual([]);
   expect(await f.waits()).toBeNull();
-  const strangers = (rows: Row[]) => rows.filter(({ name }) => !name.startsWith("kitshn"));
+  // The App Launcher is of kitshn too, under the name that Cloudflare gives each one.
+  const strangers = (rows: Row[]) =>
+    rows.filter(({ name, type }) => !name.startsWith("kitshn") && type !== "app_launcher");
   expect(strangers(f.rows.apps)).toEqual(strangers(before.apps));
   expect(strangers(f.rows.policies)).toEqual(strangers(before.policies));
 });

@@ -12,7 +12,8 @@ import {
 
 /** kitshn 2 used the same name (K-113), so what it left is found again. */
 export const ENROLLMENT_POLICY_NAME = `${ACCESS_NAME_PREFIX}passkey enrollment` as const;
-export const LAUNCHER_NAME = `${ACCESS_NAME_PREFIX}App Launcher` as const;
+/** Cloudflare gives every App Launcher this name, whatever somebody sends. So a name never says whose it is. */
+export const LAUNCHER_NAME = "App Launcher";
 /** How often kitshn looks whether somebody changed one of them at Cloudflare. */
 export const ENROLLMENT_LOOK_MS = 24 * 60 * 60_000;
 /** So long Health says that kitshn turned it on again. */
@@ -57,9 +58,7 @@ function launcherOf(apps: readonly AccessAppListing[], policyId: string, known: 
   if (app?.id === undefined) return null;
   const ids = (app.policies ?? []).map(({ id }) => id);
   const opens = ids.includes(policyId);
-  const noted = known?.launcher.kind === "ours" && known.launcher.id === app.id;
-  // The name also finds one whose answer got lost, so that the note names another one or none.
-  const made = noted || (opens && (known === null || app.name === LAUNCHER_NAME));
+  const made = known === null ? opens : known.launcher.kind === "ours" && known.launcher.id === app.id;
   // Without any policy, somebody deleted that of kitshn.
   const ours = made && ids.every((id) => id === policyId);
   return {
