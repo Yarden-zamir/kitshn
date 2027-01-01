@@ -12,7 +12,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { provesLogin, type Login } from "./test-sign-in.ts";
+import { getBrowser, LOGIN_NAME, provesLogin, type Login } from "./test-sign-in.ts";
 
 export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
@@ -360,8 +360,8 @@ export class TestAccount {
     await this.#call("PUT", `${base}/workers/scripts/${LOGIN_WORKER}`, form);
     await this.#call("POST", `${base}/workers/scripts/${LOGIN_WORKER}/subdomain`, { enabled: true });
     const host = await this.address(LOGIN_WORKER);
-    const { id } = (await this.#call("POST", `${base}/access/identity_providers`, {
-      name: "kitshn test login",
+    await this.#call("POST", `${base}/access/identity_providers`, {
+      name: LOGIN_NAME,
       type: "oidc",
       config: {
         client_id: "kitshn-test",
@@ -372,8 +372,8 @@ export class TestAccount {
         scopes: ["openid", "email"],
         email_claim_name: "email",
       },
-    })) as { id: string };
-    return { runKey, host, id };
+    });
+    return { runKey, host };
   }
 
   /** What the installer gets: its own settings and nothing of this computer, such as the login of somebody's kitshn. */
@@ -585,7 +585,10 @@ async function main([what, ...args]: string[]) {
     if (status !== 0) throw new Error(`The installer ended with ${String(status)}.`);
   };
   let result = `The ${what} FAILED, see above.`;
+  let browser: Awaited<ReturnType<typeof getBrowser>> | undefined;
   try {
+    // Before anything in the account changes, because this can fail for a reason of its own.
+    if (what === "login") browser = await getBrowser(home);
     await account.clean();
     await account.mark();
     const host = await account.address();
@@ -604,7 +607,7 @@ async function main([what, ...args]: string[]) {
       const seconds = Math.round((Date.now() - start) / 1000);
       result = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
       if (login !== null) {
-        await provesLogin(host, login, PEOPLE).catch((error: unknown) => {
+        await provesLogin(host, login, PEOPLE, browser!).catch((error: unknown) => {
           result = `${result} But the login FAILED.`;
           throw error;
         });
@@ -615,6 +618,7 @@ async function main([what, ...args]: string[]) {
     console.error(error);
     process.exitCode = 1;
   } finally {
+    await browser?.close();
     rmSync(home, { recursive: true, force: true });
     if (!(await finish(account, result))) process.exitCode = 1;
     if (what === "update") console.log(NOT_SHOWN);

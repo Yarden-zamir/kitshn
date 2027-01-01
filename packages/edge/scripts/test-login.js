@@ -12,6 +12,8 @@ const read = (part) => JSON.parse(atob(part.replaceAll("-", "+").replaceAll("_",
 const RSA = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 const keyOf = (jwk, use) => crypto.subtle.importKey("jwk", jwk, RSA, false, [use]);
 const publicOf = ({ kty, n, e }) => ({ kty, n, e });
+const PAGE = `<!doctype html><title>Login of a test of kitshn</title><form method="post">
+<input name="email" aria-label="Email"><input name="key" type="password" aria-label="Key"><button>Sign in</button></form>`;
 const no = (status, why) => new Response(why, { status });
 
 async function sign(key, claims) {
@@ -40,21 +42,22 @@ export default {
     if (url.pathname === "/certs")
       return Response.json({ keys: [{ ...publicOf(key), kid: "test", alg: "RS256", use: "sig" }] });
     if (url.pathname === "/authorize") {
-      // The browser of the run brings both. Without the key of the run this page lets nobody in.
-      const { headers } = request;
-      if (headers.get("x-test-key") !== env.RUN_KEY)
-        return no(403, "This login is only for the tests of kitshn.");
-      const email = headers.get("x-test-email") ?? "";
-      // Made-up people only, also if the key of a run gets out.
-      if (!/^[a-z]+@example\.com$/.test(email)) return no(403, "Only people of example.com.");
       const to = url.searchParams.get("redirect_uri");
       if (to !== env.CALLBACK || url.searchParams.get("client_id") !== "kitshn-test")
         return no(400, "Another application.");
+      if (request.method !== "POST")
+        return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      // The browser of the run fills this in. Without the key of the run this page lets nobody in.
+      const form = new URLSearchParams(await request.text());
+      if (form.get("key") !== env.RUN_KEY) return no(403, "This login is only for the tests of kitshn.");
+      const email = form.get("email") ?? "";
+      // Made-up people only, also if the key of a run gets out.
+      if (!/^[a-z]+@example\.com$/.test(email)) return no(403, "Only people of example.com.");
       const back = new URL(to);
       const nonce = url.searchParams.get("nonce") ?? undefined;
       back.searchParams.set("code", await sign(key, { use: "code", email, nonce, exp: now + 60 }));
       back.searchParams.set("state", url.searchParams.get("state") ?? "");
-      return Response.redirect(back.href, 302);
+      return Response.redirect(back.href, 303);
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(await request.text());

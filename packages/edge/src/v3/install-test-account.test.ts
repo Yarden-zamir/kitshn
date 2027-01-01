@@ -1,6 +1,5 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   ACCOUNT_NAME,
@@ -11,7 +10,6 @@ import {
   TestAccount,
   update,
 } from "../../scripts/test-account.ts";
-import { longer, provesLogin } from "../../scripts/test-sign-in.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 /** The script for the real test account (`scripts/test-account.ts`), here against an account on this computer. */
@@ -397,172 +395,5 @@ describe("an update of a used kitshn", () => {
       Response.json({ success: false, errors: [{ message: "Forbidden" }] }, { status: 403 })) as typeof fetch;
     const result = await account.errors(0).finally(() => void (globalThis.fetch = real));
     expect(result).toEqual({ notChecked: expect.stringContaining("Workers Observability > Edit") });
-  });
-});
-
-describe("a login without a person", () => {
-  const TEAM = "team.cloudflareaccess.com";
-  const people = { owner: "ana@example.com", stranger: "bob@example.com" };
-  type Provider = { fetch(request: Request, env: object): Promise<Response> };
-  /** The provider as the account got it, with its secrets. */
-  async function added() {
-    const account = await open();
-    await account.mark();
-    const real = globalThis.fetch;
-    let form: FormData | undefined;
-    globalThis.fetch = (async (input: string, init?: RequestInit) => {
-      if (init?.body instanceof FormData) form = init.body;
-      return real(input, init);
-    }) as typeof fetch;
-    const login = await account.addLogin().finally(() => void (globalThis.fetch = real));
-    const { bindings } = JSON.parse(await (form!.get("metadata") as Blob).text()) as {
-      bindings: { name: string; text: string }[];
-    };
-    const env = Object.fromEntries(bindings.map(({ name, text }) => [name, text]));
-    // @ts-expect-error A Worker of plain JavaScript.
-    const provider = (await import("../../scripts/test-login.js")).default as Provider;
-    const config = cloudflare.lists["identity_providers"]!.at(-1)!["config"] as Record<string, string>;
-    return { account, login, config, ask: (request: Request) => provider.fetch(request, env) };
-  }
-  type Added = Awaited<ReturnType<typeof added>>;
-
-  /**
-   * Access by its documentation: a page with the login methods, the three requests to the provider, and the cookie of the
-   * application. Only the real account shows that Cloudflare does the same. `lets`: whom it lets in.
-   */
-  function access({ login, config, ask }: Added, lets = (email: string) => email === people.owner) {
-    const tokens = new Set<string>();
-    const asked: { host: string; key: string | null }[] = [];
-    const go = (to: string, cookie?: string) =>
-      new Response(null, { status: 302, headers: { location: to, ...(cookie && { "set-cookie": cookie }) } });
-    const get = async (input: string, init: RequestInit): Promise<Response> => {
-      const url = new URL(input);
-      const headers = new Headers(init.headers);
-      asked.push({ host: url.host, key: headers.get("x-test-key") });
-      if (url.host === login.host) return ask(new Request(url, { headers }));
-      if (url.host === HOST) {
-        if (url.pathname === "/cdn-cgi/access/authorized")
-          return go("/", `CF_Authorization=${url.searchParams.get("token")}; Path=/; Secure; HttpOnly`);
-        const token = /CF_Authorization=([^;]+)/.exec(headers.get("cookie") ?? "")?.[1] ?? "";
-        if (!tokens.has(token)) return go(`https://${TEAM}/cdn-cgi/access/login/${HOST}?meta=a`);
-        headers.set("cf-access-jwt-assertion", token);
-        return cloudflare.visit(url.pathname, { headers: Object.fromEntries(headers) });
-      }
-      if (url.pathname.startsWith("/cdn-cgi/access/login/"))
-        return new Response(
-          `<title>Sign in</title><a href="/cdn-cgi/access/go?idp=cf&amp;n=1">A</a><a href="/cdn-cgi/access/go?idp=${login.id}&amp;n=1">B</a>`,
-        );
-      const callback = `https://${TEAM}/cdn-cgi/access/callback`;
-      if (url.pathname === "/cdn-cgi/access/go") {
-        const query = {
-          client_id: config["client_id"]!,
-          redirect_uri: callback,
-          state: "s",
-          nonce: "n",
-          response_type: "code",
-        };
-        return go(`${config["auth_url"]}?${String(new URLSearchParams(query))}`);
-      }
-      const body = new URLSearchParams({
-        code: url.searchParams.get("code")!,
-        client_secret: config["client_secret"]!,
-        grant_type: "authorization_code",
-      });
-      const given = (await (
-        await ask(new Request(config["token_url"]!, { method: "POST", body }))
-      ).json()) as {
-        id_token: string;
-      };
-      const keys = (await (await ask(new Request(config["certs_url"]!))).json()) as JSONWebKeySet;
-      expect(JSON.stringify(keys)).not.toContain('"d"');
-      const { payload } = await jwtVerify(given.id_token, createLocalJWKSet(keys), {
-        issuer: `https://${login.host}`,
-        audience: config["client_id"]!,
-      });
-      expect(payload["nonce"]).toBe("n");
-      const email = payload["email"] as string;
-      if (!lets(email)) return new Response("<title>Forbidden</title>", { status: 403 });
-      const token = await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-      tokens.add(token);
-      return go(`https://${HOST}/cdn-cgi/access/authorized?token=${token}`);
-    };
-    return { get, asked };
-  }
-
-  it("gives the owner the map, and nobody else, and goes with the clean-up", async () => {
-    const all = await added();
-    const { account, login } = all;
-    const { PATH: _, KITSHN_BUNDLE: _bundle, ...settings } = await account.settings(release.dir);
-    const { status, text } = await cloudflare.install(settings);
-    expect(status, text).toBe(0);
-    expect(text).not.toContain(login.runKey);
-    const admin = cloudflare.lists["apps"]!.find(({ name }) => name === "kitshn admin")!;
-    expect(admin["allowed_idps"]).toContain(login.id);
-
-    const said: string[] = [];
-    const { get, asked } = access(all);
-    await provesLogin(HOST, login, people, (line) => said.push(line), get);
-    expect(said).toHaveLength(3);
-    // Only the provider ever gets the key of the run.
-    expect(asked.filter(({ key }) => key !== null).every(({ host }) => host === login.host)).toBe(true);
-    expect(said.join()).not.toContain(login.runKey);
-
-    const everybody = access(all, () => true);
-    await expect(provesLogin(HOST, login, people, quiet, everybody.get)).rejects.toThrow(
-      "The stranger got in",
-    );
-    // Somewhere the seal of a token counts for nothing.
-    const blind = async (url: string, init: RequestInit) =>
-      url.endsWith("/api/state") && new Headers(init.headers).get("cookie")?.includes("CF_Authorization")
-        ? Response.json({ rooms: [{}] })
-        : get(url, init);
-    await expect(provesLogin(HOST, login, people, quiet, blind)).rejects.toThrow(
-      "A changed token should be refused, and got 200",
-    );
-
-    await account.clean(quiet, 0);
-    expect(await account.list()).toEqual([]);
-  }, 180_000);
-
-  it("says how far it came when Cloudflare shows something else", async () => {
-    const { login } = await added();
-    const page = async (url: string) =>
-      new URL(url).host === HOST
-        ? new Response(null, {
-            status: 302,
-            headers: { location: `https://${TEAM}/cdn-cgi/access/login?secret=1` },
-          })
-        : new Response('<title>Just a moment</title><a href="/other?secret=2">');
-    const result = provesLogin(HOST, login, people, quiet, page);
-    await expect(result).rejects.toThrow(/did not get in[^]*200 team[^]*Just a moment.*\/other/);
-    await expect(result).rejects.not.toThrow("secret");
-  });
-
-  it("is only for people of example.com who know the key, and only at Access", async () => {
-    const { login, config, ask } = await added();
-    const query = { client_id: "kitshn-test", redirect_uri: `https://${TEAM}/cdn-cgi/access/callback` };
-    const come = async (key: string, email: string, more: object = {}) => {
-      const url = `${config["auth_url"]}?${String(new URLSearchParams({ ...query, ...more }))}`;
-      return (await ask(new Request(url, { headers: { "x-test-key": key, "x-test-email": email } }))).status;
-    };
-    expect(await come(login.runKey, people.owner)).toBe(302);
-    expect(await come("another", people.owner)).toBe(403);
-    expect(await come(login.runKey, "ana@example.org")).toBe(403);
-    expect(await come(login.runKey, people.owner, { redirect_uri: "https://example.com/" })).toBe(400);
-    const body = new URLSearchParams({ code: "a.b.c", client_secret: config["client_secret"]! });
-    expect((await ask(new Request(config["token_url"]!, { method: "POST", body }))).status).toBe(400);
-    const wrong = new URLSearchParams({ code: "a.b.c", client_secret: "guess" });
-    expect((await ask(new Request(config["token_url"]!, { method: "POST", body: wrong }))).status).toBe(401);
-  });
-
-  it("comes into no account without the marker", async () => {
-    await expect((await open()).addLogin()).rejects.toThrow("no marker");
-    expect(cloudflare.writes).toEqual([]);
-  });
-
-  it("changes the end of a token and keeps its seal", () => {
-    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const [head, claims, seal] = longer(`h.${part({ exp: 1, email: "a" })}.s`).split(".");
-    expect([head, claims, seal]).toEqual(["h", part({ exp: 86_401, email: "a" }), "s"]);
   });
 });
