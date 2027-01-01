@@ -35,14 +35,7 @@ import {
   type WireRequirement,
 } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
-import {
-  affectedTargets,
-  decisionOf,
-  fingerprint,
-  reviewKey,
-  type AskSpec,
-  type Classified,
-} from "../kernel/asks.ts";
+import { decisionOf, fingerprint, reviewKey, type AskSpec, type Classified } from "../kernel/asks.ts";
 import { reviewMember } from "../kernel/graph.ts";
 import type { Caller } from "../kernel/op.ts";
 import type { CheckTrust } from "../plugins/signed-check.ts";
@@ -384,12 +377,11 @@ export function index(source: Source, trustVersion: string) {
       ...counting([...decision.eligible.values(), ...decision.deniers.values()].flat()),
       EVERYONE_MEMBER_ID,
     ]);
+    // It rests on the shares of its caller and of its approvers there. One of anybody else leaves it open.
     const wireIds = new Set(paths);
-    const wireEdit = op === "wire.set" || op === "wire.delete";
-    const targets = wireEdit ? affectedTargets(graph, spec) : spec.requirements;
-    for (const need of [...targets, ...(requestedWire ? [requestedWire] : [])])
+    for (const need of audience ? [...spec.requirements, ...(requestedWire ? [requestedWire] : [])] : [])
       for (const grant of effectiveAudience(graph, need, now).grants)
-        if (wireEdit || (audience && involved.has(grant.leafId))) wireIds.add(grant.source.wireId);
+        if (involved.has(grant.leafId)) wireIds.add(grant.source.wireId);
     const wires = input.wires.filter((w) => wireIds.has(w.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
     const checks = decision.rows
       .filter((r) => r.kind === "signed-check")
