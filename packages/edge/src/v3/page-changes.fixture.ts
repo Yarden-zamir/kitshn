@@ -360,11 +360,8 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       await capabilities(page)
         .getByRole("button", { name: /^Remove/ })
         .click();
-      await page
-        .getByRole("dialog")
-        .last()
-        .getByRole("button", { name: /^Remove/ })
-        .click();
+      const sure = page.getByRole("dialog", { name: /^Remove / });
+      await sure.getByRole("button", { name: "Remove", exact: true }).click();
     },
     async there(page, { card }) {
       await open(page, renamed(card));
