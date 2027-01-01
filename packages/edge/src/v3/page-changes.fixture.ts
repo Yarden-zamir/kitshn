@@ -41,6 +41,8 @@ interface Change {
   readonly once?: true;
   /** The share of one Room is not enough for it. */
   readonly owner?: true;
+  /** Everybody signs in again after it, also a command line, so it comes after all other tests. */
+  readonly ending?: true;
 }
 
 const ACTION = "Look at the disk";
@@ -316,7 +318,8 @@ export const CHANGES: Readonly<Record<string, Change>> = {
   "delete a card with an Action, and Undo": {
     owner: true,
     async press(page, { bell }) {
-      await tileOf(page, bell).click({ button: "right" });
+      // The panel of a card can lie over its tile.
+      await tileOf(page, bell).dispatchEvent("contextmenu", { bubbles: true, clientX: 300, clientY: 300 });
       await page.getByRole("menuitem", { name: /^Delete card/ }).click();
       await tileOf(page, bell).waitFor({ state: "detached" });
       await page.getByRole("button", { name: "Undo", exact: true }).last().click();
@@ -553,9 +556,9 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       return (await gridOf(page, things).locator(`[data-card="${things.tile.id}"]`).count()) === 0;
     },
   },
-  // The last one, because everybody signs in again after it.
   "change how long a verification counts": {
     owner: true,
+    ending: true,
     async press(page) {
       const panel = await settings(page);
       await panel.getByRole("button", { name: "9 hours" }).click();
@@ -633,11 +636,14 @@ export async function lost(
     sent,
     approve,
     only,
+    ending = false,
   }: {
     /** Gets the name of each operation that the page sends. */
     readonly sent: Set<string>;
     readonly approve?: () => Promise<unknown>;
     readonly only?: string;
+    /** Only the changes that end every login, or only the others. */
+    readonly ending?: boolean;
   },
 ): Promise<string[]> {
   const problems: string[] = [];
@@ -658,8 +664,8 @@ export async function lost(
     await page.goto(url);
     await gridOf(page, things).waitFor();
   };
-  for (const [name, { press, there, once, owner }] of Object.entries(CHANGES)) {
-    if ((approve && owner) || (only && !name.includes(only))) continue;
+  for (const [name, { press, there, once, owner, ending: ends = false }] of Object.entries(CHANGES)) {
+    if (ends !== ending || (approve && owner) || (only && !name.includes(only))) continue;
     const shows = async () => {
       for (const end = Date.now() + 10_000; Date.now() < end; await page.waitForTimeout(100))
         if (await there(page, things)) return true;

@@ -996,6 +996,102 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       await op("actions.configure", { cardId: placeId, actions: null });
     });
 
+    /** What the pages sent in all their rows. */
+    const sent = new Set<string>();
+    let garden: Things;
+    it("keeps what somebody changes on its pages", { timeout: 180_000 }, async () => {
+      const url = `https://${HOST}/`;
+      const eve = { memberId: null, kind: "leaf", verifier: "person", externalId: EVE, name: "Eve" };
+      const { memberId: who } = await op("member.set", eve);
+      // An owner whose share needs a passkey: the page then sends most changes twice.
+      const wire = { wireId: null, targetKind: "room", targetId: "kitshn", who, level: "control" };
+      const { wireId } = await op("wire.set", {
+        ...wire,
+        ops: null,
+        asks: null,
+        needsPasskey: true,
+        endsAt: null,
+      });
+      const { members, cards } = await get("/api/state");
+      const machine = (Object.values(cards) as any[]).find(({ id }) => id === placeId);
+      const things = async (name: string, more: Pick<Things, "guest" | "approvers">): Promise<Things> => {
+        const { roomId } = await op("room.create", { name, parentRoomId: null });
+        const card = async (title: string) => {
+          const { cardId } = await op("card.create", {
+            name: title,
+            roomId,
+            placeId: null,
+            capabilities: {},
+          });
+          return { id: cardId as string, name: title };
+        };
+        const room = { id: roomId as string, name };
+        const [first, tile] = [await card(`${name} notes`), await card(`${name} trip`)];
+        const bell = await card(`${name} bell`);
+        const ring = {
+          title: "Ring the bell",
+          level: "control",
+          kind: "http",
+          url: "https://bell.example.org/",
+        };
+        await op("actions.configure", { cardId: bell.id, actions: { ring } });
+        const box = { id: placeId, name: machine.name as string };
+        return {
+          room,
+          card: first,
+          tile,
+          bell,
+          machine: box,
+          page: `${name.toLowerCase()}-menu`,
+          stranger: `${name.toLowerCase()}@example.net`,
+          ...more,
+        };
+      };
+      garden = await things("Garden", { guest: "Kim", approvers: [] });
+      // Bob sees no address of the others.
+      const names = [(members[people.ana]?.name ?? ANA).split("@")[0], "Kim"];
+      const shed = await things("Shed", { guest: "Bob", approvers: names });
+      // Only somebody who may do it can approve it.
+      const { wireId: kims } = await op("wire.set", {
+        ...wire,
+        targetId: shed.room.id,
+        who: people.kim,
+        ops: null,
+        asks: null,
+        needsPasskey: false,
+        endsAt: null,
+      });
+      // His page names only the first approver of a share, in the order of their IDs. This one shows him Kim either way.
+      const { wireId: bobs } = await op("wire.set", {
+        ...wire,
+        targetId: shed.room.id,
+        who: people.bob,
+        level: "view",
+        ops: null,
+        asks: people.kim,
+        needsPasskey: false,
+        endsAt: null,
+      });
+      const pages = await openPages(cloudflare);
+      const problems: string[] = [];
+      try {
+        problems.push(...(await lost(await pages.as(EVE, url), url, garden, { sent })));
+        const asBob = async () => {
+          const page = await pages.as(BOB, url);
+          problems.push(
+            ...(await lost(page, url, shed, { sent, approve: approved })).map((each) => `Bob, ${each}`),
+          );
+        };
+        await shared(null, asBob, shed.room.id, "room");
+      } finally {
+        await pages.close();
+      }
+      expect(problems, log.slice(-3000)).toEqual([]);
+      for (const each of [wireId, kims, bobs]) await op("wire.delete", { wireId: each });
+      await op("actions.configure", { cardId: placeId, actions: null });
+    });
+
+    // The machine stays away after this one.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
       const endsAt = Date.now() + 30_000;
       await shared(endsAt, async () => {
@@ -1013,7 +1109,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       });
     });
 
-    // The last one: at its end another machine runs here.
+    // The last one that needs the machine: at its end another one runs here.
     it(
       "lets a computer in with a code that people approved, while it holds",
       { timeout: 120_000 },
@@ -1098,103 +1194,19 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       },
     );
 
-    // The last one: what it does at its end signs everybody out, also the command line.
-    it("keeps what somebody changes on its pages", { timeout: 180_000 }, async () => {
-      const url = `https://${HOST}/`;
-      const eve = { memberId: null, kind: "leaf", verifier: "person", externalId: EVE, name: "Eve" };
-      const { memberId: who } = await op("member.set", eve);
-      // An owner whose share needs a passkey: the page then sends most changes twice.
-      const wire = { wireId: null, targetKind: "room", targetId: "kitshn", who, level: "control" };
-      const { wireId } = await op("wire.set", {
-        ...wire,
-        ops: null,
-        asks: null,
-        needsPasskey: true,
-        endsAt: null,
-      });
-      const { members, cards } = await get("/api/state");
-      const machine = (Object.values(cards) as any[]).find(({ id }) => id === placeId);
-      const things = async (name: string, more: Pick<Things, "guest" | "approvers">): Promise<Things> => {
-        const { roomId } = await op("room.create", { name, parentRoomId: null });
-        const card = async (title: string) => {
-          const { cardId } = await op("card.create", {
-            name: title,
-            roomId,
-            placeId: null,
-            capabilities: {},
-          });
-          return { id: cardId as string, name: title };
-        };
-        const room = { id: roomId as string, name };
-        const [first, tile] = [await card(`${name} notes`), await card(`${name} trip`)];
-        const bell = await card(`${name} bell`);
-        const ring = {
-          title: "Ring the bell",
-          level: "control",
-          kind: "http",
-          url: "https://bell.example.org/",
-        };
-        await op("actions.configure", { cardId: bell.id, actions: { ring } });
-        const box = { id: placeId, name: machine.name as string };
-        return {
-          room,
-          card: first,
-          tile,
-          bell,
-          machine: box,
-          page: `${name.toLowerCase()}-menu`,
-          stranger: `${name.toLowerCase()}@example.net`,
-          ...more,
-        };
-      };
-      const garden = await things("Garden", { guest: "Kim", approvers: [] });
-      // Bob sees no address of the others.
-      const names = [(members[people.ana]?.name ?? ANA).split("@")[0], "Kim"];
-      const shed = await things("Shed", { guest: "Bob", approvers: names });
-      // Only somebody who may do it can approve it.
-      const { wireId: kims } = await op("wire.set", {
-        ...wire,
-        targetId: shed.room.id,
-        who: people.kim,
-        ops: null,
-        asks: null,
-        needsPasskey: false,
-        endsAt: null,
-      });
-      // His page names only the first approver of a share, in the order of their IDs. This one shows him Kim either way.
-      const { wireId: bobs } = await op("wire.set", {
-        ...wire,
-        targetId: shed.room.id,
-        who: people.bob,
-        level: "view",
-        ops: null,
-        asks: people.kim,
-        needsPasskey: false,
-        endsAt: null,
-      });
-      const pages = await openPages(cloudflare);
-      const problems: string[] = [];
-      const sent = new Set<string>();
-      try {
-        problems.push(...(await lost(await pages.as(EVE, url), url, garden, { sent })));
-        // Her last change ended every login.
-        logins.clear();
-        const asBob = async () => {
-          const page = await pages.as(BOB, url);
-          problems.push(
-            ...(await lost(page, url, shed, { sent, approve: approved })).map((each) => `Bob, ${each}`),
-          );
-        };
-        await shared(null, asBob, shed.room.id, "room");
-      } finally {
-        await pages.close();
-      }
-      problems.push(...unpressed(sent));
-      expect(problems, log.slice(-3000)).toEqual([]);
-      for (const each of [wireId, kims, bobs]) await op("wire.delete", { wireId: each });
-      await op("actions.configure", { cardId: placeId, actions: null });
-    });
-
-    // The machine stays away after this one.
+    it(
+      "keeps a change that ends every login, and has a row for all others",
+      { timeout: TIMEOUT },
+      async () => {
+        const pages = await openPages(cloudflare);
+        try {
+          const url = `https://${HOST}/`;
+          const problems = await lost(await pages.as(ANA, url), url, garden, { sent, ending: true });
+          expect([...problems, ...unpressed(sent)], log.slice(-3000)).toEqual([]);
+        } finally {
+          await pages.close();
+        }
+      },
+    );
   });
 });
