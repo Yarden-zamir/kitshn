@@ -2054,6 +2054,7 @@ say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
 case "$launcher" in
 opens)
   say "First login: register a passkey or a security key at https://$TEAM/AddMfaDevice (K-1206)."
+  say "If that page asks you to contact your administrator, wait a few minutes and open it again."
   say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
   ;;
 foreign)

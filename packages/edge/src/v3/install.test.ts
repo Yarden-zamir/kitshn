@@ -1123,6 +1123,7 @@ describe("where the owner registers the first passkey", { timeout: 30_000 }, () 
     const { status, stdout, stderr } = end(freshRoutes, { launcher: "opens", error: null });
     expect(status, stderr).toBe(0);
     expect(stdout).toContain("https://team.cloudflareaccess.com/AddMfaDevice");
+    expect(stdout).toContain("If that page asks you to contact your administrator, wait a few minutes");
   });
   it("says the one step that is left at an App Launcher of somebody else", () => {
     const { status, stdout, stderr } = end(freshRoutes, { launcher: "foreign", error: null });
