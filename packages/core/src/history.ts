@@ -3,7 +3,6 @@
 import type { BuiltinName } from "./builtin-client.ts";
 import type {
   AskDuration,
-  OpOutput,
   AskState,
   Card,
   CardCapability,
@@ -278,8 +277,7 @@ interface HistoryBase {
   readonly roomId: string | null;
 }
 
-type DecisionDetails = Partial<Pick<OpOutput<"ask.read">, "effects" | "grants" | "job">>;
-export interface LinkedAsk extends DecisionDetails {
+export interface LinkedAsk {
   readonly askId: string;
   readonly op: string;
   readonly text: string;
@@ -321,8 +319,10 @@ export interface HistoryJobItem extends HistoryBase {
   readonly job: HistoryJob;
 }
 
-export interface HistoryAskItem extends HistoryBase, DecisionDetails {
+export interface HistoryAskItem extends HistoryBase {
   readonly kind: "ask";
+  /** What its page says. None on a request from before 3.0. */
+  readonly effects?: readonly string[];
   readonly askId: string;
   /** As a reader sees it: a pending Ask past its time reads `expired`. */
   readonly state: AskState;
@@ -334,7 +334,7 @@ export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly endedByPause?: true;
   /** `changed`: why it ended, in words, where the row would say something else. */
   readonly why?: string;
-  /** The viewer made the Ask or answers it, so its Approval page (`/ask/<askId>`) opens for them. */
+  /** Its page (`/ask/<askId>?request=1`) opens for the viewer. */
   readonly readable: boolean;
   readonly op: string;
   readonly text: string;

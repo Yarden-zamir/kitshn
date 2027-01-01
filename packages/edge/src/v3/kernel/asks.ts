@@ -10,9 +10,7 @@ import {
   said,
   Said,
   CommandShown,
-  isInputLine,
   canonicalJson,
-  isPlaceCard,
   line,
   DecisionSchema,
   mayFold,
@@ -33,19 +31,16 @@ import {
   effectiveAudience,
   wantWords,
   isActive,
-  mayHoldDuty,
   AT_PAGE_NAME,
   normalizeWireRequirements,
   asTarget,
   roomTarget,
   PRIVATE_ROOM_ID,
-  KITSHN_ROOM_ID,
   showValue,
   type Target,
   type Wire,
   type WireId,
   type Grant,
-  type OpOutput,
   ApprovedRoomSchema,
   ApprovedWireSchema,
   ASK_DURATIONS,
@@ -54,16 +49,13 @@ import {
   LEVELS,
   type Level,
   mayDo,
-  MissingError,
   RunOnTargetSchema,
   signedInLevel,
-  canUsePasskey,
   callerLeaves,
   cardPort,
   cardTarget,
   leftOnMachine,
   machinePlace,
-  evaluateRule,
   leavesOf,
   receivesWire,
   targetKey,
@@ -95,15 +87,11 @@ import {
   wireImpact,
 } from "./request-impact.ts";
 import { type Names, policyWire, shareLines } from "../sharing/share-text.ts";
-import { PluginError } from "../plugins/contract.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
 import { computerBehind } from "./machine-client.ts";
-import { fittingPlaces, knownRepo, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
+import { knownRepo } from "./placement.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
-import { SuggestedWireView, cardRooms } from "./suggest.ts";
-import { isPerson } from "./person-gate.ts";
-import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { type Hides, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
+import { SuggestedWireView } from "./suggest.ts";
 import { STARTS_WITH_CALL, shareEffects, shareGrant, shareHolders, type Sees } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -560,75 +548,10 @@ export { sha256Hex } from "../shared/sha256.ts";
 export const askTarget = (spec: Pick<AskSpec, "pending" | "requirements">): Requirement | undefined =>
   spec.pending[0]?.requirement ?? spec.requirements[0];
 
-/** Nothing waits for this request any more, not even the call that it allows. */
-const isOver = (ask: store.Ask, spec: AskSpec, now: number) =>
-  ask.expiresAt <= now ||
-  (ask.state !== "pending" &&
-    !(
-      ask.state === "approved" &&
-      // With a yes for longer, the caller has the access already.
-      spec.answer?.duration === "once" &&
-      spec.usedAt === null &&
-      !spec.applied &&
-      !spec.superseded &&
-      !spec.revoked
-    ));
-/**
- * How this reader reads an address that the caller typed (`state/addresses`). Whoever can approve the request needs it
- * whole while it waits. Somebody else in the group of approvers can only deny it, and reads its domain. Once it is over,
- * only its caller and whoever reads addresses read more than "somebody", as for a request of several people.
- */
-export const typedFor = (
-  graph: Graph,
-  ask: store.Ask,
-  spec: AskSpec,
-  reader: MemberId,
-  now: number,
-  /** Something that it decides on changed, so nobody can approve it any more. */
-  ended = false,
-): (<T>(value: T) => T) => {
-  const waits = !ended && !isOver(ask, spec, now);
-  const whole =
-    reader === ask.caller ||
-    readsAddresses(graph, reader, now) ||
-    (waits && readsAsk(graph, ask, reader, now) && couldApprove(graph, spec, reader, now));
-  if (whole) return (value) => value;
-  const hides: Hides = { domain: waits, typed: spec.typed ?? [] };
-  return (value) => withoutAddresses(value, hides);
-};
-
-/** What stands for the names in the request of a new app when its own repository reads it, or null for anyone else. */
-export const ownRequest = (
-  ask: Pick<store.Ask, "caller">,
-  spec: Pick<AskSpec, "newApp">,
-  viewer: string | undefined,
-) =>
-  spec.newApp && viewer === ask.caller
-    ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
-    : null;
-
 const placeTitle = (graph: Graph, placeId: string | null) => {
   const place = placeId === null ? undefined : graph.cards.get(placeId);
   return place === undefined ? placeId : cardTitle(place);
 };
-
-/**
- * Whether `viewer` reads `ask` and may deny it: a leaf of its approver Member. Closing a request is always safe, so
- * who may not approve it (`approvesAsk`) still can. When the approver holds `everyone`, a
- * signed-in leaf whose Wires run the call at once also does (Guardrail 2: only such a leaf can answer), so the Ask
- * reaches only those who can answer it. `everyone` itself, a visitor with no login, never reads or answers an Ask.
- */
-export function readsAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
-  const leaf = graph.members.get(viewer);
-  if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
-  if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
-  const approvers = leavesOf(graph, ask.approver as MemberId);
-  if (approvers.has(viewer)) return isPerson(graph, viewer) || !decodeSpec(ask.spec).newApp?.owner;
-  if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
-  const { requirements } = decodeSpec(ask.spec);
-  const request = { caller: viewer, passkey: canUsePasskey(leaf.verifier), requirements };
-  return evaluateRule(graph, request, now).verdict === "run";
-}
 
 /** Synchronous so no request interleaves the graph check and the write. Keep the keyed input binding private. */
 export const fingerprint = (binding: string, value: unknown) =>
@@ -1286,231 +1209,16 @@ export function proposedEffects(
   };
 }
 
-export const UNCONFIRMED_JOB = "Start unconfirmed. Check Jobs before retrying.";
-
 type Origin = NonNullable<NonNullable<AskSpec["answer"]>["grants"]>[number];
-/** `requirements`: all of them, of a combined Wire (`combinedRequirements`). */
-export function grantOrigin(wire: store.Wire, requirements?: readonly WireRequirement[]): Origin {
-  const { id, targetKind, targetId, who, endsAt, level, ops } = wire;
-  // An ordinary Wire keeps the form that stored approvals name.
-  const all = requirements ? { id, targetKind, targetId, who, endsAt, level, ops, requirements } : wire;
-  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, all) };
-}
-
-/** What an approval gave, in the names that `reader` sees. */
-export function grantStatus(
-  ordinary: Graph,
-  reader: MemberId,
-  spec: AskSpec,
-  now: number,
-): OpOutput<"ask.read">["grants"] {
-  const until = spec.answer?.until;
-  if (until !== undefined) {
-    const live = !spec.revoked && now < until;
-    const details = live ? ["New versions of this page, for the same people and address"] : [];
-    return {
-      wireIds: [],
-      active: [],
-      details,
-      changed: [],
-      remaining: [],
-      endsAt: until,
-      revoked: spec.revoked === true,
-    };
-  }
-  const origins = spec.answer?.grants;
-  if (!origins?.length) return null;
-  const graph = reviewGraph(shownGraph(ordinary, reader, now));
-  const active: WireId[] = [];
-  const changed: WireId[] = [];
-  const details: string[] = [];
-  const remaining = new Map<string, Set<MemberId>>();
-  for (const origin of origins) {
-    const id = origin.id as WireId;
-    const current = graph.wires.get(id);
-    if (!current) continue;
-    if (grantOrigin(current, combinedRequirements(ordinary, id)).revision !== origin.revision)
-      changed.push(id);
-    else if (isActive(current, now)) {
-      active.push(id);
-      details.push(
-        `${showValue(nameOf(graph, current.who))} · ${permission(graph, current)} on ${label(graph, current)}`,
-      );
-    }
-  }
-  for (const origin of origins) {
-    const target =
-      origin.targetKind === "card"
-        ? cardTarget(origin.targetId as CardId)
-        : roomTarget(origin.targetId as RoomId);
-    if (target.targetKind === "card" ? !graph.cards.has(target.targetId) : !graph.rooms.has(target.targetId))
-      continue;
-    const leaves = graph.leavesOf.get(origin.who);
-    const targets: Target[] = [target];
-    // A Room-wide grant may have covered a call on a card with its own, narrower access.
-    if (target.targetKind === "room")
-      for (const { requirement } of spec.pending) {
-        if (
-          requirement.targetKind === "card" &&
-          graph.cards.get(requirement.targetId)?.roomId === target.targetId
-        )
-          targets.push(asTarget(requirement));
-      }
-    for (const affected of targets)
-      for (const grant of effectiveAudience(graph, affected, now).grants) {
-        if (affected !== target && grant.source.on.targetKind !== "card") continue;
-        if (grant.leafId !== EVERYONE_MEMBER_ID && !leaves?.has(grant.leafId)) continue;
-        const id = grant.source.wireId;
-        if (active.includes(id)) continue;
-        const why = changed.includes(id)
-          ? "Edited separately"
-          : spec.answer?.existing?.includes(id)
-            ? "Pre-existing"
-            : "Independent";
-        const own = grant.source.who === grant.leafId;
-        const text = `${why} · ${WHO} still ${HERE} ${permission(graph, grant)} on ${label(graph, affected)} through ${own ? "a share of their own" : showValue(nameOf(graph, grant.source.who))}${targetKey(grant.source.on) === targetKey(affected) ? "" : ` on ${label(graph, grant.source.on)}`}`;
-        remaining.set(text, (remaining.get(text) ?? new Set()).add(grant.leafId));
-      }
-  }
-  return {
-    wireIds: origins.map((g) => g.id as WireId),
-    active,
-    details,
-    changed,
-    remaining: [...remaining].map(([text, ids]) => {
-      const them = people(graph, ids, shownName(graph));
-      return put(text, them.text, them.many ? "have" : "has");
-    }),
-    endsAt: origins.every((g) => g.endsAt === origins[0]!.endsAt) ? origins[0]!.endsAt : null,
-    revoked: spec.revoked === true,
-  };
+export function grantOrigin(wire: store.Wire): Origin {
+  const { id, targetKind, targetId, who, endsAt } = wire;
+  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, wire) };
 }
 
 /** The line about the repository, right after what the request creates. */
 export function repoLine(graph: Graph, { newApp, repoRun }: Pick<AskSpec, "newApp" | "repoRun">) {
   if (!newApp?.owner || !repoRun) return null;
   return newApp.known === undefined ? knownRepo(graph, repoRun) : line.change(newApp.known);
-}
-
-/** A stored line would go on to say that the repository has no app here after its first one came. */
-function withKnownRepo(graph: Graph, spec: AskSpec) {
-  const known = repoLine(graph, spec);
-  if (known === null || !spec.effects || !spec.kinds) return spec;
-  return {
-    ...spec,
-    effects: spec.effects.toSpliced(1, 0, known.text),
-    kinds: spec.kinds.toSpliced(1, 0, known.kind),
-    ...(spec.rows ? { rows: spec.rows.toSpliced(1, 0, null) } : {}),
-  };
-}
-
-const holds = (graph: Graph, viewer: MemberId, need: Requirement, now: number) => {
-  try {
-    return (
-      evaluateRule(graph, { caller: viewer, passkey: true, requirements: [need] }, now).verdict === "run"
-    );
-  } catch (error) {
-    if (error instanceof MissingError) return false;
-    throw error;
-  }
-};
-/** Whether this Member could run the call itself, so whether their approval can give it as it stands. */
-const holdsNeeds = (
-  graph: Graph,
-  spec: AskSpec,
-  viewer: MemberId,
-  now: number,
-  instead: (need: Requirement) => boolean = () => false,
-) =>
-  spec.requirements.every((need) => holds(graph, viewer, need, now) || instead(need)) &&
-  // The request of a new app names the other apps of its repository.
-  (!spec.newApp?.owner ||
-    holds(graph, viewer, { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null }, now));
-/**
- * The same, also with another Room or machine that they can choose for a first deploy. That counts only where nobody could
- * approve it as it stood.
- */
-const couldApprove = (graph: Graph, spec: AskSpec, viewer: MemberId, now: number) =>
-  holdsNeeds(graph, spec, viewer, now, ({ targetKind, targetId }) => {
-    if (spec.answerable) return false;
-    if (targetKind === "room")
-      return (
-        spec.deploy !== undefined &&
-        spec.deploy.transition === undefined &&
-        cardRooms(graph).some(({ id }) =>
-          holds(graph, viewer, { ...roomTarget(id), level: "control", op: spec.op }, now),
-        )
-      );
-    const card = graph.cards.get(targetId);
-    return (
-      card !== undefined &&
-      isPlaceCard(card) &&
-      placesFor(graph, spec).some(({ id }) => holds(graph, viewer, onPlace(spec, id), now))
-    );
-  });
-/**
- * The machines that the approver can choose. A `runsOn` that names no Member now, because its set is gone, offers none:
- * the page then says which sets to add a machine to, and the answer names the problem.
- */
-const placesFor = (
-  graph: Graph,
-  { placeCriteria }: AskSpec,
-  statusOf: (id: CardId) => PlaceRuntimeInfo = () => ({ online: false, version: null, os: null }),
-): readonly PlaceCandidate[] => {
-  try {
-    return placeCriteria === undefined ? [] : fittingPlaces(graph, placeCriteria, statusOf);
-  } catch (error) {
-    if (error instanceof PluginError) return [];
-    throw error;
-  }
-};
-const onPlace = (spec: AskSpec, id: CardId): Requirement => ({
-  ...cardTarget(id),
-  level: "control",
-  op: (spec.deploy?.hostAccess?.length ?? 0) > 0 ? null : spec.op,
-});
-
-export function decisionDetails(
-  graph: Graph,
-  ask: store.Ask,
-  spec: AskSpec,
-  viewer: MemberId | undefined,
-  now: number,
-) {
-  const mine = viewer !== undefined && viewer === spec.answer?.by;
-  const privileged =
-    viewer !== undefined &&
-    (viewer !== ask.caller || (requestedGrant(spec) !== undefined && readsAsk(graph, ask, viewer, now))) &&
-    holdsNeeds(graph, spec, viewer, now);
-  // Whoever decides reads what the call sends, whatever else they may see. Its names are those that the approver sees
-  // (`askNames`), so another reader needs the whole map for them.
-  const decides =
-    viewer !== undefined &&
-    (mine ||
-      ((viewer !== ask.caller || requestedGrant(spec) !== undefined) && readsAsk(graph, ask, viewer, now)) ||
-      (privileged && holdsTopRoom(graph, viewer, READ_MAP, now)));
-  const full = decisionOf(withKnownRepo(graph, spec));
-  const seen = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
-  // A row says what the call sends.
-  const { things, shared, view, ...plain } = full;
-  const lines = decides ? seen : seen.map(({ text, kind }) => ({ text, kind }));
-  const decision = {
-    ...plain,
-    ...(things && decides ? { things, ...(shared ? { shared } : {}) } : {}),
-    ...(view && decides ? { view } : {}),
-    lines,
-  };
-  return {
-    effects: lines.map(({ text }) => text),
-    /** Who may not see the effects still learns that nothing brings them back. */
-    decision: privileged ? decision : { ...decision, headline: null, access: null },
-    grants: viewer !== undefined && (mine || privileged) ? grantStatus(graph, viewer, spec, now) : null,
-    job: spec.run && ask.state === "approved" ? (spec.job ?? UNCONFIRMED_JOB) : null,
-    byYou: mine,
-    scopes: spec.answer?.targetScope
-      ? { targetScope: spec.answer.targetScope, opScope: spec.answer.opScope }
-      : null,
-  };
 }
 
 /** Whether a card in this Room opens to people who did not sign in. */
