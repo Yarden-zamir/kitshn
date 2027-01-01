@@ -67,8 +67,16 @@ beforeAll(async () => {
   }
   buildRelease(release);
 }, 300_000);
-afterEach(() => cloudflare.stop());
-afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
+/** Each old kitshn that is at 3.1 and waits there, and what was in it. They wait at the same time, two minutes each. */
+const waiting = new Map<Old, Awaited<ReturnType<typeof reaches31>>>();
+const waits = (one: LocalCloudflare) => [...waiting.values()].some(({ account }) => account === one);
+afterEach(async () => {
+  if (!waits(cloudflare)) await cloudflare.stop();
+});
+afterAll(async () => {
+  for (const { account } of waiting.values()) await account.stop();
+  rmSync(release.dir, { recursive: true, force: true });
+});
 
 /** A read asks somebody only with a reason, and an older kitshn takes one too. */
 const WHY = { "x-kitshn-intent": "To%20sign%20a%20release" };
@@ -237,71 +245,41 @@ it(
   },
 );
 
-it.each(["b01d1f5f7393", "22cfa4ad479d"] as const)(
-  "a kitshn of the release %s goes through 3.1 and keeps everything, also in a copy",
-  { timeout: 600_000 },
-  async (old) => {
-    await start(old);
-    const filled = await fill();
-    const older = await works(filled);
-    const before = data();
+const BEFORE_31 = ["b01d1f5f7393", "22cfa4ad479d"] as const;
+/** An old release with data, and 3.1 over it. The second half is the last test of this file. */
+async function reaches31(old: Old) {
+  await start(old);
+  const filled = await fill();
+  const older = await works(filled);
+  const before = data();
 
-    // Without 3.1 the version from before runs again, with the same data.
-    cloudflare.waitsAtOnce = true;
-    const early = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
-    expect(early.status, early.text).toBe(3);
-    expect(early.text).toContain("bbbbbbbbbbbb does not start here");
-    expect(early.text).toContain("It changed none of your data.");
-    expect(early.text).toContain(
-      `Take three steps:\n1. Install kitshn ${NAME}, with the same settings:\n  curl `,
-    );
-    expect(early.text).toContain(`/edge-${OVER}/kitshn-install.sh`);
-    expect(cloudflare.variable("KITSHN_VERSION")).toBe(old);
-    expect(lost(before.map, data().map, stays)).toEqual([]);
-    expect(data().sites).toEqual(before.sites);
-    await works(filled);
+  // Without 3.1 the version from before runs again, with the same data.
+  cloudflare.waitsAtOnce = true;
+  const early = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
+  expect(early.status, early.text).toBe(3);
+  expect(early.text).toContain("bbbbbbbbbbbb does not start here");
+  expect(early.text).toContain("It changed none of your data.");
+  expect(early.text).toContain(
+    `Take three steps:\n1. Install kitshn ${NAME}, with the same settings:\n  curl `,
+  );
+  expect(early.text).toContain(`/edge-${OVER}/kitshn-install.sh`);
+  expect(cloudflare.variable("KITSHN_VERSION")).toBe(old);
+  expect(lost(before.map, data().map, stays)).toEqual([]);
+  expect(data().sites).toEqual(before.sites);
+  await works(filled);
 
-    const between = await cloudflare.install(
-      { KITSHN_BUNDLE: file(OVER, "kitshn-edge.tar.gz") },
-      undefined,
-      file(OVER, "kitshn-install.sh"),
-    );
-    expect(between.status, between.text).toBe(0);
-    // It waits until the rules of the machines ran out, two minutes.
-    const state = async () => (await op("identity.status", {}))["state"];
-    await expect.poll(state, { timeout: 240_000, interval: 2000 }).toBe("on");
-
-    const update = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
-    expect(update.status, update.text).toBe(0);
-    expect(cloudflare.variable("KITSHN_VERSION")).toBe("bbbbbbbbbbbb");
-    expect(lost(before.map, data().map, staysLater)).toEqual([]);
-    expect(before.sites.flatMap((site, at) => lost(site, data().sites[at]!, () => true))).toEqual([]);
-    // The request that was open ended, and the same call asks anew.
-    const rows = (table: string) => data().map[table]!;
-    expect(rows("asks").map(({ id, state }) => [id, state])).toEqual([[older, "expired"]]);
-    const asked = await works(filled);
-    expect(rows("request_parents").map(({ id, closed }) => [id, closed])).toEqual([[asked, null]]);
-
-    // Its copy brings a new kitshn back.
-    const { name } = await op("copies.make", {}, true);
-    const copy = await cloudflare.as(ANA, "/op/passkey/copies.read", { name }, true);
-    const path = join(release.dir, "copy.json");
-    writeFileSync(path, Buffer.from(await copy.arrayBuffer()));
-    const then = data().map;
-    const key = cloudflare.variable("KITSHN_STORES_KEY")!;
-    await cloudflare.stop();
-    cloudflare = await new LocalCloudflare(release.tarball).start();
-    const back = await cloudflare.install({ KITSHN_IMPORT: path, KITSHN_IMPORT_KEY: key });
-    expect(back.status, back.text).toBe(0);
-    // This kitshn has a key of its own, so `works` reads the secret in place of its row.
-    // It also draws the number of its trust settings anew.
-    const kept = (table: string, row: Row) =>
-      table !== "trust_settings" && moves(table, row) && row["encrypted"] !== 1;
-    expect(lost(then, data().map, kept)).toEqual([]);
-    await op("pause.set", { paused: false }, true);
-    // The rows of a Site are in no copy.
-    await works(filled, false);
-  },
+  const between = await cloudflare.install(
+    { KITSHN_BUNDLE: file(OVER, "kitshn-edge.tar.gz") },
+    undefined,
+    file(OVER, "kitshn-install.sh"),
+  );
+  expect(between.status, between.text).toBe(0);
+  return { account: cloudflare, filled, older, before };
+}
+it.each(BEFORE_31)(
+  "a kitshn of the release %s needs 3.1 first, and takes it",
+  { timeout: 120_000 },
+  async (old) => void waiting.set(old, await reaches31(old)),
 );
 
 /** The steps of `site/install/index.html`, up to the first page that somebody else opens. */
@@ -388,5 +366,49 @@ it.each([
     });
     const seen = await cloudflare.open(address);
     expect([seen.status, await seen.text()]).toEqual([200, page.toString("utf8")]);
+  },
+);
+
+it.each(BEFORE_31)(
+  "a kitshn of the release %s goes on from 3.1 and keeps everything, also in a copy",
+  { timeout: 480_000 },
+  async (old) => {
+    const { account, filled, older, before } = waiting.get(old)!;
+    waiting.delete(old);
+    cloudflare = account;
+    // It waits until the rules of the machines ran out, two minutes.
+    const state = async () => (await op("identity.status", {}))["state"];
+    await expect.poll(state, { timeout: 240_000, interval: 2000 }).toBe("on");
+
+    const update = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
+    expect(update.status, update.text).toBe(0);
+    expect(cloudflare.variable("KITSHN_VERSION")).toBe("bbbbbbbbbbbb");
+    expect(lost(before.map, data().map, staysLater)).toEqual([]);
+    expect(before.sites.flatMap((site, at) => lost(site, data().sites[at]!, () => true))).toEqual([]);
+    // The request that was open ended, and the same call asks anew.
+    const rows = (table: string) => data().map[table]!;
+    expect(rows("asks").map(({ id, state }) => [id, state])).toEqual([[older, "expired"]]);
+    const asked = await works(filled);
+    expect(rows("request_parents").map(({ id, closed }) => [id, closed])).toEqual([[asked, null]]);
+
+    // Its copy brings a new kitshn back.
+    const { name } = await op("copies.make", {}, true);
+    const copy = await cloudflare.as(ANA, "/op/passkey/copies.read", { name }, true);
+    const path = join(release.dir, "copy.json");
+    writeFileSync(path, Buffer.from(await copy.arrayBuffer()));
+    const then = data().map;
+    const key = cloudflare.variable("KITSHN_STORES_KEY")!;
+    await cloudflare.stop();
+    cloudflare = await new LocalCloudflare(release.tarball).start();
+    const back = await cloudflare.install({ KITSHN_IMPORT: path, KITSHN_IMPORT_KEY: key });
+    expect(back.status, back.text).toBe(0);
+    // This kitshn has a key of its own, so `works` reads the secret in place of its row.
+    // It also draws the number of its trust settings anew.
+    const kept = (table: string, row: Row) =>
+      table !== "trust_settings" && moves(table, row) && row["encrypted"] !== 1;
+    expect(lost(then, data().map, kept)).toEqual([]);
+    await op("pause.set", { paused: false }, true);
+    // The rows of a Site are in no copy.
+    await works(filled, false);
   },
 );
