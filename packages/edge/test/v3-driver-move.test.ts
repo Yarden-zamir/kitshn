@@ -1768,11 +1768,10 @@ describe("Site release recovery", () => {
       runInDurableObject(stub(object), (kitshn) => {
         kitshn.alarmsByHand = on;
       });
-    // An alarm in between would finish the first move while its machine is still there.
+    // An alarm in between would finish the first move, while its machine is still there or while it is gone.
     await alarmsByHand(true);
     await publish(object, ana, input);
     const gone = await op(object, ana, "card.delete", { cardId: "box" });
-    await alarmsByHand(false);
     const config = {
       driver: "cf-worker",
       script: "kitshn-api",
@@ -1784,6 +1783,7 @@ describe("Site release recovery", () => {
     await op(object, ana, "change.undo", { changeId: gone.body.data!["changeId"] });
     const next = await publish(object, ana, { ...input, requestId: "next" });
     expect(await inDb(object, (sql) => openMoves(sql, "api" as never))).toHaveLength(2);
+    await alarmsByHand(false);
     await runInDurableObject(stub(object), (kitshn) => {
       kitshn.online.add("box");
       kitshn.account.fail = "/deployments";
