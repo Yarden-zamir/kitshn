@@ -58,12 +58,16 @@ const short = (text: string, most = 300) => text.replaceAll(/\s+/g, " ").trim().
 /** Where somebody stands, by the address and by Cloudflare's pages of 1 January 2027. */
 type Place = "the map" | "no passkey yet" | "a new passkey" | "asks for the passkey" | "refused";
 const PAGES: readonly (readonly [Place, RegExp])[] = [
+  // With status 200, and with every login method on it again.
+  ["refused", /account does not have access/i],
   ["no passkey yet", /no authentication methods set up/i],
   ["a new passkey", /mfa setup complete/i],
   ["asks for the passkey", /verify with biometrics|select an mfa method/i],
 ];
 /** What a person presses on the way, in this order. "Biometrics" is only text in a box that reacts. */
 const PRESSES = [/kitshn test login/, /^login$/i, /^set up mfa$/i, /^biometrics$/i, /^register biometrics$/i];
+/** For one person in one run. Whoever needs more goes in circles, and each one is a login at Cloudflare. */
+const MOST_LOGINS = 12;
 const WITH_PASSKEY = [/kitshn test login/, /^save$/i, /^verify with biometrics$/i];
 /** Nobody presses anything there. */
 const ROBOTS = /just a moment|(you are|not a) (human|robot)/i;
@@ -106,6 +110,7 @@ async function visitor(
   page.on("pageerror", (each) => way.push(each.message));
   const textOf = () => page.innerText("body", { timeout: 2_000 }).catch(() => "");
   const has = new Set<Place>();
+  let logins = 0;
 
   /** Everything about the page, for a person who was not there. */
   const fails = async (why: string) => {
@@ -131,21 +136,23 @@ async function visitor(
     if (status === 401 || status === 403) return "refused";
     return PAGES.find(([, words]) => words.test(text))?.[0];
   };
-  /** Opens an address and presses what a person would press, until one of these places. */
+  /**
+   * Opens an address and presses what a person would press, until one of these places. It always ends: after six times
+   * `waitMs` whatever happens, and it presses the same thing on the same page at most twice.
+   */
   const goes = async (to: string, ...until: Place[]): Promise<Place> => {
-    const pressed = new Set<string>();
+    const pressed = new Map<string, number>();
     let [lost, again, since] = [0, false, Date.now()];
-    const start = Date.now();
+    const end = Date.now() + 6 * waitMs;
     await page.goto(to);
-    for (; Date.now() - since < waitMs; await page.waitForTimeout(250)) {
+    for (; Date.now() - since < waitMs && Date.now() < end; await page.waitForTimeout(250)) {
       const text = await textOf();
       if (new URL(page.url()).host === host && status === 404) {
-        if (Date.now() - start > 6 * waitMs)
-          throw new Unstable(`${email} met a 404 of Cloudflare ${lost} times.`);
         say(`  Cloudflare has no kitshn here yet, so the browser opens the map again: ${++lost}`);
         await page.waitForTimeout(Math.min(2_000, waitMs / 4));
         await page.goto(to);
         since = Date.now();
+        pressed.clear();
         continue;
       }
       const at = place(text);
@@ -154,6 +161,8 @@ async function visitor(
       if (ROBOTS.test(text)) break;
       try {
         if (new URL(page.url()).host === login.host) {
+          if (logins >= MOST_LOGINS) break;
+          logins++;
           await page.getByLabel("Email").fill(email);
           await page.getByLabel("Key").fill(login.runKey);
           await page.getByRole("button", { name: "Sign in" }).click();
@@ -164,11 +173,12 @@ async function visitor(
           const seen = (found: Locator) => found.filter({ visible: true }).first();
           const button = seen(page.getByRole("button", { name }).or(page.getByRole("link", { name })));
           const thing = (await button.count()) > 0 ? button : seen(page.getByText(name));
-          const key = `${way.length} ${text} ${String(name)}`;
-          if (pressed.has(key) || (await thing.count()) === 0 || !(await thing.isEnabled())) continue;
+          const key = `${text} ${String(name)}`;
+          const times = pressed.get(key) ?? 0;
+          if (times > 1 || (await thing.count()) === 0 || !(await thing.isEnabled())) continue;
           // Another page came in between. The next look reads that one first.
           if ((await textOf()) !== text) break;
-          pressed.add(key);
+          pressed.set(key, times + 1);
           say(`  page: ${short(text)}\n  pressed: ${short(await thing.innerText())}`);
           await thing.click({ timeout: 5_000 });
           since = Date.now();
@@ -184,7 +194,8 @@ async function visitor(
         since = Date.now();
       }
     }
-    throw await fails(`did not get to "${until.join('" or "')}".`);
+    if (lost > 2) throw new Unstable(`${email} met a 404 of Cloudflare ${lost} times.`);
+    throw await fails(`did not get to "${until.join('" or "')}", after ${logins} logins.`);
   };
   const token = async () =>
     (await context.cookies(`https://${host}/`)).find(({ name }) => name === "CF_Authorization")?.value;

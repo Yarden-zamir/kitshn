@@ -187,7 +187,11 @@ function access(
     });
     expect(payload["nonce"]).toBe("n");
     const email = payload["email"] as string;
-    if (!lets(email)) return html("<title>Forbidden</title>No access", 403);
+    // As the real one answered on 1 January 2027: with status 200, and with the login methods again.
+    if (!lets(email))
+      return html(
+        `That account does not have access. Log in to kitshn admin. Sign in with:<a href="/cdn-cgi/access/go?idp=ours">OIDC ・ ${LOGIN_NAME}</a>`,
+      );
     if (url.searchParams.get("state") === "launcher") return go("/home", `team=${email}; Path=/; Secure`);
     return go(`/${asksPasskey ? "cdn-cgi/access/2fa" : "verified"}?who=${email}`);
   };
@@ -331,6 +335,31 @@ it("says where it stopped when the map is blank, the address goes, or a passkey 
   before.passkeys.add(people.owner);
   await expect(proves(all, before)).rejects.toThrow("has a passkey of an earlier run");
 }, 240_000);
+
+it("ends by itself when an unknown page comes again and again", async () => {
+  const all = await added();
+  const same = access(all);
+  for (const changes of [false, true]) {
+    let [pages, logins] = [0, 0];
+    const answer = async (request: Request) => {
+      const { host, pathname } = new URL(request.url);
+      if (host === all.login.host && request.method === "POST") logins++;
+      if (pathname !== "/cdn-cgi/access/2fa") return same.answer(request);
+      // One says the same each time. The other looks new each time, so no press seems to repeat.
+      return html(
+        `Something new ${changes ? ++pages : ""}<a href="/cdn-cgi/access/go?idp=ours">${LOGIN_NAME}</a>`,
+      );
+    };
+    const start = Date.now();
+    await expect(proves(all, { ...same, answer })).rejects.toThrow(
+      changes ? "after 12 logins" : /did not get to "no passkey yet"[^]*Something new/,
+    );
+    // Twice on the page of Cloudflare and twice on the new one, or as many as one person may need.
+    expect(logins).toBeLessThanOrEqual(changes ? 12 : 4);
+    // Six times the three seconds of a way, and a moment to look at the page.
+    expect(Date.now() - start).toBeLessThan(25_000);
+  }
+}, 90_000);
 
 it("stops at a check for robots, and leaves the text and a picture of the page", async () => {
   const all = await added();
