@@ -249,7 +249,7 @@ it("waits two seconds at most for a new look while the one from before counts", 
     const { client, observer, advance } = fixture();
     await observer.prepare();
     advance(51_000);
-    let answer = (_: unknown): void => {};
+    let answer: (account: unknown) => void = () => {};
     client.account.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     let done = 0;
     const calls = [observer.prepare(), observer.prepare()].map((each) => each.then(() => (done += 1)));
