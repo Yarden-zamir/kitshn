@@ -277,6 +277,15 @@ const APP_RIGHTS: Readonly<Record<string, OpWords>> = {
   "app.before.": ["ask to run the code of one app on", "asked to run the code of one app on"],
   "app.keys.": ["give the builds of one app all keys of", "gave the builds of one app all keys of"],
 };
+/**
+ * kitshn gives such a right itself, with the yes to an app. It names the app and the computer by their IDs, which
+ * `OP_PATTERN` mostly refuses. A person can still write a short one, such as `app.run.web`.
+ */
+export const isAppRight = (op: string) =>
+  // A pattern such as `app.run.*` is no right of one app: a person can write it, and it covers each of them.
+  !op.endsWith("*") && Object.keys(APP_RIGHTS).some((right) => op.startsWith(right));
+/** One entry of `ops` of a share, for a person. The right of an app names IDs that say nothing to anybody. */
+export const scopeWords = (op: string) => (isAppRight(op) ? opWords(op)[0].replace(/ (on|of)$/, "") : op);
 /** Each Action is an operation of its own, `action.<name>`. */
 export const opWords = (op: string): OpWords => {
   if (Object.hasOwn(OP_WORDS, op)) return OP_WORDS[op]!;

@@ -487,6 +487,8 @@ const WireDelete = kernelOps["wire.delete"].input;
 const stored = {
   id: WireDelete.fields.wireId,
   asks: Schema.Union([Schema.Literal(AT_PAGE), roomWire.fields.asks]),
+  // kitshn itself gives a right that names an app (app-rights.ts), and `wire.set` takes no name with a hyphen or a computer in it.
+  ops: WireView.fields.ops,
 };
 const WireRecord = Schema.Union([
   Schema.Struct({ ...Struct.omit(roomWire.fields, ["wireId"]), ...stored }),

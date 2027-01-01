@@ -1,7 +1,7 @@
 // The words for a Wire's requirements and operations. The sharing editor and the kernel's review both use them, so a
 // person reads the same sentence in both.
 import { AT_PAGE, EVENTS_RUN, type Asks, type Member, type MemberId, type Wire } from "./model.ts";
-import { opWords } from "./op-words.ts";
+import { opWords, scopeWords } from "./op-words.ts";
 import {
   ACCESS_WINDOW_MS,
   BROWSER_VERIFICATION_METHOD,
@@ -150,10 +150,8 @@ export function describeRequirements(
 
 /** What a Wire's scope covers. It never says "all" when the requirements limit the Wire: `wireLimit` says to what. */
 export const describeOperations = (wire: WireConditions & Pick<Wire, "ops">, defaultAgeMs: number) =>
-  // These are rights and no operations, so nothing else says what they give.
-  wire.ops
-    ?.map((op) => (op === EVENTS_RUN || /^app\.(run|keys)\./.test(op) ? `${op} (${opWords(op)[0]} it)` : op))
-    .join(", ") ||
+  // It is a right and no operation, so nothing else says what it gives.
+  wire.ops?.map((op) => (op === EVENTS_RUN ? `${op} (${opWords(op)[0]} it)` : scopeWords(op))).join(", ") ||
   (ordinaryConditions(wire, defaultAgeMs) === null
     ? "Operations limited by its requirements"
     : "All operations at this level");
