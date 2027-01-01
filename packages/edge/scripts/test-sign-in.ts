@@ -103,6 +103,14 @@ async function shows(page: Page): Promise<string> {
   ].join("\n");
 }
 
+/** Cloudflare did not show the new kitshn for long enough. That says nothing about kitshn. */
+export class Unstable extends Error {
+  constructor(what: string) {
+    super(`THE ADDRESS WAS NEVER STABLE, which is no fault of kitshn: ${what}`);
+  }
+}
+/** What Cloudflare itself answers, with 404, at a place that does not know a new address yet. */
+const NOT_YET = /error code: 1042|there is nothing here yet/i;
 /** A new Worker does not reach every place of Cloudflare at once, and the others answer 404. It says how often. */
 async function past404<T>(ask: () => Promise<T>, statusOf: (answer: T) => number | undefined, forMs: number) {
   for (let [times, end] = [0, Date.now() + forMs]; ; times++) {
@@ -165,6 +173,7 @@ async function visitor(
   login: Login,
   email: string,
   waitMs: number,
+  say: (line: string) => void,
 ) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -196,6 +205,20 @@ async function visitor(
       (answer) => answer?.status(),
       2 * waitMs,
     );
+  let [lost, lostSince] = [0, 0];
+  /** Whether the browser stood at our address where Cloudflare had no kitshn yet. Then it opened the map again. */
+  const wasLost = async () => {
+    if (new URL(page.url()).host !== host || !way.at(-1)?.startsWith(`404 ${host}/`)) return false;
+    if (lost++ === 0) lostSince = Date.now();
+    if (Date.now() - lostSince > 6 * waitMs)
+      throw new Unstable(`the browser of ${email} met a 404 of Cloudflare there ${lost} times.`);
+    say(
+      `  Cloudflare has no kitshn at ${way.at(-1)!.slice(4)} yet. The browser opens the map again, time ${lost}.`,
+    );
+    await page.waitForTimeout(Math.min(2_000, waitMs / 4));
+    await open();
+    return true;
+  };
   /** The form of our provider, which alone gets the key. */
   const signsIn = async () => {
     await page.getByLabel("Email").fill(email);
@@ -241,6 +264,10 @@ async function visitor(
     await start();
     let since = Date.now();
     for (; Date.now() - since < waitMs; await page.waitForTimeout(250)) {
+      if (await wasLost()) {
+        since = Date.now();
+        continue;
+      }
       if (done()) return true;
       try {
         if (new URL(page.url()).host === login.host) {
@@ -299,8 +326,18 @@ async function visitor(
         // Only the first line: the rest repeats what Playwright tried.
         throw await fails(`${email} did not get to the provider and back: ${String(error).split("\n")[0]}`);
       }
-      for (const end = Date.now() + waitMs; Date.now() < end; await page.waitForTimeout(250)) {
+      for (let end = Date.now() + waitMs; Date.now() < end; await page.waitForTimeout(250)) {
+        if (await wasLost()) {
+          end = Date.now() + waitMs;
+          continue;
+        }
         if (atMap()) return "map";
+        // After it was lost, Cloudflare can ask for the whole login again.
+        if (lost > 0) {
+          if (new URL(page.url()).host === login.host) await signsIn();
+          const again = page.getByText(LOGIN_NAME).first();
+          if (await again.isVisible()) await again.click();
+        }
         if (page.url().includes(`${TEAM}/cdn-cgi/access/2fa`)) return "passkey";
         const said =
           /^40[13] /.test(way.at(-1) ?? "") ||
@@ -317,6 +354,7 @@ async function visitor(
         (each) => each?.status(),
         2 * waitMs,
       );
+      if (answer?.status() === 404) throw new Unstable("another tab met a 404 there.");
       const got = atMap(new URL(tab.url())) && answer?.ok() === true;
       await tab.close();
       return got;
@@ -335,12 +373,12 @@ async function visitor(
     },
     /** Waits for what the install guide promises, and keeps a picture of it. */
     async seesMap(say: (line: string) => void): Promise<void> {
-      const all = ON_A_NEW_MAP.map((each) =>
-        page.getByText(each, { exact: true }).filter({ visible: true }).first(),
-      );
-      const there = await Promise.all(all.map((each) => each.waitFor()))
-        .then(() => true)
-        .catch(() => false);
+      const all = ON_A_NEW_MAP.map((each) => page.getByText(each, { exact: true }).filter({ visible: true }));
+      let there = false;
+      for (let end = Date.now() + waitMs; !there && Date.now() < end; await page.waitForTimeout(250)) {
+        if (await wasLost()) end = Date.now() + waitMs;
+        there = (await Promise.all(all.map((each) => each.count()))).every((count) => count > 0);
+      }
       for (const each of wrong) say(`  page of kitshn: ${each}`);
       if (!there) {
         const blank = short(await textOf(page)) === "";
@@ -354,7 +392,7 @@ async function visitor(
     },
     /** Whether the page runs with the approvals of 3.0. Only then its requests may say so, and a new kitshn starts without. */
     combined: async () => (await page.locator('meta[name="kitshn-identity"][content="1"]').count()) > 0,
-    reload: () => page.reload(),
+    reload: open,
     /** In a browser without the first passkey: whether Cloudflare asks for it before it takes another one. */
     async addsAnother(team: string, say: (line: string) => void): Promise<void> {
       await hasPasskeys(say);
@@ -403,14 +441,19 @@ export async function provesLogin(
     const { answer, times } = await past404(
       () => get(`https://${host}/api/state`, { redirect: "manual", headers }),
       (each) => each.status,
-      2 * waitMs,
+      6 * waitMs,
     );
     if (times > 0) say(`  /api/state answered 404 ${times} times before ${answer.status}.`);
+    const text = await answer.text();
+    if (answer.status === 404 && NOT_YET.test(text))
+      throw new Unstable(
+        `/api/state answered 404 ${times + 1} times, at last with "${short(text).slice(0, 100)}".`,
+      );
     return {
       status: answer.status,
       to: answer.headers.get("location"),
       server: answer.headers.get("server"),
-      text: await answer.text(),
+      text,
       times,
     };
   };
@@ -422,7 +465,7 @@ export async function provesLogin(
     say(`  ${who}: refused by ${fromKitshn(answer) ? "kitshn" : "Cloudflare"} with ${answer.status}.`);
   };
 
-  const owner = await visitor(browser, host, login, people.owner, waitMs);
+  const owner = await visitor(browser, host, login, people.owner, waitMs, say);
   const first = await owner.comesBack();
   if (first !== "passkey")
     throw await owner.fails(`Cloudflare should ask the owner for a passkey, and says: ${first}.`);
@@ -466,10 +509,10 @@ export async function provesLogin(
 
   const team = owner.team();
   if (team === undefined) throw await owner.fails("Nobody knows the address of the App Launcher.");
-  await (await visitor(browser, host, login, people.owner, waitMs)).addsAnother(team, say);
+  await (await visitor(browser, host, login, people.owner, waitMs, say)).addsAnother(team, say);
   say("ok: Cloudflare asks for the first passkey before it lets the owner add another one.");
 
-  const stranger = await visitor(browser, host, login, people.stranger, waitMs);
+  const stranger = await visitor(browser, host, login, people.stranger, waitMs, say);
   const answer = await stranger.comesBack();
   if (answer === "passkey")
     throw await stranger.fails("A FINDING: the stranger is not refused, and gets the page for a passkey.");

@@ -242,9 +242,24 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
     return async (...asked: T) =>
       left-- > 0 ? new Response("error code: 1042", { status: 404 }) : answer(...asked);
   };
-  const browser = await browserFor(late(2, good.answer));
+  // And once more in the middle of the way, as on 1 January 2027: when the owner comes back with the passkey.
+  const nothing = () =>
+    html(
+      "<title>Nothing</title>There is nothing here yet. If you expect something to be here, it may take some time.",
+      404,
+    );
+  let first = true;
+  const halfway = async (request: Request) => {
+    if (!first || new URL(request.url).pathname !== "/cdn-cgi/access/authorized") return good.answer(request);
+    first = false;
+    return nothing();
+  };
+  const browser = await browserFor(late(2, halfway));
   await provesLogin(HOST, login, people, browser, (line) => said.push(line), late(2, good.get), 3_000);
   expect(said).toContain("  /api/state answered 404 2 times before 302.");
+  expect(said).toContain(
+    `  Cloudflare has no kitshn at ${HOST}/cdn-cgi/access/authorized yet. The browser opens the map again, time 1.`,
+  );
   expect(said).toContain("  A changed token: refused by Cloudflare with 302.");
   expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(6);
   expect(said.join("\n")).toMatch(/page of kitshn: GET \/lost 500\n/);
@@ -268,6 +283,13 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   await expect(
     provesLogin(HOST, login, people, await browserFor(everybody.answer), quiet, everybody.get, 3_000),
   ).rejects.toThrow("A FINDING: the stranger is not refused");
+  const gone = access(all);
+  const never = await browserFor(async (request) =>
+    new URL(request.url).pathname === "/cdn-cgi/access/authorized" ? nothing() : gone.answer(request),
+  );
+  await expect(provesLogin(HOST, login, people, never, quiet, gone.get, 1_500)).rejects.toThrow(
+    "THE ADDRESS WAS NEVER STABLE, which is no fault of kitshn: the browser of ana@example.com",
+  );
   // An earlier run left a passkey of the owner at Cloudflare. This time nobody presses in circles.
   await expect(provesLogin(HOST, login, people, browser, quiet, good.get, 3_000)).rejects.toThrow(
     "Cloudflare still knows a passkey of ana@example.com from an earlier run",
@@ -331,7 +353,12 @@ it.each<[string, () => Response, string | RegExp]>([
   [
     "a 404 for good",
     () => new Response("error code: 1042", { status: 404, headers: { server: "cloudflare" } }),
-    /should be refused, and got 404, asked with a token that has exp, email[^]*before that: [1-9]\d* times[^]*server: cloudflare\n  body: error code: 1042$/,
+    /^THE ADDRESS WAS NEVER STABLE, .*answered 404 \d+ times, at last with "error code: 1042"\.$/,
+  ],
+  [
+    "a 404 of kitshn itself",
+    () => new Response("There is no page here.", { status: 404, headers: { server: "cloudflare" } }),
+    /should be refused, and got 404, asked with a token that has exp, email[^]*before that: [1-9]\d* times[^]*server: cloudflare\n  body: There is no page here\.$/,
   ],
 ])(
   "tells what a login before the passkey gets: %s",

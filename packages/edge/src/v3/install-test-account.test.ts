@@ -85,7 +85,7 @@ it("installs kitshn from nothing, and leaves the account empty", async () => {
   // The version comes from the real Worker. Only the login in front of the map is Cloudflare's.
   const stranger = (async (url: string) =>
     new URL(url).pathname === "/deploy/version" ? cloudflare.open(url) : login) as unknown as typeof fetch;
-  await expect(look(HOST, stranger, 0)).resolves.toBe(cloudflare.variable("KITSHN_VERSION"));
+  await expect(look(HOST, stranger, 0, undefined, 0)).resolves.toBe(cloudflare.variable("KITSHN_VERSION"));
 
   const gone: string[] = [];
   await account.clean((line) => gone.push(line));
@@ -376,24 +376,47 @@ describe("a bad time of Cloudflare", () => {
   });
 });
 
+it("waits until a new address stays there, and says it when it never does", async () => {
+  const address = (lost: (time: number) => boolean) => {
+    const start = Date.now();
+    return (async (url: string) => {
+      if (lost(Date.now() - start)) return new Response("error code: 1042", { status: 404 });
+      return url.endsWith("/deploy/version") ? new Response("edge-1\n") : login.clone();
+    }) as unknown as typeof fetch;
+  };
+  const start = Date.now();
+  // It is there, goes once after two seconds, and then stays.
+  const once = address((time) => time > 1_000 && time < 3_000);
+  await expect(look(HOST, once, 20_000, undefined, 3_000)).resolves.toBe("edge-1");
+  expect(Date.now() - start).toBeGreaterThan(5_900);
+  const never = address((time) => time % 4_000 > 1_500);
+  await expect(look(HOST, never, 6_000, undefined, 5_000)).rejects.toThrow("THE ADDRESS WAS NEVER STABLE");
+}, 60_000);
+
 it("looks at the new kitshn as a stranger, and says what it saw when that is wrong", async () => {
   const answers = (map: Response, version = "edge-1\n") =>
     (async (url: string) =>
       url.endsWith("/deploy/version") ? new Response(version) : map.clone()) as unknown as typeof fetch;
-  await expect(look(HOST, answers(login), 0)).resolves.toBe("edge-1");
-  await expect(look(HOST, answers(login, "<p>nothing here yet</p>"), 0)).rejects.toThrow("nothing here yet");
-  await expect(look(HOST, answers(new Response("the map")), 0)).rejects.toThrow("without a login: the map");
-  await expect(look(HOST, answers(new Response(null, { status: 500 })), 0)).rejects.toThrow("500");
+  await expect(look(HOST, answers(login), 0, undefined, 0)).resolves.toBe("edge-1");
+  await expect(look(HOST, answers(login, "<p>nothing here yet</p>"), 0, undefined, 0)).rejects.toThrow(
+    "nothing here yet",
+  );
+  await expect(look(HOST, answers(new Response("the map")), 0, undefined, 0)).rejects.toThrow(
+    "without a login: the map",
+  );
+  await expect(look(HOST, answers(new Response(null, { status: 500 })), 0, undefined, 0)).rejects.toThrow(
+    "500",
+  );
   // The map asks for a login already, and the address behind it is not there yet.
   const half = (async (url: string) =>
     url.endsWith("/api/state")
       ? new Response("error code: 1042", { status: 404 })
       : answers(login)(url)) as unknown as typeof fetch;
-  await expect(look(HOST, half, 0)).rejects.toThrow("404  error code: 1042");
+  await expect(look(HOST, half, 0, undefined, 0)).rejects.toThrow("404  error code: 1042");
   const unknown = (async () => {
     throw new TypeError("fetch failed", { cause: new Error("no such host") });
   }) as unknown as typeof fetch;
-  await expect(look(HOST, unknown, 0)).rejects.toThrow("no such host");
+  await expect(look(HOST, unknown, 0, undefined, 0)).rejects.toThrow("no such host");
 });
 
 describe("an update of a used kitshn", () => {

@@ -12,7 +12,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getBrowser, LOGIN_NAME, provesLogin, type Login } from "./test-sign-in.ts";
+import { getBrowser, LOGIN_NAME, provesLogin, Unstable, type Login } from "./test-sign-in.ts";
 
 export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
@@ -582,8 +582,12 @@ export async function look(
   get: typeof fetch = fetch,
   waitMs = 300_000,
   wanted?: string,
+  stableMs = 30_000,
 ): Promise<string> {
   const start = Date.now();
+  /** Since when every answer was right, because a new address comes and goes for a while. */
+  let good: number | null = null;
+  let broke = 0;
   for (;;) {
     const read = async (path: string) => {
       try {
@@ -602,8 +606,15 @@ export async function look(
     );
     // The version is one line of text.
     const says = version.status === 200 && /^\S+\n$/.test(version.text);
-    if (atLogin && says && (wanted === undefined || version.text === `${wanted}\n`))
-      return version.text.trim();
+    if (atLogin && says && (wanted === undefined || version.text === `${wanted}\n`)) {
+      good ??= Date.now();
+      if (Date.now() - good >= stableMs) return version.text.trim();
+    } else {
+      if (good !== null) broke++;
+      good = null;
+    }
+    if (Date.now() - start >= waitMs && (broke > 0 || good !== null))
+      throw new Unstable(`${host} answered as it should and then stopped again, ${broke} times.`);
     if (Date.now() - start >= waitMs)
       throw new Error(
         `${host} does not answer as it should:\n${[version, map, state].map((each) => `${each.status} ${each.to} ${each.text.slice(0, 200)}`).join("\n")}`,
@@ -710,6 +721,8 @@ async function main([what, ...args]: string[]) {
   } catch (error) {
     console.error(error);
     process.exitCode = 1;
+    if (error instanceof Unstable)
+      result = `The ${what} says NOTHING about kitshn, because its new address was never stable. Run it again.`;
   } finally {
     await browser?.close();
     rmSync(home, { recursive: true, force: true });
