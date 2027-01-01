@@ -20,7 +20,7 @@ import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
-import { lost, openPages, type Things } from "./page-changes.fixture.ts";
+import { lost, openPages, type Things, unpressed } from "./page-changes.fixture.ts";
 import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
 
 /**
@@ -1071,18 +1071,20 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       });
       const pages = await openPages(cloudflare);
       const problems: string[] = [];
+      const sent = new Set<string>();
       try {
-        problems.push(...(await lost(await pages.as(EVE, url), url, garden)));
+        problems.push(...(await lost(await pages.as(EVE, url), url, garden, { sent })));
         const asBob = async () => {
           const page = await pages.as(BOB, url);
           problems.push(
-            ...(await lost(page, url, shed, { approve: approved })).map((each) => `Bob, ${each}`),
+            ...(await lost(page, url, shed, { sent, approve: approved })).map((each) => `Bob, ${each}`),
           );
         };
         await shared(null, asBob, shed.room.id, "room");
       } finally {
         await pages.close();
       }
+      problems.push(...unpressed(sent));
       expect(problems, log.slice(-3000)).toEqual([]);
       for (const each of [wireId, kims, bobs]) await op("wire.delete", { wireId: each });
       await op("actions.configure", { cardId: placeId, actions: null });

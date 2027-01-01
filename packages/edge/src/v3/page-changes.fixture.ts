@@ -1,8 +1,13 @@
 // The changes that somebody makes on the pages of kitshn, each one once: do it, reload, look whether it stayed. The page
 // used to keep some of them to itself, or to say nothing after a no, and every test of one half was right. A new kind of
 // change gets a row here.
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PRIVATE_ROOM_ID } from "@kitshn/core";
+import { readOperations } from "@kitshn/core/client";
 import { chromium, type Page } from "playwright";
+import { ONLY_LOOKS } from "../../../core/src/levels.generated.ts";
+import { builtinOperations } from "./builtins.generated.ts";
 import { door, listen, secureServer } from "./door.fixture.ts";
 import type { LocalCloudflare } from "./local-cloudflare.fixture.ts";
 
@@ -99,6 +104,50 @@ const undone = (page: Page, { id }: Named) =>
     const { items } = await answer.json<{ items: { undoneBy?: string | null }[] }>();
     return items.some(({ undoneBy }) => !!undoneBy);
   }, id);
+/** Presses a line of the menu of a Room or a folder. */
+async function roomMenu(page: Page, name: string, line: string | RegExp) {
+  await page
+    .locator(".room-tab", { hasText: name })
+    .first()
+    .dispatchEvent("contextmenu", { bubbles: true, clientX: 300, clientY: 300 });
+  await page.getByRole("menuitem", { name: line }).click();
+}
+const roomOf = (page: Page, name: string) => page.locator(`[aria-label="Room ${name}"]`).first();
+/** Presses a line of the menu of the folder that the rows make. */
+async function folderMenu(page: Page, line: string) {
+  await page
+    .locator('[aria-label^="Folder New folder"]')
+    .first()
+    .dispatchEvent("contextmenu", { bubbles: true, clientX: 400, clientY: 400 });
+  await page.getByRole("menuitem", { name: line }).click();
+}
+const capabilities = (page: Page) => page.getByRole("region", { name: "Capabilities" });
+/** The person "Ada", who the rows add and delete. */
+const ada = (page: Page) => page.getByRole("option", { name: /^Ada/ });
+async function members(page: Page) {
+  const add = page.getByRole("button", { name: "+ Add member" });
+  if (!(await add.isVisible())) await page.locator("header").getByRole("button", { name: "Who" }).click();
+  await add.waitFor();
+  await page.waitForTimeout(300);
+}
+/** The keys of a card. */
+async function keys(page: Page, card: Named) {
+  await open(page, card);
+  const store = page.locator("section.store");
+  if (!(await store.isVisible()))
+    await page.getByRole("button", { name: "Secrets & values" }).first().click();
+  await store.waitFor();
+  return store;
+}
+async function settings(page: Page) {
+  const panel = page.getByRole("dialog", { name: /^Settings/ });
+  if (!(await panel.isVisible())) {
+    await page.locator("header").getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Settings" }).click();
+  }
+  await panel.waitFor();
+  return panel;
+}
 const paused = (page: Page) => page.getByText("PAUSED", { exact: true }).isVisible();
 
 export const CHANGES: Readonly<Record<string, Change>> = {
@@ -118,15 +167,46 @@ export const CHANGES: Readonly<Record<string, Change>> = {
   },
   "rename a Room": {
     async press(page, { room }) {
-      await page
-        .locator(".room-tab", { hasText: room.name })
-        .dispatchEvent("contextmenu", { bubbles: true, clientX: 300, clientY: 300 });
-      await page.getByRole("menuitem", { name: "Rename" }).click();
+      await roomMenu(page, room.name, "Rename");
       await page.keyboard.press("ControlOrMeta+A");
       await page.keyboard.type(`New ${room.name}`);
       await page.keyboard.press("Enter");
     },
-    there: (page, { room }) => page.locator(`[aria-label="Room New ${room.name}"]`).first().isVisible(),
+    there: (page, { room }) => roomOf(page, `New ${room.name}`).isVisible(),
+  },
+  "make a Room": {
+    owner: true,
+    async press(page) {
+      await page.locator("header").getByRole("button", { name: "New", exact: true }).click();
+      await page.getByRole("menuitem", { name: "New Room" }).click();
+      const dialog = page.getByRole("dialog", { name: "New Room" });
+      await dialog.getByRole("textbox").fill("Attic");
+      await dialog.getByRole("button", { name: "Create Room" }).click();
+    },
+    there: (page) => roomOf(page, "Attic").isVisible(),
+  },
+  "make a folder": {
+    owner: true,
+    press: (page, { room }) => roomMenu(page, room.name, "New folder"),
+    there: async (page, things) => (await gridOf(page, things).locator(".tile.folder").count()) > 0,
+  },
+  "move a folder to another Room": {
+    owner: true,
+    async press(page) {
+      await folderMenu(page, "Move to…");
+      await page.getByRole("menuitem", { name: "Attic", exact: true }).click();
+    },
+    there: async (page) => (await roomOf(page, "Attic").locator(".tile.folder").count()) > 0,
+  },
+  "turn a folder into a Room": {
+    owner: true,
+    press: (page) => folderMenu(page, "Turn into Room"),
+    there: (page) => roomOf(page, "New folder").isVisible(),
+  },
+  "delete a Room": {
+    owner: true,
+    press: (page) => roomMenu(page, "Attic", /^Delete room/),
+    there: async (page) => (await roomOf(page, "Attic").count()) === 0,
   },
   "name a card": {
     async press(page, { card }) {
@@ -157,6 +237,20 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       return (await texts(page, ".tier button")).some(
         (text) => text.startsWith(guest) && !text.includes("via"),
       );
+    },
+  },
+  "end a share": {
+    owner: true,
+    async press(page, { tile, guest }) {
+      await open(page, tile);
+      await page.locator(".tier button").filter({ hasText: guest }).first().click();
+      await page.getByRole("button", { name: "Review removal" }).click();
+      await page.getByRole("button", { name: "Confirm changes" }).click();
+    },
+    async there(page, { tile, guest }) {
+      await open(page, tile);
+      await page.locator(".tier button").first().waitFor();
+      return !(await texts(page, ".tier button")).some((text) => text.startsWith(guest));
     },
   },
   "share with a new address": {
@@ -211,6 +305,112 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       return (await actions.getByText("Ring the bell").count()) > 0;
     },
   },
+  "set a secret and a value": {
+    owner: true,
+    async press(page, { card }) {
+      const form = (await keys(page, renamed(card))).getByRole("form", { name: "Add a key" });
+      for (const [key, secret] of [
+        ["TOKEN", true],
+        ["COLOR", false],
+      ] as const) {
+        await form.getByLabel("Key", { exact: true }).fill(key);
+        await form.getByLabel("Value").fill("green");
+        await form.getByLabel("Secret").setChecked(secret);
+        await form.getByRole("button", { name: "Add key" }).click();
+        await page.locator(`.store li[aria-label="${key}"]`).waitFor();
+      }
+    },
+    there: async (page, { card }) => {
+      const all = (await (await keys(page, renamed(card))).innerText()).replace(/\s+/g, " ");
+      return all.includes("TOKEN") && all.includes("COLOR") && all.includes("green");
+    },
+  },
+  "give previews no keys": {
+    owner: true,
+    press: async (page, { card }) => (await keys(page, renamed(card))).getByText("Allow in previews").click(),
+    async there(page, { card }) {
+      await open(page, renamed(card));
+      return (await capabilities(page).innerText()).includes("Previews get no keys");
+    },
+  },
+  "delete a secret and a value": {
+    owner: true,
+    async press(page) {
+      for (const key of ["TOKEN", "COLOR"]) {
+        const row = page.locator(`.store li[aria-label="${key}"]`);
+        await row.getByRole("button", { name: "Edit" }).click();
+        await row.getByRole("button", { name: "Delete key" }).click();
+        await page.waitForTimeout(400);
+        const sure = page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true });
+        if ((await sure.count()) > 0) await sure.click();
+        await row.waitFor({ state: "detached" });
+      }
+    },
+    there: async (page, { card }) => {
+      await (await keys(page, renamed(card))).getByRole("button", { name: "Add key" }).waitFor();
+      await page.waitForTimeout(300);
+      return (
+        (await page.locator('.store li[aria-label="TOKEN"], .store li[aria-label="COLOR"]').count()) === 0
+      );
+    },
+  },
+  "remove a capability": {
+    owner: true,
+    async press(page) {
+      await capabilities(page)
+        .getByRole("button", { name: /^Remove/ })
+        .click();
+      await page
+        .getByRole("dialog")
+        .last()
+        .getByRole("button", { name: /^Remove/ })
+        .click();
+    },
+    async there(page, { card }) {
+      await open(page, renamed(card));
+      return (await capabilities(page).innerText()).includes("A plain card");
+    },
+  },
+  "add a person": {
+    owner: true,
+    async press(page) {
+      await page.getByRole("button", { name: "+ Add member" }).click();
+      await page.getByRole("button", { name: /^Person/ }).click();
+      await page.getByPlaceholder("alex@example.com").fill("ada@example.net");
+      await page.getByPlaceholder("alex", { exact: true }).fill("Ada");
+      await page.getByRole("button", { name: "Just create" }).click();
+    },
+    async there(page) {
+      await members(page);
+      return (await ada(page).count()) > 0;
+    },
+  },
+  "delete a person": {
+    owner: true,
+    async press(page) {
+      await ada(page).click();
+      await page.getByRole("button", { name: "Delete member…" }).click();
+      await page
+        .getByRole("dialog")
+        .last()
+        .getByRole("button", { name: /^(Delete|Remove)/ })
+        .last()
+        .click();
+    },
+    async there(page) {
+      await members(page);
+      return (await ada(page).count()) === 0;
+    },
+  },
+  "keep History for another time": {
+    owner: true,
+    async press(page) {
+      await page.getByRole("button", { name: "Change…" }).click();
+      await page.getByLabel("Days for changes and requests").fill("91");
+      await page.getByRole("button", { name: "Save", exact: true }).last().click();
+    },
+    there: async (page) => (await (await settings(page)).getByText("Keeps History for 91 days").count()) > 0,
+  },
   "set a schedule": {
     owner: true,
     async press(page) {
@@ -249,12 +449,20 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       return (await jobs.getByRole("listitem", { name }).count()) > 0;
     },
   },
-  "change a setting of a machine": {
+  "change the settings of a machine": {
     owner: true,
-    press: (page, { machine }) => cacheOf(page, machine).click(),
+    async press(page, { machine }) {
+      for (const each of SETTINGS) {
+        await settingOf(page, machine, each).click();
+        await page.waitForTimeout(300);
+      }
+    },
     async there(page, { machine }) {
       await open(page, machine);
-      return (await cacheOf(page, machine).getAttribute("aria-pressed")) === "true";
+      const on = await Promise.all(
+        SETTINGS.map((each) => settingOf(page, machine, each).getAttribute("aria-pressed")),
+      );
+      return on.every((each) => each === "true");
     },
   },
   Pause: {
@@ -284,21 +492,109 @@ export const CHANGES: Readonly<Record<string, Change>> = {
     },
     there: async (page) => !(await paused(page)),
   },
+  "put a card in a new Room": {
+    owner: true,
+    async press(page, { tile }) {
+      await open(page, tile);
+      await page.getByRole("button", { name: "⇪ New Room" }).click();
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    },
+    there: async (page, things) => {
+      await tileOf(page, things.tile).waitFor();
+      return (await gridOf(page, things).locator(`[data-card="${things.tile.id}"]`).count()) === 0;
+    },
+  },
+  // The last one, because everybody signs in again after it.
+  "change how long a verification counts": {
+    owner: true,
+    async press(page) {
+      const panel = await settings(page);
+      await panel.getByRole("button", { name: "9 hours" }).click();
+      await panel.getByRole("button", { name: "Review settings" }).click();
+      await panel.getByRole("button", { name: "Confirm changes" }).click();
+    },
+    there: async (page) =>
+      (await (
+        await settings(page)
+      )
+        .getByRole("button", { name: "9 hours", exact: true })
+        .getAttribute("aria-pressed")) === "true",
+  },
 };
-const cacheOf = (page: Page, { name }: Named) =>
+/** The card that "name a card" renamed before. */
+const renamed = ({ id, name }: Named): Named => ({ id, name: `Old ${name}` });
+const SETTINGS = ["Build cache", "Loopback mesh", "Local network"] as const;
+const settingOf = (page: Page, { name }: Named, setting: (typeof SETTINGS)[number]) =>
   page
-    .getByRole("group", { name: `Build cache of ${name}` })
+    .getByRole("group", { name: `${setting} of ${name}` })
     .getByRole("button", { name: "Off", exact: true });
+
+const PAGES = join(import.meta.dirname, "../../../ui/src");
+/** Why no row makes a change that the pages name. Each operation stands under one reason. */
+const NO_ROW: Readonly<Record<string, string>> = {
+  "It needs an app that runs on the machine. The other tests of this file send it without a page.":
+    "backup.restore backup.run card.set_place cf-app.deploy cf-app.teardown compose.remove compose.restart compose.rollback deploy.redeploy deploy.start jobs.attach jobs.stop place.update stores.set_bindings",
+  "It opens a way to a machine, or looks into an app, and ends with the page.":
+    "card.look card.look_end exec.forward exec.ssh exec.ssh_key ports.connect",
+  "It needs the real Cloudflare account or the real GitHub.":
+    "deploy.ask_again diagnostics.set_plan domains.add domains.remove github.link_repo github.rerun_on_allow localhost.share oauth.set ports.set storage.create_bucket storage.test",
+  "It needs an Active Site with data and visitors.":
+    "site.block_visitor site.configure site.go_back site.import site.kv_set site.remove site.replay site.rows_mutate site.unblock_visitor site.undo_go_back",
+  "Another program has to ask or to connect first.":
+    "client.disconnect client.grant client.propose client.revoke machine.join oauth.deny oauth.disconnect oauth.grant",
+  "It needs a machine that keeps the copies.":
+    "copies.keep_on copies.list copies.make copies.read copies.recovery_key",
+  "The page shows a secret or a code once, and keeps nothing to compare.":
+    "actions.webhook_token device.invite secrets.inject",
+  "It needs something that went wrong or waits first.":
+    "ask.cancel deliveries.cancel deliveries.replay device.revoke files.delete release.cancel release.revise subscriptions.delete subscriptions.end subscriptions.update",
+  "It belongs to another change, which has a row.": "card.stage_icon",
+  "The pages only name it. They send another one, or nobody does.":
+    "card.set_tags deploy.ensure_card deploy.preview_ensure exec.run subscriptions.create",
+};
+/** What the pages can send and no row sent, and each reason of `NO_ROW` that is not true any more. */
+export function unpressed(sent: ReadonlySet<string>): string[] {
+  const code = globSync("**/*.{ts,tsx}", { cwd: PAGES })
+    .filter((file) => !/\.test\.|demo|fixture/.test(file))
+    .map((file) => readFileSync(join(PAGES, file), "utf8").replaceAll(/^\s*(\/\/|\/?\*).*$/gm, ""))
+    .join("\n");
+  const reasons = new Set(Object.values(NO_ROW).flatMap((each) => each.split(" ")));
+  const named = [...builtinOperations].filter(
+    (op) => !readOperations.has(op) && !ONLY_LOOKS.has(op) && code.includes(`"${op}"`),
+  );
+  return [
+    ...named
+      .filter((op) => !sent.has(op) && !reasons.has(op))
+      .map((op) => `${op}: no row sends it. Add one to CHANGES, or say in NO_ROW why not.`),
+    ...[...reasons].filter((op) => sent.has(op)).map((op) => `${op}: a row sends it, so NO_ROW is wrong.`),
+    ...[...reasons]
+      .filter((op) => !named.includes(op))
+      .map((op) => `${op}: the pages do not name it any more, so it goes from NO_ROW.`),
+  ];
+}
 
 /** Makes each change and answers what did not stay. `approve`: the others say yes to what this person asks. */
 export async function lost(
   page: Page,
   url: string,
   things: Things,
-  { approve, only }: { readonly approve?: () => Promise<unknown>; readonly only?: string | undefined } = {},
+  {
+    sent,
+    approve,
+    only,
+  }: {
+    /** Gets the name of each operation that the page sends. */
+    readonly sent: Set<string>;
+    readonly approve?: () => Promise<unknown>;
+    readonly only?: string;
+  },
 ): Promise<string[]> {
   const problems: string[] = [];
   page.setDefaultTimeout(8000);
+  page.on("request", (request) => {
+    const op = /^\/op\/(?:passkey\/)?([^/]+)$/.exec(new URL(request.url()).pathname)?.[1];
+    if (op) sent.add(op);
+  });
   const load = async () => {
     await page.goto(url);
     await gridOf(page, things).waitFor();
