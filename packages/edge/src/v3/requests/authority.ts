@@ -116,6 +116,8 @@ export interface RequestAuthority {
   /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */
   asked(review: Review, actor: Actor): boolean;
   visible(review: Review, actor: Actor): boolean;
+  /** What an answer of this reader has to send: another one as soon as they would read another name. */
+  nonce?(review: Review, row: Row, actor: Actor): string;
   /** Who has this Member now, for a person. */
   holder?(member: string): string | null;
   /** Everybody for whom `visible` can be true: who asks, and the Members that decide, such as a group. */

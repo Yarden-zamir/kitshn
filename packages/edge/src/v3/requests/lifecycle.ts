@@ -492,7 +492,7 @@ export class Requests {
           answered: complete(row),
           validUntil: row.answer?.validUntil ?? null,
           actions: choices,
-          nonce: choices.length ? row.nonce : null,
+          nonce: choices.length ? this.nonceFor(review, row, actor) : null,
           ...(row.answer?.without && { without: row.answer.without }),
           ...(row.again && !complete(row) && !closed && { again: true as const }),
         };
@@ -534,6 +534,9 @@ export class Requests {
     });
   }
 
+  private nonceFor = (review: Review, row: Row, actor: Actor) =>
+    this.authority.nonce?.(review, row, actor) ?? row.nonce;
+
   /** Recheck the displayed action in the same transaction as private evidence preparation. A refusal names nobody. */
   inspect<T>(
     response: RequestResponse,
@@ -547,7 +550,7 @@ export class Requests {
     return this.look(response.requestId, actor, now, (review) => {
       const row = review.rows.find((r) => r.id === response.rowId);
       if (row && complete(row)) return no("already-answered");
-      if (!row || row.nonce !== response.nonce) return no("request-changed");
+      if (!row || this.nonceFor(review, row, actor) !== response.nonce) return no("request-changed");
       if (verifies(row) && response.action === "verify" && !canVerify(review)) return no("approvals-first");
       if (response.without && (response.action !== "approve" || !canSayOnce(review)))
         return no("request-changed");

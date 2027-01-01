@@ -215,7 +215,7 @@ export function runtimeRequests(
         const view = api.promptView(parent);
         return (
           view?.state === "pending" &&
-          view.rows.some((r) => r.id === row_id && r.nonce === nonce && r.actions.length > 0)
+          view.rows.some((r) => r.id === row_id && r.nonce?.split(".")[0] === nonce && r.actions.length > 0)
         );
       });
     },

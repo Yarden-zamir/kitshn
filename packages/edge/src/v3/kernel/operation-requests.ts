@@ -348,6 +348,13 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     source: () => operationSource(hooks),
     paused: () => pauseModeOf(s.sql) !== "off",
     kept: () => keptRequests(s.sql),
+    names(id, leaf) {
+      const { review, identity } = stored(id) ?? {};
+      const people = review?.spec.people;
+      if (!people) return null;
+      const { name } = namesFor(loadGraph(s.sql), leaf, s.now(), identity?.memberId === leaf, people);
+      return Object.keys(people).sort().map(name);
+    },
     past(id) {
       const { takenBackBy, job, review } = stored(id) ?? {};
       const place =
@@ -1595,7 +1602,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           const sees = [...cards, ...rooms].some((each) => each.id === targetId);
           return whole && !passkey && sees && !owns(false) && owns(true)
             ? {
-                text: `take back the request to ${namesFor(loadGraph(sql), memberId, now)(spec.text, true, spec.people)}`,
+                text: `take back the request to ${namesFor(loadGraph(sql), memberId, now, true, spec.people).fill(spec.text)}`,
                 requirements: [all],
               }
             : result;

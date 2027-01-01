@@ -599,15 +599,10 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
   };
   /** As whoever decides reads it. */
   const says = (id: string) =>
-    namesFor(
-      loadGraph(sql),
-      member("owner"),
-      Date.now(),
-    )(
+    namesFor(loadGraph(sql), member("owner"), Date.now(), false).fill(
       JSON.parse(
         sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one().frozen,
       ) as { text: string; effects: string[]; decision: { headline: string | null } },
-      false,
     );
   return { call, yes, says };
 }

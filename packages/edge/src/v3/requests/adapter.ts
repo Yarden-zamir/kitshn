@@ -11,7 +11,7 @@ import type { BrowserVerifier } from "../identity/enrollment.ts";
 import type { Need } from "../identity/transport.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
-import { type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
+import { digest as hashed, type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
 import { askedTooOften } from "../db/store.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
@@ -75,6 +75,8 @@ export interface Kernel {
   /** `ready`: everybody approved, and the call may come. */
   /** The closed requests that something still runs on. */
   kept?(): readonly string[];
+  /** The names on the page of a request, as this reader reads them now. null: it names nobody. */
+  names?(id: string, leaf: MemberId): readonly (string | null)[] | null;
   /** What the page of a request shows beside the request itself. */
   past?(id: string): Pick<PastPage, "command" | "intent" | "ran" | "why" | "code" | "takenBackBy" | "job"> & {
     /** The Room of a new app. */
@@ -324,6 +326,10 @@ class Authority implements RequestAuthority {
     );
   }
   holder = (member: string) => this.s.holder(member);
+  nonce({ id }: Review, { nonce }: Row, { leaf }: Actor) {
+    const names = this.kernel.names?.(id, leaf as MemberId) ?? null;
+    return names === null ? nonce : `${nonce}.${hashed(canonicalJson(names))}`;
+  }
   visible(review: Review, actor: Actor) {
     // Also after an owner grouped their sign-ins into another account, or the caller has nothing any more. Of an older
     // request nobody can say whether the caller is still the same person, so it has to hold as it was sent.
@@ -599,7 +605,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
           if (!proof) continue;
           steady(
             requests.answer(
-              { requestId: review.id, rowId: row.id, nonce: row.nonce, action: "verify" },
+              {
+                requestId: review.id,
+                rowId: row.id,
+                nonce: authority.nonce(review, row, actor),
+                action: "verify",
+              },
               actor,
               { evidenceRef: proof.id, validUntil: proof.expires },
               now,

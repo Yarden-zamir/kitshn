@@ -3739,11 +3739,10 @@ function confirmAtPage(
   );
   if (kept(open)) return sayYes();
   const { command, requirements } = spec;
-  const { text, decision } = namesFor(graph, memberId, now)(
-    { text: spec.text, decision: decisionOf(spec) },
-    true,
-    spec.people,
-  );
+  const { text, decision } = namesFor(graph, memberId, now, true, spec.people).fill({
+    text: spec.text,
+    decision: decisionOf(spec),
+  });
   askAtPage(
     graph,
     caller,
