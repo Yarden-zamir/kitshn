@@ -152,6 +152,12 @@ export function useIdentity(
       viewer,
       () => void update(),
       (message) => done.current?.(message),
+      async (id) => {
+        const { requests } = await current.load(id);
+        return requests.some(
+          (item) => item.id === id && item.state === "ready" && item.expiresAt > Date.now(),
+        );
+      },
     );
     const stop = current.subscribe(update);
     window.addEventListener("focus", update);

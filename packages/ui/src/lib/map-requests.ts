@@ -1,5 +1,5 @@
 import { operationSet, requestEnd, wentAhead, type RequestView } from "@kitshn/core/client";
-import type { PluginOpResult } from "./op.ts";
+import { ASKED, isPasskeyRefusal, type PluginOpResult } from "./op.ts";
 import { REQUEST_CLOSED, REQUEST_DENIED, REQUEST_TAKEN_BACK, waitingChanges } from "./waiting.ts";
 
 /** `retry`: null for a call whose answer somebody must see, so they send it again themselves. */
@@ -187,7 +187,25 @@ function waitingText({ rows }: RequestView, operation: Pending) {
     : `Waiting for ${who} to approve. ${thenOf(operation)}`;
 }
 
-export function watchMapRequests(member: string, refresh: () => void, finish: (message: string) => void) {
+/** Why kitshn did not make a change that everybody approved, in its own words. */
+function whyNot(result: Exclude<PluginOpResult, { ok: true }>): string {
+  if (!("error" in result)) return ASKED;
+  // kitshn names an address for a program here. Sent again, the page asks for the passkey by itself.
+  if (isPasskeyRefusal(result)) return "This needs your passkey once more. Do the same again to use it.";
+  const { code, message } = result.error;
+  return code === "internal" ? `${message} Check the map before trying again.` : message;
+}
+const NOT_TWICE = "If you do the same again, nobody is asked a second time.";
+/** The reason does not wait longer than this for what the request does now. */
+const STILL_READY_MS = 3000;
+
+export function watchMapRequests(
+  member: string,
+  refresh: () => void,
+  finish: (message: string) => void,
+  /** Whether the approvals of this request still wait for their change. */
+  stillReady: (id: string) => Promise<boolean> = () => Promise.resolve(false),
+) {
   // Only the same person hears that their change does not go out any more.
   if (lostOf === member) finish(LOST);
   lostOf = undefined;
@@ -211,6 +229,16 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         },
       }),
     );
+  const refused = async (id: string, result: Exclude<PluginOpResult, { ok: true }>) => {
+    const why = whyNot(result);
+    const ready =
+      !isPasskeyRefusal(result) &&
+      (await Promise.race([
+        stillReady(id).catch(() => false),
+        new Promise<false>((resolve) => setTimeout(() => resolve(false), STILL_READY_MS)),
+      ]));
+    if (watch === register) finish(ready ? `${why} ${NOT_TWICE}` : why);
+  };
   const register: Watch = (id, operation) => {
     const before = waitsFor(id);
     // A place on the page that shows the answer itself takes over from the general notice.
@@ -279,14 +307,11 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
               if (result.ok && tellPlace(id, "ended", APPLIED)) return;
               if (result.ok && dialog?.went && dialogs.includes(dialog)) dialog.went();
               else if (watch === register) {
-                if (!result.ok) loseTouch(id);
-                finish(
-                  result.ok
-                    ? APPLIED
-                    : "error" in result && result.error.code === "approval"
-                      ? result.error.message
-                      : "The change wasn’t confirmed. Check the map before trying again.",
-                );
+                if (result.ok) finish(APPLIED);
+                else {
+                  loseTouch(id);
+                  return refused(id, result);
+                }
               }
             },
             () => {

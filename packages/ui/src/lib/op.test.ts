@@ -669,6 +669,49 @@ it("says that somebody said no or took it back, apart from a request that only c
   expect(finish).toHaveBeenLastCalledWith("The request closed. Check the map before trying again.");
 });
 
+describe("a change that kitshn refuses after everybody approved", () => {
+  const again = "If you do the same again, nobody is asked a second time.";
+  const offline = "kitshn can't reach Cloudflare to check your passkey login. Try again in a minute.";
+  const refuse = async (error: object, stillReady?: () => Promise<boolean>) => {
+    const { watchMapRequests } = await import("./map-requests.ts");
+    const fetch = mockFetch({ ok: false, identityRequest: true, askId: "no" });
+    vi.stubGlobal("location", { protocol: "https:" });
+    vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+    const finish = vi.fn();
+    const watcher = watchMapRequests("sam", vi.fn(), finish, stillReady);
+    onTestFinished(() => watcher.close());
+    await callOp("card.move", { cardId: "app" as CardId, toRoomId: "shed" as RoomId });
+    fetch.mockImplementationOnce(async () => Response.json({ ok: false, error }, { status: 403 }));
+    const view = { id: "no", op: "card.move", caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
+    watcher.update([view as import("@kitshn/core/client").RequestView]);
+    await vi.waitFor(() => expect(finish).toHaveBeenCalledOnce());
+    // It never goes out by itself a second time.
+    expect(fetch).toHaveBeenCalledTimes(2);
+    return finish.mock.calls[0]![0] as string;
+  };
+  it("says why, in the words of kitshn", async () => {
+    const message = "The last owner stays.";
+    expect(await refuse({ code: "refused", message }, async () => false)).toBe(message);
+  });
+  it("says that nobody is asked twice while the request is still ready", async () => {
+    expect(await refuse({ code: "offline", message: offline }, async () => true)).toBe(`${offline} ${again}`);
+  });
+  it("still says why when nobody can tell whether the request is ready", async () => {
+    const failed = () => Promise.reject(new Error("offline"));
+    expect(await refuse({ code: "offline", message: offline }, failed)).toBe(offline);
+  });
+  it("asks to look at the map only where the change can have happened", async () => {
+    const message = "kitshn failed.";
+    expect(await refuse({ code: "internal", message })).toBe(`${message} Check the map before trying again.`);
+  });
+  it("names no address for a program", async () => {
+    const message = "This op needs a passkey: retry on /op/passkey/card.move.";
+    expect(await refuse({ code: "passkey", message }, async () => true)).toBe(
+      "This needs your passkey once more. Do the same again to use it.",
+    );
+  });
+});
+
 it("says that another window used the approvals, and asks nobody again", async () => {
   const { watchMapRequests } = await import("./map-requests.ts");
   const fetch = mockFetch({ ok: false, identityRequest: true, askId: "used" });
