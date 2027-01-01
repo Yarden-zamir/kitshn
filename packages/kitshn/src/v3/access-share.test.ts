@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { localTimeZone, REQUEST_HEADER, SHARE_MAX, UNSEEN_RECIPIENT } from "@kitshn/core/client";
+import {
+  localTimeZone,
+  REQUEST_HEADER,
+  SHARE_MAX,
+  UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
+} from "@kitshn/core/client";
 import { decodeOpInput } from "@kitshn/core";
 import { runCli } from "./cli.ts";
 import { parseAccess } from "./access.ts";
@@ -30,6 +36,10 @@ describe("--until", () => {
     expect(at("2026-12-25T18:00+01:00")).toBe("2026-12-25T17:00:00.000Z");
     expect(at(" 2026-12-25T18:00+01:00 ")).toBe("2026-12-25T17:00:00.000Z");
     expect(at(" friday ")).toBe("2026-12-25T22:59:59.000Z");
+    // The end of that day here, in winter and in summer, also of today.
+    expect(at("2027-12-31")).toBe("2027-12-31T22:59:59.000Z");
+    expect(at("2027-07-01")).toBe("2027-07-01T21:59:59.000Z");
+    expect(at(" 2026-12-23 ")).toBe("2026-12-23T22:59:59.000Z");
   });
 
   it("means today while the day or its time is not over, else the next one", () => {
@@ -48,7 +58,10 @@ describe("--until", () => {
     for (const bad of [
       "2020-01-01T00:00Z",
       "2099-01-01T00:00",
-      "2099-01-01",
+      "2026-12-22",
+      "2099-02-29",
+      "2099-13-01",
+      "2099-1-1",
       "0d",
       "fr",
       "fridays",
@@ -321,6 +334,13 @@ describe("access grant with an address", () => {
     ]);
     expect(r.text).toContain("repo:Acme/Shop · " + UNSEEN_RECIPIENT);
     expect(r.text.split("becomes a guest")).toHaveLength(2);
+    const id = "591adfbf-3a98-4754-8e5c-ed4096d7f2b4";
+    const group = await cli(
+      `menu dana@example.com ${id} --level view --until 2099-12-25 --approver ${id} --preview`,
+      [...reads],
+    );
+    expect(group.text).toContain(`${id} · ${UNSEEN_RECIPIENT}`);
+    expect(group.text).toContain(UNSEEN_APPROVER);
   });
 
   it("says what to do when kitshn is too old, and refuses a wrong or repeated address before any call", async () => {

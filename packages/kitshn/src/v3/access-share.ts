@@ -10,7 +10,7 @@ import {
   type OpOutput,
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
-import { exact, machineOf, type AccessCommand } from "./access.ts";
+import { exact, machineOf, unseenIn, type AccessCommand } from "./access.ts";
 import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { AskedError, dataOf, EXIT, safeText, type CliIo } from "./common.ts";
 import type { readState } from "./remote.ts";
@@ -93,6 +93,7 @@ export async function shareAccess(
       end,
     ].join(" · "),
   );
+  unseenIn(state.members, { asks: input.asks }).forEach(line);
   const recipients = command.who.map((who, index) => {
     const recipient = input.who[index]!;
     if ("machine" in recipient) {

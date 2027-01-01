@@ -296,7 +296,8 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
     value: "time",
     completes: { like: ["1h", "3d", "friday"] },
     not: ["permanent"],
-    about: 'end the access: 3d, friday (the end of that day here), "friday 18:00" or 2099-01-01T12:00Z',
+    about:
+      'end the access: 3d, friday or 2099-01-01 (the end of that day here), "friday 18:00" or 2099-01-01T12:00Z',
   },
   { name: "permanent", about: "set no expiry" },
   {

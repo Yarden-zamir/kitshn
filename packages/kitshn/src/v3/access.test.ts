@@ -61,7 +61,7 @@ describe("access syntax", () => {
       { ...flags, level: "owner" },
       { ...flags, permanent: true },
       { ...flags, until: "2099-02-29T00:00Z" },
-      { ...flags, until: "2099-01-01" },
+      { ...flags, until: "2099-02-29" },
       { ...flags, until: "2000-01-01T00:00Z" },
       { ...flags, op: [] },
       { ...flags, op: ["card.move", "card.move"] },
@@ -110,6 +110,28 @@ describe("one card per invocation", () => {
     expect(await run(["grant", "first", id], { ...flags, approver: id })).toMatchObject({
       mutation: { input: { who: "repo:example/site", asks: "repo:example/site" } },
     });
+  });
+  it("sends the full ID of a Member whom the caller does not see, also when a visible one took it as a name", async () => {
+    const { run, state } = fixture();
+    const id = "591adfbf-3a98-4754-8e5c-ed4096d7f2b4";
+    state.members.push({ id: "taker", name: id });
+    for (const typed of [id, id.toUpperCase()])
+      expect(await run(["grant", "first", typed], { ...flags, approver: typed })).toMatchObject({
+        mutation: { input: { who: id, asks: id } },
+      });
+  });
+  it("refuses a name that nobody visible has, and a part of an ID", async () => {
+    const { run, fetch } = fixture();
+    for (const text of [
+      "crew",
+      "591adfbf",
+      "591adfbf-3a98-4754-8e5c",
+      "591adfbf-3a98-4754-8e5c-ed4096d7f2b4x",
+    ]) {
+      await expect(run(["grant", "first", text], flags)).rejects.toThrow("full Member ID");
+      await expect(run(grant, { ...flags, approver: text })).rejects.toThrow("full Member ID");
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
   it("explains a part of a repository ID and a Room before it sends anything", async () => {
     const { run, show, fetch } = fixture();

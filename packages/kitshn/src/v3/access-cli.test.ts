@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { INTENT_HEADER, REQUEST_HEADER, UNSEEN_RECIPIENT } from "@kitshn/core/client";
+import { INTENT_HEADER, REQUEST_HEADER, UNSEEN_APPROVER, UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { runCli } from "./cli.ts";
 
 const wire = {
@@ -54,7 +54,8 @@ const tools = ["state.read", "state.access"].map((name) => ({ name, _meta: { "ki
 const catalog = (entries = tools) => ({ jsonrpc: "2.0", id: 1, result: { tools: entries } });
 const ok = (data: unknown) => ({ ok: true, data });
 const create = "grant book sam --level use --permanent";
-/** Only a repository can be named without seeing it. */
+/** Nobody whom the caller sees. */
+const HIDDEN = "591adfbf-3a98-4754-8e5c-ed4096d7f2b4";
 const hiddenGrant = "grant book repo:acme/shop --level use --permanent";
 const reads = ["/mcp", "/op/state.read"];
 async function cli(args: string, replies: unknown[]) {
@@ -320,6 +321,26 @@ describe("access dispatch", () => {
     expect(r.text).not.toContain(UNSEEN_RECIPIENT);
     const hidden = await cli(hiddenGrant + " --preview", [catalog(), ok(state)]);
     expect(hidden.text).toContain(UNSEEN_RECIPIENT);
+    const group = await cli(`grant book ${HIDDEN} --level use --permanent --approver ${HIDDEN} --preview`, [
+      catalog(),
+      ok(state),
+    ]);
+    expect([group.code, group.paths]).toEqual([0, reads]);
+    expect(group.text).toContain(UNSEEN_RECIPIENT);
+    expect(group.text).toContain(UNSEEN_APPROVER);
+    const edit = await cli(`edit wire1 --approver ${HIDDEN} --preview`, [catalog(), ok(state)]);
+    expect(edit.text).toContain(UNSEEN_APPROVER);
+    expect(edit.text).not.toContain(UNSEEN_RECIPIENT);
+  });
+  it("leaves it to the server whether a Member that the caller does not see is there", async () => {
+    const error = { code: "invalid", message: `No Member ${HIDDEN}.` };
+    const r = await cli(`grant book ${HIDDEN} --level use --permanent`, [
+      catalog(),
+      ok(state),
+      { ok: false, error },
+    ]);
+    expect(r.paths).toEqual([...reads, "/op/wire.set"]);
+    expect([r.code, r.error]).toEqual([1, expect.stringContaining(error.message)]);
   });
   it("says why kitshn refuses the call, as every other command does", async () => {
     const error = { code: "refused", message: "You can't give more access than you have." };
