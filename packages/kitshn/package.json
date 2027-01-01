@@ -1,7 +1,7 @@
 {
   "name": "kitshn",
   "version": "0.0.0",
-  "description": "kitshn recipes: defineApp, the recipe schema, and the CLI that checks and deploys a recipe.",
+  "description": "Put your websites, apps and files online from your own Cloudflare account: the kitshn command, and the types of a recipe.",
   "license": "MIT",
   "type": "module",
   "exports": {

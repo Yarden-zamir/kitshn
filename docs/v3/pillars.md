@@ -1,6 +1,6 @@
-# kitshn v3
+# The pillars of kitshn
 
-kitshn is your personal cloud. Run applications, connect machines, share resources and automate work without assembling infrastructure yourself. Decide who can do what, understand the consequences of each change, and know what actually happened. Give people and agents access through the same permission model.
+kitshn puts your websites, apps and files online from your own Cloudflare account, and one map shows who can open each. Run applications, connect machines, share resources and automate work without assembling infrastructure yourself. Decide who can do what, understand the consequences of each change, and know what actually happened. Give people and agents access through the same permission model.
 
 These are design requirements. Check the [task guides](../README.md) for current behavior and limits.
 

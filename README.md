@@ -12,7 +12,7 @@ kitshn is free and open source ([MIT](LICENSE)). It is made for the free plan of
 
 - **Free limits.** Cloudflare counts per day. If a day is used up, the map waits until 00:00 UTC. **Health** shows how much is left.
 - **Pages and files** need R2, the storage of Cloudflare. You turn it on once in your account. [Above its free amount it costs money](https://developers.cloudflare.com/r2/pricing/).
-- **A domain** is optional for pages. Apps on your own computers need one.
+- **A domain** is optional for the map and for pages. Apps need one.
 
 ## Start
 

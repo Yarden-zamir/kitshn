@@ -58,7 +58,7 @@ export function overview(scope: Scope, color = false): string {
   const specs = specsOf(scope).filter((spec) => !spec.hidden);
   const width = Math.max(...specs.map((spec) => spec.name.length)) + 2;
   const lines = [
-    `${style.bold("kitshn")} - your machines, apps and secrets from a terminal`,
+    `${style.bold("kitshn")} - your websites, apps and files online, and who can open each`,
     "",
     `${style.bold("Usage:")} kitshn <command> [flags]`,
   ];
