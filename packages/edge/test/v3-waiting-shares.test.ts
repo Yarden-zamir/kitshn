@@ -1,5 +1,5 @@
-// A request about a share waits on: the share that lets its caller ask, those of its approvers that give them the right to
-// say yes, and the share that it replaces or removes. A change of one of these ends it. Any other share leaves it open.
+// A request rests on the shares of its caller, on those of its approvers, and on the one that it replaces or removes. A
+// change of one of these ends it. A share of anybody else leaves it open.
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { addMemberEdge, deleteWire, putCard, putMember } from "../src/v3/db/store.ts";
@@ -73,8 +73,6 @@ describe.each(Object.entries(ASKS))("%s", (_name, ask) => {
         f.grant("app", "lee", { id: "of-lee", targetKind: "card", level: "use" }),
       "while its Room is shared with somebody else": (f) =>
         f.grant("garden", "lee", { id: "of-lee", level: "use" }),
-      "while an approver gets a share that is too small to say yes": (f) =>
-        f.grant("app", "jo", { id: "of-jo-too", targetKind: "card", level: "view" }),
       "while a share of somebody else ends": (f) => deleteWire(f.sql, "of-shop"),
     };
     for (const [what, change] of Object.entries(others))
@@ -101,6 +99,14 @@ describe.each(Object.entries(ASKS))("%s", (_name, ask) => {
         f.changed();
         expect(await open(f, id)).toBe(false);
       });
+    // A yes can need more than the right to approve, such as what an Undo gives back. So each share of an approver counts.
+    scenario("once an approver gets another share there, also a small one", async (f) => {
+      start(f, HOLDS["the Room"]);
+      const id = await asked(f, ask);
+      f.grant("app", "jo", { id: "of-jo-too", targetKind: "card", level: "view" });
+      f.changed();
+      expect(await open(f, id)).toBe(false);
+    });
     scenario("once the share that lets bot ask changes", async (f) => {
       start(f, HOLDS["the Room"]);
       const id = await asked(f, ask);
@@ -125,4 +131,35 @@ describe.each(Object.entries(ASKS))("%s", (_name, ask) => {
         expect(await open(f, id)).toBe(false);
       });
   });
+});
+
+describe("an approver who has to hold what the change gives", () => {
+  for (const [what, change] of Object.entries({
+    "loses the share that holds it": (f: Fixture) => deleteWire(f.sql, "holds"),
+    "holds it for an hour only": (f: Fixture) =>
+      f.sql.exec("UPDATE wires SET ends_at=? WHERE id='holds'", Date.now() + 3_600_000),
+  }))
+    scenario(`an Undo does not wait for somebody who ${what}`, async (f) => {
+      deleteWire(f.sql, "jo");
+      f.unshare();
+      const ops = ["card.*", "change.*"];
+      putCard(f.sql, card("plain", { roomId: "shed" }));
+      f.grant("plain", "shop", { id: "direct", targetKind: "card", level: "view" });
+      f.grant(KITSHN_ROOM_ID, "kim", { id: "says-yes", ops });
+      f.grant(KITSHN_ROOM_ID, "kim", { id: "holds", level: "view" });
+      f.grant(KITSHN_ROOM_ID, "bot", { id: "asks", ops, asks: "kim" });
+      f.changed();
+      const gone = await f.op("owner", "card.delete", { cardId: "plain" });
+      const undo = () => f.op("bot", "change.undo", { changeId: gone.data.changeId });
+      const { askId } = await undo();
+      expect((await f.view("kim", askId!))?.state).toBe("pending");
+      change(f);
+      f.changed();
+      // Their yes cannot bring the card back any more, so the same call asks an owner.
+      expect((await f.view("kim", askId!))?.state).not.toBe("pending");
+      const again = await undo();
+      expect(again).toMatchObject({ ok: false, askId: expect.any(String) });
+      await approvesAsPage(f, "owner", again.askId!);
+      expect(await undo()).toMatchObject({ ok: true });
+    });
 });
