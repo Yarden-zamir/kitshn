@@ -1653,10 +1653,10 @@ const enrollmentIssues = ({ enrollment }: HealthInput): Issue[] => {
         issue({
           ...shared,
           when: "now",
-          name: "Some people may not register a passkey",
-          text: "Your team has an App Launcher of its own. People whom no policy there allows cannot register a passkey.",
+          name: "Passkeys",
+          text: "People whom no policy of your App Launcher allows cannot register one.",
           detail:
-            "Whoever has a passkey already gets in as before. kitshn never changes an App Launcher that it did not make.",
+            "Your team has an App Launcher of its own, and people register their passkey there. Whoever has one gets in as before. kitshn never changes an App Launcher that it did not make.",
           advice: look(
             `In Cloudflare, open Access controls, Access settings, App Launcher, and add the policy "${policy}". It allows whoever needs a passkey here, and kitshn keeps its list of people. Or remove your App Launcher, if nothing else needs it: kitshn then makes one.`,
             "kitshn looks once a day, and this entry is gone then.",
@@ -1667,8 +1667,8 @@ const enrollmentIssues = ({ enrollment }: HealthInput): Issue[] => {
         issue({
           ...shared,
           when: "later",
-          name: "kitshn turned the App Launcher on again",
-          text: "Somebody took it away, or its policy. kitshn keeps it on, because people register their passkey there.",
+          name: "App Launcher",
+          text: "Somebody took it away. kitshn turned it on again, because people register their passkey there.",
           detail: `It lets in only the people whose share here needs a passkey, and opens nothing else. Its policy is "${policy}".`,
           advice: look(
             "Leave it on. If you want an App Launcher of your own, make one and add that policy to it: then kitshn leaves it alone.",

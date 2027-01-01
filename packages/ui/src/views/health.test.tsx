@@ -600,13 +600,13 @@ it("says where nobody can register a passkey, and that kitshn keeps the App Laun
   const [foreign] = found("foreign");
   expect(foreign).toMatchObject({
     when: "now",
-    text: expect.stringContaining("whom no policy there allows"),
+    text: expect.stringContaining("whom no policy of your App Launcher allows"),
   });
   expect(foreign!.advice.steps[0]).toContain(`add the policy "${policy}"`);
   const [again] = found("again");
   expect(again).toMatchObject({
     when: "later",
-    text: expect.stringContaining("kitshn keeps it on, because"),
+    text: expect.stringContaining("kitshn turned it on again, because"),
   });
   expect(again!.advice.steps[0]).toContain("If you want an App Launcher of your own");
   expect(found(null)).toEqual([]);
