@@ -33,6 +33,8 @@ export interface Thing {
   readonly path: string;
   /** What Cloudflare calls it, where it says so. */
   readonly type?: string;
+  /** Cloudflare gives it its name, and a policy of ours decides who gets in. */
+  readonly made?: true;
 }
 const named = ({ kind, name, type }: Thing) => `${kind} "${name}"${type ? ` (${type})` : ""}`;
 const isMarker = ({ kind, name }: Thing) => kind === "KV namespace" && name === MARKER;
@@ -60,7 +62,8 @@ const OURS = /^kitshn([ -]|$)/;
  * https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/
  */
 const CLOUDFLARES = new Set(["app_launcher", "warp", "cloudflare", "onetimepin"]);
-const isCloudflares = ({ name, type = "" }: Thing) => CLOUDFLARES.has(type) && !OURS.test(name);
+const isOurs = ({ name, made }: Thing) => made === true || OURS.test(name);
+const isCloudflares = (thing: Thing) => CLOUDFLARES.has(thing.type ?? "") && !isOurs(thing);
 /** Before each new try of a read: more than three minutes in all, because Access can answer 504 for a while. */
 const PAUSES_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000, 90_000];
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -181,6 +184,15 @@ export class TestAccount {
       ),
     );
     if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.toSorted().join("\n")}`);
+    const policies = new Map(
+      lists[KINDS.findIndex(([kind]) => kind === "policy")]!.map((row) => [row["id"], String(row["name"])]),
+    );
+    /** An App Launcher that this run or its kitshn turned on. One without a policy, or with one of somebody else, stays. */
+    const isOurLauncher = ({ type, policies: its }: Row) =>
+      type === "app_launcher" &&
+      Array.isArray(its) &&
+      its.length > 0 &&
+      (its as Row[]).every((each) => OURS.test(policies.get(each["id"]) ?? ""));
     return KINDS.flatMap(([kind, path, name, id], at) =>
       lists[at]! // A tunnel stays in the list after it is gone.
         .filter((row) => !row["deleted_at"])
@@ -189,6 +201,7 @@ export class TestAccount {
           name: typeof row[name] === "string" ? row[name] : "",
           path: `${path}/${encodeURIComponent(String(row[id]))}`,
           ...(typeof row["type"] === "string" && { type: row["type"] }),
+          ...(isOurLauncher(row) && { made: true as const }),
         })),
     );
   }
@@ -218,7 +231,7 @@ export class TestAccount {
       if (failed.length > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
       failed = [];
       const things = await this.list();
-      const unknown = things.filter(({ name }) => !OURS.test(name));
+      const unknown = things.filter((thing) => !isOurs(thing));
       if (unknown.length > 0)
         throw new Error(`Nobody knows who made this, so nothing went: ${unknown.map(named).join(", ")}.`);
       const marker = things.find(isMarker);
@@ -374,6 +387,33 @@ export class TestAccount {
       },
     });
     return { runKey, host };
+  }
+
+  /**
+   * Turns on the App Launcher, where people register their passkey, as somebody does it in the dashboard. An account has
+   * at most one. false: there is one already, and it stays as it is.
+   * https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/app-launcher/
+   */
+  async addLauncher(): Promise<boolean> {
+    const things = await this.everything();
+    if (!things.some(isMarker)) throw new Error("This account has no marker, so nothing changes in it.");
+    if (things.some(({ type }) => type === "app_launcher")) return false;
+    const base = `/accounts/${this.id}/access`;
+    const { auth_domain: domain } = (await this.#call("GET", `${base}/organizations`)) as {
+      auth_domain: string;
+    };
+    // No passkey here, or nobody could register the first one.
+    const { id } = (await this.#call("POST", `${base}/policies`, {
+      name: "kitshn test launcher",
+      decision: "allow",
+      include: [{ email: { email: PEOPLE.owner } }],
+    })) as { id: string };
+    await this.#call("POST", `${base}/apps`, {
+      type: "app_launcher",
+      domain,
+      policies: [{ id, precedence: 1 }],
+    });
+    return true;
   }
 
   /** What the installer gets: its own settings and nothing of this computer, such as the login of somebody's kitshn. */
@@ -610,6 +650,11 @@ async function main([what, ...args]: string[]) {
       const seconds = Math.round((Date.now() - start) / 1000);
       result = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
       if (login !== null) {
+        console.log(
+          (await account.addLauncher())
+            ? "  The run turned on the App Launcher of Cloudflare. The installer did NOT, and without it no owner can register a passkey."
+            : "  The App Launcher of Cloudflare is on without the help of this run.",
+        );
         await provesLogin(host, login, PEOPLE, browser!).catch((error: unknown) => {
           result = `${result} But the login FAILED.`;
           throw error;

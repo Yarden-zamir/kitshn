@@ -133,7 +133,10 @@ const REGISTERS = [
   /^set up mfa/i,
   /^register biometrics/i,
   /^add .*(touch id|hello|biometrics|passkey|mfa)/i,
-  /biometrics|passkey/i,
+  // Not the card "kitshn passkey", which the App Launcher can show too.
+  /^(biometrics|passkey)/i,
+  /^mfa devices$/i,
+  /^account$/i,
 ];
 const GOES_ON = [/^(continue|next|verify|authenticate|use |save|done|finish|submit|confirm)/i];
 

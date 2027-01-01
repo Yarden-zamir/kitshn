@@ -192,6 +192,28 @@ it("goes on where an earlier clean-up stopped, because the marker goes last", as
   expect(await account.list()).toEqual([]);
 });
 
+it("removes the App Launcher that it turned on, before its policy, and no other one", async () => {
+  const account = await open();
+  await account.mark();
+  await account.addLauncher();
+  const gone: string[] = [];
+  await account.clean((line) => gone.push(line), 0);
+  expect(gone.map((line) => line.split(" ")[1])).toEqual(["application", "policy", "KV", "account"]);
+  expect(await account.everything()).toHaveLength(1);
+
+  await account.mark();
+  cloudflare.lists["policies"]!.push(
+    { id: "theirs", name: "Everybody" },
+    { id: "p", name: "kitshn machines" },
+  );
+  const launcher = { id: "l", type: "app_launcher", policies: [{ id: "p" }, { id: "theirs" }] };
+  cloudflare.lists["apps"]!.push(launcher);
+  expect(await account.addLauncher()).toBe(false);
+  cloudflare.lists["policies"]!.shift();
+  await account.clean(quiet, 0);
+  expect(cloudflare.lists["apps"]).toEqual([launcher]);
+});
+
 it("leaves what Cloudflare itself made, and a tunnel that is gone already", async () => {
   cloudflare.lists["apps"]!.push({ id: "l", name: "App Launcher", type: "app_launcher" });
   cloudflare.lists["identity_providers"]!.push({ id: "pin", name: "", type: "onetimepin" });

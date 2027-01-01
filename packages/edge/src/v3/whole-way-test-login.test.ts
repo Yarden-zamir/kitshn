@@ -54,6 +54,7 @@ async function added() {
 }
 type Added = Awaited<ReturnType<typeof added>>;
 
+const hasLauncher = () => cloudflare.lists["apps"]!.some(({ type }) => type === "app_launcher");
 const html = (body: string, status = 200) =>
   new Response(`<!doctype html>${body}`, { status, headers: { "content-type": "text/html" } });
 const go = (location: string, cookie?: string) =>
@@ -115,7 +116,13 @@ function access(
               location.href = "/verified?who=${who}";
             }</script>`)
         : html(`<title>MFA</title>No authentication methods set up
-            <a href="https://example.com/">Learn more about MFA</a><a href="/AddMfaDevice?who=${who}">Set up MFA</a>`);
+            <a href="https://example.com/">Learn more about MFA</a><a href="/?who=${who}">Set up MFA</a>`);
+    // As the real one answered on 1 January 2027, in an account where nobody turned it on.
+    if (url.pathname === "/" && !hasLauncher())
+      return html(
+        "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization",
+      );
+    if (url.pathname === "/") return go(`/AddMfaDevice?who=${who}`);
     if (url.pathname === "/AddMfaDevice")
       return html(`<body>Add an MFA device<button onclick="this.replaceWith(next)">Biometrics</button><script>
         const next = document.createElement("button");
@@ -194,6 +201,13 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
 
   const said: string[] = [];
   const good = access(all);
+  // What an owner meets after the installer alone.
+  await expect(
+    provesLogin(HOST, login, people, await browserFor(good.answer), quiet, good.get, 3_000),
+  ).rejects.toThrow(/there is no passkey[^]*contact your administrator to enable the Access App Launcher/);
+  expect(await account.addLauncher()).toBe(true);
+  expect(await account.addLauncher()).toBe(false);
+  good.withKey.length = 0;
   // At first some places of Cloudflare do not know the new address yet.
   const late = <T extends unknown[]>(times: number, answer: (...asked: T) => Promise<Response>) => {
     let left = times;
@@ -294,6 +308,7 @@ it("says of a token only the names of its claims and its times", () => {
 
 it("presses nothing at a check for robots on the way to the passkey", async () => {
   const all = await added();
+  await all.account.addLauncher();
   const { answer, get } = access(all);
   const asked: string[] = [];
   const browser = await browserFor(async (request) => {
@@ -332,6 +347,7 @@ it("is only for people of example.com who know the key, and only at Access", asy
 
 it("comes into no account without the marker", async () => {
   await expect((await open()).addLogin()).rejects.toThrow("no marker");
+  await expect((await open()).addLauncher()).rejects.toThrow("no marker");
   expect(cloudflare.writes).toEqual([]);
 });
 
