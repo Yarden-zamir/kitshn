@@ -733,7 +733,7 @@ jobs:
           # K-723: a provider build gets its own prerelease.
           tag="edge-$version"
           title="kitshn build $version"
-          notes="A build of kitshn between two supported versions, from $KITSHN_SHA. Nobody tested it as a whole. To install or update kitshn, use the newest supported version: https://github.com/$GH_REPO/releases/latest"
+          notes="A build of kitshn, from $KITSHN_SHA. It passed all automatic checks. Supported versions are also tested by hand: https://github.com/$GH_REPO/releases/latest"
           if [ -n "$PR" ]; then
             tag="pr-$PR-$version"
             title="kitshn provider test build $version"
