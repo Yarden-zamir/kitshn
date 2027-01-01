@@ -128,11 +128,11 @@ export function readsOf(
   { op, readers, caller }: { op: string; readers: MemberId | readonly MemberId[]; caller: MemberId },
   now: number,
 ): Reads {
-  // Of a group of approvers, only the ones who can give this approval read what it does.
+  // Of a group of approvers, only the ones who can give this approval read what it does. Whoever confirms it reads it too.
   const leaves = [readers]
     .flat()
     .flatMap((id) => [...leavesOf(graph, id)])
-    .filter((leaf) => holdsTopRoom(graph, leaf, op, now));
+    .filter((leaf) => leaf === caller || holdsTopRoom(graph, leaf, op, now));
   // Whoever manages all Members sees them all, with their addresses.
   const manages = leaves.length > 0 && leaves.every((leaf) => holdsTopRoom(graph, leaf, "member.set", now));
   return {

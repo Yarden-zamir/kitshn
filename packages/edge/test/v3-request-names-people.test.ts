@@ -336,3 +336,55 @@ scenario(
     expect([view.state, decides, view.effects.join().includes("Sam")]).toEqual(["pending", false, false]);
   },
 );
+
+// The pages about Members write their own numbers.
+const PASSKEY = WAYS[ALSO_KIM][1];
+const CHANGES_OF_MEMBERS: Readonly<
+  Record<string, (f: Fixture, ids: readonly string[]) => Promise<readonly [string, object]>>
+> = {
+  "the Undo of who came into a group": async (f, ids) => {
+    const { data } = await f.own("owner", "member.set", { kind: "set", memberId: FAMILY, add: ids });
+    return ["change.undo", { changeId: data.changeId }];
+  },
+  "the Undo of who left a group": async (f, ids) => {
+    await f.own("owner", "member.set", { kind: "set", memberId: FAMILY, add: ids });
+    const { data } = await f.own("owner", "member.set", { kind: "set", memberId: FAMILY, remove: ids });
+    return ["change.undo", { changeId: data.changeId }];
+  },
+  "the Undo of a deleted group": async (f, ids) => {
+    await f.own("owner", "member.set", { kind: "set", memberId: FAMILY, add: ids });
+    const { data } = await f.own("owner", "member.delete", { memberId: FAMILY });
+    return ["change.undo", { changeId: data.changeId }];
+  },
+};
+for (const [what, prepare] of Object.entries(CHANGES_OF_MEMBERS)) {
+  const pages = new Map<number, string>();
+  for (const size of [1, 2, 7])
+    scenario(`${what} does not tell whoever asks and confirms that it is about ${size}`, async (f) => {
+      putMember(f.sql, { kind: "set", id: FAMILY, body: { name: "Family" } });
+      const ids = Array.from({ length: size }, () => crypto.randomUUID());
+      for (const [n, id] of ids.entries()) {
+        const login = { verifier: "person", externalId: `guest${n}@example.com` } as const;
+        putMember(f.sql, { kind: "leaf", id, ...login, body: { name: `Person ${n}` } });
+      }
+      f.changed();
+      f.shareAll([
+        {
+          id: "kims",
+          targetId: KITSHN_ROOM_ID,
+          who: "kim",
+          requirements: [{ ...approval("owner"), self: false }, PASSKEY],
+        },
+        { id: "familys", targetId: "garden", who: FAMILY, requirements: [approval("owner")] },
+      ]);
+      const [op, input] = await prepare(f, ids);
+      const { askId, ...rest } = await f.own("kim", op, input);
+      expect(askId, JSON.stringify(rest)).toBeDefined();
+      const { effects, decision } = (await f.view("kim", askId!))!;
+      const text = JSON.stringify([decision!.headline, effects]);
+      expect(text).toContain("whom you do not see");
+      expect(text).not.toMatch(/Person|\d+ (people|person|more|login)/);
+      pages.set(size, text.replaceAll(/\d\d:\d\d:\d\d/g, ""));
+      expect(new Set(pages.values()).size, [...pages.values()].join("\n")).toBe(1);
+    });
+}
