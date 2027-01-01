@@ -40,10 +40,10 @@ it("coalesces observations, expires evidence and distinguishes outage from confi
   expect(() => observer.confirmed()).toThrow(Refused);
   await Promise.all([observer.prepare(), observer.prepare()]);
   expect(observer.confirmed()).toBe(true);
-  advance(59999);
+  advance(49999);
   await observer.prepare();
   expect(client.listAccessApps).toHaveBeenCalledTimes(1);
-  advance(1);
+  advance(10001);
   client.listAccessPolicies.mockRejectedValueOnce(Error("offline"));
   await expect(observer.prepare()).rejects.toThrow();
   expect(() => observer.confirmed()).toThrow(Refused);
@@ -56,6 +56,39 @@ it("coalesces observations, expires evidence and distinguishes outage from confi
   advance(60000);
   await observer.prepare();
   expect(observer.confirmed()).toBe(true);
+});
+it("holds for the whole call that prepared it, also at the end of its minute", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  advance(59999);
+  await observer.prepare();
+  expect(client.listAccessApps).toHaveBeenCalledTimes(2);
+  // The call itself takes its time. A passkey that somebody gave for it counted for nothing then.
+  advance(100);
+  expect(observer.confirmed()).toBe(true);
+});
+it("keeps a look for its minute when a new one fails, and no longer", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  advance(55000);
+  client.account.mockRejectedValueOnce(Error("offline"));
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+  // It waits with the next try.
+  await observer.prepare();
+  expect(client.account).toHaveBeenCalledTimes(2);
+  advance(5000);
+  expect(() => observer.confirmed()).toThrow(Refused);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+});
+it("counts a change in Cloudflare at once when it looks early", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  advance(55000);
+  client.listAccessApps.mockResolvedValueOnce([]);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(false);
 });
 it.each([
   { self_hosted_domains: ["other"] },
@@ -121,10 +154,10 @@ it("sees a change of the account within a minute, in both directions", async () 
   const { client, observer, advance } = fixture();
   await observer.prepare();
   client.account.mockResolvedValue({ mfa_config: { ...limits, amr_matching_enabled: true } });
-  advance(59_999);
+  advance(49_999);
   await observer.prepare();
   expect(observer.confirmed()).toBe(true);
-  advance(1);
+  advance(10_001);
   expect(() => observer.confirmed()).toThrow(Refused);
   await observer.prepare();
   expect(observer.confirmed()).toBe(false);
@@ -186,4 +219,52 @@ it("looks at the account alone while two passkey applications exist, and tells e
     [false, 0],
     [true, 60_000],
   ]);
+});
+it("keeps a look for its minute when Cloudflare refuses the token meanwhile", async () => {
+  let time = 0;
+  let status = 200;
+  const inventory = policyInventory(async <T>(_: string, path: string) => {
+    if (status !== 200) throw new CfApiError(status, "no");
+    const row = path.includes("/access/apps") ? app : policy;
+    return { result: [row], result_info: { page: 1, count: 1, total_count: 1 } } as T;
+  }, "account");
+  inventory.listAccessApps = async () => {
+    if (status !== 200) await inventory.account();
+    return [app] as never;
+  };
+  const observer = new AccessPolicy(inventory, host, app.aud, () => time);
+  await observer.prepare();
+  time = 55_000;
+  status = 403;
+  await observer.prepare();
+  // Both say the same, or a request that waits for a passkey ends before its time.
+  expect([observer.confirmed(), observer.possible()]).toEqual([true, true]);
+  time = 60_000;
+  expect(observer.possible()).toBe(false);
+  expect(() => observer.confirmed()).toThrow(Refused);
+});
+it("waits two seconds at most for a new look while the one from before counts", async () => {
+  vi.useFakeTimers();
+  try {
+    const { client, observer, advance } = fixture();
+    await observer.prepare();
+    advance(51_000);
+    let answer: (account: unknown) => void = () => {};
+    client.account.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    let done = 0;
+    const calls = [observer.prepare(), observer.prepare()].map((each) => each.then(() => (done += 1)));
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(done).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(2);
+    await Promise.all(calls);
+    expect(observer.confirmed()).toBe(true);
+    // One look for all, and its late answer still counts.
+    expect(client.account).toHaveBeenCalledTimes(2);
+    answer({ mfa_config: { ...limits, amr_matching_enabled: true } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.confirmed()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

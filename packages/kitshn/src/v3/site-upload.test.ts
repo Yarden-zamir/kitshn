@@ -116,7 +116,7 @@ const ok = (call: Recorded) => run({ path: pathOf(call) });
 const unavailable: Reply = { json: "upstream", status: 502, headers: { "content-type": "text/plain" } };
 const limited: Reply = { json: "slow down", status: 429, headers: { "content-type": "text/plain" } };
 const internal: Reply = {
-  json: { ok: false, error: { code: "internal", message: "The op failed inside kitshn." } },
+  json: { ok: false, error: { code: "internal", message: "This failed inside kitshn." } },
   status: 500,
 };
 const dropped: Reply = { json: null, drop: true };
@@ -168,7 +168,7 @@ describe("edge Site upload", () => {
     // kitshn answered these two. For an answer that got lost, the whole deploy waits (through-update.ts).
     expect(sleeps.filter((ms) => ms < 1000)).toEqual([250, 250]);
     for (const [path, why] of [
-      [paths[5], "The op failed inside kitshn."],
+      [paths[5], "This failed inside kitshn."],
       [paths[17], "HTTP 429"],
     ])
       expect(err.find((line) => line.includes(`The upload of ${path} failed`))).toContain(why);

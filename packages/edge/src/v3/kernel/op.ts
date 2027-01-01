@@ -1114,7 +1114,7 @@ export function toOpError(error: unknown): OpError {
   if (error instanceof Refused) return toOpError(refused(error.refusal));
   if (dailyLimit(error)) throw error;
   console.error("kernel op failed", error);
-  return { code: "internal", message: "The op failed inside kitshn." };
+  return { code: "internal", message: "This failed inside kitshn." };
 }
 
 /** Treat malformed markers as passive too. Never let them fall through to an ordinary call. */
@@ -4680,7 +4680,7 @@ async function withJob(
     }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
-    const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
+    const summary = error instanceof PluginError ? error.message : "This failed inside kitshn.";
     save({ ...job, state: "failed", summary, endedAt: Date.now() });
     throw error;
   }
