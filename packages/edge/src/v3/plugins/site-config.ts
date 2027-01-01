@@ -31,6 +31,7 @@ import {
   webhookName,
   type SiteEntry,
 } from "../kernel/site-standing.ts";
+import { asksAtPage } from "../kernel/standing.ts";
 import { PluginError, type CardReader, type Need } from "./contract.ts";
 /**
  * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on the card of every
@@ -90,7 +91,7 @@ export function refuseBorrowedHookGrants(
     // Nobody is asked for what the view does not get by it.
     if (old?.same !== entry.same && !viewMayPress(graph, entry, now)) throw beyondView(entry);
     const lacks = entry.needs(graph)?.find((need) => !entryCovers(graph, memberId, [need], now));
-    if (lacks) keepsWorking(old, entry, lacks);
+    if (lacks) keepsWorking(old, entry, lacks, asksAtPage(graph, memberId, lacks, now));
   }
   /** Without an Ask or passkey, and through a view only what the view may do too. */
   const holds = (cardId: string, level: "use" | "control", op: string) =>
@@ -114,11 +115,17 @@ export function refuseBorrowedHookGrants(
 }
 
 /**
- * Refuses a webhook or button that would stop without a word: one on approvals, and any that somebody could approve
- * (`instead`). Every other one goes on as before there were approvals: each call asks whoever set it up.
+ * Refuses a webhook or button that would stop without a word: one on approvals, any that somebody could approve
+ * (`instead`), and a new one that could never work (`never`). Every other one goes on as before there were approvals: each call asks whoever set it up.
  */
-function keepsWorking(old: SiteEntry | undefined, entry: SiteEntry, lacks: Requirement, instead = ""): void {
-  if (old?.config.approval === undefined && instead === "") return;
+function keepsWorking(
+  old: SiteEntry | undefined,
+  entry: SiteEntry,
+  lacks: Requirement,
+  never: boolean,
+  instead = "",
+): void {
+  if (old?.config.approval === undefined && instead === "" && !(never && old?.same !== entry.same)) return;
   const { op, targetId } = lacks;
   const what =
     entry.kind === "webhook"
@@ -220,6 +227,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       refuse(lacks[0]!);
       return alone;
     };
+    const never = (lacks: Requirement) => asksAtPage(graph(), memberId, lacks, Date.now());
     const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
     const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};
     for (const [name, button] of Object.entries(active.ops ?? {})) {
@@ -236,7 +244,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
           : {
               ...ownPart(button),
               ...grantOf(key, (lacks) =>
-                keepsWorking(before.get(key), after.get(key)!, lacks, instead(lacks)),
+                keepsWorking(before.get(key), after.get(key)!, lacks, never(lacks), instead(lacks)),
               ),
             };
     }
@@ -266,7 +274,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
         );
       // One person's request asked for the key already, as before.
       const grant = grantOf(key, (lacks) =>
-        keepsWorking(before.get(key), after.get(key)!, lacks, instead(lacks)),
+        keepsWorking(before.get(key), after.get(key)!, lacks, never(lacks), instead(lacks)),
       );
       inbound[name] = { ...ownPart(each), ...grant };
     }
