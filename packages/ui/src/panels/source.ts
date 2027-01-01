@@ -183,8 +183,6 @@ export interface PanelsSource {
   /** After kitshn came back from a copy. */
   readonly returned: ReturnedSource;
   readonly library: () => Promise<readonly LibraryItem[]>;
-  /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
-  readonly deleteFiles: (cardId: CardId) => Promise<void>;
   readonly notifications: () => Promise<NotificationSettings>;
   /** `until: null` ends a mute or snooze. */
   readonly mute: (kind: NotificationKind, until: MuteUntil | null) => Promise<void>;
@@ -580,9 +578,6 @@ export const httpPanelsSource: PanelsSource = {
       url: orNull(str),
       size: orNull(num),
     }),
-  async deleteFiles(cardId) {
-    pluginData(await callPluginOp("files.delete", { cardId, path: null }));
-  },
   notifications: async () => decodeNotifications(await getJson("/api/notifications")),
   async mute(kind, until) {
     await act("POST", "/api/notifications/mute", { kind, until });

@@ -62,8 +62,6 @@ import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
-import { hasOwnFiles } from "../plugins/files.ts";
-import { siteHeads } from "./release-store.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
 import { Quiet, quietHours, ringing, timesSaid, type Thing, type Told } from "./quiet.ts";
@@ -1393,7 +1391,6 @@ const LibraryBody = Schema.Struct({
  * unless the card body has one.
  */
 function library(context: ParityContext): Response {
-  const heads = siteHeads(context.sql);
   const items = reachableCards(context)
     .filter((card) => workloadDriver(card) === "site")
     .map((card): LibraryItem => {
@@ -1415,7 +1412,6 @@ function library(context: ParityContext): Response {
         public: everyoneViews(effectiveAudience(context.graph, cardTarget(card.id), context.now)),
         url: hostname === null ? null : `https://${hostname}`,
         size: "size" in body ? (body.size ?? null) : null,
-        ownFiles: hasOwnFiles(card, heads.get(card.id) ?? null),
       };
     });
   return Response.json({ items });

@@ -5636,21 +5636,6 @@ describe("parity routes", () => {
       ["site"],
     );
     expect((await request(object, "ana", "/api/library/nope")).status).toBe(404);
-    // The files of a release go only with the card.
-    const own = async () =>
-      (await getJson<{ items: { ownFiles: boolean }[] }>(object, "bob", "/api/library")).body.items.map(
-        ({ ownFiles }) => ownFiles,
-      );
-    expect(await own()).toEqual([true]);
-    await inDb(object, (sql) => {
-      const { roomId } = getCard(sql, "site" as CardId)!;
-      putCard(
-        sql,
-        fixture("site", { roomId, capabilities: { workload: { driver: "site", hostnames: [] } } }),
-      );
-      sql.exec("INSERT OR REPLACE INTO site_heads VALUES('site','r1')");
-    });
-    expect(await own()).toEqual([false]);
   });
 });
 

@@ -4,7 +4,7 @@ import { siteFilePrefix } from "../kernel/site-file.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { UPLOADS_DIR } from "@kitshn/core/paths";
-import type { Card, CardId } from "@kitshn/core";
+import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
 import { PLACE_EDGE_ID, capabilityConfig, siteFile, lost, TARGET, decides, said } from "@kitshn/core";
@@ -89,10 +89,6 @@ export async function deletePrefix(
   }
 }
 
-/** Whether a site has files of its own beside its releases, which `files.delete` can delete. Few from before have some. */
-export const hasOwnFiles = (card: Pick<Card, "placeId" | "capabilities">, revision: string | null) =>
-  card.placeId === PLACE_EDGE_ID && (!revision || siteFile(card) !== null);
-
 export interface FilesConfig {
   readonly bucket: Bucket;
   readonly cards: CardReader;
@@ -113,7 +109,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
         "invalid",
         `The site ${cardId} runs on a machine: deploy it with release.deploy.`,
       );
-    if (!hasOwnFiles(card, config.revision?.(cardId) ?? null))
+    if (config.revision?.(cardId) && siteFile(card) === null)
       throw new PluginError("invalid", "This Site uses immutable releases. Use release.deploy.");
     return card;
   }

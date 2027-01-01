@@ -1,5 +1,5 @@
-// Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open, Delete files
-// (the card stays) and Delete card (`card.delete`, which Undo brings back).
+// Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open and Delete card
+// (`card.delete`, which Undo brings back).
 import { type CardId, type Graph, type OpResult, storageText } from "@kitshn/core/client";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { useState } from "react";
@@ -21,26 +21,14 @@ export interface LibraryPanelProps {
   readonly onClose: () => void;
 }
 
-/** The delete that waits for a second press: the uploaded files only, or the whole card. */
-type Confirm = { readonly id: CardId; readonly what: "files" | "card" };
-
 export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClose }: LibraryPanelProps) {
   const { state, reload } = useLoad(source.library);
   const [query, setQuery] = useState("");
-  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  /** The card whose delete waits for a second press. */
+  const [confirm, setConfirm] = useState<CardId | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const needle = query.trim().toLowerCase();
 
-  const remove = async (item: LibraryItem) => {
-    setConfirm(null);
-    try {
-      await source.deleteFiles(item.id);
-      setNotice(`Deleted the files of ${item.name}.`);
-      reload();
-    } catch (error) {
-      setNotice(`Could not delete the files of ${item.name}: ${messageOf(error)}`);
-    }
-  };
   const removeCard = async (item: LibraryItem) => {
     setConfirm(null);
     let refusal: string | null;
@@ -100,37 +88,20 @@ export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClo
                         <Button size="sm" onClick={() => onOpenCard(item.id)}>
                           Open
                         </Button>
-                        {confirm?.id === item.id ? (
+                        {confirm === item.id ? (
                           <>
-                            <span className="muted">
-                              {confirm.what === "files"
-                                ? `Delete every file of ${item.name}?`
-                                : `Delete the card ${item.name}?`}
-                            </span>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              onClick={() =>
-                                void (confirm.what === "files" ? remove(item) : removeCard(item))
-                              }
-                            >
-                              {confirm.what === "files" ? "Delete files" : "Delete card"}
+                            <span className="muted">Delete the card {item.name}?</span>
+                            <Button size="sm" variant="danger" onClick={() => void removeCard(item)}>
+                              Delete card
                             </Button>
                             <Button size="sm" onClick={() => setConfirm(null)}>
                               Keep
                             </Button>
                           </>
                         ) : (
-                          <>
-                            {item.ownFiles && (
-                              <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "files" })}>
-                                Delete files…
-                              </Button>
-                            )}
-                            <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "card" })}>
-                              Delete card…
-                            </Button>
-                          </>
+                          <Button size="sm" onClick={() => setConfirm(item.id)}>
+                            Delete card…
+                          </Button>
                         )}
                       </div>
                     </li>
