@@ -59,7 +59,7 @@
     "kitshn-ssh": "./dist/kitshn-ssh.mjs"
   },
   "scripts": {
-    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck": "bun check --no-script -p tsconfig.json && tsc -p tsconfig.discovery.json --noEmit",
     "test": "vitest run",
     "build": "node scripts/build.ts"
   },
