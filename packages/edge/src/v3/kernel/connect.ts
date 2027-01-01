@@ -1364,12 +1364,7 @@ export class ConnectBridge {
         const answer = decodeAnswer(json);
         // K-1704: until the check passes, kitshn reads nothing else from the socket.
         if (Option.isNone(answer)) return refuse(socket, "The daemon sent a message before its answer.");
-        return this.answer(
-          socket,
-          attachment,
-          answer.value,
-          () => currentProjection(this.ctx.storage.sql)?.facts ?? graph(),
-        );
+        return this.answer(socket, attachment, answer.value, () => externalFacts(this.ctx.storage.sql));
       }
       case "keyless":
       case "legacy":
@@ -1728,7 +1723,7 @@ export class ConnectBridge {
         return;
       case "policy-refresh": {
         const now = Date.now();
-        const facts = () => currentProjection(this.ctx.storage.sql)?.facts ?? graph();
+        const facts = () => externalFacts(this.ctx.storage.sql);
         if (!message.checkAccess && (await this.extend(socket, attachment, message.revision, now))) return;
         if (this.withheld(attachment)) return;
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
@@ -2590,7 +2585,7 @@ export class ConnectBridge {
           ...(table.activeSite && {
             activeSite: {
               ...table.activeSite,
-              logins: siteLoginApps(graph, projection, table.cardId, at, mode),
+              logins: siteLoginApps(projection, table.cardId, at, mode),
             },
           }),
           ...(table.capabilities?.some((key) => externalPluginOf(key) !== null) ||
@@ -3479,8 +3474,7 @@ export class ConnectBridge {
   private opensDoor(cardId: CardId, memberId: MemberId) {
     const { sql } = this.ctx.storage;
     const now = Date.now();
-    const table =
-      currentProjection(sql)?.daemon(cardId, now, "off") ?? daemonGrants(loadGraph(sql), cardId, now);
+    const table = currentProjection(sql).daemon(cardId, now, "off");
     return (
       table.public ||
       table.rows.some((row) => row.leafId === memberId && !row.needsPasskey && atLeast(row.level, "use"))

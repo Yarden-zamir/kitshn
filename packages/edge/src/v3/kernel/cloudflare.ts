@@ -876,7 +876,7 @@ export async function reconcileCloudflare(input: {
 }): Promise<ReconcileResult & { heldCards: ById<CardId, string> }> {
   const { sql, registry, config, now } = input;
   const projection = currentProjection(sql);
-  const graph = projection?.facts ?? input.graph;
+  const graph = projection.facts;
   const checkSnapshot = () => {
     if (currentProjection(sql) !== projection) throw new Error("Projection changed during reconciliation");
   };

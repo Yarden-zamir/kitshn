@@ -69,6 +69,6 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
 
 /** Whether the pages speak to them as an owner, also where their share asks for their own passkey first. */
 export function readsAsOwner(sql: SqlStorage, memberId: MemberId, now: number): boolean {
-  const owners = checkK105(readingGraph(sql, loadGraph(sql)), now);
+  const owners = checkK105(readingGraph(loadGraph(sql)), now);
   return owners.ok && owners.owners.includes(memberId);
 }

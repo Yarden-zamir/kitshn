@@ -31,7 +31,7 @@ export const ARRANGE = "screen.arrange" satisfies RouteOpName;
  * page that shows the tiles and the write of them both ask here, so a page never keeps back what kitshn would take.
  */
 export function arranges(sql: SqlStorage, viewer: MemberId, screen: CardId, now: number): boolean {
-  const graph = readingGraph(sql, loadGraph(sql));
+  const graph = readingGraph(loadGraph(sql));
   const need = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
   const leaves = callerLeaves(graph, viewer);
   return grantsOn(graph, cardTarget(screen), now).some(

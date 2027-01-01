@@ -384,38 +384,31 @@ export const opensReads = (
   wire.level === "control" &&
   wire.ops === null &&
   conditions.every((row) => row.kind === "verification");
-interface Reading {
-  readonly more: readonly Wire[];
-  /** With the Wires that combined approvals enforce, and without them. */
-  on?: Graph;
-  off?: Graph;
-}
-const readings = new WeakMap<Graph, Reading>();
+const readings = new WeakMap<Graph, Graph>();
 /**
  * The graph for a read of a person that changes nothing (`access/reads-without-proof`): also with the Wires of `opensReads`
- * that it lacks. While combined approvals are off, a Wire that only they can enforce gives nothing. A call that does something
+ * that it lacks. A call that does something
  * asks for the passkey, and never comes here. `stored`: the map that `graph` was made from, where it lost some Wires.
  */
-export function readingGraph(sql: SqlStorage, graph: Graph, stored: Graph = graph): Graph {
-  let reading = readings.get(graph);
-  if (!reading) {
-    const conditions = (wire: Wire) =>
-      combinedRequirements(stored, wire.id) ?? normalizeWireRequirements(wire);
-    const more = [...reviewGraph(stored).wires.values()].filter(
-      (wire) => !graph.wires.has(wire.id) && opensReads(wire, conditions(wire)),
-    );
-    readings.set(graph, (reading = { more }));
-  }
-  if (reading.more.length === 0) return graph;
-  const state = "on";
-  const more = state === "on" ? reading.more : reading.more.filter(({ id }) => stored.wires.has(id));
-  if (more.length === 0) return graph;
-  return (reading[state] ??= buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
-    wires: [...graph.wires.values(), ...more],
-  }));
+export function readingGraph(graph: Graph, stored: Graph = graph): Graph {
+  const known = readings.get(graph);
+  if (known) return known;
+  const more = [...reviewGraph(stored).wires.values()].filter(
+    (wire) =>
+      !graph.wires.has(wire.id) &&
+      opensReads(wire, combinedRequirements(stored, wire.id) ?? normalizeWireRequirements(wire)),
+  );
+  const reading =
+    more.length === 0
+      ? graph
+      : buildGraph({
+          rooms: [...graph.rooms.values()],
+          cards: [...graph.cards.values()],
+          members: [...graph.members.values()],
+          wires: [...graph.wires.values(), ...more],
+        });
+  readings.set(graph, reading);
+  return reading;
 }
 
 /** The graph that decides. After a copy came back, it holds only the named owners until Resume (closed.ts). */

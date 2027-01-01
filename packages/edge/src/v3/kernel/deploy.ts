@@ -949,7 +949,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const { memberId } = caller;
     const person = isPerson(all, memberId);
     const names = person && !content;
-    const graph = names ? readingGraph(sql, all) : all;
+    const graph = names ? readingGraph(all) : all;
     const passkey = !!caller.passkey || (names && holdsTopRoom(graph, memberId, READ_MAP, now));
     const hidden: Requirement[] = [];
     return {
