@@ -123,7 +123,7 @@ function access(
     // Its first page is the real one. The guide of Cloudflare names the buttons of the next.
     if (url.pathname === "/cdn-cgi/access/2fa")
       return passkeys.has(who)
-        ? html(`<body>Verify it is you<button onclick="verify()">Verify</button><script>
+        ? html(`<body>Verify with biometrics<button onclick="verify()">Verify with biometrics</button><script>
             const verify = async () => {
               await navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), userVerification: "required" } });
               location.href = "/verified?who=${who}";
@@ -139,7 +139,7 @@ function access(
     if (url.pathname === "/AddMfaDevice" && who === "")
       return html(`<a href="/cdn-cgi/access/go?idp=ours&to=launcher">${LOGIN_NAME}</a>`);
     if (url.pathname === "/AddMfaDevice" && guards && passkeys.has(who))
-      return html(`<body>Verify with your existing MFA device<button onclick="verify()">Verify</button><script>
+      return html(`<body>Use your device's biometrics to continue.<button onclick="verify()">Verify with biometrics</button><script>
         const verify = () => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } });</script>`);
     if (url.pathname === "/AddMfaDevice")
       return html(`<body>Cloudflare Access<button onclick="menu()">Account</button><main></main><script>
@@ -254,7 +254,7 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   expect(readFileSync(picture).length).toBeGreaterThan(100);
   rmSync(dirname(picture), { recursive: true });
   expect(said.join("\n")).toMatch(
-    /page: Verify with your existing MFA device ?Verify\nok: Cloudflare asks for the first/,
+    /page: Use your device's biometrics to continue. ?Verify with biometrics\nok: Cloudflare asks for the first/,
   );
   expect(said.join("\n")).toMatch(
     /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics[^]*pressed: Save/,
@@ -268,6 +268,10 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   await expect(
     provesLogin(HOST, login, people, await browserFor(everybody.answer), quiet, everybody.get, 3_000),
   ).rejects.toThrow("A FINDING: the stranger is not refused");
+  // An earlier run left a passkey of the owner at Cloudflare. This time nobody presses in circles.
+  await expect(provesLogin(HOST, login, people, browser, quiet, good.get, 3_000)).rejects.toThrow(
+    "Cloudflare still knows a passkey of ana@example.com from an earlier run",
+  );
   const careless = access(all, undefined, true, false);
   await expect(
     provesLogin(HOST, login, people, await browserFor(careless.answer), quiet, careless.get, 3_000),

@@ -151,8 +151,10 @@ const fromKitshn = ({ text }: Answer) => text.trimStart().startsWith("{");
 
 /** What a person presses on the way to a first passkey, as Cloudflare's pages were on 1 January 2027. */
 const REGISTERS = [/^set up mfa$/i, /^biometrics$/i, /^register biometrics$/i];
-/** What they press once it is there. Nobody has seen the pages that ask for a passkey that exists. */
-const GOES_ON = [/^save$/i, /^(verify|continue|use )/i];
+/** What they press once it is there. */
+const GOES_ON = [/^save$/i, /^verify with biometrics$/i];
+/** The pages for somebody who has a passkey already. */
+const ASKS_FOR_PASSKEY = /verify with biometrics|select an mfa method/i;
 /** What the install guide promises on a new map. */
 const ON_A_NEW_MAP = ["Private", "Cloudflare edge"];
 
@@ -249,6 +251,11 @@ async function visitor(
         const text = short(await textOf(page));
         // Its button can read "Verify" too. Nobody presses that here.
         if (ROBOTS.test(text)) return false;
+        // Without that passkey, every button here leads in a circle.
+        if (!registered && ASKS_FOR_PASSKEY.test(text)) {
+          asked = true;
+          return done();
+        }
         // Never one passkey more than needed.
         for (const name of [LOGIN_NAME, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
           const shown = (found: Locator) => found.filter({ visible: true }).first();
@@ -321,7 +328,9 @@ async function visitor(
       await hasPasskeys(say);
       if (await walks(say, open, atMap)) return;
       throw await fails(
-        `${email} did not get to the map, ${registered ? "in spite of" : "because there is no"} passkey.`,
+        asked && !registered
+          ? `Cloudflare still knows a passkey of ${email} from an earlier run, and the clean-up did not remove it.`
+          : `${email} did not get to the map, ${registered ? "in spite of" : "because there is no"} passkey.`,
       );
     },
     /** Waits for what the install guide promises, and keeps a picture of it. */

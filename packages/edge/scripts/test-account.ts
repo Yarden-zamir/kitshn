@@ -47,6 +47,7 @@ const KINDS = [
   ["Worker", "workers/scripts", "id", "id"],
   ["application", "access/apps", "name", "id"],
   ["policy", "access/policies", "name", "id"],
+  ["user", "access/users", "email", "id"],
   ["login page", "access/custom_pages", "name", "uid"],
   ["service token", "access/service_tokens", "name", "id"],
   ["login method", "access/identity_providers", "name", "id"],
@@ -66,7 +67,13 @@ const isOurs = ({ name, made }: Thing) => made === true || OURS.test(name);
 const isCloudflares = (thing: Thing) => CLOUDFLARES.has(thing.type ?? "") && !isOurs(thing);
 /** Before each new try of a read: more than three minutes in all, because Access can answer 504 for a while. */
 const PAUSES_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000, 90_000];
+/** Nobody has such an address, so these are the made-up people of a run. They stay after a clean-up that forgot them. */
+const isMadeUp = (email: unknown) => typeof email === "string" && /^[a-z]+@example\.com$/.test(email);
+/** https://developers.cloudflare.com/api/zero-trust/access/users/ */
+const USERS_RIGHT = 'The token needs "Access: Users Write".';
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const hasSeat = (row: Row) => row["access_seat"] === true || row["gateway_seat"] === true;
 
 export class TestAccount {
   readonly #token: string;
@@ -144,7 +151,7 @@ export class TestAccount {
     }
     if (!answer?.success)
       throw new Error(
-        `${method} ${path}: ${status} ${answer?.errors?.map((e) => e.message).join("; ") ?? ""}`,
+        `${method} ${path}: ${status} ${answer?.errors?.map((e) => e.message).join("; ") ?? ""}${status === 403 && path.includes("/access/users") ? ` ${USERS_RIGHT}` : ""}`,
       );
     return answer;
   }
@@ -183,6 +190,14 @@ export class TestAccount {
         }),
       ),
     );
+    /** The passkeys of each user who has a seat. */
+    const passkeys = new Map<unknown, number>();
+    for (const row of lists[KINDS.findIndex(([kind]) => kind === "user")]!)
+      if (hasSeat(row))
+        await this.#passkeys(String(row["id"])).then(
+          (ids) => passkeys.set(row["id"], ids.length),
+          (error: unknown) => failed.push(words(error)),
+        );
     if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.toSorted().join("\n")}`);
     const policies = new Map(
       lists[KINDS.findIndex(([kind]) => kind === "policy")]!.map((row) => [row["id"], String(row["name"])]),
@@ -194,16 +209,40 @@ export class TestAccount {
       its.length > 0 &&
       (its as Row[]).every((each) => OURS.test(policies.get(each["id"]) ?? ""));
     return KINDS.flatMap(([kind, path, name, id], at) =>
-      lists[at]! // A tunnel stays in the list after it is gone.
-        .filter((row) => !row["deleted_at"])
+      lists[at]! // A tunnel stays in the list after it is gone, and so can the name of a user.
+        .filter((row) => !row["deleted_at"] && !(kind === "user" && isMadeUp(row["email"]) && !hasSeat(row)))
         .map((row) => ({
           kind,
           name: typeof row[name] === "string" ? row[name] : "",
           path: `${path}/${encodeURIComponent(String(row[id]))}`,
           ...(typeof row["type"] === "string" && { type: row["type"] }),
-          ...(isOurLauncher(row) && { made: true as const }),
+          ...(kind === "user" && {
+            type: `${hasSeat(row) ? "a seat" : "no seat"}, passkeys: ${passkeys.get(row["id"]) ?? 0}`,
+          }),
+          ...((isOurLauncher(row) || (kind === "user" && isMadeUp(row["email"]))) && { made: true as const }),
         })),
     );
+  }
+  /** The IDs of the passkeys that Access knew at the last login of this user. */
+  async #passkeys(user: string): Promise<string[]> {
+    const path = `/accounts/${this.id}/access/users/${encodeURIComponent(user)}/last_seen_identity`;
+    const identity = (await this.#call("GET", path).catch((error: unknown) => {
+      if (words(error).includes(": 404 ")) return null;
+      throw error;
+    })) as { mfa_authenticators?: { id?: unknown }[] } | null;
+    return (identity?.mfa_authenticators ?? []).flatMap(({ id }) => (typeof id === "string" ? [id] : []));
+  }
+  /** First the passkeys, because nobody knows whether they go with the user. The seat goes with the user. */
+  async #removeUser(path: string) {
+    const user = decodeURIComponent(path.split("/").at(-1)!);
+    for (const id of await this.#passkeys(user))
+      await this.#call("DELETE", `${path}/mfa_authenticators/${encodeURIComponent(id)}`).catch(
+        (error: unknown) => {
+          // The last login can name one that is gone.
+          if (!words(error).includes(": 404 ")) throw error;
+        },
+      );
+    await this.#call("DELETE", path);
   }
   async list(): Promise<Thing[]> {
     return (await this.everything()).filter((thing) => !isCloudflares(thing));
@@ -226,9 +265,11 @@ export class TestAccount {
    */
   async clean(say: (line: string) => void = console.log, pauseMs = 10_000): Promise<void> {
     let failed: string[] = [];
+    const gone = new Set<string>();
+    let lags = false;
     // The alarm of a kitshn that just went can still make something, and a list can lag behind.
-    for (let round = 0; round < 4; round++) {
-      if (failed.length > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    for (let round = 0; round < 6; round++) {
+      if (failed.length > 0 || lags) await new Promise((resolve) => setTimeout(resolve, pauseMs));
       failed = [];
       const things = await this.list();
       const unknown = things.filter((thing) => !isOurs(thing));
@@ -236,17 +277,21 @@ export class TestAccount {
         throw new Error(`Nobody knows who made this, so nothing went: ${unknown.map(named).join(", ")}.`);
       const marker = things.find(isMarker);
       const rest = things.filter((thing) => !isMarker(thing));
-      if (rest.length > 0 && !marker)
+      lags = rest.some(({ path }) => gone.has(path));
+      // A made-up person is never somebody's kitshn, so they go without the marker too.
+      if (!marker && rest.some(({ kind }) => kind !== "user"))
         throw new Error(
           `This script did not install the kitshn here, so nothing went: ${rest.map(named).join(", ")}.`,
         );
-      for (const { kind, name, path } of rest.length > 0 ? rest : marker ? [marker] : []) {
-        say(`goes: ${kind} ${name}`);
+      for (const { kind, name, path, type } of rest.length > 0 ? rest : marker ? [marker] : []) {
+        say(`goes: ${kind} ${name}${kind === "user" ? ` (${type})` : ""}`);
         const full = `/accounts/${this.id}/${path}`;
         try {
           if (kind === "bucket") await this.#emptyBucket(full);
+          if (kind === "user") await this.#removeUser(full);
           // `force`: with its Durable Objects.
-          await this.#call("DELETE", full + (kind === "Worker" ? "?force=true" : ""));
+          else await this.#call("DELETE", full + (kind === "Worker" ? "?force=true" : ""));
+          gone.add(path);
         } catch (error) {
           // The rest can still go, so one run tells all that Cloudflare refuses. A kitshn that runs makes it again.
           failed.push(words(error));
