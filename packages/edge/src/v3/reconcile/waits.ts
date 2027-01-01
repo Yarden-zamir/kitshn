@@ -1,5 +1,5 @@
 // The Access objects that no row of `cf_objects` holds: the applications and policies of the installer (`admin.ts`,
-// `fresh-passkey.ts`), and what a copy that came back left behind (`leftovers.ts`). A failure of one waits as a row does:
+// `fresh-passkey.ts`), the App Launcher (`enroll-passkey.ts`), and what a copy that came back left behind (`leftovers.ts`). A failure of one waits as a row does:
 // longer each time, and an hour at once after a refusal, because asking again each minute changes nothing.
 import { Option, Schema } from "effect";
 import { BACKOFF_BASE_MS, backoffMs, isRefusal, type CfApiError } from "./engine.ts";
@@ -20,6 +20,7 @@ export type Wait = typeof Wait.Type;
 const Waits = Schema.Struct({
   admin: Schema.optionalKey(Wait),
   passkey: Schema.optionalKey(Wait),
+  enrollment: Schema.optionalKey(Wait),
   leftovers: Schema.optionalKey(Wait),
 });
 export type Waits = typeof Waits.Type;

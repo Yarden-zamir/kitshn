@@ -115,14 +115,20 @@ describe("workers.dev map", () => {
       };
       putCfObject(sql, stale);
       await map.alarm();
-      expect(cf.take()).toEqual(["put access_policy", "put access_policy"]);
+      // The last two let people register a passkey.
+      expect(cf.take()).toEqual([
+        "put access_policy",
+        "put access_policy",
+        "put access_policy",
+        "put access_app",
+      ]);
       const second = findLeaf(loadGraph(sql), "person", "second@example.com")!;
       expect(await call("owner@example.com", second)).toBe(200);
       expect(await call("second@example.com")).toBe(403);
       cf.fail((call) => call.op === "put" && call.id === "people", 503);
       await map.alarm();
       expect(cf.calls).toEqual(
-        ["fresh", "people"].map((id) =>
+        ["fresh", "people", expect.stringContaining("access_policy")].map((id) =>
           expect.objectContaining({
             op: "put",
             id,

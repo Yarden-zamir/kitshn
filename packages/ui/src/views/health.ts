@@ -135,6 +135,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   daemon_legacy: "Old version on a machine",
   client_old: "Old command line",
   passkey_login: "Passkeys do not count",
+  passkey_enrollment: "Registering a passkey",
   passkey_only: "One way in",
   share_counts: "Share counts again",
   usage_quota: "Free plan limit near",
@@ -262,6 +263,7 @@ export interface HealthInput extends Pick<
   /** The version that runs. null for anyone but an owner in person. */
   readonly version?: string | null;
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
+  readonly enrollment?: InstallationRead["enrollment"];
   readonly passkeyOnly?: boolean;
   /** The shares that count only since kitshn changed over, for an owner. */
   readonly sharesSinceMove?: readonly string[];
@@ -1634,6 +1636,47 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
     }),
   ];
 };
+/** Cloudflare registers a passkey only in the App Launcher of the account (`access/register-a-passkey`). */
+const enrollmentIssues = ({ enrollment }: HealthInput): Issue[] => {
+  if (!enrollment) return [];
+  const { state, policy } = enrollment;
+  const shared = {
+    id: "passkey:enrollment",
+    kind: "passkey_enrollment",
+    icon: "key",
+    facts: [],
+    cardId: null,
+    fix: { kind: "link", label: "Open Cloudflare", href: "https://one.dash.cloudflare.com" },
+  } as const;
+  return state === "foreign"
+    ? [
+        issue({
+          ...shared,
+          when: "now",
+          name: "Passkeys",
+          text: "People whom no policy of your App Launcher allows cannot register one.",
+          detail:
+            "Your team has an App Launcher of its own, and people register their passkey there. Whoever has one gets in as before. kitshn never changes an App Launcher that it did not make.",
+          advice: look(
+            `In Cloudflare, open Access controls, Access settings, App Launcher, and add the policy "${policy}". It allows whoever needs a passkey here, and kitshn keeps its list of people. Or remove your App Launcher, if nothing else needs it: kitshn then makes one.`,
+            "kitshn looks once a day, and this entry is gone then.",
+          ),
+        }),
+      ]
+    : [
+        issue({
+          ...shared,
+          when: "later",
+          name: "App Launcher",
+          text: "Somebody took it away. kitshn turned it on again, because people register their passkey there.",
+          detail: `It lets in only the people whose share here needs a passkey, and opens nothing else. Its policy is "${policy}".`,
+          advice: look(
+            "Leave it on. If you want an App Launcher of your own, make one and add that policy to it: then kitshn leaves it alone.",
+            "This entry goes by itself after three days.",
+          ),
+        }),
+      ];
+};
 /** Advice before the trouble starts: a passkey login that breaks at Cloudflare locks every owner out of each change. */
 const passkeyOnlyIssues = ({ passkeyOnly }: HealthInput): Issue[] =>
   passkeyOnly
@@ -1790,6 +1833,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...copyIssues(input),
     ...programIssues(input),
     ...passkeyIssues(input),
+    ...enrollmentIssues(input),
     ...passkeyOnlyIssues(input),
     ...containmentIssues(input),
   ];

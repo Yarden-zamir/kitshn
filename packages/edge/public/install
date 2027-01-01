@@ -26,8 +26,8 @@
 # KITSHN_IMPORT=none starts a new kitshn where one still waits for its copy.
 #
 # An update that breaks something that worked before goes back by itself. Exit status: 0 the update works, 3 the
-# previous version runs again, 4 the new version stays or nobody knows which one runs, 1 the run stopped for another
-# reason. Then the previous version runs, unless this script said that it cannot go back.
+# previous version runs again, 4 the new version stays or nobody knows which one runs, 5 a new kitshn runs and nobody can
+# register a passkey for the first login yet, 1 the run stopped for another reason. Then the previous version runs, unless this script said that it cannot go back.
 set +x
 set -eu
 
@@ -2010,10 +2010,82 @@ if [ "${1:-}" != --google-login ] && { [ "${copy_key:-}" = given ] || has_secret
   fi
 fi
 
+# enrollment: where the owners register the passkey that their first visit needs (access/register-a-passkey). The Worker turns
+# the App Launcher on, and this call lets a new kitshn begin with that, because nobody gets in before. It prints opens, foreign
+# or nothing. A new address can take a while, so it asks for two minutes, and more often in the first seconds. `older`: this version does not know the question.
+enrollment() {
+  rm -f "$WORK/enrollment"
+  if ! grep -q "/deploy/passkeys" "$WORK/bundle/worker.js"; then
+    printf older
+    return
+  fi
+  tries=0
+  while :; do
+    status=$(curl -sS --max-time 10 -o "$WORK/enrollment" -w '%{http_code}' -X POST "https://$KITSHN_HOST/deploy/passkeys" \
+      -H "x-kitshn-check-key: $CHECK_KEY" 2>/dev/null) || status=""
+    launcher=""
+    if [ "$status" = 200 ]; then
+      launcher=$(jq -r '.launcher // empty' "$WORK/enrollment" 2>/dev/null) || launcher=""
+      # With an error beside it, this is what was true before the change that failed.
+      [ -z "$launcher" ] || jq -e '.error | type == "string"' "$WORK/enrollment" >/dev/null 2>&1 || break
+      # Cloudflare refused it. kitshn tries again by itself, and waiting here changes nothing.
+      ! jq -e '.refused == true' "$WORK/enrollment" >/dev/null 2>&1 || break
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 43 ] || break
+    if [ "$tries" -lt 7 ]; then sleep 1; else sleep 3; fi
+  done
+  printf '%s' "$launcher"
+}
+
+say "Where the people of this kitshn register a passkey"
+launcher=$(enrollment)
+problem=$(jq -r '.error // empty' "$WORK/enrollment" 2>/dev/null) || problem=""
+code=0
+case "$launcher" in
+opens) kept "the App Launcher is open for whoever needs a passkey here" ;;
+foreign) say "  note:    your team has an App Launcher of its own, and kitshn does not change it" ;;
+older) say "  note:    this version of kitshn does not turn on the App Launcher" ;;
+*) say "  note:    the App Launcher is not ready yet" ;;
+esac
+
 say ""
 say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
-say "First login: register a passkey or a security key in the App Launcher, https://$TEAM (K-1206)."
-say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
+case "$launcher" in
+opens)
+  say "First login: register a passkey or a security key at https://$TEAM/AddMfaDevice (K-1206)."
+  say "If that page asks you to contact your administrator, wait a few minutes and open it again."
+  say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
+  ;;
+foreign)
+  say ""
+  say "ONE STEP IS LEFT. People whom no policy of your App Launcher allows cannot register a passkey, and that can be you."
+  say "  Cloudflare dashboard, Zero Trust, Access controls, Access settings, App Launcher, Manage:"
+  say "  add the policy \"kitshn passkey enrollment\". It allows whoever needs a passkey here, and kitshn keeps its list of"
+  say "  people. Or remove your App Launcher, if nothing else needs it: kitshn then makes one within a day."
+  say "Then register a passkey or a security key at https://$TEAM/AddMfaDevice (K-1206), and open https://$KITSHN_HOST."
+  ;;
+older)
+  say "In a new team, turn on the App Launcher first, or nobody can register a passkey: Cloudflare dashboard, Zero Trust,"
+  say "Access controls, Access settings, App Launcher, Manage. Add a policy that allows your email."
+  say "Then register a passkey or a security key at https://$TEAM (K-1206), and open https://$KITSHN_HOST."
+  ;;
+*)
+  printf 'kitshn: one thing is missing. People whom no policy of an App Launcher of your team allows cannot register a passkey, and that can be you. So whoever has none does not get in.\n' >&2
+  [ -z "$problem" ] || printf 'kitshn: Cloudflare said: %s\n' "$problem" >&2
+  printf 'kitshn: wait a few minutes and run this script again with the same settings. It changes nothing that works already.\n' >&2
+  # An update works all the same for everybody who has a passkey.
+  [ "$settings" != "{}" ] || code=5
+  ;;
+esac
+case "$launcher" in
+opens | foreign)
+  if [ -n "$problem" ]; then
+    printf 'kitshn: one thing is missing. Cloudflare did not take the last change of who may register a passkey, so somebody with a new share may not be able to. kitshn tries again by itself.\n' >&2
+    printf 'kitshn: Cloudflare said: %s\n' "$problem" >&2
+  fi
+  ;;
+esac
 if [ -n "$COPY" ]; then
   say ""
   say "kitshn came back closed. Only $KITSHN_OWNER_EMAILS gets in, public pages ask for a login, and nobody can change anything."
@@ -2023,7 +2095,7 @@ if [ -n "$COPY" ]; then
     say "Every secret needs a new value. Nobody could check the file, so look at each owner."
   fi
   say "This kitshn has a recovery key of its own. Save it: kitshn op copies.recovery_key '{}' --passkey"
-  exit 0
+  exit "$code"
 fi
 if [ -z "$DEPLOY_OWNER_IDS" ]; then
   say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner. Each new app of its repos then asks you once."
@@ -2035,3 +2107,4 @@ elif [ -z "$R2" ]; then
 else
   say "To make your first site, open https://kitshn.com/install/#deploy"
 fi
+exit "$code"

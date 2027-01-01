@@ -55,6 +55,7 @@ async function show(
                 github: [],
                 oldPrograms: [],
                 passkeyLogin: null,
+                enrollment: null,
                 passkeyOnly: false,
                 sharesSinceMove: [],
                 oldAddress: null,

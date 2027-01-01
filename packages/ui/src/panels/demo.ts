@@ -696,6 +696,7 @@ export function demoPanelsSource({
         github: [],
         oldPrograms: [],
         passkeyLogin: null,
+        enrollment: null,
         passkeyOnly: false,
         sharesSinceMove: [],
         oldAddress: null,
