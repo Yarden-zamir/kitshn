@@ -1519,6 +1519,41 @@ describe("a token that sees several accounts", { timeout: 30_000 }, () => {
   });
 });
 
+describe("without login pages of its own (K-1130)", { timeout: 60000 }, () => {
+  const path = "/accounts/acc/access/custom_pages";
+  const refusal = (code: number, message: string) => ({ success: false, errors: [{ code, message }] });
+  const install = (routes: object) => {
+    const { run, bodies } = bootstrap({ ...freshRoutes, ...routes });
+    expect(run.status, run.stderr).toBe(0);
+    const apps = bodies("POST", "/accounts/acc/access/apps");
+    expect(apps.length).toBeGreaterThan(0);
+    for (const app of apps) expect(app).not.toHaveProperty("custom_pages");
+    return { output: run.stdout + run.stderr, tries: bodies("POST", path).length };
+  };
+
+  it("says once that the plan allows none", () => {
+    const { output, tries } = install({
+      [`POST ${path}`]: refusal(12133, "account does not have permission for custom pages"),
+    });
+    expect(output.match(/Free plan of Zero Trust/g)).toHaveLength(1);
+    expect(output).not.toMatch(/Cloudflare refused|12133/);
+    expect(tries).toBe(1);
+  });
+
+  it("never blames the plan for another refusal", () => {
+    const { output, tries } = install({ [`POST ${path}`]: refusal(10000, "Authentication error") });
+    expect(output).toContain('Cloudflare refused the login page "kitshn chef": 10000: Authentication error');
+    expect(output).not.toContain("Free plan of Zero Trust");
+    expect(tries).toBe(3);
+  });
+
+  it("names the right that the token lacks", () => {
+    const { output } = install({ [`GET ${path}`]: refusal(10000, "Authentication error") });
+    expect(output).toContain('the token has no "Account > Access: Custom Pages > Edit"');
+    expect(output).not.toContain("Free plan of Zero Trust");
+  });
+});
+
 describe("Google login through Access", { timeout: 30000 }, () => {
   const apps = "/accounts/acc/access/apps";
   const providers = "GET /accounts/acc/access/identity_providers";
