@@ -16,7 +16,7 @@ export function accessAccount(host: string) {
   const writes: string[] = [];
   /** `lists`: what a list answers, in place of it. */
   const at = {
-    answer: null as null | ((write: string) => Response | Promise<Response> | null),
+    answer: null as null | ((write: string) => Response | Promise<Response | null> | null),
     lists: null as null | ((search: string) => Response | null),
   };
   /** Each call of the API. */

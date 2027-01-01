@@ -165,8 +165,12 @@ export class LocalCloudflare {
           if (this.silent || !(free || this.lists["domains"]!.some((each) => each["hostname"] === this.host)))
             return void request.socket.destroy();
         }
+        // Without real waits, the installer would be through with its questions before kitshn asked Cloudflare once.
+        const slow = this.waitsAtOnce && url === "/site/deploy/passkeys";
         const answer = url.startsWith("/site/")
-          ? this.visit(url.slice("/site".length), init)
+          ? new Promise((done) => setTimeout(done, slow ? 250 : 0)).then(() =>
+              this.visit(url.slice("/site".length), init),
+            )
           : this.api(new Request(`https://api.cloudflare.com/client/v4${url.slice("/api".length)}`, init));
         answer
           .then(async (result) => {

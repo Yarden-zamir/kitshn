@@ -657,13 +657,11 @@ export function enrollmentNow(sql: SqlStorage, now: number, asked: number | null
   const known = enrollmentKnown(sql);
   const { enrollment: wait } = cfWaits(sql);
   const recent = now - BACKOFF_BASE_MS;
-  const looked =
-    asked !== null && asked > recent
-      ? // It failed again, or it went through.
-        wait
-        ? wait.retryAt > asked
-        : known !== null && known.at >= asked
-      : !wait && known !== null && known.at > recent;
+  // One that failed counts only if it ended after the question. One that went through counts from the last minute on, also if
+  // kitshn began it by itself just before the question, as after each start.
+  const looked = wait
+    ? asked !== null && asked > recent && wait.retryAt > asked
+    : known !== null && known.at > recent;
   if (looked)
     return {
       launcher: known && (known.launcher.opens ? ("opens" as const) : known.launcher.kind),

@@ -81,6 +81,11 @@ function fixture(state: DurableObjectState) {
     settle,
     ask,
     says: async () => (await ask()).json(),
+    /** One run of the alarm. */
+    wake: async () => {
+      await state.storage.deleteAlarm();
+      await map.alarm();
+    },
     /** What the installer reads at its end: it asks until there is an answer. */
     hears: async () => {
       for (let tries = 0; tries < 9; tries++) {
@@ -241,6 +246,28 @@ scenario(
     expect(f.take()).toEqual([`POST policies ${POLICY}`, "POST apps kitshn App Launcher"]);
   },
 );
+
+scenario("an answer comes at once where kitshn looked by itself when the installer asked", async (f) => {
+  // As after each start: its own look runs already, and ends after the question.
+  const held = Promise.withResolvers<void>();
+  const began = Promise.withResolvers<void>();
+  f.at.answer = (write) => {
+    if (write !== `POST policies ${POLICY}`) return null;
+    began.resolve();
+    // Cloudflare takes its time, and then takes it.
+    return held.promise.then(() => null);
+  };
+  await f.says();
+  f.restart();
+  const own = f.wake();
+  await began.promise;
+  const asked = Date.now();
+  expect(await f.says()).toEqual({ launcher: null, error: null, refused: false });
+  held.resolve();
+  await own;
+  expect(await f.says()).toEqual({ launcher: "opens", error: null, refused: false });
+  expect(Date.now() - asked).toBeLessThan(30_000);
+});
 
 scenario("the installer never repeats what was true before", async (f) => {
   const refuse = (write: string) => {

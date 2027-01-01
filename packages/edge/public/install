@@ -2012,7 +2012,7 @@ fi
 
 # enrollment: where the owners register the passkey that their first visit needs (access/register-a-passkey). The Worker turns
 # the App Launcher on, and this call lets a new kitshn begin with that, because nobody gets in before. It prints opens, foreign
-# or nothing. A new address can take a while, so it asks for two minutes. `older`: this version does not know the question.
+# or nothing. A new address can take a while, so it asks for two minutes, and more often in the first seconds. `older`: this version does not know the question.
 enrollment() {
   rm -f "$WORK/enrollment"
   if ! grep -q "/deploy/passkeys" "$WORK/bundle/worker.js"; then
@@ -2032,8 +2032,8 @@ enrollment() {
       ! jq -e '.refused == true' "$WORK/enrollment" >/dev/null 2>&1 || break
     fi
     tries=$((tries + 1))
-    [ "$tries" -lt 40 ] || break
-    sleep 3
+    [ "$tries" -lt 43 ] || break
+    if [ "$tries" -lt 7 ]; then sleep 1; else sleep 3; fi
   done
   printf '%s' "$launcher"
 }
