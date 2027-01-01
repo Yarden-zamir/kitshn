@@ -1,3 +1,4 @@
+import { BUCKET_MEASURED_KEY, putMeta } from "../src/v3/db/store.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { SiteDO } from "../src/v3/site/do.ts";
 import { ProductionKitshnV3 } from "../src/v3/worker.ts";
@@ -46,3 +47,7 @@ export async function runAlarm(stub: DurableObjectStub<undefined>): Promise<void
   // An alarm that workerd starts during the first look reaches the object before the second look does.
   if (!(await settle())) await settle();
 }
+
+/** The daily run at 03:00 UTC comes two days from now at the earliest, so no test that counts or waits meets it by chance. */
+export const noDailyRun = (sql: SqlStorage) =>
+  putMeta(sql, BUCKET_MEASURED_KEY, String(Date.now() + 2 * 24 * 60 * 60_000));
