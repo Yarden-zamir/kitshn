@@ -55,6 +55,8 @@ async function added() {
 type Added = Awaited<ReturnType<typeof added>>;
 
 const hasLauncher = () => cloudflare.lists["apps"]!.some(({ type }) => type === "app_launcher");
+const NO_LAUNCHER =
+  "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization";
 const html = (body: string, status = 200) =>
   new Response(`<!doctype html>${body}`, { status, headers: { "content-type": "text/html" } });
 const go = (location: string, cookie?: string) =>
@@ -155,10 +157,7 @@ function access(
         : html(`<title>MFA</title>No authentication methods set up
             <a href="https://example.com/">Learn more about MFA</a><a href="/?who=${who}">Set up MFA</a>`);
     // As the real one answered on 1 January 2027, in an account where nobody turned it on.
-    if (url.pathname === "/" && !hasLauncher())
-      return html(
-        "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization",
-      );
+    if (url.pathname === "/" && !hasLauncher()) return html(NO_LAUNCHER);
     if (url.pathname === "/") return go(who === "" ? "/home" : `/AddMfaDevice?who=${who}`);
     if (url.pathname === "/AddMfaDevice" && who === "")
       return request.headers.get("cookie")?.includes("team=")
@@ -289,13 +288,15 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   expect(admin["allowed_idps"]).toContain(ours.id);
   // What an owner meets after an installer that does not turn on the App Launcher.
   await expect(proves(all, access(all))).rejects.toThrow(
-    /contact your administrator to enable the Access App Launcher/,
+    /^CLOUDFLARE WAS NOT READY[^]*met no App Launcher at Cloudflare \d+ times/,
   );
 
   await account.addLauncher();
   const good = access(all);
   // As on 1 January 2027: a place of Cloudflare does not know the address yet, first, and when the owner comes back.
   const lost = new Set(["/", "/cdn-cgi/access/authorized"]);
+  // And the App Launcher is on, but not everywhere at once.
+  let late = true;
   let plain = 2;
   const said: string[] = [];
   await proves(
@@ -304,6 +305,10 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
       ...good,
       answer: async (request) => {
         const url = new URL(request.url);
+        if (late && url.host === TEAM && url.pathname === "/") {
+          late = false;
+          return html(NO_LAUNCHER);
+        }
         return url.host === HOST && lost.delete(url.pathname) ? nothing() : good.answer(request);
       },
       get: async (url, init) =>
@@ -314,6 +319,7 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   const text = said.join("\n");
   expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(5);
   expect(said.filter((line) => line.includes("has no kitshn here yet"))).toHaveLength(2);
+  expect(said.filter((line) => line.includes("has no App Launcher here yet"))).toHaveLength(1);
   expect(text).toMatch(
     /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics[^]*pressed: Save/,
   );
@@ -359,7 +365,7 @@ it("says where it stopped when the map is blank, the address goes, or a passkey 
   const gone = access(all);
   const answer = async (request: Request) =>
     new URL(request.url).pathname === "/cdn-cgi/access/authorized" ? nothing() : gone.answer(request);
-  await expect(proves(all, { ...gone, answer })).rejects.toThrow("THE ADDRESS WAS NEVER STABLE");
+  await expect(proves(all, { ...gone, answer })).rejects.toThrow("CLOUDFLARE WAS NOT READY");
   // An earlier run left a passkey of the owner at Cloudflare. Nobody presses in circles.
   const before = access(all);
   before.passkeys.add(people.owner);

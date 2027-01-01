@@ -375,7 +375,7 @@ it("waits until a new address stays there, and says it when it never does", asyn
   await expect(look(HOST, once, 20_000, undefined, 3_000)).resolves.toBe("edge-1");
   expect(Date.now() - start).toBeGreaterThan(5_900);
   const never = address((time) => time % 4_000 > 1_500);
-  await expect(look(HOST, never, 6_000, undefined, 5_000)).rejects.toThrow("THE ADDRESS WAS NEVER STABLE");
+  await expect(look(HOST, never, 6_000, undefined, 5_000)).rejects.toThrow("CLOUDFLARE WAS NOT READY");
 }, 60_000);
 
 it("looks at the new kitshn as a stranger, and says what it saw when that is wrong", async () => {

@@ -733,7 +733,7 @@ async function main([what = "", ...args]: string[]) {
     console.error(error);
     process.exitCode = 1;
     if (error instanceof Unstable)
-      result = `The ${what} says NOTHING about kitshn, because its new address was never stable. Run it again.`;
+      result = `The ${what} says NOTHING about kitshn, because Cloudflare was not ready for long enough. Run it again.`;
   } finally {
     await browser?.close();
     rmSync(home, { recursive: true, force: true });

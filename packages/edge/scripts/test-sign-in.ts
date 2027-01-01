@@ -45,14 +45,16 @@ export async function getBrowser(home: string): Promise<Browser> {
   return chromium.launch({ env: { ...env, HOME: home } });
 }
 
-/** Cloudflare did not show the new kitshn for long enough. That says nothing about kitshn. */
+/** Cloudflare did not show for long enough what is new in the account. That says nothing about kitshn. */
 export class Unstable extends Error {
   constructor(what: string) {
-    super(`THE ADDRESS WAS NEVER STABLE, which is no fault of kitshn: ${what}`);
+    super(`CLOUDFLARE WAS NOT READY, which is no fault of kitshn: ${what}`);
   }
 }
 /** What Cloudflare itself answers, with 404, at a place that does not know a new address yet. */
 const NOT_YET = /error code: 1042|there is nothing here yet/i;
+/** The App Launcher is on, and for a while Cloudflare still says this. The run looks first whether it is on. */
+const NO_LAUNCHER = /enable the access app launcher/i;
 const short = (text: string, most = 300) => text.replaceAll(/\s+/g, " ").trim().slice(0, most);
 
 /** Where somebody stands, by the address and by Cloudflare's pages of 1 January 2027. */
@@ -166,20 +168,35 @@ async function visitor(
   };
   /**
    * Opens an address and presses what a person would press, until one of these places. It always ends: after six times
-   * `waitMs` whatever happens, and it presses the same thing on the same page at most twice.
+   * `waitMs` whatever happens, and as much again while Cloudflare is not ready. It presses the same thing on the same page at most twice.
    */
   const goes = async (to: string, ...until: Place[]): Promise<Place> => {
     const pressed = new Map<string, number>();
     let [lost, again, since] = [0, false, Date.now()];
-    const end = Date.now() + 6 * waitMs;
+    const [began, most] = [Date.now(), 6 * waitMs];
+    let [waited, what] = [0, "kitshn"];
+    const notReady = async () =>
+      new Unstable(
+        (await fails(`met no ${what} at Cloudflare ${lost} times, after ${logins} logins.`)).message,
+      );
     await page.goto(to);
-    for (; Date.now() - since < waitMs && Date.now() < end; await page.waitForTimeout(250)) {
+    for (
+      ;
+      Date.now() - since < waitMs && Date.now() < began + most + waited;
+      await page.waitForTimeout(250)
+    ) {
       const text = await textOf();
-      if (new URL(page.url()).host === host && status === 404) {
-        say(`  Cloudflare has no kitshn here yet, so the browser opens the map again: ${++lost}`);
-        await page.waitForTimeout(Math.min(2_000, waitMs / 4));
+      const launcher = NO_LAUNCHER.test(text);
+      if (launcher || (new URL(page.url()).host === host && status === 404)) {
+        const now = Date.now();
+        what = launcher ? "App Launcher" : "kitshn";
+        lost++;
+        if (waited > most) throw await notReady();
+        say(`  Cloudflare has no ${what} here yet, so the browser opens the map again: ${lost}`);
+        await page.waitForTimeout(Math.min(launcher ? 8_000 : 2_000, waitMs / 4));
         await page.goto(to);
         since = Date.now();
+        waited += since - now;
         pressed.clear();
         continue;
       }
@@ -222,7 +239,7 @@ async function visitor(
         since = Date.now();
       }
     }
-    if (lost > 2) throw new Unstable(`${email} met a 404 of Cloudflare ${lost} times.`);
+    if (lost > 2) throw await notReady();
     throw await fails(`did not get to "${until.join('" or "')}", after ${logins} logins.`);
   };
   const token = async () =>
