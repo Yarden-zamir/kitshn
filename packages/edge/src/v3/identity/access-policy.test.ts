@@ -220,3 +220,51 @@ it("looks at the account alone while two passkey applications exist, and tells e
     [true, 60_000],
   ]);
 });
+it("keeps a look for its minute when Cloudflare refuses the token meanwhile", async () => {
+  let time = 0;
+  let status = 200;
+  const inventory = policyInventory(async <T>(_: string, path: string) => {
+    if (status !== 200) throw new CfApiError(status, "no");
+    const row = path.includes("/access/apps") ? app : policy;
+    return { result: [row], result_info: { page: 1, count: 1, total_count: 1 } } as T;
+  }, "account");
+  inventory.listAccessApps = async () => {
+    if (status !== 200) await inventory.account();
+    return [app] as never;
+  };
+  const observer = new AccessPolicy(inventory, host, app.aud, () => time);
+  await observer.prepare();
+  time = 55_000;
+  status = 403;
+  await observer.prepare();
+  // Both say the same, or a request that waits for a passkey ends before its time.
+  expect([observer.confirmed(), observer.possible()]).toEqual([true, true]);
+  time = 60_000;
+  expect(observer.possible()).toBe(false);
+  expect(() => observer.confirmed()).toThrow(Refused);
+});
+it("waits two seconds at most for a new look while the one from before counts", async () => {
+  vi.useFakeTimers();
+  try {
+    const { client, observer, advance } = fixture();
+    await observer.prepare();
+    advance(51_000);
+    let answer = (_: unknown): void => {};
+    client.account.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    let done = 0;
+    const calls = [observer.prepare(), observer.prepare()].map((each) => each.then(() => (done += 1)));
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(done).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(2);
+    await Promise.all(calls);
+    expect(observer.confirmed()).toBe(true);
+    // One look for all, and its late answer still counts.
+    expect(client.account).toHaveBeenCalledTimes(2);
+    answer({ mfa_config: { ...limits, amr_matching_enabled: true } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.confirmed()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

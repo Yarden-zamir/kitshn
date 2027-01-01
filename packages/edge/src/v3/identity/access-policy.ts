@@ -84,6 +84,8 @@ function bounded(host: string, audience: string, apps: readonly App[], policies:
  */
 const COUNTS_MS = 60_000;
 const LEFT_FOR_A_CALL_MS = 10_000;
+/** So long a call waits for a new look while the one from before counts. An answer of Cloudflare takes most of a second. */
+const WAITS_MS = 2_000;
 /** How many API reads one observation takes from the budget of a request. */
 export const POLICY_READS = 3;
 export function policyInventory(plain: Api, account: string): Listings {
@@ -135,7 +137,8 @@ export class AccessPolicy {
   ) {}
   possible() {
     // Preserve possible choices until a successful observation disproves them.
-    return !this.unreadable && (this.observation?.confirmed ?? true);
+    const { confirmed = true, until = 0 } = this.observation ?? {};
+    return confirmed && (until > this.now() || !this.unreadable);
   }
   /** Without an answer nobody can tell. An outage ends by itself, and a token that Cloudflare does not take does not. */
   private unknown = () =>
@@ -155,11 +158,17 @@ export class AccessPolicy {
       this.pending ??= this.observe(now).finally(() => {
         this.pending = undefined;
       });
-      await this.pending;
+      if (left > WAITS_MS) await this.soon(this.pending);
+      else await this.pending;
     } catch (error) {
       // The look from before still counts until its end.
       if (left <= 0) throw error;
     }
+  }
+  private async soon(look: Promise<void>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, WAITS_MS)));
+    await Promise.race([look, late]).finally(() => clearTimeout(timer));
   }
   private async observe(start: number) {
     try {
