@@ -371,7 +371,7 @@ list_all() {
     then . else error("inconsistent Access inventory") end' "$WORK/list"
 }
 
-say "kitshn bootstrap"
+say "kitshn puts your websites, apps and files online from your own Cloudflare account, and one map shows who can open each."
 
 say "1. API token and account"
 NEED="a valid API token"

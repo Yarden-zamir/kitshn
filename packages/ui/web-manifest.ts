@@ -17,7 +17,7 @@ export const manifest = () => ({
   id: "/",
   name: "kitshn",
   short_name: "kitshn",
-  description: "Your personal cloud",
+  description: "Your websites, apps and files online, and who can open each",
   start_url: "/",
   scope: "/",
   display: "standalone",
