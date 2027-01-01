@@ -5072,8 +5072,27 @@ export function describeAsk(
   const finished = after && withTitles(after, titles);
   // The page of a deploy says all of it itself. In any other, a name shows only to who may see it. Whoever approves a
   // share reads who gets it: without the name it would only be an ID.
+  const given = [
+    ...[call.requestedWire, call.wireChange].flatMap((wire) => (wire ? [wire.who, wire.asks] : [])),
+    ...(call.share ? peopleOf(call.share) : []),
+  ];
+  const alsoAsks = readers.some((id) => leavesOf(graph, id).has(caller.memberId));
   const plain =
-    readers.length > 0 && !isShareCall(call.op) ? askNames(sql, graph, readers, now, caller.memberId) : null;
+    readers.length > 0 && (!isShareCall(call.op) || alsoAsks)
+      ? askNames(
+          sql,
+          graph,
+          readers,
+          now,
+          caller.memberId,
+          undefined,
+          // Who gets it stands in the call itself.
+          isShareCall(call.op)
+            ? (id) =>
+                given.includes(id as MemberId) ? memberText(shownGraph(graph, readers, now), id) : UNSEEN
+            : undefined,
+        )
+      : null;
   const shown = shownGraph(graph, readers, now);
   const known = plain ? namedGraph(shown, plain) : shown;
   const ask = call.page ? { ...call, ...call.page(graph, known) } : call;

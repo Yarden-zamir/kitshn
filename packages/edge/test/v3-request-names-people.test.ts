@@ -3,6 +3,7 @@
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { expect } from "vitest";
 import { addMemberEdge, deleteMember, putMember, putRoom, putWire, putValue } from "../src/v3/db/store.ts";
+import { manifestOf } from "./site.ts";
 import { approval, scenario, TWO, type Fixture } from "./two-approvals.ts";
 
 const SAM = "e5eb75ff-41ef-40bf-9fa2-719401595014";
@@ -388,3 +389,109 @@ for (const [what, prepare] of Object.entries(CHANGES_OF_MEMBERS)) {
       expect(new Set(pages.values()).size, [...pages.values()].join("\n")).toBe(1);
     });
 }
+
+// Kim has to confirm these, and so reads the lines. They say the same for two hidden people as for nine.
+const given = { ops: null, endsAt: null, asks: null, needsPasskey: false };
+const everywhere = { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", ...given };
+const crewOn = (targetId: string) => ({ targetKind: "card", targetId, level: "use", ...given });
+const undoOf = async (f: Fixture, op: string, input: object) => {
+  const { data } = await f.own("owner", op, input);
+  return ["change.undo", { changeId: data.changeId }] as const;
+};
+type Sent = readonly [op: string, input: object];
+const CONFIRMED: Readonly<Record<string, (f: Fixture, hidden: readonly string[]) => Promise<Sent>>> = {
+  "a share with a group": async () => ["wire.set", { wireId: null, who: "crew", ...crewOn("app") }],
+  "all of kitshn for a group": async () => ["wire.set", { wireId: null, who: "crew", ...everywhere }],
+  "a share by the other call": async () => ["wire.share", { who: [{ memberId: "crew" }], ...crewOn("app") }],
+  "a move": async () => ["card.move", { cardId: "app", toRoomId: "bed" }],
+  "an Undo that takes them out": async (f, add) =>
+    undoOf(f, "member.set", { memberId: "judges", kind: "set", add }),
+  "an Undo that brings them back": async (f, remove) =>
+    undoOf(f, "member.set", { memberId: "crew", kind: "set", remove }),
+  "new files of a page": async () => [
+    "release.deploy",
+    {
+      cardId: "site",
+      manifest: { ...(await manifestOf({ "index.html": "x" }, { hostnames: [] })), key: "site" },
+    },
+  ],
+};
+for (const [what, prepare] of Object.entries(CONFIRMED))
+  for (const size of [2, 9])
+    scenario(
+      `whoever confirms ${what} reads nobody of ${size} whom they do not see, and no number`,
+      async (f) => {
+        f.shareAll([
+          {
+            id: "kims",
+            targetId: KITSHN_ROOM_ID,
+            who: "kim",
+            requirements: [{ ...approval("owner"), self: false }, WAYS[ALSO_KIM][1]],
+          },
+        ]);
+        const hidden = Array.from({ length: size }, (_, n) => `aaaaaaa${n}-0000-4000-8000-000000000000`);
+        for (const [n, id] of hidden.entries()) {
+          const login = { verifier: "person", externalId: `hidden${n}@example.com` } as const;
+          putMember(f.sql, { kind: "leaf", id, ...login, body: { name: `Hidden ${n}` } });
+        }
+        for (const [id, name] of [
+          ["crew", "Crew"],
+          ["judges", "Judges"],
+        ] as const) {
+          putMember(f.sql, { kind: "set", id, body: { name } });
+          addMemberEdge(f.sql, id, "kim");
+        }
+        for (const id of hidden) addMemberEdge(f.sql, "crew", id);
+        putRoom(f.sql, { id: "bed", name: "Bed", parentRoomId: null });
+        f.changed();
+        f.shareAll([
+          { id: "crews", targetId: "bed", who: "crew", requirements: [] },
+          {
+            id: "crews-page",
+            targetKind: "card",
+            targetId: "site",
+            who: "crew",
+            level: "view",
+            requirements: [],
+          },
+          { id: "bots", targetKind: "card", targetId: "api", who: "bot", requirements: [approval("judges")] },
+        ]);
+        f.changed();
+        const { askId } = await f.own("kim", ...(await prepare(f, hidden)));
+        const { text, effects, decision } = (await f.view("kim", askId!))!;
+        const page = JSON.stringify([text, effects, decision]);
+        expect(effects).not.toEqual([]);
+        expect(page).not.toMatch(/hidden|aaaaaaa/i);
+        // Twice would tell that they are two.
+        for (const line of effects) expect(line.split("somebody whom you do not see").length).toBeLessThan(3);
+        for (const count of [size, size + 1, size + 2, size + 3]) expect(page).not.toContain(`${count} `);
+      },
+    );
+
+// Whoever asks put them into the call, so their names are no news.
+for (const [op, people] of [
+  ["wire.set", { wireId: null, who: SAM }],
+  ["wire.share", { who: [{ memberId: SAM }] }],
+  ["wire.share", { who: [{ memberId: SAM }, { memberId: FAMILY }] }],
+] as const)
+  scenario(
+    `whoever confirms a share reads whom they named: ${op} with ${people.who.length === 2 ? "two" : "one"}`,
+    async (f) => {
+      f.shareAll([
+        {
+          id: "kims",
+          targetId: KITSHN_ROOM_ID,
+          who: "kim",
+          requirements: [{ ...approval("owner"), self: false }, WAYS[ALSO_KIM][1]],
+        },
+      ]);
+      sam(f);
+      putMember(f.sql, { kind: "set", id: FAMILY, body: { name: "Family" } });
+      f.changed();
+      const { askId } = await f.own("kim", op, { ...people, ...crewOn("app") });
+      const page = (await f.view("kim", askId!))!.effects.join("\n");
+      expect(page).toContain("Sam");
+      if (people.who.length === 2) expect(page).toContain("Family");
+      expect(page).not.toMatch(/whom you do not see/i);
+    },
+  );

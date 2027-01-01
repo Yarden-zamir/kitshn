@@ -24,7 +24,7 @@ import {
 import { createHash } from "node:crypto";
 import { type AskSpec, type Proposal } from "./asks.ts";
 import { people, told } from "./crowd.ts";
-import { nameOf } from "./graph.ts";
+import { memberText } from "./graph.ts";
 import { some } from "../plugins/entry-shows.ts";
 import { NAMES_SHOWN } from "../plugins/release-shows.ts";
 
@@ -56,7 +56,7 @@ function membersOf(graph: Graph, leaves: Iterable<MemberId>): MemberId[] {
 }
 
 function openedBy(graph: Graph, leaves: Iterable<MemberId>, says: (who: string) => string) {
-  const them = people(graph, membersOf(graph, leaves), (id) => showValue(nameOf(graph, id)));
+  const them = people(graph, membersOf(graph, leaves), (id) => memberText(graph, id).text);
   return told(says(them.text), [them]);
 }
 
