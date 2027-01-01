@@ -122,9 +122,11 @@ export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClo
                           </>
                         ) : (
                           <>
-                            <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "files" })}>
-                              Delete files…
-                            </Button>
+                            {item.ownFiles && (
+                              <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "files" })}>
+                                Delete files…
+                              </Button>
+                            )}
                             <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "card" })}>
                               Delete card…
                             </Button>

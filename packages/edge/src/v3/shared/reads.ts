@@ -618,4 +618,6 @@ export interface LibraryItem {
   /** null: the card has no hostname. */
   readonly url: string | null;
   readonly size: number | null;
+  /** `files.delete` can delete its files and keep the card. A page that is online as a release goes with its card. */
+  readonly ownFiles: boolean;
 }

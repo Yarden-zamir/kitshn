@@ -725,6 +725,7 @@ export function demoPanelsSource({
             ),
             url: face.address === null ? null : addressUrl(face.address),
             size: null,
+            ownFiles: cardLook(card) === "file",
           };
         });
     },

@@ -537,7 +537,18 @@ describe("over the Worker", () => {
             public: true,
             url: "https://trek.example.com",
             size: 2048,
+            ownFiles: true,
           } satisfies Record<keyof LibraryItem, unknown>,
+          {
+            id: "menu",
+            look: "site",
+            name: "menu",
+            roomId: "sites",
+            public: false,
+            url: null,
+            size: null,
+            ownFiles: false,
+          },
         ],
       },
       "POST /op/files.delete": { ok: true, data: {} },
@@ -547,6 +558,10 @@ describe("over the Worker", () => {
     render(<LibraryPanel source={source} onOpenCard={onOpenCard} deleteCard={deleteCard} onClose={noop} />);
     const trek = await screen.findByRole("listitem", { name: "trek-site" });
     expect(within(trek).getByText("2 KB")).toBeTruthy();
+    // A page that is online as a release goes only with its card.
+    const menu = screen.getByRole("listitem", { name: "menu" });
+    expect(within(menu).queryByRole("button", { name: "Delete files…" })).toBeNull();
+    expect(within(menu).getByRole("button", { name: "Delete card…" })).toBeTruthy();
     await userEvent.click(within(trek).getByRole("button", { name: "Open" }));
     expect(onOpenCard).toHaveBeenCalledWith("trek-site");
     await userEvent.click(within(trek).getByRole("button", { name: "Delete files…" }));
