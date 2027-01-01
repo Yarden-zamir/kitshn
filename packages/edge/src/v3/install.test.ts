@@ -1417,6 +1417,108 @@ describe("a missing tool of the join script", () => {
   });
 });
 
+describe("a token that sees several accounts", { timeout: 30_000 }, () => {
+  const { bindings } = migratedRoutes["GET /accounts/acc/workers/scripts/kitshn/settings"].result as {
+    readonly bindings: readonly Binding[];
+  };
+  const other = (host: string) => ({
+    "GET /accounts/other/workers/scripts": ok([{ id: "blog" }, { id: "kitshn" }]),
+    "GET /accounts/other/workers/scripts/kitshn/settings": ok({
+      bindings: bindings.map((each) => (each.name === "KITSHN_HOST" ? { ...each, text: host } : each)),
+    }),
+  });
+  const two = {
+    "GET /accounts": ok([
+      { id: "other", name: "Second" },
+      { id: "acc", name: "First" },
+    ]),
+  };
+  const noWorker = { "GET /accounts/other/workers/scripts": ok([]) };
+  const refused = {
+    success: false,
+    httpStatus: 403,
+    errors: [{ code: 10000, message: "Authentication error" }],
+  };
+  const takes = `account acc of the 2 that the token sees, because it has the kitshn of ${HOST}`;
+  const asks = "the token sees 2 accounts. Set KITSHN_ACCOUNT_ID to one of: other (Second), acc (First)";
+  const writes = (calls: readonly Call[]) =>
+    calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/telemetry/query"));
+  const run = (more: object, env: Record<string, string> = {}, routes: object = migratedRoutes) =>
+    bootstrap({ ...routes, ...two, ...more }, env);
+
+  it.each([
+    ["the other one has no Worker", noWorker],
+    ["the other one has a kitshn with another address", other("kit.example.org")],
+    [
+      "the other one has a Worker of that name which is not kitshn",
+      { ...other(HOST), "GET /accounts/other/workers/scripts/kitshn/settings": ok({ bindings: [] }) },
+    ],
+  ])("updates the one whose kitshn has the address: %s", (_, more) => {
+    const { run: done, calls } = run(more);
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stdout).toContain(takes);
+    expect(writes(calls).length).toBeGreaterThan(0);
+    expect(writes(calls).filter(({ path }) => path.startsWith("/accounts/other"))).toEqual([]);
+  });
+
+  it.each([
+    ["both have it", other(HOST), {}],
+    ["none has it", noWorker, { "GET /accounts/acc/workers/scripts": ok([]) }],
+    ["each has another address", other("kit.example.org"), { "GET /accounts/acc/workers/scripts": ok([]) }],
+    ["the Workers of one cannot be read", { "GET /accounts/other/workers/scripts": refused }, {}],
+    [
+      "the settings of one cannot be read",
+      { ...other(HOST), "GET /accounts/other/workers/scripts/kitshn/settings": refused },
+      {},
+    ],
+    ["an answer makes no sense", { "GET /accounts/other/workers/scripts": ok({}) }, {}],
+  ])("asks and writes nothing when %s", (name, more, mine) => {
+    const { run: done, calls } = run({ ...more, ...mine });
+    expect(done.status).toBe(1);
+    expect(done.stderr).toContain(asks);
+    expect(done.stderr.includes("It could not look for your kitshn in: other")).toBe(
+      /cannot be read|no sense/.test(name),
+    );
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("asks for a copy that comes back, which can be meant for the other account", () => {
+    const copy = join(mkdtempSync(join(tmpdir(), "kitshn-copy-")), "kitshn.json");
+    const text = {
+      form: 2,
+      schema: 22,
+      combinedApprovals: true,
+      account: "acc",
+      at: "2026-12-30T00:00:00.000Z",
+      seal: "a".repeat(64),
+    };
+    writeFileSync(copy, JSON.stringify(text));
+    const { run: done, calls } = run(noWorker, { KITSHN_IMPORT: copy, KITSHN_IMPORT_WITHOUT_KEY: "1" });
+    expect(done.stderr).toContain(asks);
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("takes KITSHN_ACCOUNT_ID without a look, and the only account as before", () => {
+    const named = run(other(HOST), { KITSHN_ACCOUNT_ID: "acc" });
+    expect(named.run.status, named.run.stderr).toBe(0);
+    expect(named.calls.filter(({ path }) => path === "/accounts" || path.includes("/other/"))).toEqual([]);
+    const only = bootstrap(migratedRoutes);
+    expect(only.run.status, only.run.stderr).toBe(0);
+    expect(only.run.stdout).not.toContain("that the token sees");
+  });
+
+  it("finds it for the Google login too", () => {
+    const { run: done } = bootstrap(
+      { ...migratedRoutes, ...two, ...noWorker },
+      { KITSHN_HOST: HOST },
+      "\n",
+      "--google-login",
+    );
+    expect(done.stdout).toContain(takes);
+    expect(done.stderr).not.toContain("the token sees");
+  });
+});
+
 describe("Google login through Access", { timeout: 30000 }, () => {
   const apps = "/accounts/acc/access/apps";
   const providers = "GET /accounts/acc/access/identity_providers";
