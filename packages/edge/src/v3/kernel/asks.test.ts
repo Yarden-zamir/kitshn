@@ -19,14 +19,7 @@ import { githubPlugin } from "../plugins/github.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { sitePlugin } from "../plugins/site.ts";
 import { valuesPlugins } from "../plugins/stores.ts";
-import {
-  accessOf,
-  classified,
-  decisionOf,
-  proposedEffects,
-  reviewKey,
-  type AskSpec,
-} from "./asks.ts";
+import { accessOf, classified, decisionOf, proposedEffects, reviewKey, type AskSpec } from "./asks.ts";
 import { devicePlugin } from "./devices.ts";
 
 const NOW = 100;
