@@ -37,9 +37,11 @@ export const latestVersion = (secrets: readonly string[]) => ({
   }),
 });
 
+/** What a kitshn answers at the end of an installation, whatever its address: its owner can register a passkey. */
+export const ENROLLED = { launcher: "opens", error: null, refused: false };
+
 /** The routes that both accounts answer the same. */
 export const commonRoutes = {
-  [`POST https://${HOST}/deploy/passkeys`]: { launcher: "opens", error: null },
   "GET /user/tokens/verify": ok({ status: "active" }),
   "GET /accounts": ok([{ id: "acc", name: "Account" }]),
   "GET /zones": ok([{ id: "zone", name: "example.com" }]),

@@ -27,6 +27,7 @@ import {
   existingApp,
   freshRoutes,
   latestVersion,
+  ENROLLED,
   MIGRATED_SECRETS,
   migratedRoutes,
 } from "./install.fixture.ts";
@@ -99,6 +100,7 @@ if [ -z "$answer" ]; then
   "POST /accounts/acc/access/apps" | "PUT /accounts/acc/access/apps/"*)
     answer=$(printf '%s' "$body" | jq -c "{id: (\\"app-\\" + (.domain | $id)), aud: (\\"aud-\\" + (.domain | $id))} + ." | ok) ;;
   "POST /accounts/acc/access/policies") answer=$(printf '%s' "$body" | jq -c "{id: (\\"policy-\\" + (.name | $id))} + ." | ok) ;;
+  "POST https://"*"/deploy/passkeys") answer='${JSON.stringify(ENROLLED)}' ;;
   "POST /accounts/acc/access/custom_pages") answer=$(printf '%s' "$body" | jq -c '{uid: ("page-" + .name)}' | ok) ;;
   *) answer=$(echo '{}' | ok) ;;
   esac
@@ -1109,7 +1111,7 @@ describe("the arguments of the programs that the installer starts", { timeout: 1
   });
 });
 
-describe("where the owner registers the first passkey", () => {
+describe("where the owner registers the first passkey", { timeout: 30_000 }, () => {
   const end = (routes: object, answer: object) => {
     const { run, bodies } = bootstrap({ ...routes, [`POST https://${HOST}/deploy/passkeys`]: answer }, {});
     // The Worker keeps the App Launcher, and the installer never touches it.

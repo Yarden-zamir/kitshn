@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CLOCK_PROGRAMS, HOST, freshRoutes, migratedRoutes, ok } from "./install.fixture.ts";
+import { CLOCK_PROGRAMS, ENROLLED, HOST, freshRoutes, migratedRoutes, ok } from "./install.fixture.ts";
 
 // An update that breaks something goes back by itself. The real installer runs with the real curl against a Cloudflare
 // that keeps its versions, their secrets and its deployments. Only `sleep` and `date` are fakes, so a minute costs
@@ -199,6 +199,7 @@ class Cloudflare {
     // An unknown address gives the page of the map.
     if (headers["x-kitshn-check-key"] !== (version === OTHER ? KEY : key))
       return { status: 200, body: "<html>" };
+    if (path === "/deploy/passkeys") return { status: 200, body: ENROLLED };
     return { status: 200, body: { worker: version, kernel: version, ...works, ...answer } };
   }
 }
@@ -682,7 +683,9 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     const { status, out, err } = await update(cloud);
     expect(status, err).toBe(0);
     expect(out).toContain("this update cannot go back by itself, because this is the first installation.");
-    expect(cloud.calls.filter((call) => call.path.startsWith(HOST))).toEqual([]);
+    // Only where its owner registers the first passkey, once.
+    const asked = cloud.calls.filter((call) => call.path.startsWith(HOST));
+    expect(asked).toMatchObject([{ method: "POST", path: HOST + "/deploy/passkeys" }]);
     expect(checkKey(cloud)).toMatch(/^.{43}=$/);
     // Its secrets are there from the first moment on.
     expect(Object.keys(cloud.secrets()).sort()).toEqual(["CLOUDFLARE_API_TOKEN", "KITSHN_STORES_KEY"]);
