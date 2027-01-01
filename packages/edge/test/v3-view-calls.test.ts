@@ -447,8 +447,9 @@ describe("what runs later, with nobody at the page", () => {
     const share = (id: string, requirements: readonly object[]) =>
       ({ id, targetId: id, targetKind: "card", who: "kim", requirements }) as never;
     const [active] = ENTRIES["a button"];
-    const set = (more: object = {}) => {
-      const headers = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+    let page = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+    const set = (more: object = {}, yes?: string) => {
+      const headers = { ...page, ...(yes && { [YES_HEADER]: yes }) };
       const input = { cardId: "site", active: { ...active, ...more } };
       return f.onPage("kim", null, "/op/site.configure", input, { more: headers });
     };
@@ -457,6 +458,11 @@ describe("what runs later, with nobody at the page", () => {
     expect(await set()).toMatchObject({ ok: true });
     f.shareAll([share("site", []), share("app", [{ kind: "page" }])]);
     f.changed();
-    expect(await set({ kv: true })).toMatchObject({ ok: true });
+    page = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+    // The change names the card of the button, so it needs the yes of its person, and that is all.
+    const { error } = await set({ kv: true });
+    expect(error).toMatchObject({ code: "confirm" });
+    const { change } = (error as unknown as { question: { change: string } }).question;
+    expect(await set({ kv: true }, change)).toMatchObject({ ok: true });
   });
 });
