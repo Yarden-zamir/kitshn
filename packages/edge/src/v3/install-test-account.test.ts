@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   ACCOUNT_NAME,
   changes,
+  differs,
   endsIn,
   finish,
   look,
@@ -11,6 +12,7 @@ import {
   TestAccount,
   update,
 } from "../../scripts/test-account.ts";
+import type { Owner } from "../../scripts/test-sign-in.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 /** The script for the real test account (`scripts/test-account.ts`), here against an account on this computer. */
@@ -375,7 +377,7 @@ it("waits until a new address stays there, and says it when it never does", asyn
   await expect(look(HOST, once, 20_000, undefined, 3_000)).resolves.toBe("edge-1");
   expect(Date.now() - start).toBeGreaterThan(5_900);
   const never = address((time) => time % 4_000 > 1_500);
-  await expect(look(HOST, never, 6_000, undefined, 5_000)).rejects.toThrow("THE ADDRESS WAS NEVER STABLE");
+  await expect(look(HOST, never, 6_000, undefined, 5_000)).rejects.toThrow("CLOUDFLARE WAS NOT READY");
 }, 60_000);
 
 it("looks at the new kitshn as a stranger, and says what it saw when that is wrong", async () => {
@@ -414,53 +416,38 @@ describe("an update of a used kitshn", () => {
     return JSON.stringify(copy);
   };
 
-  it("brings the copy in, updates, and finds everything as it was", async () => {
-    const account = await open();
-    await account.mark();
-    const said: string[] = [];
-    const verdict = await update(
-      account,
-      USED,
-      release.dir,
-      {
-        // Both are the Worker of this source. Only the real account has the builds of two versions.
-        from: "edge-bbbbbbbbbbbb",
-        to: "edge-bbbbbbbbbbbb",
-        install: async (_, env = {}) => {
-          const { PATH: _path, KITSHN_BUNDLE: _bundle, ...settings } = await account.settings(release.dir);
-          const { status, text } = await cloudflare.install({ ...settings, ...env });
-          expect(status, text).toBe(0);
-        },
-        look: async (version) => {
-          expect(await (await cloudflare.open(`https://${HOST}/deploy/version`)).text()).toBe(version + "\n");
-          return version;
-        },
-        watchMs: 0,
-      },
-      (line) => said.push(line),
-    );
-    expect(said).toEqual([
-      "ok: kitshn bbbbbbbbbbbb runs after the update, and asks a stranger for a login.",
-      expect.stringContaining("not checked: the log of the Worker"),
-      expect.stringMatching(/^ok: nothing else changed in \d+ Rooms, 15 cards, \d+ Members and 20 shares\.$/),
-    ]);
-    expect(verdict).toContain("nobody checked the log");
-    await account.clean(quiet, 0);
-    expect(await account.list()).toEqual([]);
-  }, 180_000);
-
   it.each([
     ["a card that is missing", changed(({ cards }) => void cards!.rows.pop()), [], "gone in cards"],
     ["a share that changed", changed(({ wires }) => void (wires!.rows[0]![4] = "view")), [], "new in wires"],
     ["a table that is missing", changed((tables) => void delete tables["values"]), [], "gone in values"],
-    ["an error in the log", used, ["v3 alarm failed"], "logged an error: v3 alarm failed"],
+    ["an error in the log", used, ["v3 alarm failed"], "The Worker logged an error:\n    v3 alarm failed"],
   ])("fails for %s", async (_, after, errors, why) => {
+    // The second one is for the look whether kitshn rests, and the third one comes after the update.
+    const copies = [used, used, after].map((text, at) => ({ key: String(at), text }));
     const account = {
-      copy: async (reason: string) => (reason === "daily" ? used : after),
+      copy: async () => copies.shift()!,
       errors: async () => ({ errors }),
-    } as unknown as TestAccount;
-    const run = { from: "edge-a", to: "edge-b", install: async () => {}, look: async () => "b", watchMs: 0 };
-    await expect(update(account, USED, release.dir, run, quiet)).rejects.toThrow(why);
+    };
+    const run = {
+      from: "edge-a",
+      to: "edge-b",
+      install: async () => {},
+      look: async () => "b",
+      // An owner for whom every step works. whole-way-test-login.test.ts has a real one.
+      owner: async () =>
+        new Proxy({}, { get: (_target, name) => (name === "then" ? undefined : async () => true) }) as Owner,
+      watchMs: 0,
+      restMs: 0,
+    };
+    await expect(update(account, USED, run, quiet)).rejects.toThrow(why);
+  });
+
+  it("names the columns that differ, by table", () => {
+    const after = changed(({ cards, wires }) => {
+      cards!.rows[0]![3] = "Another name";
+      wires!.rows.pop();
+    });
+    expect(differs(changes(used, after))).toBe("cards (name), wires (a whole row is gone)");
   });
 
   it("compares no empty copy, and takes the time of a copy for no change", () => {
@@ -473,15 +460,31 @@ describe("an update of a used kitshn", () => {
     ).toThrow("holds no cards");
   });
 
-  const line = (level: string, message: string, outcome = "ok") => ({
-    $metadata: { level, message },
-    $workers: { outcome },
+  const line = (level: string, message: string, outcome = "ok", requestId?: string) => ({
+    timestamp: 0,
+    $metadata: { level, message, requestId, secret: "token" },
+    $workers: { outcome, event: { request: { headers: { cookie: "token" } }, response: { status: 503 } } },
   });
+  const told = (level: string, says: string, outcome = "ok") =>
+    `time=1970-01-01T00:00:00.000Z outcome=${outcome} status=503 level=${level} says=${says}`;
   it.each([
     ["an empty log", [], { notChecked: "the log holds nothing of this time" }],
     ["only notes", [line("info", "a")], { errors: [] }],
-    ["errors", [line("info", "a"), line("error", "b"), line("error", "b")], { errors: ["b"] }],
-    ["a Worker that broke", [line("info", "c", "exceededCpu")], { errors: ["c"] }],
+    ["an error", [line("info", "a"), line("error", "b")], { errors: [told("error", "b")] }],
+    [
+      "a Worker that broke",
+      [line("info", "c", "exceededCpu")],
+      { errors: [told("info", "c", "exceededCpu")] },
+    ],
+    [
+      "an error with the other lines of its call, and no query",
+      [
+        line("info", "GET /a?token=1", "ok", "1"),
+        line("error", "b", "ok", "1"),
+        line("info", "other", "ok", "2"),
+      ],
+      { errors: [`${told("info", "GET /a")}\n    ${told("error", "b")}`] },
+    ],
   ])("reads %s", async (_, log, result) => {
     cloudflare.log = log;
     expect(await (await open()).errors(0)).toEqual(result);

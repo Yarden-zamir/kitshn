@@ -6,9 +6,9 @@
 //   node test-account.ts install [edge-<build>]        2 minutes   installs it from nothing, and looks as a stranger
 //   node test-account.ts login [edge-<build>]          3 minutes   the same, and signs in with a passkey in a browser
 //   node test-account.ts update edge-<from> edge-<to> <file>
-//                                                      9 minutes   updates a used kitshn, a file of test/copies/used
+//                                                      16 minutes  updates a used kitshn, a file of test/copies/used
 //
-// The last three empty the account before and after. test-sign-in.ts has to be beside this file, and for `login` also
+// The last three empty the account before and after. test-sign-in.ts has to be beside this file, and for the last two also
 // test-login.js.
 // Nothing runs before `open` is sure that this is the test account, and nothing goes that this script did not begin.
 import { spawn } from "node:child_process";
@@ -16,7 +16,15 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getBrowser, LOGIN_NAME, provesLogin, Unstable, type Login } from "./test-sign-in.ts";
+import {
+  getBrowser,
+  LOGIN_NAME,
+  ownerOf,
+  provesLogin,
+  Unstable,
+  type Login,
+  type Owner,
+} from "./test-sign-in.ts";
 
 export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
@@ -301,8 +309,8 @@ export class TestAccount {
     }
   }
 
-  /** A copy of its state that kitshn itself left in the bucket, the newest one made for this reason. */
-  async copy(reason: "daily" | "return", waitMs = 120_000): Promise<string> {
+  /** The newest copy of its state that an owner let kitshn make, and not this one. */
+  async copy(not?: string, waitMs = 120_000): Promise<{ readonly key: string; readonly text: string }> {
     const bucket = `/accounts/${this.id}/r2/buckets/kitshn/objects`;
     for (const end = Date.now() + waitMs; ; await new Promise((resolve) => setTimeout(resolve, 2_000))) {
       const objects = (await this.#call("GET", `${bucket}?prefix=installation-copies/&per_page=1000`)) as {
@@ -310,15 +318,15 @@ export class TestAccount {
       }[];
       const key = objects
         .map((each) => each.key)
-        .filter((each) => each.startsWith("installation-copies/") && each.endsWith(`-${reason}.json`))
+        .filter((each) => each.startsWith("installation-copies/") && each.endsWith("-asked.json"))
         .toSorted()
         .at(-1);
-      if (key !== undefined) {
+      if (key !== undefined && key !== not) {
         const { ok, status, text } = await this.#send("GET", `${bucket}/${encodeURIComponent(key)}`);
         if (!ok) throw new Error(`Cannot read ${key}: ${status}`);
-        return text;
+        return { key, text };
       }
-      if (Date.now() > end) throw new Error(`kitshn left no copy of its state (${reason}).`);
+      if (Date.now() > end) throw new Error("kitshn left no copy of its state.");
     }
   }
 
@@ -349,15 +357,25 @@ export class TestAccount {
       return { notChecked: `${words(error)}${words(error).includes(": 403 ") ? `, so ${right}` : ""}` };
     }
     if (events.length === 0) return { notChecked: "the log holds nothing of this time" };
-    const errors = events.flatMap((event) => {
+    const isError = (event: Row) => {
       const meta = (event["$metadata"] ?? {}) as Row;
       const { outcome } = (event["$workers"] ?? {}) as Row;
-      const broke =
-        typeof outcome === "string" && !["ok", "canceled", "responseStreamDisconnected"].includes(outcome);
-      if (meta["level"] !== "error" && !meta["error"] && !broke) return [];
-      const said = meta["message"] ?? meta["error"] ?? outcome;
-      return [typeof said === "string" ? said : JSON.stringify(said)];
-    });
+      const fine = ["ok", "canceled", "responseStreamDisconnected"];
+      return (
+        meta["level"] === "error" ||
+        Boolean(meta["error"]) ||
+        (typeof outcome === "string" && !fine.includes(outcome))
+      );
+    };
+    // With the other lines of the same call, which can say why.
+    const callOf = (event: Row) => ((event["$metadata"] ?? {}) as Row)["requestId"] ?? event;
+    const calls = new Set(events.filter(isError).map(callOf));
+    const errors = [...calls].map((call) =>
+      events
+        .filter((each) => callOf(each) === call)
+        .map(logLine)
+        .join("\n    "),
+    );
     if (errors.length === 0 && events.length >= limit)
       return { notChecked: `only ${limit} lines fit one answer` };
     return { errors: [...new Set(errors)] };
@@ -489,65 +507,141 @@ export function changes(before: string, after: string): Change[] {
 const ON_PURPOSE: readonly { readonly why: string; readonly is: (change: Change) => boolean }[] = [];
 const told = ({ table, what, row }: Change) => `${what} in ${table}: ${row.slice(0, 300)}`;
 
+/** One line of the log of a Worker, with these fields only. Everything else could hold a header or a token. */
+export function logLine(event: Row): string {
+  const at = (...path: string[]) => {
+    let value: unknown = event;
+    for (const name of path) value = (value as Row | null | undefined)?.[name];
+    return typeof value === "string" || typeof value === "number" ? String(value).split("?")[0] : undefined;
+  };
+  const [time, error] = [at("timestamp"), at("$metadata", "error")];
+  const fields = {
+    time: time === undefined ? undefined : new Date(Number(time)).toISOString(),
+    version: at("$workers", "scriptVersion", "id"),
+    in: at("$workers", "executionModel"),
+    outcome: at("$workers", "outcome"),
+    status: at("$workers", "event", "response", "status") ?? at("$metadata", "statusCode"),
+    ms: at("$workers", "wallTimeMs"),
+    level: at("$metadata", "level"),
+    exception: at("source", "exception", "message") ?? at("source", "error", "message"),
+    error,
+    says: at("$metadata", "message") ?? at("source", "message"),
+  };
+  return Object.entries(fields)
+    .flatMap(([name, value]) => (value === undefined ? [] : [`${name}=${value.slice(0, 300)}`]))
+    .join(" ");
+}
+
+/** By table, so that somebody can tell what kitshn moves with time from what a person decided. */
+export function differs(all: readonly Change[]): string {
+  const columns = new Map<string, Set<string>>();
+  for (const { table, what, row } of all) {
+    const mine = Object.entries(JSON.parse(row) as Row);
+    const [name, id] = mine[0]!;
+    const other = all.find(
+      (each) => each.table === table && each.what !== what && (JSON.parse(each.row) as Row)[name] === id,
+    );
+    const was = other && (JSON.parse(other.row) as Row);
+    const list = columns.get(table) ?? columns.set(table, new Set()).get(table)!;
+    if (was === undefined) list.add(`a whole row is ${what}`);
+    else
+      for (const [column, value] of mine)
+        if (JSON.stringify(value) !== JSON.stringify(was[column])) list.add(column);
+  }
+  return [...columns].map(([table, list]) => `${table} (${[...list].join(", ")})`).join(", ");
+}
+
 /** The key of the copies in test/copies/used. It opens made-up data only. */
 export const TEST_KEY = "test-stores-key-with-at-least-32-characters";
 export const NOT_SHOWN =
-  "Not shown: that Resume works, that an old app deploys again to its card, that a machine connects, and the map in a browser. All of them need the login of a person.";
+  "Not shown: that an app of a repository deploys again, which needs GitHub, and that a machine connects.";
+/** An app in that kitshn that somebody deployed from a computer, and what its next deploy asks for. */
+const OLD_APP_NAME = "desk";
+const OLD_APP = {
+  key: "app",
+  driver: "cf-worker",
+  hostnames: ["desk.example.com"],
+  claim: { repo: "acme/desk" },
+};
 
-/**
- * Brings a used kitshn into the version `from`, updates it to `to` and compares. Nobody can log in, so kitshn itself says
- * what it holds: a copy of its state each day, the first one at once, and one just before another copy takes its place.
- */
+/** Brings a used kitshn into the version `from`. Its owner resumes it, updates it to `to` and goes on with it. */
 export async function update(
-  account: TestAccount,
+  account: Pick<TestAccount, "copy" | "errors">,
   file: string,
-  home: string,
   run: {
     readonly from: string;
     readonly to: string;
     readonly install: (build: string, env?: Record<string, string>) => Promise<void>;
     readonly look: (version: string) => Promise<string>;
+    readonly owner: (version: string) => Promise<Owner>;
     readonly watchMs?: number;
+    readonly restMs?: number;
   },
   say: (line: string) => void = console.log,
 ): Promise<string> {
   const version = (build: string) => build.replace("edge-", "");
   await run.install(run.from, { KITSHN_IMPORT: file, KITSHN_IMPORT_KEY: TEST_KEY });
-  await run.look(version(run.from));
-  const before = await account.copy("daily");
+  const owner = await run.owner(await run.look(version(run.from)));
+  await owner.resumes();
+  await owner.makesRoom();
+  await owner.changesOver();
+  /** What changed since this copy, and the newest one. Without a new one, kitshn itself found no difference. */
+  const since = async (last: { readonly key: string; readonly text: string }) => {
+    if (!(await owner.makesCopy())) return { all: [], newest: last };
+    const newest = await account.copy(last.key);
+    return { all: changes(last.text, newest.text), newest };
+  };
+  await owner.makesCopy();
+  let before = await account.copy();
+  // After Resume and the change-over, kitshn has work of its own. What still moves then is no change of the update.
+  const pause = run.restMs ?? 20_000;
+  for (let tries = 1; ; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    const { all, newest } = await since(before);
+    before = newest;
+    if (all.length === 0) break;
+    say(`  Before the update, kitshn itself moves: ${differs(all)}`);
+    if (tries === 9) break;
+  }
+  const rows = (text: string, table: string) => {
+    const { columns, rows: list } = (JSON.parse(text) as Copy).tables[table] ?? { columns: [], rows: [] };
+    return list.map((row) => Object.fromEntries(columns.map((column, at) => [column, row[at]])) as Row);
+  };
   // What the version before made of the file is not the question here, but it must hold something to lose.
-  const lost = changes(readFileSync(file, "utf8"), before).filter(
-    ({ table, what }) => what === "gone" && ["rooms", "cards", "members", "wires"].includes(table),
-  );
-  if (lost.length > 0) throw new Error(["The file did not come in whole:", ...lost.map(told)].join("\n"));
+  for (const table of ["rooms", "cards", "members", "wires"]) {
+    const there = new Set(rows(before.text, table).map(({ id }) => id));
+    const lost = rows(readFileSync(file, "utf8"), table).filter(({ id }) => !there.has(id));
+    if (lost.length > 0) throw new Error(`The file did not come in whole. ${table}: ${JSON.stringify(lost)}`);
+  }
 
-  const since = Date.now();
+  const updated = Date.now();
+  say(`  The update begins at ${new Date(updated).toISOString()}.`);
   await run.install(run.to);
   say(
     `ok: kitshn ${await run.look(version(run.to))} runs after the update, and asks a stranger for a login.`,
   );
+  await owner.opensMap();
   await new Promise((resolve) => setTimeout(resolve, run.watchMs ?? 5 * 60_000));
-  const log = await account.errors(since);
+  const log = await account.errors(updated);
   if ("notChecked" in log) say(`not checked: the log of the Worker, because ${log.notChecked}.`);
   else if (log.errors.length === 0) say("ok: no error in the log of the Worker since the update.");
 
-  const first = join(home, "before.json");
-  writeFileSync(first, before);
-  await run.install(run.to, { KITSHN_IMPORT: first, KITSHN_IMPORT_REPLACE: "1" });
-  const all = changes(before, await account.copy("return"));
+  const { all } = await since(before);
   const unknown = all.filter((change) => !ON_PURPOSE.some(({ is }) => is(change)));
   for (const { why, is } of ON_PURPOSE) if (all.some(is)) say(`on purpose: ${why}`);
-  const failed = [
-    ...unknown.map((change) => `The update changed what it should not: ${told(change)}`),
-    ...("errors" in log ? log.errors.map((each) => `The Worker logged an error: ${each.slice(0, 300)}`) : []),
-  ];
   if (unknown.length === 0) {
-    const { tables } = JSON.parse(before) as Copy;
-    const count = (table: string) => tables[table]?.rows.length ?? 0;
+    const count = (table: string) => rows(before.text, table).length;
     say(
       `ok: nothing else changed in ${count("rooms")} Rooms, ${count("cards")} cards, ${count("members")} Members and ${count("wires")} shares.`,
     );
   }
+  const app = rows(before.text, "cards").find(({ name }) => name === OLD_APP_NAME);
+  await owner.deploysAgain(String(app?.["id"]), OLD_APP);
+  const failed = [
+    ...unknown.map((change) => `The update changed what it should not: ${told(change)}`),
+    ...(unknown.length > 0 ? [`The columns that differ: ${differs(unknown)}`] : []),
+    ...("errors" in log ? log.errors.map((each) => `The Worker logged an error:\n    ${each}`) : []),
+  ];
   if (failed.length > 0) throw new Error(failed.join("\n"));
   return "notChecked" in log
     ? "The update is good, but nobody checked the log of the Worker."
@@ -634,7 +728,7 @@ export async function endsIn<T>(ms: number, work: Promise<T>, stop: () => void):
   });
   return Promise.race([work, end]).finally(() => clearTimeout(timer));
 }
-const MOST_MINUTES: Readonly<Record<string, number>> = { install: 12, login: 20, update: 30 };
+const MOST_MINUTES: Readonly<Record<string, number>> = { install: 12, login: 20, update: 40 };
 
 async function main([what = "", ...args]: string[]) {
   const { KITSHN_TEST_CF_TOKEN: token = "", KITSHN_TEST_CF_ACCOUNT: id = "" } = process.env;
@@ -646,6 +740,7 @@ async function main([what = "", ...args]: string[]) {
     return show("There now");
   }
   if (what === "clean") return account.clean();
+  const signsIn = what === "login" || what === "update";
   const [from, to, file] = args;
   const isBuild = (build?: string) => build !== undefined && /^edge-[0-9a-f]{12}$/.test(build);
   if (
@@ -685,38 +780,46 @@ async function main([what = "", ...args]: string[]) {
   let browser: Awaited<ReturnType<typeof getBrowser>> | undefined;
   const work = async () => {
     // Before anything in the account changes, because this can fail for a reason of its own.
-    if (what === "login") browser = await getBrowser(home);
+    if (signsIn) browser = await getBrowser(home);
     await account.clean();
     await account.mark();
     const host = await account.address();
-    if (what === "update")
-      result = await update(account, file!, home, {
+    const login = signsIn ? await account.addLogin() : null;
+    /** Where people register their passkey. */
+    const launcher = async (version: string) => {
+      goesOn();
+      const isOn = (await account.everything()).some(({ type }) => type === "app_launcher");
+      if (!isOn && !WITHOUT_LAUNCHER.includes(version))
+        throw new Error("A FAULT of kitshn: the App Launcher is off, so no owner can register a passkey.");
+      if (!isOn) await account.addLauncher();
+      console.log(
+        `  The App Launcher is on, ${isOn ? "and the run did nothing for it" : "because the run did it"}.`,
+      );
+    };
+    if (what === "update") {
+      result = await update(account, file!, {
         from: from!,
         to: to!,
         install,
         look: (version) => look(host, fetch, 300_000, version),
+        owner: async (version) => {
+          await launcher(version);
+          return ownerOf(host, login!, PEOPLE.owner, browser!);
+        },
       });
-    else {
-      const login = what === "login" ? await account.addLogin() : null;
-      await install(from);
-      const start = Date.now();
-      const version = await look(host);
-      goesOn();
-      const seconds = Math.round((Date.now() - start) / 1000);
-      const runs = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
-      if (login !== null) {
-        result = `${runs} But the login FAILED.`;
-        const isOn = (await account.everything()).some(({ type }) => type === "app_launcher");
-        if (!isOn && !WITHOUT_LAUNCHER.includes(version))
-          throw new Error("A FAULT of kitshn: the App Launcher is off, so no owner can register a passkey.");
-        if (!isOn) await account.addLauncher();
-        console.log(
-          `  The App Launcher is on, ${isOn ? "and the run did nothing for it" : "because the run did it"}.`,
-        );
-        await provesLogin(host, login, PEOPLE, browser!);
-        result = `${runs} The owner gets in with a passkey, and nobody else does.`;
-      } else result = runs;
+      return;
     }
+    await install(from);
+    const start = Date.now();
+    const version = await look(host);
+    const seconds = Math.round((Date.now() - start) / 1000);
+    const runs = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
+    if (login !== null) {
+      result = `${runs} But the login FAILED.`;
+      await launcher(version);
+      await provesLogin(host, login, PEOPLE, browser!);
+    }
+    result = `${runs}${login === null ? "" : " The owner gets in with a passkey, and nobody else does."}`;
   };
   try {
     await endsIn(MOST_MINUTES[what]! * 60_000, work(), () => {
@@ -728,7 +831,7 @@ async function main([what = "", ...args]: string[]) {
     console.error(error);
     process.exitCode = 1;
     if (error instanceof Unstable)
-      result = `The ${what} says NOTHING about kitshn, because its new address was never stable. Run it again.`;
+      result = `The ${what} says NOTHING about kitshn, because Cloudflare was not ready for long enough. Run it again.`;
   } finally {
     await browser?.close();
     rmSync(home, { recursive: true, force: true });
