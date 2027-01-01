@@ -686,7 +686,7 @@ export function WireEditor(props: WireEditorProps) {
         {ofApp && (
           <p className="matrix-note">
             kitshn made this share with the yes to one app, so only its removal is here. The next deploy of
-            the app asks again.
+            the app asks again if it needs this.
           </p>
         )}
         <div className="matrix-actions">{dismiss}</div>

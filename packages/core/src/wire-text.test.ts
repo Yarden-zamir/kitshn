@@ -40,6 +40,8 @@ it("says all operations only when the requirements do not limit them", () => {
   ).toBe(
     "run the code of one app, ask to run the code of one app, give the builds of one app all keys, exec.run",
   );
+  // A person can write this one, and it covers every app.
+  expect(operations([], ["app.run.*", "card.set_tags"])).toBe("app.run.*, card.set_tags");
 });
 
 it("adds the id when two members share a name", () => {

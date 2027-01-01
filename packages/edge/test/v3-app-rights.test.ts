@@ -257,7 +257,7 @@ describe("the builds of a repository", () => {
         const { revision: _, ...data } = signed.data;
         expect(data).toEqual(plain.data);
       }
-      // Nobody writes such a right by hand, and nobody changes one.
+      // `wire.set` takes neither a new one with this name nor a change of this one.
       const wireId = `w:attic:app.run.${id}`;
       const share = {
         targetKind: "card",
