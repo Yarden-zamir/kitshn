@@ -256,6 +256,7 @@ import {
   afterOf,
   leavesNothing,
   rebuild,
+  type RuleGraph,
   line,
   isPlaceCard,
   defaultPlaceOf,
@@ -5376,7 +5377,7 @@ export function requireDeploy(
  * stays refused, as for a missing Room.
  */
 export function askableVerdict(
-  graph: Graph,
+  graph: RuleGraph,
   { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   askable: readonly Requirement[],

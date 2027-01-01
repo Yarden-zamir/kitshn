@@ -6364,11 +6364,15 @@ describe("a deploy of a Site brings what runs by itself", () => {
       kimDeploys(f, { requirements: TWO });
       putRoom(f.sql, { id: "safe", name: "Safe", parentRoomId: null });
       putCard(f.sql, card("vault", { roomId: "safe" }));
-      f.grant("safe", "jo", { id: "jo-safe" });
       f.shareAll([{ id: "safe", targetId: "safe", who: "kim", requirements: [...TWO, VERIFY] }]);
       f.changed();
       const config = { collections: { notes: {} }, hooks: active.hooks };
-      const refused = await f.own("kim", "release.deploy", { cardId, manifest: await manifest(config) });
+      const deploy = async () => f.own("kim", "release.deploy", { cardId, manifest: await manifest(config) });
+      // Jo holds nothing there, so nobody can say yes to it, and site.configure would not help.
+      expect((await deploy()).error!.message).not.toContain("site.configure");
+      f.grant("safe", "jo", { id: "jo-safe" });
+      f.changed();
+      const refused = await deploy();
       expect(refused.askId).toBeUndefined();
       expect(refused.error!.message).toContain("Run site.configure with it first");
       expect(await f.own("kim", "site.configure", { cardId, active: config })).toMatchObject(asks);

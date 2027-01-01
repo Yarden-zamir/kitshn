@@ -19,6 +19,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type ShownGraph,
   type LeafMember,
   type Member,
   type MemberId,
@@ -236,17 +237,17 @@ export const omittedWires = (graph: Graph) =>
 /** The combined requirements of a Wire, or undefined for an ordinary one. */
 export const combinedRequirements = (graph: Graph, wireId: string) => graph.stored?.requirements.get(wireId);
 
-const reviews = new WeakMap<Graph, Graph>();
+const reviews = new WeakMap<Graph, ShownGraph>();
 /**
- * The graph with every stored Wire, to show and to bind what a person reviews. It never decides: `asks` and
+ * The graph with every stored Wire, to show and to bind what a person reviews. The rule does not take it: `asks` and
  * `needsPasskey` only describe a combined Wire here, so a rule on this graph could grant what the Wire does not.
  */
-export function reviewGraph(graph: Graph): Graph {
+export function reviewGraph(graph: Graph): ShownGraph {
   const { stored } = graph;
-  if (!stored || stored.wires.length === graph.wires.size) return graph;
+  if (!stored || stored.wires.length === graph.wires.size) return graph as ShownGraph;
   const known = reviews.get(graph);
   if (known) return known;
-  const review = remade(graph, { wires: stored.wires });
+  const review = remade(graph, { wires: stored.wires }) as ShownGraph;
   reviews.set(graph, review);
   return review;
 }

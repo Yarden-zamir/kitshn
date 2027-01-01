@@ -327,6 +327,11 @@ export interface Graph {
   };
 }
 
+/** A map to show: it holds shares that the rule cannot enforce. */
+export type ShownGraph = Graph & { readonly shows: true };
+/** A map that the rule may decide with. */
+export type RuleGraph = Graph & { readonly shows?: never };
+
 export type Noun = "room" | "card" | "wire" | "member";
 
 export type GraphIssue =

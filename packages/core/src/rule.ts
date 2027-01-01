@@ -16,6 +16,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type RuleGraph,
   PRIVATE_ROOM_ID,
   type Level,
   type MemberId,
@@ -205,7 +206,7 @@ function policyOf(graph: Graph) {
 }
 
 /** Run, Ask or Refuse for one call. */
-export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
+export function evaluateRule(graph: RuleGraph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
@@ -346,7 +347,7 @@ export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | 
  * - ends no earlier than `grant`.
  */
 export function holdsGrant(
-  graph: Graph,
+  graph: RuleGraph,
   holder: MemberId,
   passkey: boolean,
   grant: WireGrant,
