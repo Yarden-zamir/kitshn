@@ -13,8 +13,6 @@ import {
   higherLevel,
   line,
   type AskLine,
-  type AskNames,
-  type Said,
   type CapabilityKey,
   type CardId,
   type ChangeId,
@@ -57,7 +55,7 @@ import {
   sweep,
   tradeOnce,
 } from "./join.ts";
-import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
+import { gainersOf, joinRows, memberLines, withMembers, type Reads } from "./member-page.ts";
 import { type Giver, moreThanHeld } from "./gives.ts";
 import { behindCode, commit, pauseModeOf } from "./op.ts";
 import { hex, readBody } from "./parity.ts";

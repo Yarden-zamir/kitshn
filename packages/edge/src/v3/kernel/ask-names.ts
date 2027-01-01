@@ -229,8 +229,9 @@ export function chosenRelease(
 }
 
 /**
- * Names for the lines of a request. A name shows only when everybody who can answer for the approver may see it, and
- * else the id stays. Two cards or Rooms with one name show their ids too.
+ * Names for the lines of a request. The name of a card or Room shows only when everybody who can answer for the approver
+ * may see it, and else the id stays. Two with one name show their ids too. Whoever decides reads the name of each Member.
+ * If whoever asks reads the lines too, because they have to confirm it, `UNSEEN` stands for whom one of them does not see.
  */
 export function askNames(
   sql: SqlStorage,

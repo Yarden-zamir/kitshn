@@ -316,20 +316,23 @@ for (const [what, change] of Object.entries(LATER))
       },
     );
 
-scenario("whoever asks and then decides, as one of the group that does, reads who it is about", async (f) => {
-  putMember(f.sql, { kind: "set", id: "deciders", body: { name: "Deciders" } });
-  addMemberEdge(f.sql, "deciders", "jo");
-  const requirements = [{ ...approval("deciders"), self: true }];
-  f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements }]);
-  sam(f);
-  samUses(f);
-  f.changed();
-  const { data } = await f.own("owner", "wire.delete", { wireId: "sams" });
-  const { askId } = await f.own("kim", "change.undo", { changeId: data.changeId });
-  expect((await f.view("kim", askId!))!.effects).toEqual([]);
-  addMemberEdge(f.sql, "deciders", "kim");
-  f.changed();
-  const view = (await f.view("kim", askId!))!;
-  const decides = view.rows.some(({ actions }) => actions.includes("approve"));
-  expect([view.state, decides, view.effects.join().includes("Sam")]).toEqual(["pending", true, true]);
-});
+scenario(
+  "whoever asks and then comes into the group that decides still only waits for the others",
+  async (f) => {
+    putMember(f.sql, { kind: "set", id: "deciders", body: { name: "Deciders" } });
+    addMemberEdge(f.sql, "deciders", "jo");
+    const requirements = [{ ...approval("deciders"), self: true }];
+    f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements }]);
+    sam(f);
+    samUses(f);
+    f.changed();
+    const { data } = await f.own("owner", "wire.delete", { wireId: "sams" });
+    const { askId } = await f.own("kim", "change.undo", { changeId: data.changeId });
+    expect((await f.view("kim", askId!))!.effects).toEqual([]);
+    addMemberEdge(f.sql, "deciders", "kim");
+    f.changed();
+    const view = (await f.view("kim", askId!))!;
+    const decides = view.rows.some(({ actions }) => actions.includes("approve"));
+    expect([view.state, decides, view.effects.join().includes("Sam")]).toEqual(["pending", false, false]);
+  },
+);

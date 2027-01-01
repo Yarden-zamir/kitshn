@@ -312,7 +312,7 @@ const unseen = new WeakSet<object>();
 export const memberText = (graph: Graph, id: string): Said =>
   unseen.has(graph.members.get(id) ?? {}) ? UNSEEN : said`${nameOf(graph, id)}`;
 /**
- * `reviewGraph` for lines that several people read: `seen` gives each name, or the id where one of them may not see it.
+ * `reviewGraph` for lines that several people read: `seen` gives each name, or what stands in its place where one of them may not see it.
  * Like that one, it never decides. `before`: the map before the change that gives `graph`. Whoever approves a new thing, or
  * one that comes back, may read its name.
  */
