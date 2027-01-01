@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   ACCOUNT_NAME,
   changes,
+  endsIn,
   finish,
   look,
   MARKER,
@@ -494,4 +495,14 @@ describe("an update of a used kitshn", () => {
     const result = await account.errors(0).finally(() => void (globalThis.fetch = real));
     expect(result).toEqual({ notChecked: expect.stringContaining("Workers Observability > Edit") });
   });
+});
+
+it("gives a whole run an end, and stops what still runs", async () => {
+  let stopped = 0;
+  const stop = () => void stopped++;
+  await expect(endsIn(50, new Promise(() => {}), stop)).rejects.toThrow("took more than");
+  expect(stopped).toBe(1);
+  await expect(endsIn(5_000, Promise.resolve("done"), stop)).resolves.toBe("done");
+  await expect(endsIn(5_000, Promise.reject(new Error("its own")), stop)).rejects.toThrow("its own");
+  expect(stopped).toBe(1);
 });

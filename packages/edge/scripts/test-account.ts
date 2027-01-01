@@ -624,7 +624,20 @@ export async function finish(
   }
 }
 
-async function main([what, ...args]: string[]) {
+/** No run goes on for ever. After that time it fails, and the clean-up comes. */
+export async function endsIn<T>(ms: number, work: Promise<T>, stop: () => void): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const end = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      stop();
+      reject(new Error(`The run took more than ${Math.round(ms / 60_000)} minutes, so it ends here.`));
+    }, ms);
+  });
+  return Promise.race([work, end]).finally(() => clearTimeout(timer));
+}
+const MOST_MINUTES: Readonly<Record<string, number>> = { install: 12, login: 20, resume: 20, update: 30 };
+
+async function main([what = "", ...args]: string[]) {
   const { KITSHN_TEST_CF_TOKEN: token = "", KITSHN_TEST_CF_ACCOUNT: id = "" } = process.env;
   const account = await TestAccount.open(token, id);
   const show = async (when: string) =>
@@ -652,22 +665,29 @@ async function main([what, ...args]: string[]) {
   if (missing.length > 0) throw new Error(`${missing.join(" ")} Nothing changed.`);
   await show("There before");
   const home = mkdtempSync(join(tmpdir(), "kitshn-test-account-"));
+  let over = false;
+  let installer: ReturnType<typeof spawn> | undefined;
+  /** Nothing new comes into the account beside the clean-up of a run that took too long. */
+  const goesOn = () => {
+    if (over) throw new Error("The run is over.");
+  };
   const install = async (build?: string, env: Record<string, string> = {}) => {
+    goesOn();
     const releases = "https://github.com/Yarden-zamir/kitshn/releases";
     const release = build ? `${releases}/download/${build}` : `${releases}/latest/download`;
     const script = await fetch(`${release}/kitshn-install.sh`);
     if (!script.ok) throw new Error(`No installer at ${release}.`);
     writeFileSync(join(home, "install"), await script.text());
-    const run = spawn("sh", [join(home, "install")], {
+    const run = (installer = spawn("sh", [join(home, "install")], {
       env: { ...(await account.settings(home, release)), ...env },
       stdio: ["ignore", "inherit", "inherit"],
-    });
+    }));
     const status = await new Promise<number | null>((resolve) => run.on("close", resolve));
     if (status !== 0) throw new Error(`The installer ended with ${String(status)}.`);
   };
   let result = `The ${what} FAILED, see above.`;
   let browser: Awaited<ReturnType<typeof getBrowser>> | undefined;
-  try {
+  const work = async () => {
     // Before anything in the account changes, because this can fail for a reason of its own.
     if (signsIn) browser = await getBrowser(home);
     await account.clean();
@@ -685,6 +705,7 @@ async function main([what, ...args]: string[]) {
       await install(from, file ? { KITSHN_IMPORT: file, KITSHN_IMPORT_KEY: TEST_KEY } : {});
       const start = Date.now();
       const version = await look(host);
+      goesOn();
       const seconds = Math.round((Date.now() - start) / 1000);
       const runs = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
       if (login !== null) {
@@ -701,6 +722,13 @@ async function main([what, ...args]: string[]) {
         result = `${runs} ${file ? "The owner resumed it." : "The owner gets in with a passkey, and nobody else does."}`;
       } else result = runs;
     }
+  };
+  try {
+    await endsIn(MOST_MINUTES[what]! * 60_000, work(), () => {
+      over = true;
+      installer?.kill();
+      void browser?.close();
+    });
   } catch (error) {
     console.error(error);
     process.exitCode = 1;
@@ -717,4 +745,8 @@ async function main([what, ...args]: string[]) {
       );
   }
 }
-if (import.meta.main) await main(process.argv.slice(2));
+if (import.meta.main) {
+  await main(process.argv.slice(2));
+  // Something of a run that took too long may still wait. First the last lines go out.
+  process.stdout.write("", () => process.exit());
+}
