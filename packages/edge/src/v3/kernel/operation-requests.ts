@@ -116,6 +116,7 @@ import { endRestart, oweRestart, owePress, pressOf, restartOf, runState, type Ru
 import {
   GONE_MESSAGE,
   NO_ASK_MESSAGE,
+  ReadAsksNobody,
   OpFailure,
   pauseModeOf,
   MoreThanHeld,
@@ -1087,17 +1088,18 @@ export function gateSeveral(
           ...(page === undefined ? {} : { page }),
         },
         hooks.parentId,
-        caller.repeats || caller.ask?.repeats,
+        caller.repeats || caller.ask?.repeats || caller.ask?.onlyReads,
       );
       if (started.state === "stale") ended = started.id;
-      if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
+      if (started.state !== "direct" && cannot !== undefined) throw cannot;
+      if (started.state === "gone")
+        throw caller.ask?.onlyReads ? new ReadAsksNobody() : new OpFailure("approval", GONE_MESSAGE);
       if (
         started.state === "pending" &&
         asks &&
         startedOnTakenBack(sql, asks, op, targetOf(call, app), call.recipe)
       )
         throw cancelled();
-      if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
         // Whoever only has to verify needs nobody else.
         throw new OpFailure("approval", call.window ? NO_ASK_MESSAGE : EACH_ASKS);

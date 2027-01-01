@@ -1219,6 +1219,8 @@ export interface OpError {
    * today, and the same call works after midnight UTC. `approval`: the call needs one and said to ask nobody
    * (`NO_ASK_HEADER`), so nobody was asked. `confirm`: a share asks the person at the page first, so nothing ran.
    */
+  /** `approval`: a read that said no reason. The same call with one asks (`INTENT_HEADER`, `INTENT_ARG`). */
+  readonly canAsk?: true;
   readonly code:
     | "invalid"
     | "refused"

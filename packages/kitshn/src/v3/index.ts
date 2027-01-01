@@ -25,6 +25,7 @@ export {
   AskedError,
   askStaysOpen,
   askedError,
+  askWithReason,
   nameWithId,
   OpFailedError,
   askLine,

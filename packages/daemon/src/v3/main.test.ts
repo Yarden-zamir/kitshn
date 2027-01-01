@@ -1863,6 +1863,20 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     },
   );
 
+  it("prints the same command with the addition that asks, and sends the reason", async () => {
+    const error = { code: "approval", message: "In the words of HTTP.", canAsk: true };
+    const quiet = joined({ KITSHN_TOKEN: "a:b" });
+    const fetch: MachineIo["fetch"] = async () => Response.json({ ok: false, error }, { status: 403 });
+    expect(await runMachineCommand(quiet.command(["plugins", "--json"]), { ...quiet.io, fetch })).toBe(1);
+    // The flags that the line has stay.
+    expect(quiet.err.join("\n")).toMatch(
+      /nobody was asked\.\nTo ask, run the same command and say why:\n {2}kitshn plugins --json --config \S+ --intent "<why>"$/,
+    );
+    const asked = joined({ KITSHN_TOKEN: "a:b" }, { "/op/plugins.list": { ok: false, askId: "ask-9" } });
+    expect(await runMachineCommand(asked.command(["plugins", "--intent", "To add one"]), asked.io)).toBe(3);
+    expect(asked.calls[0]?.headers).toMatchObject({ "x-kitshn-intent": "To%20add%20one" });
+  });
+
   it("kitshn plugins lists the edge plugins, the reason of one that is off, and each machine", async () => {
     const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
     expect(await runMachineCommand(m.command(["plugins"]), m.io)).toBe(0);

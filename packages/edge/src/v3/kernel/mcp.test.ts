@@ -62,11 +62,13 @@ describe("kernel tools", () => {
 });
 
 describe("stats tools", () => {
-  it("offer compose.stats and place.stats as reads, with no Ask arguments", () => {
+  it("offer compose.stats and place.stats as reads, which ask only with a reason", () => {
     expect(statsTools.map((tool) => tool.name)).toEqual(["compose.stats", "place.stats"]);
     for (const tool of statsTools) {
       expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
-      expect(Object.keys((tool.inputSchema as { properties: object }).properties)).not.toContain("_intent");
+      const given = Object.keys((tool.inputSchema as { properties: object }).properties);
+      expect(given).toContain("_intent");
+      expect(given).not.toContain("_requestId");
     }
   });
 });
@@ -99,7 +101,8 @@ describe("exec tools", () => {
     expect(properties("action.run")).toEqual(
       expect.arrayContaining(["cardId", "action", "params", "_intent"]),
     );
-    expect(properties("jobs.list")).not.toContain("_intent");
+    // It keeps no receipt, and asks only with a reason.
+    expect(properties("jobs.list")).toEqual(["cardId", "_intent"]);
   });
 });
 

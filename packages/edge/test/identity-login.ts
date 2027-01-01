@@ -121,6 +121,8 @@ export async function fixture(state: DurableObjectState) {
             "content-type": "application/json",
             "cf-access-jwt-assertion": path.startsWith("/op/passkey/") ? proof : token,
             ...(withLogin ? headers : {}),
+            // These tests are about what somebody asks for.
+            ...(path.startsWith("/op/") ? { "x-kitshn-no-ask": "0" } : {}),
             ...extra,
           },
         }),

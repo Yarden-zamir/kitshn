@@ -4,6 +4,7 @@
 import {
   commandFirst,
   commandIndex,
+  INTENT_FLAG,
   WAIT_FLAG,
   withDefaults,
   isAppRun,
@@ -67,6 +68,8 @@ export type Command =
       readonly asMachine: boolean;
       /** The seconds of `--wait-for-approval`. */
       readonly wait?: string;
+      /** Why it asks. Without it a read asks nobody. */
+      readonly intent?: string;
       /** The operation of `kitshn ops <name>`. */
       readonly op?: string;
       readonly cardId: string | null;
@@ -203,6 +206,7 @@ export function parseCommand(
         json: { type: "boolean" },
         "as-machine": { type: "boolean" },
         [WAIT_FLAG]: { type: "string" },
+        [INTENT_FLAG]: { type: "string" },
       },
     });
   } catch {
@@ -220,8 +224,9 @@ export function parseCommand(
     return usage(`${name} takes no --server.`);
   if (name === "mesh" && seen.has("config"))
     return usage("mesh takes no --config. Use --socket to select the daemon.");
-  if (seen.has(WAIT_FLAG) && (!isReadCommand(name) || name === "ops"))
-    return usage(`${name} takes no --${WAIT_FLAG}.`);
+  for (const flag of [WAIT_FLAG, INTENT_FLAG])
+    if (seen.has(flag) && (!isReadCommand(name) || name === "ops"))
+      return usage(`${name} takes no --${flag}.`);
   const positionals = name === "inspect" || name === "ops" ? parsed.positionals.slice(1) : parsed.positionals;
   if (positionals.length > 0) return usage(`${name} takes no extra arguments.`);
   const { values } = parsed;
@@ -264,6 +269,7 @@ export function parseCommand(
     json: values.json ?? false,
     asMachine: values["as-machine"] ?? false,
     ...(values[WAIT_FLAG] === undefined ? {} : { wait: values[WAIT_FLAG] }),
+    ...(values[INTENT_FLAG] === undefined ? {} : { intent: values[INTENT_FLAG] }),
     cardId: name === "inspect" ? (parsed.positionals[0] ?? null) : null,
     ...(name === "ops" && parsed.positionals[0] !== undefined ? { op: parsed.positionals[0] } : {}),
     argv: words.filter((word) => word !== AS_MACHINE),

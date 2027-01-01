@@ -546,10 +546,10 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
-        if (repeats) return { state: "gone" } as const;
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;
+        if (repeats) return { state: "gone" } as const;
         const often = askedTooOften(s.sql, { caller: origin.caller, op: call.op, page: call.page }, now);
         if (often) {
           // The older deploy ends all the same, or people could approve it later.

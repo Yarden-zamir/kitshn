@@ -26,6 +26,8 @@ import {
   type Requirement,
   type Shows,
   type Target,
+  leavesNothing,
+  type Aftermath,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import type { Inputs } from "../kernel/ask-names.ts";
@@ -566,6 +568,21 @@ export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBa
  * no op streams through the Worker.
  */
 export type PluginOp = CallOp<Schema.Top, Schema.Top>;
+
+/**
+ * Whether the operation only reads, so that it asks nobody by itself (`approval/read-on-purpose`). What opens on the
+ * page of a person happens there, so it is no read.
+ */
+export const onlyReads = (op: {
+  readonly read?: unknown;
+  readonly after?: unknown;
+  readonly readsValues?: unknown;
+  readonly reachesPage?: unknown;
+}): boolean =>
+  !op.reachesPage &&
+  (!!op.read ||
+    !!op.readsValues ||
+    (typeof op.after === "object" && op.after !== null && leavesNothing(op.after as Aftermath)));
 
 /** The op names no requirement: its handler checks the caller itself, so the kernel runs no one rule for it. */
 export const checksCallerItself = (op: PluginOp) => op.read === "caller" || op.gate === "handler";

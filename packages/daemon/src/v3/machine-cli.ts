@@ -5,7 +5,7 @@
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast. A user that cannot read
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
-import { NO_ASK_HEADER, isRecord, visibleText } from "@kitshn/core/client";
+import { INTENT_HEADER, NO_ASK_HEADER, isRecord, refusalMessage, visibleText } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
 import type { CliIo, Credentials, Fetch, OpAnswer, OpClient } from "kitshn/v3";
 import { attestOf, type AttestSource } from "kitshn/attest-source";
@@ -616,6 +616,9 @@ async function approvedRead(command: ReadCall, io: MachineIo, name: string, inpu
     const answer = await callKitshn(command, heard, `/op/${op}`, {
       method: "POST",
       body: JSON.stringify(body),
+      ...(command.intent === undefined
+        ? {}
+        : { headers: { [INTENT_HEADER]: encodeURIComponent(command.intent) } }),
     });
     // The first call said already who it acts as.
     heard = { ...io, err: () => {} };
@@ -667,8 +670,12 @@ type ReadCall = Extract<Command, { cardId: string | null }>;
 
 /** `kitshn state`, `kitshn plugins`, `kitshn inspect` and `kitshn ops`: a read, as text or as its JSON answer. */
 async function read(command: ReadCall, io: MachineIo): Promise<number> {
-  const { AskedError, EXIT, waitsText } = await import("kitshn/v3");
+  const { AskedError, EXIT, OpFailedError, askWithReason, waitsText } = await import("kitshn/v3");
   return readText(command, io).catch((error: unknown) => {
+    if (error instanceof OpFailedError && error.error.canAsk) {
+      const words = command.asMachine ? [...command.argv, AS_MACHINE] : command.argv;
+      throw new CliError(`${refusalMessage({ reason: "read-asks-nobody" })}\n${askWithReason(words)}`);
+    }
     if (!(error instanceof AskedError)) throw error;
     if (command.json) io.out(JSON.stringify(error.json));
     io.err(`kitshn: ${error.message}`);

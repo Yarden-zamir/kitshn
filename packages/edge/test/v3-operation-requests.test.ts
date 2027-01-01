@@ -22,7 +22,7 @@ import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
-  NO_ASK_HINT,
+  ASKS,
   renderCardText,
   runOp,
   type Caller,
@@ -156,7 +156,7 @@ async function setup(storage: DurableObjectStorage) {
     memberId: member(id),
     plugin: null,
     preview: false,
-    ask: NO_ASK_HINT,
+    ask: ASKS,
     passkey: false,
     ...(id === "repo" ? { oidcRepoId: "123", oidcRunId: "1" } : {}),
   });
@@ -319,7 +319,7 @@ for (const who of ["svc", "repo"])
           await run(who, {}, { oidcRunId: "2" }, "command.status", { requestId: "first" }),
         ).toMatchObject({ error: { code: "not-found" } });
       }
-      expect(await run(who, {}, { ask: { ...NO_ASK_HINT, noAsk: true } })).toMatchObject({ ok: false });
+      expect(await run(who, {}, { ask: { ...ASKS, noAsk: true } })).toMatchObject({ ok: false });
       expect(room()).toBe("Garden");
       expect(await run(who)).toMatchObject({ ok: true });
       expect(room()).toBe("Orchard");
@@ -357,7 +357,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   state.enabled = false;
   expect(await run("sam")).toMatchObject({ error: { code: "refused" } });
   state.enabled = true;
-  expect(await run("sam", {}, { ask: { ...NO_ASK_HINT, noAsk: true } })).toMatchObject({
+  expect(await run("sam", {}, { ask: { ...ASKS, noAsk: true } })).toMatchObject({
     error: { code: "approval" },
   });
   expect(count("request_parents")).toBe(0);
@@ -384,13 +384,10 @@ test("a verification cannot be discharged by caller.passkey, and people read the
   allow("sam", verification);
   const options = { identityRequest: { ...hooks, login: await login() } };
   const id = pending(
-    await run(
-      "sam",
-      options,
-      { passkey: true, ask: { ...NO_ASK_HINT, intent: "sensitive" } },
-      "card.set_data",
-      { cardId: "apple", notes: "private note" },
-    ),
+    await run("sam", options, { passkey: true, ask: { ...ASKS, intent: "sensitive" } }, "card.set_data", {
+      cardId: "apple",
+      notes: "private note",
+    }),
   );
   // The words of the caller stand beside what kitshn says, and a phone gets none of them.
   for (const table of ["request_parents", "prompts"])

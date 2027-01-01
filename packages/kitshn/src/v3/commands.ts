@@ -132,6 +132,7 @@ export const serverUrlError = (source: "--server" | "KITSHN_SERVER") =>
   source + " takes an HTTP or HTTPS URL without embedded credentials.";
 
 export const WAIT_FLAG = "wait-for-approval";
+export const INTENT_FLAG = "intent";
 /** The same for a whole shell or agent. */
 export const WAIT_ENV = "KITSHN_WAIT_FOR_APPROVAL";
 /** A request stays open for a day at most. */
@@ -147,10 +148,11 @@ export const SERVER_FLAGS: readonly FlagSpec[] = [
   },
   { name: "passkey", about: "call through the passkey route (after kitshn login --passkey)" },
   {
-    name: "intent",
+    name: INTENT_FLAG,
     value: "text",
     completes: "text",
-    about: "tell the approver why, if the call waits for approval",
+    about:
+      "tell the approver why, if the call waits for approval. A command that only reads asks nobody without it",
   },
   {
     name: WAIT_FLAG,
@@ -438,6 +440,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         completes: "text",
         about: "also check plugin configs, env values and the stored recipe",
       },
+      serverFlag(INTENT_FLAG),
       serverFlag(WAIT_FLAG),
     ],
     examples: ["kitshn check", "kitshn check --dir apps/web --server https://kitshn.example.com"],
@@ -1456,7 +1459,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the Rooms, cards, places, Wires and Asks you reach",
     server: true,
     usage: ["state [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, serverFlag(WAIT_FLAG), AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
+    flags: [
+      JSON_FLAG,
+      serverFlag(INTENT_FLAG),
+      serverFlag(WAIT_FLAG),
+      AS_MACHINE_FLAG,
+      CONFIG,
+      DATA,
+      SOCKET,
+      DAEMON_SERVER,
+    ],
     examples: ["kitshn state", "kitshn state --as-machine --json"],
     notes: IDENTITY_NOTES,
   },
@@ -1469,7 +1481,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [0, 1],
     usage: ["inspect [<card>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
     args: ["card"],
-    flags: [JSON_FLAG, serverFlag(WAIT_FLAG), AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
+    flags: [
+      JSON_FLAG,
+      serverFlag(INTENT_FLAG),
+      serverFlag(WAIT_FLAG),
+      AS_MACHINE_FLAG,
+      CONFIG,
+      DATA,
+      SOCKET,
+      DAEMON_SERVER,
+    ],
     examples: ["kitshn inspect", "kitshn inspect my-app-prod --json"],
     notes: IDENTITY_NOTES,
   },
@@ -1480,7 +1501,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the edge and machine plugins and their ops",
     server: true,
     usage: ["plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, serverFlag(WAIT_FLAG), AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
+    flags: [
+      JSON_FLAG,
+      serverFlag(INTENT_FLAG),
+      serverFlag(WAIT_FLAG),
+      AS_MACHINE_FLAG,
+      CONFIG,
+      DATA,
+      SOCKET,
+      DAEMON_SERVER,
+    ],
     examples: ["kitshn plugins"],
     notes: IDENTITY_NOTES,
   },

@@ -9,7 +9,7 @@ import { leaf, random, randomGraph } from "../../core/src/testkit.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
-import { NO_ASK_HINT, runOp } from "../src/v3/kernel/op.ts";
+import { ASKS, runOp } from "../src/v3/kernel/op.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { CALLS, HOUR, ids, inputOf, loginRow, NOW, OPS } from "./gives.ts";
@@ -97,7 +97,7 @@ const tried = (from: number, to: number) =>
             memberId: by as MemberId,
             plugin: null,
             preview: false,
-            ask: NO_ASK_HINT,
+            ask: ASKS,
             passkey,
           };
           const { result } = await runOp(storage, caller as never, name, input, NOW, plugins as never);

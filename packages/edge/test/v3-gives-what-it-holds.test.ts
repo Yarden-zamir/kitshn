@@ -11,7 +11,7 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { devicePlugin, exchangeDevice } from "../src/v3/kernel/devices.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { NO_ASK_HINT, runOp } from "../src/v3/kernel/op.ts";
+import { ASKS, runOp } from "../src/v3/kernel/op.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { CALLS, given, ids, inputOf, loginRow, NO_ACCESS, NOW, read, type State, Steps } from "./gives.ts";
@@ -60,7 +60,7 @@ const tried = (several: boolean, from: number, to: number) =>
       combined: () => combined,
     };
     const send = (by: string, op: string, input: object, passkey: boolean) => {
-      const caller = { memberId: by as MemberId, plugin: null, preview: false, ask: NO_ASK_HINT, passkey };
+      const caller = { memberId: by as MemberId, plugin: null, preview: false, ask: ASKS, passkey };
       return runOp(storage, caller, op, input, NOW, plugins);
     };
     const loginOf = (id: string) => {

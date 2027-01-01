@@ -367,6 +367,26 @@ describe("kitshn vault get, set and delete", () => {
     expect(err.filter((line) => line.startsWith("::add-mask::"))).toEqual([]);
   });
 
+  const quiet = (): Reply => ({
+    json: { ok: false, error: { code: "approval", message: "In the words of HTTP.", canAsk: true } },
+    status: 403,
+  });
+  it("prints the same command with the addition that asks, and asks with it", async () => {
+    expect(await cli(["vault", "get", "personal", "MY TOKEN"], quiet)).toBe(EXIT.failed);
+    expect(err).toEqual([
+      "kitshn: secrets.inject: You can read this only after an approval or with a passkey. A read does not ask by itself, so nobody was asked.",
+      "To ask, run the same command and say why:\n  kitshn vault get personal 'MY TOKEN' --intent \"<why>\"",
+    ]);
+    expect(ops()[0]?.headers).not.toHaveProperty("x-kitshn-no-ask");
+    const why = ["--intent", "To sign the release"];
+    expect(await cli(["vault", "get", "personal", "TOKEN", ...why], () => ask("ask-1"))).toBe(EXIT.asked);
+    expect(ops().at(-1)?.headers["x-kitshn-intent"]).toBe(encodeURIComponent("To sign the release"));
+  });
+  it("run asks for the values that its command needs, as before", async () => {
+    await cli(["vault", "run", "personal", "--", "true"], () => run({ values: {} }));
+    expect(ops()[0]?.headers["x-kitshn-no-ask"]).toBe("0");
+  });
+
   it("set reads the value from stdin, cutting one trailing line break unless --raw", async () => {
     expect(await cli(["vault", "set", "personal", "TOKEN"], () => run({}), stdin("s3cret\r\n"))).toBe(
       EXIT.ok,

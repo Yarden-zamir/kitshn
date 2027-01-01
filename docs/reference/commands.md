@@ -165,7 +165,7 @@ kitshn whoami
 kitshn check [--dir <app>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--dir <app>`, `--server <url>`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 
@@ -796,7 +796,7 @@ kitshn asks wait ask-123 --timeout 300
 kitshn state [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
-**Flags**  `--json`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--intent <text>`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
 
 **Examples**
 
@@ -811,7 +811,7 @@ kitshn state --as-machine --json
 kitshn inspect [<card>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
-**Flags**  `--json`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--intent <text>`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
 
 **Examples**
 
@@ -826,7 +826,7 @@ kitshn inspect my-app-prod --json
 kitshn plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
-**Flags**  `--json`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--intent <text>`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
 
 **Examples**
 

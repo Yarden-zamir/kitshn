@@ -196,6 +196,10 @@ export const RAW_BODY_META = "kitshn.com/raw-body";
 /**
  * An `/op` call that must never make an Ask: one that would is refused (`refused`) instead, and it never spends an
  * approval that waits for the real call. Tab completion sends it, so a background read never pages an approver.
+ *
+ * `0` says the opposite: this call may ask. A read asks nobody by itself (`approval/read-on-purpose`), so the page
+ * sends it with a read that a person pressed for, and a command with a read that its change needs. `INTENT_HEADER` says
+ * the same, with the reason.
  */
 export const NO_ASK_HEADER = "x-kitshn-no-ask";
 /**

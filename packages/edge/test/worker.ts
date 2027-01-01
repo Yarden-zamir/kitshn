@@ -47,7 +47,7 @@ export const signed = async (request: Request, email: string) =>
 export async function op(name: string, input: unknown, email: string | null = null): Promise<OpBody> {
   const init = {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-kitshn-no-ask": "0" },
     body: JSON.stringify(input),
   };
   if (email === null) return (await dev(`/op/${name}`, init)).json<OpBody>();

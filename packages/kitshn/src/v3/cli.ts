@@ -67,6 +67,8 @@ import {
 } from "./client.ts";
 import {
   AskedError,
+  OpFailedError,
+  askWithReason,
   askStaysOpen,
   EXIT,
   UsageError,
@@ -299,15 +301,20 @@ async function appEnv(
   if (Object.keys(env).length === 0)
     return { values: { ...own.values, ...params, ...bags.values }, secretKeys };
   const bagged = { ...own.values, ...bags.values };
-  const data = (await callData(client, "stores.env", {
-    cardId,
-    env,
-    previewStores: app.previews?.stores ?? {},
-    given: {
-      params: Object.keys(env).filter((key) => Object.hasOwn(params, key)),
-      bagged: Object.keys(env).filter((key) => givenByBag(env[key]!, key, bagged)),
+  const data = (await callData(
+    client,
+    "stores.env",
+    {
+      cardId,
+      env,
+      previewStores: app.previews?.stores ?? {},
+      given: {
+        params: Object.keys(env).filter((key) => Object.hasOwn(params, key)),
+        bagged: Object.keys(env).filter((key) => givenByBag(env[key]!, key, bagged)),
+      },
     },
-  })) as {
+    FOR_A_CHANGE,
+  )) as {
     values?: Record<string, string>;
     missing?: string[];
     reasons?: Record<string, string>;
@@ -440,11 +447,16 @@ async function cardSecrets(
     ownCardId,
   ];
   for (const cardId of cards) {
-    const data = await callData(client, "secrets.inject", {
-      cardId,
-      keys: null,
-      ...(preview ? { skipBlocked: true } : {}),
-    });
+    const data = await callData(
+      client,
+      "secrets.inject",
+      {
+        cardId,
+        keys: null,
+        ...(preview ? { skipBlocked: true } : {}),
+      },
+      FOR_A_CHANGE,
+    );
     if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
     // Fail closed: an answer that names no secret keys masks every value.
     const named = data["secretKeys"];
@@ -474,7 +486,7 @@ async function storeValues(
     const swap = app.previews?.stores ?? {};
     const cardId = preview && Object.hasOwn(swap, store) ? swap[store]! : store;
     if (cardId === null) continue;
-    const data = await callData(client, "secrets.inject", { cardId, keys: null });
+    const data = await callData(client, "secrets.inject", { cardId, keys: null }, FOR_A_CHANGE);
     if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
     // Fail closed: an answer that names no secret keys masks every value.
     const named = data["secretKeys"];
@@ -658,9 +670,12 @@ const RELEASE_TRIES = 8;
 /** How long a deploy waits for the address of a release that is live. */
 const ROUTE_WAIT_MS = 60_000;
 
+/** What a deploy or a removal reads on its way. The command changes something, so it asks as its change does. */
+const FOR_A_CHANGE: CallOptions = { asks: true };
+
 /** Whether a card runs on a machine, also on one that the caller may not see, and not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
-  const { card } = (await callData(client, "diagnostics.read", { cardId, changes: false })) as {
+  const { card } = (await callData(client, "diagnostics.read", { cardId, changes: false }, FOR_A_CHANGE)) as {
     card?: { placeId?: string | null };
   };
   return typeof card?.placeId === "string" && card.placeId !== PLACE_EDGE_ID;
@@ -2457,6 +2472,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
     const unread = command === "asks" && sub === "wait" && !(error instanceof UsageError);
     io.err(`kitshn: ${unread ? askStaysOpen(error.message) : error.message}${hint}`);
     if (error instanceof UsageError) return EXIT.usage;
+    if (error instanceof OpFailedError && error.error.canAsk) io.err(askWithReason(argv));
     if (error instanceof AskedError) io.err(waitsText(error.later));
     // `asks wait` ends with 1 only when kitshn says so. Without an identity, for example, it could not ask.
     if (error instanceof AskedError || unread) return EXIT.asked;
