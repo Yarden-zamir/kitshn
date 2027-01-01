@@ -387,14 +387,41 @@ elif jq -e 'any(.errors[]?; .code == 1000)' "$WORK/out" >/dev/null 2>&1; then
 else
   die "the check of the API token failed: $(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/out" 2>/dev/null || head -c 300 "$WORK/out")"
 fi
+# holds_host ACCOUNT: prints ACCOUNT when its kitshn has the address KITSHN_HOST. It fails when it cannot know.
+holds_host() {
+  scripts=$(api GET "/accounts/$1/workers/scripts") || return 1
+  count=$(printf '%s' "$scripts" | jq -e --arg s "$SCRIPT" '
+    select(type == "array" and all(.[]; .id | type == "string")) | map(select(.id == $s)) | length') || return 1
+  [ "$count" != 0 ] || return 0
+  config=$(api GET "/accounts/$1/workers/scripts/$SCRIPT/settings") || return 1
+  printf '%s' "$config" | jq -r --arg id "$1" --arg host "$(normalize_login "$KITSHN_HOST")" '.bindings | map(.) |
+    select(any(.[]; .type == "durable_object_namespace" and .class_name == "Kitshn") and
+      any(.[]; .name == "KITSHN_HOST" and (.text | strings | ascii_downcase) == $host)) | $id'
+}
 NEED="any account permission"
 if [ -n "${KITSHN_ACCOUNT_ID:-}" ]; then
   ACCOUNT=$KITSHN_ACCOUNT_ID
 else
-  accounts=$(api GET /accounts)
-  [ "$(printf '%s' "$accounts" | jq length)" = 1 ] ||
-    die "the token sees $(printf '%s' "$accounts" | jq length) accounts. Set KITSHN_ACCOUNT_ID to one of: $(printf '%s' "$accounts" | jq -r 'map("\(.id) (\(.name))") | join(", ")')"
-  ACCOUNT=$(printf '%s' "$accounts" | jq -r '.[0].id')
+  accounts=$(list_all /accounts)
+  ACCOUNT=$(printf '%s' "$accounts" | jq -r 'select(length == 1) | .[0].id')
+  found=""
+  unread=""
+  # An update belongs to the one account whose kitshn has this address. Any doubt asks, and nothing is written yet. A copy
+  # that replaces nothing can be meant for another account than the one that has the address now.
+  if [ -z "$ACCOUNT" ] && { [ "${KITSHN_IMPORT:-none}" = none ] || [ "${KITSHN_IMPORT_REPLACE:-0}" = 1 ]; }; then
+    for id in $(printf '%s' "$accounts" | jq -r '.[].id'); do
+      if match=$(holds_host "$id" 2>/dev/null); then found="$found${match:+ $match}"; else unread="$unread $id"; fi
+    done
+    case "$unread/$found" in
+    "/ "*" "*) ;;
+    "/ "*)
+      ACCOUNT=${found# }
+      kept "account $ACCOUNT of the $(printf '%s' "$accounts" | jq length) that the token sees, because it has the kitshn of $KITSHN_HOST"
+      ;;
+    esac
+  fi
+  [ -n "$ACCOUNT" ] ||
+    die "the token sees $(printf '%s' "$accounts" | jq length) accounts. Set KITSHN_ACCOUNT_ID to one of: $(printf '%s' "$accounts" | jq -r 'map("\(.id) (\(.name))") | join(", ")')${unread:+. It could not look for your kitshn in:$unread}"
 fi
 if [ "$TOKEN_KIND" = account ]; then
   NEED="a valid API token"
