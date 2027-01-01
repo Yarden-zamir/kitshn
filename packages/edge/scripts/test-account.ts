@@ -624,7 +624,7 @@ async function main([what, ...args]: string[]) {
     if (what === "update") console.log(NOT_SHOWN);
     if (what === "login")
       console.log(
-        "Not shown: a token that ran out by itself, because one lives for a day, and anything with a passkey.",
+        "Not shown: a token that ran out by itself, because one lives for a day, and a real passkey.",
       );
   }
 }

@@ -63,8 +63,14 @@ const go = (location: string, cookie?: string) =>
  * Access by its documentation: a page with the login methods, the requests to the provider, and the cookie of the
  * application. Only the real account shows that Cloudflare does the same. `lets`: whom it lets in.
  */
-function access({ login, config, ask }: Added, lets = (email: string) => email === people.owner) {
+function access(
+  { login, config, ask }: Added,
+  lets = (email: string) => email === people.owner,
+  asksPasskey = true,
+) {
   const tokens = new Set<string>();
+  /** Who has a passkey. */
+  const passkeys = new Set<string>();
   /** Each request that holds the key of the run. */
   const withKey: string[] = [];
   const answer = async (request: Request): Promise<Response> => {
@@ -94,6 +100,38 @@ function access({ login, config, ask }: Added, lets = (email: string) => email =
       const query = { client_id: config["client_id"]!, redirect_uri: CALLBACK, state: "s", nonce: "n" };
       return go(`${config["auth_url"]}?${String(new URLSearchParams(query))}`);
     }
+    const who = url.searchParams.get("who") ?? "";
+    const enters = async () => {
+      const token = await cloudflare.login({ email: who }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+      tokens.add(token);
+      return go(`https://${HOST}/cdn-cgi/access/authorized?token=${token}`);
+    };
+    // Its first page is the real one. The guide of Cloudflare names the buttons of the next.
+    if (url.pathname === "/cdn-cgi/access/2fa")
+      return passkeys.has(who)
+        ? html(`<body>Verify it is you<button onclick="verify()">Verify</button><script>
+            const verify = async () => {
+              await navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), userVerification: "required" } });
+              location.href = "/verified?who=${who}";
+            }</script>`)
+        : html(`<title>MFA</title>No authentication methods set up
+            <a href="https://example.com/">Learn more about MFA</a><a href="/AddMfaDevice?who=${who}">Set up MFA</a>`);
+    if (url.pathname === "/AddMfaDevice")
+      return html(`<body>Add an MFA device<button onclick="this.replaceWith(next)">Biometrics</button><script>
+        const next = document.createElement("button");
+        next.textContent = "Register biometrics";
+        next.onclick = async () => {
+          await navigator.credentials.create({ publicKey: {
+            challenge: new Uint8Array(32), rp: { name: "team" }, user: { id: new Uint8Array(8), name: "a", displayName: "a" },
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+            authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "required", userVerification: "required" } } });
+          location.href = "/devices?who=${who}";
+        };</script>`);
+    if (url.pathname === "/devices") {
+      passkeys.add(who);
+      return html("<body>MFA devices<button>Add an MFA device</button>");
+    }
+    if (url.pathname === "/verified") return enters();
     if (url.pathname !== "/cdn-cgi/access/callback") return html("", 404);
     const exchange = new URLSearchParams({
       code: url.searchParams.get("code")!,
@@ -112,9 +150,7 @@ function access({ login, config, ask }: Added, lets = (email: string) => email =
     expect(payload["nonce"]).toBe("n");
     const email = payload["email"] as string;
     if (!lets(email)) return html("<title>Forbidden</title>No access", 403);
-    const token = await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-    tokens.add(token);
-    return go(`https://${HOST}/cdn-cgi/access/authorized?token=${token}`);
+    return go(`/${asksPasskey ? "cdn-cgi/access/2fa" : "verified"}?who=${email}`);
   };
   return { answer, withKey, get: (url: string, init: RequestInit) => answer(new Request(url, init)) };
 }
@@ -160,20 +196,30 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   const good = access(all);
   const browser = await browserFor(good.answer);
   await provesLogin(HOST, login, people, browser, (line) => said.push(line), good.get, 3_000);
-  expect(said).toHaveLength(3);
-  // Once for each person, and nobody else ever gets it.
-  expect(good.withKey).toEqual([login.host, login.host]);
+  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(4);
+  expect(said.join("\n")).toMatch(
+    /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics/,
+  );
+  expect(said.join("\n")).not.toContain("pressed: Add an MFA device");
+  // Nobody else ever gets it.
+  expect(good.withKey.length).toBeGreaterThan(2);
+  expect(new Set(good.withKey)).toEqual(new Set([login.host]));
 
   const everybody = access(all, () => true);
   await expect(
     provesLogin(HOST, login, people, await browserFor(everybody.answer), quiet, everybody.get, 3_000),
-  ).rejects.toThrow("The stranger got in");
+  ).rejects.toThrow("A FINDING: the stranger is not refused");
+  const without = access(all, undefined, false);
+  await expect(
+    provesLogin(HOST, login, people, await browserFor(without.answer), quiet, without.get, 3_000),
+  ).rejects.toThrow("should ask the owner for a passkey, and says: map");
   // Somewhere the seal of a token counts for nothing.
   const blind = async (url: string, init: RequestInit) =>
-    new Headers(init.headers).has("cookie") ? Response.json({ rooms: [{}] }) : good.get(url, init);
-  await expect(provesLogin(HOST, login, people, browser, quiet, blind, 3_000)).rejects.toThrow(
-    "A changed token should be refused, and got 200",
-  );
+    new Headers(init.headers).has("cookie") ? Response.json({ rooms: [{}] }) : blinded.get(url, init);
+  const blinded = access(all);
+  await expect(
+    provesLogin(HOST, login, people, await browserFor(blinded.answer), quiet, blind, 3_000),
+  ).rejects.toThrow("A changed token should be refused, and got 200");
 
   await account.clean(quiet, 0);
   expect(await account.list()).toEqual([]);
@@ -191,13 +237,31 @@ it("stops at a check for robots, and leaves the text and a picture of the page",
   );
   const { message } = error as Error;
   expect(message).toMatch(
-    /did not get to the provider[^]*200 kitshn[^]*check for robots[^]*Verify you are human/,
+    /did not get to the provider and back[^]*200 kitshn[^]*check for robots[^]*Verify you are human/,
   );
   expect(message).not.toMatch(/secret|data:/);
   const folder = /picture are in (.+)$/.exec(message)![1]!;
   expect(readFileSync(join(folder, "page.txt"), "utf8")).toMatch(/Verify you are human[^]*\n\/a$/);
   expect(readFileSync(join(folder, "page.png")).length).toBeGreaterThan(100);
   rmSync(folder, { recursive: true });
+}, 60_000);
+
+it("presses nothing at a check for robots on the way to the passkey", async () => {
+  const all = await added();
+  const { answer, get } = access(all);
+  const asked: string[] = [];
+  const browser = await browserFor(async (request) => {
+    const { pathname } = new URL(request.url);
+    asked.push(pathname);
+    if (pathname !== "/AddMfaDevice") return answer(request);
+    return html("<body>Verify you are human<button onclick=\"location.href = '/pressed'\">Verify</button>");
+  });
+  const said: string[] = [];
+  await expect(
+    provesLogin(HOST, all.login, people, browser, (line) => said.push(line), get, 3_000),
+  ).rejects.toThrow(/there is no passkey[^]*check for robots/);
+  expect(said.join()).toContain("pressed: Set up MFA");
+  expect(asked).not.toContain("/pressed");
 }, 60_000);
 
 it("is only for people of example.com who know the key, and only at Access", async () => {
