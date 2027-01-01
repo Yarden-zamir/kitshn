@@ -68,6 +68,8 @@ function access(
   { login, config, ask }: Added,
   lets = (email: string) => email === people.owner,
   asksPasskey = true,
+  /** Whether it asks for the first passkey before it takes another one. */
+  guards = true,
 ) {
   const tokens = new Set<string>();
   /** Who has a passkey. */
@@ -98,7 +100,8 @@ function access(
           button.onclick = () => (location.href = "/cdn-cgi/access/go?idp=" + id);
         }</script>`);
     if (url.pathname === "/cdn-cgi/access/go") {
-      const query = { client_id: config["client_id"]!, redirect_uri: CALLBACK, state: "s", nonce: "n" };
+      const state = url.searchParams.get("to") ?? "map";
+      const query = { client_id: config["client_id"]!, redirect_uri: CALLBACK, state, nonce: "n" };
       return go(`${config["auth_url"]}?${String(new URLSearchParams(query))}`);
     }
     const who = url.searchParams.get("who") ?? "";
@@ -123,6 +126,11 @@ function access(
         "<title>Access: App Launcher</title>Welcome! Please contact your administrator to enable the Access App Launcher application for your organization",
       );
     if (url.pathname === "/") return go(`/AddMfaDevice?who=${who}`);
+    if (url.pathname === "/AddMfaDevice" && who === "")
+      return html(`<a href="/cdn-cgi/access/go?idp=ours&to=launcher">${LOGIN_NAME}</a>`);
+    if (url.pathname === "/AddMfaDevice" && guards && passkeys.has(who))
+      return html(`<body>Verify with your existing MFA device<button onclick="verify()">Verify</button><script>
+        const verify = () => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } });</script>`);
     if (url.pathname === "/AddMfaDevice")
       return html(`<body>Add an MFA device<button onclick="this.replaceWith(next)">Biometrics</button><script>
         const next = document.createElement("button");
@@ -157,6 +165,7 @@ function access(
     expect(payload["nonce"]).toBe("n");
     const email = payload["email"] as string;
     if (!lets(email)) return html("<title>Forbidden</title>No access", 403);
+    if (url.searchParams.get("state") === "launcher") return go(`/AddMfaDevice?who=${email}`);
     return go(`/${asksPasskey ? "cdn-cgi/access/2fa" : "verified"}?who=${email}`);
   };
   return { answer, withKey, get: (url: string, init: RequestInit) => answer(new Request(url, init)) };
@@ -218,7 +227,10 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   await provesLogin(HOST, login, people, browser, (line) => said.push(line), late(2, good.get), 3_000);
   expect(said).toContain("  /api/state answered 404 2 times before 302.");
   expect(said).toContain("  A changed token: refused by Cloudflare with 302.");
-  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(4);
+  expect(said.filter((line) => line.startsWith("ok:"))).toHaveLength(5);
+  expect(said.join("\n")).toMatch(
+    /page: Verify with your existing MFA device ?Verify\nok: Cloudflare asks for the first/,
+  );
   expect(said.join("\n")).toMatch(
     /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics/,
   );
@@ -231,6 +243,12 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   await expect(
     provesLogin(HOST, login, people, await browserFor(everybody.answer), quiet, everybody.get, 3_000),
   ).rejects.toThrow("A FINDING: the stranger is not refused");
+  const careless = access(all, undefined, true, false);
+  await expect(
+    provesLogin(HOST, login, people, await browserFor(careless.answer), quiet, careless.get, 3_000),
+  ).rejects.toThrow(
+    "A FINDING: a browser without the first passkey registers another one, and that opens the map",
+  );
   const without = access(all, undefined, false);
   await expect(
     provesLogin(HOST, login, people, await browserFor(without.answer), quiet, without.get, 3_000),

@@ -174,6 +174,82 @@ async function visitor(
   };
   const atMap = (url = new URL(page.url())) => url.host === host && !url.pathname.startsWith("/cdn-cgi/");
 
+  /** A new passkey came into this browser, and a page asked for one that exists. */
+  let [registered, asked] = [false, false];
+  /** From now on the browser can keep passkeys, as a computer with a fingerprint reader does. It has none yet. */
+  const hasPasskeys = async (say: (line: string) => void) => {
+    const tools = await context.newCDPSession(page);
+    await tools.send("WebAuthn.enable");
+    await tools.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+      },
+    });
+    tools.on("WebAuthn.credentialAdded", () => {
+      registered = true;
+      say("  Cloudflare asked the browser for a new passkey, and got it.");
+    });
+    // It only listens. A question that waits in an input field is none.
+    await context.exposeFunction("kitshnTestAsked", () => void (asked = true));
+    await context.addInitScript(`{
+      const get = navigator.credentials?.get.bind(navigator.credentials);
+      if (get) navigator.credentials.get = (options) => {
+        if (options?.publicKey && options.mediation !== "conditional") void kitshnTestAsked();
+        return get(options);
+      };
+    }`);
+  };
+  /** Presses what a person would press, until `done`. It tells each page, because nobody has seen them all. */
+  const walks = async (say: (line: string) => void, start: () => Promise<unknown>, done: () => boolean) => {
+    const pressed = new Set<string>();
+    let again = false;
+    await start();
+    let since = Date.now();
+    for (; Date.now() - since < waitMs; await page.waitForTimeout(250)) {
+      if (done()) return true;
+      try {
+        if (new URL(page.url()).host === login.host) {
+          await signsIn();
+          since = Date.now();
+          continue;
+        }
+        const text = short(await textOf(page));
+        // Its button can read "Verify" too. Nobody presses that here.
+        if (ROBOTS.test(text)) return false;
+        // Never one passkey more than needed.
+        for (const name of [LOGIN_NAME, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
+          const button = page
+            .getByRole("button", { name })
+            .or(page.getByRole("link", { name }))
+            .filter({ visible: true })
+            .first();
+          if ((await button.count()) === 0 || !(await button.isEnabled())) continue;
+          const label = short(await button.innerText());
+          const key = `${way.length} ${text} ${label}`;
+          if (pressed.has(key)) continue;
+          pressed.add(key);
+          say(`  page: ${text.slice(0, 300)}\n  pressed: ${label}`);
+          await button.click({ timeout: 5_000 });
+          since = Date.now();
+          break;
+        }
+      } catch {
+        // The page changed under the hand. The next look finds the new one.
+      }
+      // Some ways end at a list of devices or forget where they led. Then a person opens the address again, once.
+      if (!again && Date.now() - since > Math.min(waitMs / 2, 8_000)) {
+        again = true;
+        await start();
+        since = Date.now();
+      }
+    }
+    return done();
+  };
+
   return {
     fails,
     token: async () => (await context.cookies(`https://${host}/`)).find(({ name }) => name === TOKEN)?.value,
@@ -210,67 +286,31 @@ async function visitor(
       await tab.close();
       return got;
     },
-    /** Presses what a person would press, until the map is there. It tells each page, because nobody has seen them all. */
+    /** The team domain of Cloudflare, where the App Launcher is. */
+    team: () => way.map((each) => each.split(/[ /]/)[1]!).find((each) => each.endsWith(TEAM)),
+    /** Registers the first passkey and goes on to the map. */
     async registersPasskey(say: (line: string) => void): Promise<void> {
-      const tools = await context.newCDPSession(page);
-      await tools.send("WebAuthn.enable");
-      await tools.send("WebAuthn.addVirtualAuthenticator", {
-        options: {
-          protocol: "ctap2",
-          transport: "internal",
-          hasResidentKey: true,
-          hasUserVerification: true,
-          isUserVerified: true,
-        },
-      });
-      let [registered, again] = [false, false];
-      tools.on("WebAuthn.credentialAdded", () => {
-        registered = true;
-        say("  Cloudflare registered the virtual passkey, or at least asked for it.");
-      });
-      const pressed = new Set<string>();
-      await open();
-      let since = Date.now();
-      for (; Date.now() - since < waitMs; await page.waitForTimeout(250)) {
-        if (atMap()) return;
-        try {
-          if (new URL(page.url()).host === login.host) {
-            await signsIn();
-            since = Date.now();
-            continue;
-          }
-          const text = short(await textOf(page));
-          // Its button can read "Verify" too. Nobody presses that here.
-          if (ROBOTS.test(text)) break;
-          // Never a second passkey.
-          for (const name of [LOGIN_NAME, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
-            const button = page
-              .getByRole("button", { name })
-              .or(page.getByRole("link", { name }))
-              .filter({ visible: true })
-              .first();
-            if ((await button.count()) === 0 || !(await button.isEnabled())) continue;
-            const label = short(await button.innerText());
-            const key = `${way.length} ${text} ${label}`;
-            if (pressed.has(key)) continue;
-            pressed.add(key);
-            say(`  page: ${text.slice(0, 300)}\n  pressed: ${label}`);
-            await button.click({ timeout: 5_000 });
-            since = Date.now();
-            break;
-          }
-        } catch {
-          // The page changed under the hand. The next look finds the new one.
-        }
-        // The guide of Cloudflare ends at a list of devices. Then a person opens the map again.
-        if (registered && !again && Date.now() - since > Math.min(waitMs / 2, 8_000)) {
-          again = true;
-          await open();
-          since = Date.now();
-        }
-      }
+      await hasPasskeys(say);
+      if (await walks(say, open, atMap)) return;
       throw await fails(
         `${email} did not get to the map, ${registered ? "in spite of" : "because there is no"} passkey.`,
+      );
+    },
+    /** In a browser without the first passkey: whether Cloudflare asks for it before it takes another one. */
+    async addsAnother(team: string, say: (line: string) => void): Promise<void> {
+      await hasPasskeys(say);
+      const start = () => page.goto(`https://${team}/AddMfaDevice`);
+      if (!(await walks(say, start, () => registered || asked)))
+        throw await fails("Nobody knows whether Cloudflare asks for the first passkey before a second one.");
+      if (!registered) {
+        // Its answer can come a moment later, and it must still be no.
+        await page.waitForTimeout(Math.min(waitMs, 3_000));
+        say(`  page: ${short(await textOf(page))}`);
+      }
+      if (!registered) return;
+      const opens = await walks(say, open, atMap);
+      throw await fails(
+        `A FINDING: a browser without the first passkey registers another one, and that ${opens ? "opens the map" : "does not open the map"}.`,
       );
     },
   };
@@ -352,6 +392,11 @@ export async function provesLogin(
   if (seen.status !== 200 || !Array.isArray(rooms) || rooms.length === 0)
     throw await owner.fails(`The owner got in, but not the map: ${describes(seen, token)}`);
   say(`ok: the owner registers a virtual passkey and gets the map, with ${rooms.length} Rooms.`);
+
+  const team = owner.team();
+  if (team === undefined) throw await owner.fails("Nobody knows the address of the App Launcher.");
+  await (await visitor(browser, host, login, people.owner, waitMs)).addsAnother(team, say);
+  say("ok: Cloudflare asks for the first passkey before it lets the owner add another one.");
 
   const stranger = await visitor(browser, host, login, people.stranger, waitMs);
   const answer = await stranger.comesBack();
