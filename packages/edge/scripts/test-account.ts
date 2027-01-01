@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const ACCOUNT_NAME = "kitshn test";
+export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
 export const MARKER = "kitshn test account";
 type Row = Readonly<Record<string, unknown>>;
