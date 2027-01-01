@@ -720,7 +720,7 @@ export const LEVEL_VERBS = { view: "see", use: "use", control: "control" } as co
 const untilText = (endsAt: number) => `until ${new Date(endsAt).toISOString()}`;
 
 const moves = operationSet("card.move", "room.move", "room.turn_into_room");
-export const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
+const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
   const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
   // Private Ask bindings include descendants even when the caller sees only part of the Room.
   if (spec.op.startsWith("wire.")) {
