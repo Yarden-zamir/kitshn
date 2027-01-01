@@ -147,5 +147,5 @@ export const combinedFor = (storage: DurableObjectStorage) => {
     trustVersion: () => "1",
     passkeyPolicyConfirmed: () => true,
   } as never);
-  return deployRequests({ sessions, stage: () => undefined });
+  return deployRequests({ sessions, stillValid: () => true, stage: () => undefined });
 };

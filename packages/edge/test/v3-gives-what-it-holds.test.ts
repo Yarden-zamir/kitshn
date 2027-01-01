@@ -14,18 +14,7 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { NO_ASK_HINT, runOp } from "../src/v3/kernel/op.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
-import {
-  CALLS,
-  given,
-  ids,
-  inputOf,
-  loginRow,
-  NO_ACCESS,
-  NOW,
-  read,
-  type State,
-  Steps,
-} from "./gives.ts";
+import { CALLS, given, ids, inputOf, loginRow, NO_ACCESS, NOW, read, type State, Steps } from "./gives.ts";
 import { combinedFor, seed } from "./random-map.ts";
 
 const settings = env as unknown as V3Env & { GIVES?: string };

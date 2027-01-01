@@ -846,7 +846,7 @@ scenario(
     expect(review.effects.join("\n")).toContain("owner decides");
     const { id: _, ...input } = wire;
     const asked = await f.own("kim", "wire.set", { ...input, wireId: null });
-    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
     expect((await f.view("owner", asked.askId!))?.state).toBe("pending");
   },
 );
