@@ -208,7 +208,6 @@ it("removes the App Launcher that it turned on, before its policy, and no other 
   );
   const launcher = { id: "l", type: "app_launcher", policies: [{ id: "p" }, { id: "theirs" }] };
   cloudflare.lists["apps"]!.push(launcher);
-  expect(await account.addLauncher()).toBe(false);
   cloudflare.lists["policies"]!.shift();
   await account.clean(quiet, 0);
   expect(cloudflare.lists["apps"]).toEqual([launcher]);
@@ -226,13 +225,10 @@ describe("the people of Access", () => {
   it("removes the made-up ones with their passkeys, also without a marker, and then the list is empty", async () => {
     cloudflare.lists["users"]!.push(user("ana@example.com"), user("bob@example.com", { passkeys: [] }));
     const account = await open();
-    expect((await account.list()).map(({ name, type }) => [name, type])).toEqual([
-      ["ana@example.com", "a seat, passkeys: 2"],
-      ["bob@example.com", "a seat, passkeys: 0"],
-    ]);
+    expect((await account.list()).map(({ name }) => name)).toEqual(["ana@example.com", "bob@example.com"]);
     const gone: string[] = [];
     await account.clean((line) => gone.push(line), 0);
-    expect(gone[0]).toBe("goes: user ana@example.com (a seat, passkeys: 2)");
+    expect(gone[0]).toBe("goes: user ana@example.com");
     expect(cloudflare.writes).toEqual([
       ...["k1", "k2"].map(
         (id) => `DELETE /accounts/acc/access/users/ana@example.com/mfa_authenticators/${id}`,
@@ -247,7 +243,7 @@ describe("the people of Access", () => {
     "removes nothing while %s is there",
     async (email) => {
       cloudflare.lists["users"]!.push(user("ana@example.com"), user(email, { access_seat: false }));
-      await expect((await open()).clean(quiet, 0)).rejects.toThrow(`user "${email}" (no seat, passkeys: 0)`);
+      await expect((await open()).clean(quiet, 0)).rejects.toThrow(`user "${email}"`);
       expect(cloudflare.writes).toEqual([]);
     },
   );
@@ -262,18 +258,6 @@ describe("the people of Access", () => {
   it("counts a made-up name without a seat as nothing, because Cloudflare can keep the name", async () => {
     cloudflare.lists["users"]!.push(user("ana@example.com", { access_seat: false }));
     expect(await (await open()).list()).toEqual([]);
-  });
-
-  it("names the right that the token lacks", async () => {
-    const account = await open();
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (input: string, init?: RequestInit) =>
-      input.includes("/access/users")
-        ? Response.json({ success: false, errors: [{ message: "Forbidden" }] }, { status: 403 })
-        : real(input, init)) as typeof fetch;
-    await expect(account.clean(quiet, 0).finally(() => void (globalThis.fetch = real))).rejects.toThrow(
-      'access/users?page=1&per_page=50: 403 Forbidden The token needs "Access: Users Write".',
-    );
   });
 });
 

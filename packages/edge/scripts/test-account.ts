@@ -1,12 +1,15 @@
-// Tests kitshn in a Cloudflare account that holds nothing else.
+// Tests kitshn in a Cloudflare account that holds nothing else. Node 24.2 or newer, with KITSHN_TEST_CF_TOKEN and
+// KITSHN_TEST_CF_ACCOUNT. Without a build it takes the supported version.
 //
-//   KITSHN_TEST_CF_TOKEN=… KITSHN_TEST_CF_ACCOUNT=… node packages/edge/scripts/test-account.ts install [edge-<build>]
+//   node test-account.ts list                          seconds     shows what is there
+//   node test-account.ts clean                         a minute    empties the account
+//   node test-account.ts install [edge-<build>]        2 minutes   installs it from nothing, and looks as a stranger
+//   node test-account.ts login [edge-<build>]          3 minutes   the same, and signs in with a passkey in a browser
+//   node test-account.ts update edge-<from> edge-<to> <file>
+//                                                      9 minutes   updates a used kitshn, a file of test/copies/used
 //
-// `install`: empties the account, installs that build (else the supported version) from nothing, looks at it and empties
-// the account again. `update edge-<from> edge-<to> <file>`: the same with a used kitshn, which `file` holds
-// (test/copies/used), and an update of it. `login [edge-<build>]`: the same as `install`, with a login that needs no
-// person. `clean`: only empties it. `list`: shows what is there. Nothing runs before `open` is sure that this
-// is the test account, and nothing goes that this script did not begin itself.
+// The last three empty the account before and after. `login` needs test-sign-in.ts and test-login.js beside this file.
+// Nothing runs before `open` is sure that this is the test account, and nothing goes that this script did not begin.
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,6 +21,8 @@ export const ACCOUNT_NAME = "kitshn-test";
 /** The name of an empty KV namespace, which no kitshn makes. */
 export const MARKER = "kitshn test account";
 const LOGIN_WORKER = "kitshn-test-login";
+/** The supported versions whose installer does not turn on the App Launcher, 3.0 and 3.1. Every other one has to. */
+const WITHOUT_LAUNCHER = ["9ce3165ad759", "9773de82be56"];
 /** They exist only here and in the copies. */
 const PEOPLE = { owner: "ana@example.com", stranger: "bob@example.com" };
 type Row = Readonly<Record<string, unknown>>;
@@ -69,8 +74,6 @@ const isCloudflares = (thing: Thing) => CLOUDFLARES.has(thing.type ?? "") && !is
 const PAUSES_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000, 90_000];
 /** Nobody has such an address, so these are the made-up people of a run. They stay after a clean-up that forgot them. */
 const isMadeUp = (email: unknown) => typeof email === "string" && /^[a-z]+@example\.com$/.test(email);
-/** https://developers.cloudflare.com/api/zero-trust/access/users/ */
-const USERS_RIGHT = 'The token needs "Access: Users Write".';
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const hasSeat = (row: Row) => row["access_seat"] === true || row["gateway_seat"] === true;
@@ -151,7 +154,7 @@ export class TestAccount {
     }
     if (!answer?.success)
       throw new Error(
-        `${method} ${path}: ${status} ${answer?.errors?.map((e) => e.message).join("; ") ?? ""}${status === 403 && path.includes("/access/users") ? ` ${USERS_RIGHT}` : ""}`,
+        `${method} ${path}: ${status} ${answer?.errors?.map((e) => e.message).join("; ") ?? ""}`,
       );
     return answer;
   }
@@ -190,58 +193,39 @@ export class TestAccount {
         }),
       ),
     );
-    /** The passkeys of each user who has a seat. */
-    const passkeys = new Map<unknown, number>();
-    for (const row of lists[KINDS.findIndex(([kind]) => kind === "user")]!)
-      if (hasSeat(row))
-        await this.#passkeys(String(row["id"])).then(
-          (ids) => passkeys.set(row["id"], ids.length),
-          (error: unknown) => failed.push(words(error)),
-        );
     if (failed.length > 0) throw new Error(`Cannot see all of the account:\n${failed.toSorted().join("\n")}`);
     const policies = new Map(
       lists[KINDS.findIndex(([kind]) => kind === "policy")]!.map((row) => [row["id"], String(row["name"])]),
     );
-    /** An App Launcher that this run or its kitshn turned on. One without a policy, or with one of somebody else, stays. */
-    const isOurLauncher = ({ type, policies: its }: Row) =>
-      type === "app_launcher" &&
-      Array.isArray(its) &&
-      its.length > 0 &&
-      (its as Row[]).every((each) => OURS.test(policies.get(each["id"]) ?? ""));
+    /** An App Launcher whose policies are all ours, or a made-up person. */
+    const isMade = ({ type, email, policies: its }: Row) =>
+      isMadeUp(email) ||
+      (type === "app_launcher" &&
+        Array.isArray(its) &&
+        its.length > 0 &&
+        (its as Row[]).every((each) => OURS.test(policies.get(each["id"]) ?? "")));
     return KINDS.flatMap(([kind, path, name, id], at) =>
       lists[at]! // A tunnel stays in the list after it is gone, and so can the name of a user.
-        .filter((row) => !row["deleted_at"] && !(kind === "user" && isMadeUp(row["email"]) && !hasSeat(row)))
+        .filter((row) => !row["deleted_at"] && !(isMadeUp(row["email"]) && !hasSeat(row)))
         .map((row) => ({
           kind,
           name: typeof row[name] === "string" ? row[name] : "",
           path: `${path}/${encodeURIComponent(String(row[id]))}`,
           ...(typeof row["type"] === "string" && { type: row["type"] }),
-          ...(kind === "user" && {
-            type: `${hasSeat(row) ? "a seat" : "no seat"}, passkeys: ${passkeys.get(row["id"]) ?? 0}`,
-          }),
-          ...((isOurLauncher(row) || (kind === "user" && isMadeUp(row["email"]))) && { made: true as const }),
+          ...(isMade(row) && { made: true as const }),
         })),
     );
   }
-  /** The IDs of the passkeys that Access knew at the last login of this user. */
-  async #passkeys(user: string): Promise<string[]> {
-    const path = `/accounts/${this.id}/access/users/${encodeURIComponent(user)}/last_seen_identity`;
-    const identity = (await this.#call("GET", path).catch((error: unknown) => {
-      if (words(error).includes(": 404 ")) return null;
-      throw error;
-    })) as { mfa_authenticators?: { id?: unknown }[] } | null;
-    return (identity?.mfa_authenticators ?? []).flatMap(({ id }) => (typeof id === "string" ? [id] : []));
-  }
-  /** First the passkeys, because nobody knows whether they go with the user. The seat goes with the user. */
+  /** With the passkeys that Access knew at the last login. Nobody knows whether they go with the user. */
   async #removeUser(path: string) {
-    const user = decodeURIComponent(path.split("/").at(-1)!);
-    for (const id of await this.#passkeys(user))
-      await this.#call("DELETE", `${path}/mfa_authenticators/${encodeURIComponent(id)}`).catch(
-        (error: unknown) => {
-          // The last login can name one that is gone.
-          if (!words(error).includes(": 404 ")) throw error;
-        },
-      );
+    const unlessGone = (error: unknown) => {
+      if (!words(error).includes(": 404 ")) throw error;
+    };
+    const identity = (await this.#call("GET", `${path}/last_seen_identity`).catch(unlessGone)) as {
+      mfa_authenticators?: { id: string }[];
+    } | null;
+    for (const { id } of identity?.mfa_authenticators ?? [])
+      await this.#call("DELETE", `${path}/mfa_authenticators/${id}`).catch(unlessGone);
     await this.#call("DELETE", path);
   }
   async list(): Promise<Thing[]> {
@@ -265,11 +249,9 @@ export class TestAccount {
    */
   async clean(say: (line: string) => void = console.log, pauseMs = 10_000): Promise<void> {
     let failed: string[] = [];
-    const gone = new Set<string>();
-    let lags = false;
     // The alarm of a kitshn that just went can still make something, and a list can lag behind.
     for (let round = 0; round < 6; round++) {
-      if (failed.length > 0 || lags) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      if (failed.length > 0 || round > 2) await new Promise((resolve) => setTimeout(resolve, pauseMs));
       failed = [];
       const things = await this.list();
       const unknown = things.filter((thing) => !isOurs(thing));
@@ -277,21 +259,19 @@ export class TestAccount {
         throw new Error(`Nobody knows who made this, so nothing went: ${unknown.map(named).join(", ")}.`);
       const marker = things.find(isMarker);
       const rest = things.filter((thing) => !isMarker(thing));
-      lags = rest.some(({ path }) => gone.has(path));
       // A made-up person is never somebody's kitshn, so they go without the marker too.
       if (!marker && rest.some(({ kind }) => kind !== "user"))
         throw new Error(
           `This script did not install the kitshn here, so nothing went: ${rest.map(named).join(", ")}.`,
         );
-      for (const { kind, name, path, type } of rest.length > 0 ? rest : marker ? [marker] : []) {
-        say(`goes: ${kind} ${name}${kind === "user" ? ` (${type})` : ""}`);
+      for (const { kind, name, path } of rest.length > 0 ? rest : marker ? [marker] : []) {
+        say(`goes: ${kind} ${name}`);
         const full = `/accounts/${this.id}/${path}`;
         try {
           if (kind === "bucket") await this.#emptyBucket(full);
           if (kind === "user") await this.#removeUser(full);
           // `force`: with its Durable Objects.
           else await this.#call("DELETE", full + (kind === "Worker" ? "?force=true" : ""));
-          gone.add(path);
         } catch (error) {
           // The rest can still go, so one run tells all that Cloudflare refuses. A kitshn that runs makes it again.
           failed.push(words(error));
@@ -435,14 +415,12 @@ export class TestAccount {
   }
 
   /**
-   * Turns on the App Launcher, where people register their passkey, as somebody does it in the dashboard. An account has
-   * at most one. false: there is one already, and it stays as it is.
+   * Turns on the App Launcher, where people register their passkey, as somebody does it in the dashboard.
    * https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/app-launcher/
    */
-  async addLauncher(): Promise<boolean> {
-    const things = await this.everything();
-    if (!things.some(isMarker)) throw new Error("This account has no marker, so nothing changes in it.");
-    if (things.some(({ type }) => type === "app_launcher")) return false;
+  async addLauncher(): Promise<void> {
+    if (!(await this.list()).some(isMarker))
+      throw new Error("This account has no marker, so nothing changes in it.");
     const base = `/accounts/${this.id}/access`;
     const { auth_domain: domain } = (await this.#call("GET", `${base}/organizations`)) as {
       auth_domain: string;
@@ -458,7 +436,6 @@ export class TestAccount {
       domain,
       policies: [{ id, precedence: 1 }],
     });
-    return true;
   }
 
   /** What the installer gets: its own settings and nothing of this computer, such as the login of somebody's kitshn. */
@@ -704,19 +681,19 @@ async function main([what, ...args]: string[]) {
       const start = Date.now();
       const version = await look(host);
       const seconds = Math.round((Date.now() - start) / 1000);
-      result = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
+      const runs = `kitshn ${version} runs, and asks a stranger for a login. Its address took ${seconds} s.`;
       if (login !== null) {
+        result = `${runs} But the login FAILED.`;
+        const isOn = (await account.everything()).some(({ type }) => type === "app_launcher");
+        if (!isOn && !WITHOUT_LAUNCHER.includes(version))
+          throw new Error("A FAULT of kitshn: the App Launcher is off, so no owner can register a passkey.");
+        if (!isOn) await account.addLauncher();
         console.log(
-          (await account.addLauncher())
-            ? "  The run turned on the App Launcher of Cloudflare. The installer did NOT, and without it no owner can register a passkey."
-            : "  The App Launcher of Cloudflare is on without the help of this run.",
+          `  The App Launcher is on, ${isOn ? "and the run did nothing for it" : "because the run did it"}.`,
         );
-        await provesLogin(host, login, PEOPLE, browser!).catch((error: unknown) => {
-          result = `${result} But the login FAILED.`;
-          throw error;
-        });
-        result = `${result} Cloudflare takes the login of the run.`;
-      }
+        await provesLogin(host, login, PEOPLE, browser!);
+        result = `${runs} The owner gets in with a passkey, and nobody else does.`;
+      } else result = runs;
     }
   } catch (error) {
     console.error(error);
