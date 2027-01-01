@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser, Page } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 
 /** What `addLogin` of test-account.ts made. It lives in memory, for one run. */
 export interface Login {
@@ -59,17 +59,36 @@ const textOf = (page: Page) =>
     .innerText({ timeout: 2_000 })
     .catch(() => "");
 const short = (text: string) => text.replaceAll(/\s+/g, " ").trim().slice(0, 500);
+/**
+ * Runs in the page. `html`: its main part with a few harmless attributes, so no value of a field, no script and no query.
+ * `press`: each visible thing that somebody can press, also one that only its cursor gives away.
+ */
+const LOOKS = `(() => {
+  const main = document.querySelector("main, #root, #app") ?? document.body;
+  const copy = main.cloneNode(true);
+  copy.querySelectorAll("script, style, svg, img, noscript, iframe").forEach((each) => each.remove());
+  for (const each of [copy, ...copy.querySelectorAll("*")])
+    for (const { name, value } of [...each.attributes])
+      if (name === "href" || name === "action") each.setAttribute(name, value.startsWith("data:") ? "" : value.split(/[?#]/)[0]);
+      else if (!/^(class|id|role|type|name|for|tabindex|disabled|aria-.*|data-testid)$/.test(name)) each.removeAttribute(name);
+  copy.querySelectorAll("textarea").forEach((each) => (each.textContent = ""));
+  const hand = (each) => getComputedStyle(each).cursor === "pointer";
+  const press = [...document.querySelectorAll("body *")]
+    .filter((each) => each.checkVisibility() && each.getClientRects().length > 0)
+    .filter((each) => each.matches("a, button, input, select, textarea, label, summary, [role], [tabindex]") || (hand(each) && !hand(each.parentElement)))
+    .map((each) => each.tagName.toLowerCase() + " role=" + (each.getAttribute("role") ?? "-") + " \\"" + (each.innerText ?? "").replace(/\\s+/g, " ").trim().slice(0, 80) + "\\"" + (each.disabled ? " disabled" : ""));
+  return { html: copy.outerHTML, press: [...new Set(press)].slice(0, 40) };
+})()`;
 /** What the page shows, for a person who was not there. Addresses lose their query, which holds states and codes. */
 async function shows(page: Page): Promise<string> {
   const folder = mkdtempSync(join(tmpdir(), "kitshn-login-page-"));
   const title = await page.title().catch(() => "");
   const text = await textOf(page);
-  const links = await page
-    .locator("a, form")
-    .evaluateAll((all) => all.map((each) => each.getAttribute("href") ?? each.getAttribute("action") ?? ""))
-    .catch((): string[] => []);
-  const to = links.filter((each) => each && !each.startsWith("data:")).map((each) => each.split(/[?#]/)[0]);
-  writeFileSync(join(folder, "page.txt"), [title, text, ...to].join("\n"));
+  const { html, press } = await page
+    .evaluate<{ html: string; press: string[] }>(LOOKS)
+    .catch((error: unknown) => ({ html: "", press: [`nobody could look: ${String(error).split("\n")[0]}`] }));
+  writeFileSync(join(folder, "page.txt"), [title, text].join("\n"));
+  writeFileSync(join(folder, "page.html"), html);
   await page.screenshot({ path: join(folder, "page.png"), fullPage: true }).catch(() => {});
   const robots =
     page.frames().some((each) => each.url().startsWith("https://challenges.cloudflare.com/")) ||
@@ -78,7 +97,9 @@ async function shows(page: Page): Promise<string> {
     ...(robots ? ["It looks like a check for robots. Nobody should work around that."] : []),
     `The page "${title}" says: ${short(text)}`,
     ...(page.context().pages().length > 1 ? ["Another tab is open too."] : []),
-    `Its text and a picture are in ${folder}`,
+    "Somebody can press:",
+    ...press.map((each) => `  ${each}`),
+    `Its text, its HTML and a picture are in ${folder}`,
   ].join("\n");
 }
 
@@ -128,17 +149,27 @@ const atLogin = ({ status, to }: Answer) => status === 302 && to !== null && new
 /** kitshn answers /api/state in JSON, also a refusal. Access never does. */
 const fromKitshn = ({ text }: Answer) => text.trimStart().startsWith("{");
 
-/** What a person presses on the way to a passkey. Cloudflare's guide names some of these, and nobody has seen all pages. */
+/**
+ * What a person presses on the way to a passkey, as seen on 1 January 2027 or named in Cloudflare's guide. `REGISTERS`
+ * never fits the card "kitshn passkey", which the App Launcher can show too.
+ */
 const REGISTERS = [
   /^set up mfa/i,
   /^register biometrics/i,
   /^add .*(touch id|hello|biometrics|passkey|mfa)/i,
-  // Not the card "kitshn passkey", which the App Launcher can show too.
   /^(biometrics|passkey)/i,
-  /^mfa devices$/i,
-  /^account$/i,
+];
+/** Some of these are only text in a box that reacts, neither a button nor a link. */
+const TEXTS = [
+  /^biometrics$/i,
+  /^register biometrics$/i,
+  /^add (macos |windows |apple )?(touch id|hello|biometrics|passkey)$/i,
 ];
 const GOES_ON = [/^(continue|next|verify|authenticate|use |save|done|finish|submit|confirm)/i];
+/** Only on a page that stands still and offers nothing else. */
+const MENU = [/^mfa devices$/i, /^account$/i];
+const CHOICE = /choose how to verify/i;
+const STILL_MS = 5_000;
 
 /** One person in a browser of their own. */
 async function visitor(
@@ -206,6 +237,7 @@ async function visitor(
   /** Presses what a person would press, until `done`. It tells each page, because nobody has seen them all. */
   const walks = async (say: (line: string) => void, start: () => Promise<unknown>, done: () => boolean) => {
     const pressed = new Set<string>();
+    let before = { text: "", since: Date.now() };
     let again = false;
     await start();
     let since = Date.now();
@@ -220,20 +252,27 @@ async function visitor(
         const text = short(await textOf(page));
         // Its button can read "Verify" too. Nobody presses that here.
         if (ROBOTS.test(text)) return false;
+        if (text !== before.text) before = { text, since: Date.now() };
+        const still = Date.now() - before.since > Math.min(STILL_MS, waitMs / 4);
+        const shown = (found: Locator) => found.filter({ visible: true }).first();
+        const named = (name: string | RegExp) =>
+          shown(page.getByRole("button", { name }).or(page.getByRole("link", { name })));
         // Never one passkey more than needed.
-        for (const name of [LOGIN_NAME, ...(registered ? [] : REGISTERS), ...GOES_ON]) {
-          const button = page
-            .getByRole("button", { name })
-            .or(page.getByRole("link", { name }))
-            .filter({ visible: true })
-            .first();
-          if ((await button.count()) === 0 || !(await button.isEnabled())) continue;
-          const label = short(await button.innerText());
+        for (const thing of [
+          named(LOGIN_NAME),
+          ...(registered
+            ? []
+            : [...REGISTERS.map(named), ...TEXTS.map((each) => shown(page.getByText(each)))]),
+          ...GOES_ON.map(named),
+          ...(registered || !still || CHOICE.test(text) ? [] : MENU.map(named)),
+        ]) {
+          if ((await thing.count()) === 0 || !(await thing.isEnabled())) continue;
+          const label = short(await thing.innerText());
           const key = `${way.length} ${text} ${label}`;
           if (pressed.has(key)) continue;
           pressed.add(key);
           say(`  page: ${text.slice(0, 300)}\n  pressed: ${label}`);
-          await button.click({ timeout: 5_000 });
+          await thing.click({ timeout: 5_000 });
           since = Date.now();
           break;
         }

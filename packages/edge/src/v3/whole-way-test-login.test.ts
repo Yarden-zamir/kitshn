@@ -132,7 +132,14 @@ function access(
       return html(`<body>Verify with your existing MFA device<button onclick="verify()">Verify</button><script>
         const verify = () => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } });</script>`);
     if (url.pathname === "/AddMfaDevice")
-      return html(`<body>Add an MFA device<button onclick="this.replaceWith(next)">Biometrics</button><script>
+      return html(`<body>Cloudflare Access<button onclick="menu()">Account</button><main></main><script>
+        const menu = () => document.body.append("The menu is open");
+        setTimeout(() => {
+          document.querySelector("main").innerHTML = '<h1>Secure your account with MFA</h1>Choose how to verify your identity at login.' +
+            '<div style="cursor: pointer" id="finger"><p>Biometrics</p><p>Unlock with your fingerprint using Touch ID.</p></div>' +
+            '<div style="cursor: pointer"><p>Security key</p></div><button>Cancel</button>';
+          document.getElementById("finger").onclick = () => document.querySelector("main").replaceChildren(next);
+        }, 400);
         const next = document.createElement("button");
         next.textContent = "Register biometrics";
         next.onclick = async () => {
@@ -234,7 +241,7 @@ it("gives the owner the map, and nobody else, and goes with the clean-up", async
   expect(said.join("\n")).toMatch(
     /pressed: Set up MFA[^]*pressed: Biometrics[^]*pressed: Register biometrics/,
   );
-  expect(said.join("\n")).not.toContain("pressed: Add an MFA device");
+  expect(said.join("\n")).not.toMatch(/pressed: (Add an MFA device|Account|Cancel)/);
   // Nobody else ever gets it.
   expect(good.withKey.length).toBeGreaterThan(2);
   expect(new Set(good.withKey)).toEqual(new Set([login.host]));
@@ -269,7 +276,7 @@ it("stops at a check for robots, and leaves the text and a picture of the page",
   const { login } = await added();
   const browser = await browserFor(async () =>
     html(
-      '<title>Just a moment...</title>Verify you are human<a href="data:image/png,x"></a><a href="/a?secret=1">a</a>',
+      '<title>Just a moment...</title>Verify you are human<a href="data:image/png,x">b</a><a href="/a?secret=1" data-code="secret">a</a><input value="secret"><div style="cursor: pointer">Box</div><script>"secret"</script>',
     ),
   );
   const error = await provesLogin(HOST, login, people, browser, quiet, fetch, 1_000).catch(
@@ -280,8 +287,14 @@ it("stops at a check for robots, and leaves the text and a picture of the page",
     /did not get to the provider and back[^]*200 kitshn[^]*check for robots[^]*Verify you are human/,
   );
   expect(message).not.toMatch(/secret|data:/);
+  expect(message).toMatch(
+    /can press:\n  a role=- "b"\n  a role=- "a"\n  input role=- ""\n  div role=- "Box"\n/,
+  );
   const folder = /picture are in (.+)$/.exec(message)![1]!;
-  expect(readFileSync(join(folder, "page.txt"), "utf8")).toMatch(/Verify you are human[^]*\n\/a$/);
+  const saved = readFileSync(join(folder, "page.html"), "utf8");
+  expect(saved).toContain('<a href="/a">a</a>');
+  expect(saved).not.toMatch(/secret|data:/);
+  expect(readFileSync(join(folder, "page.txt"), "utf8")).toContain("Verify you are human");
   expect(readFileSync(join(folder, "page.png")).length).toBeGreaterThan(100);
   rmSync(folder, { recursive: true });
 }, 60_000);
