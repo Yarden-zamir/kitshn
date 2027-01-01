@@ -22,7 +22,7 @@ import {
   sitesToPurge,
 } from "../src/v3/kernel/site-retention.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
-import { runAlarm } from "./alarm.ts";
+import { noDailyRun, runAlarm } from "./alarm.ts";
 import { PageWriter, pagesPending, pageStatus, nextPage } from "../src/v3/kernel/public-pages.ts";
 import { pageKey, PUBLIC_ROOT, type Publication } from "../src/v3/public-page.ts";
 import { ALARM_RETRY_MS } from "../src/v3/kernel/do.ts";
@@ -319,6 +319,7 @@ it("backs off a plan that cannot run", async () => {
     storage.sql.exec(
       "CREATE TRIGGER fail_plan BEFORE INSERT ON public_pages BEGIN SELECT RAISE(ABORT,'failed plan'); END",
     );
+    noDailyRun(storage.sql);
     seed(storage.sql);
     for (let i = 0; i < 4; i++) {
       await storage.deleteAlarm();

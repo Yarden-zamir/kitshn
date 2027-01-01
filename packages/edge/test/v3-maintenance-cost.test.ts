@@ -9,7 +9,7 @@ import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import worker, { type ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
-import { runAlarm } from "./alarm.ts";
+import { noDailyRun, runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
 import { kernel, op, setPause, v3Env } from "./worker.ts";
 
@@ -119,6 +119,7 @@ async function installation() {
   // The first start after the change-over looks once at everything.
   await sleeps();
   await inKernel((_, { sql }) => {
+    noDailyRun(sql);
     for (let i = 0; i < HOSTS; i++) {
       const id = `busy-${i}`;
       putCard(
