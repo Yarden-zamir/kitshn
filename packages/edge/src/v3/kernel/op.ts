@@ -2940,7 +2940,7 @@ export const withPage = (
       };
       return several({ ...call, ...shown, beforeAsk }, rule);
     }
-    const requirements = [...call.requirements, ...needs];
+    const requirements = withNeeds(call.requirements, needs);
     try {
       const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
       if (asked || !give(call.requirements)) return asked;
@@ -3192,8 +3192,14 @@ function asksNoOne(
  * Whether the caller holds what they set up only with their passkey. Each run comes without one, so their verification
  * goes into a request that the runs rest on, as the approvals of several people do (standing.ts).
  */
-const restsOnPasskey = (sql: SqlStorage, caller: Caller, { op, input }: PreparedCall, now: number) =>
-  laterOnPasskey(loadGraph(sql), caller, op.several?.runsLater?.(input, caller.memberId) ?? [], now);
+const restsOnPasskey = (sql: SqlStorage, caller: Caller, call: PreparedCall, now: number) =>
+  laterOnPasskey(loadGraph(sql), caller, laterOf(caller, call), now);
+const laterOf = ({ memberId }: Caller, { op, input }: PreparedCall) =>
+  op.several?.runsLater?.(input, memberId) ?? [];
+/** All of these, each once. */
+const withNeeds = (some: readonly Requirement[], more: readonly Requirement[]) => [
+  ...new Map([...some, ...more].map((need) => [canonicalJson(need), need])).values(),
+];
 const laterOnPasskey = (
   graph: Graph,
   { memberId }: Caller,
@@ -3920,6 +3926,8 @@ async function runPlugin(
   if (keepsPasskey) {
     if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
     caller = withoutPasskey(caller);
+    // Whoever holds the card without a passkey, and its machine with one, verifies for the machine.
+    call = { ...call, requirements: withNeeds(call.requirements, laterOf(caller, call)) };
   }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
   if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });

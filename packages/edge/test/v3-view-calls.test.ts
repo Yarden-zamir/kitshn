@@ -215,6 +215,31 @@ describe("what a handler checks inside", () => {
     expect(await set()).toMatchObject({ ok: true });
   });
 
+  scenario("asks at the page for a hook only where the view may use its target too", async (f) => {
+    const active = { kv: true, hooks: { mail: { target: { kind: "card", cardId: "app", path: "/in" } } } };
+    const set = async () => {
+      const more = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+      return f.onPage("jo", MAP, "/op/site.configure", { cardId: "site", active }, { more });
+    };
+    const map = {
+      targetId: KITSHN_ROOM_ID,
+      who: MAP,
+      ops: ["site.configure"],
+      requirements: [{ kind: "page" }],
+    };
+    const shares = [
+      { id: MAP, ...map },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+    ] as const;
+    f.shareAll(shares);
+    const refused = await set();
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toMatch(/^Hook mail needs use for site\.hook on app/);
+    expect(refused.error!.message).toMatch(OF_THE_VIEW);
+    f.shareAll([...shares, { id: "app", targetId: "app", targetKind: "card", who: MAP, requirements: [] }]);
+    expect(await set()).toMatchObject({ error: { code: "confirm", question: { op: "site.configure" } } });
+  });
+
   scenario("starts no button again through a view that may not press it", async (f) => {
     const lamp = { cardId: "api", op: "cf-app.teardown" };
     const set = () => f.op("bot", "site.configure", { cardId: "site", active: { ops: { lamp } } });

@@ -14,8 +14,6 @@ import {
 } from "@kitshn/core";
 import {
   activeConfigOf,
-  grantUses,
-  grantReadsSecret,
   HOOK_TARGET_OP,
   hookStores,
   hookTargetCards,
@@ -94,21 +92,20 @@ export function refuseBorrowedHookGrants(
     const lacks = entry.needs(graph)?.find((need) => !entryCovers(graph, memberId, [need], now));
     if (lacks) keepsWorking(old, entry, lacks);
   }
+  /** Without an Ask or passkey, and through a view only what the view may do too. */
+  const holds = (cardId: string, level: "use" | "control", op: string) =>
+    entryCovers(graph, memberId, [{ ...cardTarget(cardId as CardId), level, op }], now);
   for (const [name, hook] of Object.entries(active.hooks ?? {})) {
     if (keptOf(before.get(hookName(name)), after.get(hookName(name))!)) continue;
     const target = hook.target.kind === "card" ? hook.target.cardId : null;
-    if (
-      target !== null &&
-      graph.cards.has(target) &&
-      !grantUses(graph, memberId, target, HOOK_TARGET_OP, now)
-    )
+    if (target !== null && graph.cards.has(target) && !holds(target, "use", HOOK_TARGET_OP))
       throw new PluginError(
         "refused",
         `Hook ${name} needs use for site.hook on ${target} without an Ask or passkey.`,
       );
     if (target !== null) checkHookIngress(graph, name, target);
     for (const ref of hookStores(hook))
-      if (graph.cards.has(ref.storeId) && !grantReadsSecret(graph, memberId, ref, now))
+      if (graph.cards.has(ref.storeId) && !holds(ref.storeId, "control", secretReadOp(ref.key)))
         throw new PluginError(
           "refused",
           `Hook ${name} needs permission to read ${ref.key} of ${ref.storeId} without an Ask or passkey.`,
