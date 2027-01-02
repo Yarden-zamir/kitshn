@@ -5,7 +5,7 @@ import { fail, usage } from "../cli-error.ts";
 import { isOidc, type CallOptions, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { paramHint } from "./completion.ts";
-import { accessFacts, cardFacts, cardLines, machineFacts, machineText } from "./facts.ts";
+import { accessFacts, cardFacts, cardLines, listFacts, machineFacts, machineText } from "./facts.ts";
 import { findCard, isVault, readState, type CardRef } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
@@ -92,7 +92,12 @@ export async function discover(
   mcp: McpTarget,
   io: CliIo,
   args: readonly string[],
-  flags: { json?: boolean | undefined; kind?: string | undefined; cursor?: string | undefined },
+  flags: {
+    json?: boolean | undefined;
+    kind?: string | undefined;
+    cursor?: string | undefined;
+    all?: boolean | undefined;
+  },
 ) {
   const support = await discoverySupport(mcp);
   const state = await passiveState(client, support);
@@ -134,6 +139,7 @@ export async function discover(
     findTargets(visible, {
       text,
       cursor: Number(flags.cursor ?? 0),
+      ...(flags.all ? { limit: "all" } : {}),
       ...(kind === "card" || kind === "room" || kind === "action" || kind === "member" ? { kind } : {}),
     });
   const page = search(text);
@@ -142,17 +148,25 @@ export async function discover(
       const place = machines ? state.places.find((each) => each.placeId === id) : undefined;
       return place && machineFacts(place);
     };
-    if (flags.json)
-      json({ ...page, matches: page.matches.map((match) => ({ ...match, ...facts(match.id) })) });
-    else {
+    if (flags.json) {
+      const cards = new Map(state.cards.map((card) => [card.id, card]));
+      const matches = page.matches.map((match) => {
+        const card = match.kind === "card" ? cards.get(match.id) : undefined;
+        return { ...match, ...(card && listFacts(state, card)), ...facts(match.id) };
+      });
+      json({ ...page, matches });
+    } else {
       for (const item of page.matches) {
         const machine = facts(item.id);
         io.out(summary(item) + (machine ? "  " + machineText(machine) : ""));
       }
       if (!page.matches.length) io.out("No visible matches.");
-      if (page.cursor !== null)
-        io.err("For more matches repeat the search with --cursor " + page.cursor + ".");
     }
+    // Also with --json: whoever counts or filters a list must know that it is not all of them.
+    if (page.cursor !== null)
+      io.err(
+        `This is not all: ${page.matches.length} of ${page.total} matches. Add --all for every match, or --cursor ${page.cursor} for the next ones.`,
+      );
     return EXIT.ok;
   }
   let match = page.exact;

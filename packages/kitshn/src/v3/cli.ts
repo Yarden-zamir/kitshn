@@ -1840,6 +1840,7 @@ export const OPTIONS = {
   window: { type: "string" },
   kind: { type: "string" },
   cursor: { type: "string" },
+  all: { type: "boolean" },
   service: { type: "string" },
   release: { type: "string" },
   rebuild: { type: "boolean" },
