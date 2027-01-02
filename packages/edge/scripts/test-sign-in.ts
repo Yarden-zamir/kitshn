@@ -141,6 +141,21 @@ async function visitor(
   const textOf = () => page.innerText("body", { timeout: 2_000 }).catch(() => "");
   const has = new Set<Place>();
   let logins = 0;
+  /**
+   * Chromium breaks off what it loads when the network of the computer changes, and a person loads the page again. Only
+   * for this error. A page that breaks off after a press has none here: `goes` opens its address again by itself.
+   */
+  const opens = async (load: () => Promise<unknown>) => {
+    for (let tries = 1; ; tries++)
+      try {
+        await load();
+        return;
+      } catch (error) {
+        if (tries > 3 || !/net::ERR_NETWORK_CHANGED\b/.test(String(error))) throw error;
+        say(`  The network of this computer changed, so the browser opens the page again: ${tries}`);
+        await page.waitForTimeout(1_000);
+      }
+  };
 
   /** Everything about the page, for a person who was not there. */
   const fails = async (why: string) => {
@@ -179,7 +194,7 @@ async function visitor(
       new Unstable(
         (await fails(`met no ${what} at Cloudflare ${lost} times, after ${logins} logins.`)).message,
       );
-    await page.goto(to);
+    await opens(() => page.goto(to));
     for (
       ;
       Date.now() - since < waitMs && Date.now() < began + most + waited;
@@ -194,7 +209,7 @@ async function visitor(
         if (waited > most) throw await notReady();
         say(`  Cloudflare has no ${what} here yet, so the browser opens the map again: ${lost}`);
         await page.waitForTimeout(Math.min(launcher ? 8_000 : 2_000, waitMs / 4));
-        await page.goto(to);
+        await opens(() => page.goto(to));
         since = Date.now();
         waited += since - now;
         pressed.clear();
@@ -235,7 +250,7 @@ async function visitor(
       // After "Save", and where a login forgets the way, a person opens the address again, once.
       if (!again && Date.now() - since > Math.min(waitMs / 2, 8_000)) {
         again = true;
-        await page.goto(to);
+        await opens(() => page.goto(to));
         since = Date.now();
       }
     }
@@ -244,7 +259,7 @@ async function visitor(
   };
   const token = async () =>
     (await context.cookies(`https://${host}/`)).find(({ name }) => name === "CF_Authorization")?.value;
-  return { page, way, goes, fails, token };
+  return { page, way, opens, goes, fails, token };
 }
 
 /** The same token with one more day, and the seal of before. */
@@ -375,7 +390,7 @@ export async function ownerOf(
         await page.getByLabel("Name", { exact: true }).fill(room);
         await press("Create Room");
         await showsRoom();
-        await page.reload();
+        await owner.opens(() => page.reload());
         await showsRoom();
       }),
     /** By itself, some minutes after Resume. The page then loads again, with this marker. */
