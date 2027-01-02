@@ -73,10 +73,10 @@ The checks validate Kitshn arguments for each listed binary. They do not execute
 ### `ls` (npm and daemon)
 
 ~~~text
-kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
+kitshn ls [query] [--kind <kind>] [--all | --cursor <number>] [--json]
 ~~~
 
-**Flags**  `--kind <kind>`, `--cursor <number>`, `--json`, `--server <url>`, `-h, --help`
+**Flags**  `--kind <kind>`, `--all`, `--cursor <number>`, `--json`, `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -85,7 +85,7 @@ kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
 ~~~text
 kitshn ls groceries
 kitshn ls --kind machine
-kitshn ls --kind page --json
+kitshn ls --kind page --all --json
 ~~~
 
 ### `show` (npm and daemon)

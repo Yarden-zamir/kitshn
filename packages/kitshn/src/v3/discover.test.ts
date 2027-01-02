@@ -406,6 +406,27 @@ describe("scoped Action discovery", () => {
     const [box] = JSON.parse((await cli("ls", "--kind", "machine", "--json")).out[0]!).matches;
     expect(box).toMatchObject({ id: "box", status: "offline", online: false, version: null });
   });
+  it("says when a list is cut, also with --json, and gives all with --all", async () => {
+    sites = Array.from({ length: 120 }, (_, at) => ({
+      ...card,
+      id: `site-${at}`,
+      name: `Site ${at}`,
+      look: "site",
+      publicView: at > 110,
+    }));
+    const list = ["ls", "--kind", "site", "--json"];
+    const cut = await cli(...list);
+    expect(JSON.parse(cut.out.join("\n"))).toMatchObject({ cursor: 25, total: 120 });
+    const says =
+      "This is not all: 25 of 120 matches. Add --all for every match, or --cursor 25 for the next ones.";
+    expect(cut.err).toEqual([says]);
+    expect((await cli("ls", "--kind", "site")).err).toEqual([says]);
+    const all = await cli(...list, "--all");
+    const { matches, cursor, total } = JSON.parse(all.out.join("\n"));
+    expect([matches.length, cursor, total, all.err]).toEqual([120, null, 120, []]);
+    expect(matches.filter((each: { everyone: boolean }) => each.everyone)).toHaveLength(9);
+    expect((await cli("ls", "--all", "--cursor", "25")).code).toBe(EXIT.usage);
+  });
   it("uses only visible machines for ls, show and completion", async () => {
     expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)  offline"]);
     expect((await cli("show", "Kitchen", "--kind", "machine")).code).toBe(EXIT.ok);

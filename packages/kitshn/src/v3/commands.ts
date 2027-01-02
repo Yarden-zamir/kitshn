@@ -338,14 +338,15 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     serverFlags: ["server"],
     arity: [0, 1],
-    usage: ["ls [query] [--kind <kind>] [--cursor <number>] [--json]"],
+    usage: ["ls [query] [--kind <kind>] [--all | --cursor <number>] [--json]"],
     args: ["target"],
     flags: [
       TARGET_KIND,
+      { name: "all", not: ["cursor"], about: "every match, and not only the first 25" },
       { name: "cursor", value: "number", completes: "text", about: "continue from the previous list" },
       JSON_FLAG,
     ],
-    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind page --json"],
+    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind page --all --json"],
     notes: [
       "Search reads your visible map, and never opens a request. A match does not grant access.",
       "With --kind machine, each line says whether the machine is online, else since when it is offline, and its version of kitshn. --json has them as online, offlineSince and version.",

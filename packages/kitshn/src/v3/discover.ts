@@ -92,7 +92,12 @@ export async function discover(
   mcp: McpTarget,
   io: CliIo,
   args: readonly string[],
-  flags: { json?: boolean | undefined; kind?: string | undefined; cursor?: string | undefined },
+  flags: {
+    json?: boolean | undefined;
+    kind?: string | undefined;
+    cursor?: string | undefined;
+    all?: boolean | undefined;
+  },
 ) {
   const support = await discoverySupport(mcp);
   const state = await passiveState(client, support);
@@ -134,6 +139,7 @@ export async function discover(
     findTargets(visible, {
       text,
       cursor: Number(flags.cursor ?? 0),
+      ...(flags.all ? { limit: "all" } : {}),
       ...(kind === "card" || kind === "room" || kind === "action" || kind === "member" ? { kind } : {}),
     });
   const page = search(text);
@@ -155,9 +161,12 @@ export async function discover(
         io.out(summary(item) + (machine ? "  " + machineText(machine) : ""));
       }
       if (!page.matches.length) io.out("No visible matches.");
-      if (page.cursor !== null)
-        io.err("For more matches repeat the search with --cursor " + page.cursor + ".");
     }
+    // Also with --json: whoever counts or filters a list must know that it is not all of them.
+    if (page.cursor !== null)
+      io.err(
+        `This is not all: ${page.matches.length} of ${page.total} matches. Add --all for every match, or --cursor ${page.cursor} for the next ones.`,
+      );
     return EXIT.ok;
   }
   let match = page.exact;

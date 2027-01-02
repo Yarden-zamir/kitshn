@@ -52,12 +52,15 @@ export interface TargetQuery {
   readonly roomId?: string;
   readonly placeId?: string;
   readonly cursor?: number | null;
-  readonly limit?: number;
+  /** At most 100, and 25 by default. */
+  readonly limit?: number | "all";
 }
 
 export interface TargetPage {
   readonly matches: readonly DiscoveryTarget[];
   readonly cursor: number | null;
+  /** How many match in all, independent of the page. */
+  readonly total: number;
   readonly resolution: "none" | "ambiguous" | "exact";
   /** Resolved over the entire filtered snapshot, independent of the page. */
   readonly exact: DiscoveryTarget | null;
@@ -252,7 +255,12 @@ export function findTargets(visible: VisibleState, query: TargetQuery | string =
     limit,
   } = typeof query === "string" ? { text: query } : query;
   const start = cursor && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
-  const size = limit && Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 100) : 25;
+  const size =
+    limit === "all"
+      ? Infinity
+      : limit && Number.isSafeInteger(limit) && limit > 0
+        ? Math.min(limit, 100)
+        : 25;
   const matches: DiscoveryTarget[] = [];
   const term = text.toLowerCase();
   const host = hostOf(text);
@@ -301,6 +309,7 @@ export function findTargets(visible: VisibleState, query: TargetQuery | string =
   return {
     matches,
     cursor: count > start + size ? start + size : null,
+    total: count,
     resolution: best === 0 ? "none" : exact === null ? "ambiguous" : "exact",
     exact,
   };

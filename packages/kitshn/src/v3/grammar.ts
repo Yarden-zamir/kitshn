@@ -187,6 +187,7 @@ export function validateCommand(typed: readonly string[], scope: Scope): string 
   }
   if (typeof v.cursor === "string" && (!/^\d+$/.test(v.cursor) || !Number.isSafeInteger(Number(v.cursor))))
     return "--cursor takes a nonnegative whole number.";
+  if (has("all") && has("cursor")) return "Omit --cursor to use --all.";
   if (name === "show" && operands.length === 2 && has("kind"))
     return "Omit --kind when naming a card and Action.";
   if (has("timeout") && has("detach")) return "Omit --detach to use --timeout.";
