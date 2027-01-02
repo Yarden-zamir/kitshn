@@ -8,14 +8,14 @@ This is for a script or service that calls kitshn by itself, after your login or
 
 None of these needs a token.
 
-Each of the three calls can ask an owner. `600` waits up to 10 minutes for the answer.
+Each of the three calls can ask an owner. `--wait-for-approval` waits up to 5 minutes for the answer, or as many seconds as you put after it.
 
 ## 1. Make a group
 
 Make a group only for this program, and keep the `memberId` that it prints:
 
 ```sh
-kitshn op member.set '{"memberId":null,"kind":"set","name":"Report script"}' --wait-for-approval 600
+kitshn op member.set '{"memberId":null,"kind":"set","name":"Report script"}' --wait-for-approval
 ```
 
 ## 2. Share what the program needs
@@ -23,7 +23,7 @@ kitshn op member.set '{"memberId":null,"kind":"set","name":"Report script"}' --w
 Share only that, with the group. This works also if you do not see the group:
 
 ```sh
-kitshn access grant <card> <group ID> --level use --op action.report --until 2099-01-01 --wait-for-approval 600
+kitshn access grant <card> <group ID> --level use --op action.report --until 2099-01-01 --wait-for-approval
 ```
 
 ## 3. Write a token to a file
@@ -42,7 +42,7 @@ if (!name || !memberSetId || !path || !server)
 // First, because the code works only once. Only you can read the file.
 const file = openSync(path, "wx", 0o600);
 const input = JSON.stringify({ name, memberSetId });
-const call = ["op", "device.invite", input, "--wait-for-approval", "600"];
+const call = ["op", "device.invite", input, "--wait-for-approval"];
 const { code } = JSON.parse(execFileSync("kitshn", call, { stdio: ["inherit", "pipe", "inherit"] }));
 const answer = await fetch(new URL("/join/device", server), {
   method: "POST",

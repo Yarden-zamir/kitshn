@@ -537,7 +537,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "In GitHub Actions, --wait-for-approval changes nothing: kitshn starts the run again after the approval.",
       "A production deploy also keeps the subscriptions of the recipe in step, as you: it creates, changes and deletes the ones that it made before.",
     ],
-    examples: ["kitshn deploy", "kitshn deploy --app web", "kitshn deploy --app api --wait-for-approval 120"],
+    examples: ["kitshn deploy", "kitshn deploy --app web", "kitshn deploy --app api --wait-for-approval"],
   },
   {
     name: "redeploy",
@@ -657,12 +657,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "access",
     scope: "app",
     group: "Publish & access",
-    summary: "see who can use a card and manage its access",
+    summary: "see who can use a card or a Room, and manage access to a card",
     server: true,
     arity: 1,
     args: ["card"],
     usage: [
-      "access <card> [--json]",
+      "access <card|room> [--json]",
       "access grant <card> <address|member|machine:name>... --level <level> (--until <time> | --permanent) [flags]",
       "access edit <wire-id> [flags]",
       "access revoke <wire-id> [--preview] [--json]",
@@ -696,6 +696,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     examples: [
       "kitshn access groceries",
+      "kitshn access Family",
       "kitshn access grant menu dana@example.com --level view --until friday",
       "kitshn access grant groceries alex --level use --until 2099-01-01T12:00Z --op action.search --preview",
       "kitshn access edit wire-1 --require-passkey --preview",
@@ -706,6 +707,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "With personal sharing, preview the effects and replace --preview with --confirm <review>. After an interruption or an approval, run the same command again: it reads what happened, and nothing is shared twice.",
       "Use a direct card Wire ID for edits and revocations. Inherited Room Wires are read-only here. Edits keep conditions you omit.",
       "Use action.<name> for an Action and secrets.read.<key> or values.read.<key> for one key.",
+      "A Room passes its shares on to everything in it. If a card has the same name, name the Room by its ID from kitshn ls --kind room. --json of a Room also has the access to each card and Room in it, as descendants.",
       "Other Wires may still grant access. Run kitshn access <card> again to check.",
     ],
   },
@@ -812,7 +814,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { text: "a domain, or an address in it such as app.example.com" },
     ],
     flags: [{ name: "json", about: "print the answer of kitshn" }],
-    examples: ["kitshn domains", "kitshn domains add app.example.com --wait-for-approval 600"],
+    examples: ["kitshn domains", "kitshn domains add app.example.com --wait-for-approval"],
     notes: [
       "Without a share for it, an owner is asked. Exit 3: run the same command again after the yes.",
       "A yes gives you every free address of the domain for a day. deploy, address and share ask for a domain by themselves.",
@@ -1437,7 +1439,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         name: "wait",
         arity: 1,
-        about: "wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting",
+        about:
+          "wait for the answer, however long it takes: no loop needed. Exit 0 approved, 1 denied or expired, 2 no such Ask, 3 no answer yet",
         args: ["ask"],
       },
       { name: "cancel", arity: 1, about: "take back a request that did not run yet", args: ["ask"] },
@@ -1449,10 +1452,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         only: ["wait"],
         value: "s",
         completes: { like: ["60", "300"] },
-        about: "with wait: how long to wait, in seconds",
+        about: "with wait: stop after this many seconds (default: wait until somebody answers)",
       },
     ],
-    examples: ["kitshn asks", "kitshn asks show ask-123", "kitshn asks wait ask-123 --timeout 300"],
+    examples: ["kitshn asks", "kitshn asks show ask-123", "kitshn asks wait ask-123"],
   },
   {
     name: "state",

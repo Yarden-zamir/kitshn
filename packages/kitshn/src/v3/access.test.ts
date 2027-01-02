@@ -46,7 +46,8 @@ function fixture() {
   const show = vi.fn((mutation: AccessMutation) => {
     decodeOpInput(mutation.op, mutation.input);
   });
-  const adapter = { client, state, lookup, show };
+  const lookupRoom = vi.fn(async (roomId: string) => ({ roomId }));
+  const adapter = { client, state, lookup, lookupRoom, show };
   const run = (args: string[], options: AccessFlags = {}, id = "request") =>
     executeAccess(parseWire(args, options), adapter, id);
   return { state, fetch, lookup, show, run, adapter };
@@ -101,6 +102,20 @@ describe("one card per invocation", () => {
       view: { cardId: "first", inherited: true },
     });
     expect(show).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("looks up a Room by its name or ID, and a card with the same name first", async () => {
+    const { run, state, fetch } = fixture();
+    for (const text of ["work", "Work"])
+      expect(await run([text])).toMatchObject({ kind: "lookup", roomId: "work", view: { roomId: "work" } });
+    state.rooms.push({ id: "second-room", name: "Diary" });
+    state.cards.push({ ...card("third"), name: "Diary" });
+    expect(await run(["diary"])).toMatchObject({ cardId: "third" });
+    expect(await run(["second-room"])).toMatchObject({ roomId: "second-room" });
+    state.cards.push({ ...card("fourth"), name: "Diary" });
+    await expect(run(["diary"])).rejects.toThrow("2 cards are named diary");
+    await expect(run(["nowhere"])).rejects.toThrow("card or Room");
+    await expect(run(["grant", "work", "alex"], flags)).rejects.toThrow("This is a Room.");
     expect(fetch).not.toHaveBeenCalled();
   });
   it("sends the full ID of a repository, also when a visible Member took it as a name", async () => {

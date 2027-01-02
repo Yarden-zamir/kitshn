@@ -13,6 +13,7 @@ import {
   type MemberId,
   type OpInput,
   type OpOutput,
+  type RoomId,
   type VisibleState,
   type Wire,
   AT_PAGE,
@@ -84,7 +85,7 @@ export function parseAccess(
       !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[0-9a-f]{64}\.[0-9a-f]{16}$/.test(flags.confirm))
   )
     return usage("Replace --preview with --confirm and the exact review value.");
-  if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card or an access command.");
+  if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card, a Room or an access command.");
   const { level, until, permanent, op, unrestricted, approver } = flags;
   const clear = flags["no-approver"];
   const atPage = flags["ask-at-page"];
@@ -102,7 +103,7 @@ export function parseAccess(
     requireProof ||
     clearProof;
   if (kind !== "grant" && kind !== "edit" && kind !== "revoke") {
-    if (args.length !== 1 || changed || preview) return usage("Use access <card> to look up access.");
+    if (args.length !== 1 || changed || preview) return usage("Use access <card|room> to look up access.");
     return { kind: "lookup", target: kind };
   }
   if (!target || (kind === "grant" ? !member : args.length !== 2))
@@ -176,7 +177,7 @@ export type AccessMutation =
   | { op: "wire.delete"; input: OpInput<"wire.delete">; before: Wire };
 
 /** Bind all reads and the client to the same caller and server. Supply only complete, visible Wires. */
-export interface AccessAdapter<View> {
+export interface AccessAdapter<View, RoomView> {
   client: OpClient;
   state: VisibleState & {
     viewerId: string;
@@ -186,6 +187,7 @@ export interface AccessAdapter<View> {
     wireViews: readonly Record<string, unknown>[];
   };
   lookup(cardId: CardId): Promise<View>;
+  lookupRoom(roomId: RoomId): Promise<RoomView>;
   /** Says what the command is about to send, or would send. */
   show(mutation: AccessMutation): void;
 }
@@ -205,6 +207,21 @@ export const memberIdOf = (text: string) =>
     : null;
 const NAME_REPOSITORY = "Name a repository in full: repo:owner/name.";
 
+/** The card with this name. Several are an error that names them all. */
+const pickCard = (state: VisibleState, text: string) =>
+  pickNamed(state.cards, text, "cards", (card) => ({
+    id: card.id,
+    label: "title" in card ? card.title : card.name,
+  }));
+
+/** The Room that a lookup means. A card with the same name or address comes first, and then the Room goes by its ID. */
+function roomNamed(state: VisibleState, text: string): RoomId | null {
+  if (findTargets(state, { kind: "card", text }).exact) return null;
+  const room = findTargets(state, { kind: "room", text }).exact;
+  if (room) pickCard(state, text);
+  return room && (room.id as RoomId);
+}
+
 /** `missing`: what to say when nothing has this name; by default how to find the ID. */
 export function exact(state: VisibleState, kind: "card" | "member", text: string, missing?: string) {
   // Before the names, so that nobody gets the share by taking the ID of somebody else as a name.
@@ -213,16 +230,12 @@ export function exact(state: VisibleState, kind: "card" | "member", text: string
   const match = findTargets(state, { kind, text }).exact;
   if (!match || match.kind !== kind) {
     // Several of one name: this names them all.
-    if (kind === "card")
-      pickNamed(state.cards, text, "cards", (card) => ({
-        id: card.id,
-        label: "title" in card ? card.title : card.name,
-      }));
+    if (kind === "card") pickCard(state, text);
     else pickNamed(state.members ?? [], text, "Members", ({ id, name: label }) => ({ id, label }));
     if (kind === "member" && text.toLowerCase().startsWith("repo:")) return fail(NAME_REPOSITORY);
     if (kind === "card" && state.rooms.some((room) => room.id === text))
       return fail(
-        "This is a Room. kitshn access takes a Card ID. For a Room grant, review the Room and its inherited access before proposing wire.set with targetKind room.",
+        "This is a Room. kitshn access shows one, and changes only the shares of cards. For a Room grant, review the Room and its inherited access before proposing wire.set with targetKind room.",
       );
     return fail(
       missing ??
@@ -337,16 +350,20 @@ type Answer = OpAnswer<OpOutput<"wire.set" | "wire.delete">>;
 
 /** One invocation owns one intention. The caller retains each result independently.
  * A successful op confirms the map change only. Lookup verifies the resulting access. */
-export async function executeAccess<View>(
+export async function executeAccess<View, RoomView>(
   command: Exclude<AccessCommand, { kind: "share" }>,
-  adapter: AccessAdapter<View>,
+  adapter: AccessAdapter<View, RoomView>,
   suppliedId?: string,
 ) {
   const { client, state } = adapter;
   if (!state.viewerId) return fail("The server did not identify the caller.");
   const identity = { server: new URL(client.server).origin, viewerId: state.viewerId };
   if (command.kind === "lookup") {
-    const cardId = exact(state, "card", command.target) as CardId;
+    const roomId = roomNamed(state, command.target);
+    if (roomId !== null)
+      return { ...identity, kind: "lookup" as const, roomId, view: await adapter.lookupRoom(roomId) };
+    const missing = "Choose an exact visible card or Room with kitshn ls.";
+    const cardId = exact(state, "card", command.target, missing) as CardId;
     return { ...identity, kind: "lookup" as const, cardId, view: await adapter.lookup(cardId) };
   }
   const mutation = resolveAccess(command, state);

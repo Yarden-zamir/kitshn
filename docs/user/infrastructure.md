@@ -47,7 +47,7 @@ Cloudflare means these addresses for [personal projects](https://developers.clou
 The domain must be active in the same Cloudflare account. If it is not there yet, buy it or add it at Cloudflare, and set the name servers that Cloudflare names.
 
 ```sh
-kitshn domains add app.example.com --wait-for-approval 600
+kitshn domains add app.example.com --wait-for-approval
 ```
 
 kitshn finds the domain of the address. It checks that the domain is active, that it may read the DNS records, and that no Worker has a route or an address there. It checks again after the yes.
