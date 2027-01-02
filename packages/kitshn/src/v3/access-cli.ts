@@ -13,6 +13,7 @@ import {
   UNSEEN_PERSON,
   isUnseenApprover,
   type CardId,
+  type RoomId,
   type Wire,
   AT_PAGE,
   AT_PAGE_NAME,
@@ -36,6 +37,7 @@ import type { McpTarget } from "./tool.ts";
 
 type Access = BuiltinOutput<"state.access">;
 type Card = Extract<Access, { kind: "card" }>;
+type Room = Extract<Access, { kind: "room" }>;
 type Audience = Pick<Card, "grants" | "site">;
 
 function normalizedWire(w: PolicyWire | Card["wires"][number]) {
@@ -147,13 +149,15 @@ function audience(view: Audience, line: (s: string) => void, named: Named) {
 function scope(view: Access, line: (s: string) => void) {
   if (view.partial) line("Partial view. Hidden Wires, group members and Site policy are omitted.");
 }
-function showCard(view: Card, line: (s: string) => void, named: Named) {
-  line(`${view.name} (${view.cardId})`);
+function showAccess(view: Card | Room, line: (s: string) => void, named: Named) {
+  line(view.kind === "room" ? `Room ${view.name} (${view.roomId})` : `${view.name} (${view.cardId})`);
   scope(view, line);
   for (const w of [...view.wires, ...view.inheritedWires])
     line(`${w.id} on ${w.targetKind} ${w.targetId} · ${conditions(w, named)}`);
   line("Effective access");
   audience(view, line, named);
+  if (view.kind === "room" && view.descendants.length)
+    line("A card in this Room can have more shares of its own. See them with kitshn access <card>.");
 }
 /** The command that a review was for. The server knows the review, and not which words somebody repeats it with. */
 const commandKey = ({ preview: _preview, ...command }: PersonalCommand) =>
@@ -323,7 +327,7 @@ async function personalAccess(
     /* Losing visibility cannot undo a committed change. */
   }
   line("Wire change committed on " + cardId + ".");
-  if (observed) showCard(observed, line, namesOf(state.members));
+  if (observed) showAccess(observed, line, namesOf(state.members));
   if (!verified)
     io.err(
       `Committed. Could not verify the current Wire. Check kitshn access ${safeText(cardId)} before retrying.`,
@@ -370,16 +374,18 @@ export async function access(
       return fail("The access response did not match the caller.");
     return view as Access;
   }
+  const listed = (view: Card | Room) =>
+    [view.wires, view.inheritedWires, view.grants].every((each) => Array.isArray(each));
   async function lookup(cardId: CardId) {
     const view = await read({ cardId });
-    if (
-      view.kind !== "card" ||
-      view.cardId !== cardId ||
-      !Array.isArray(view.wires) ||
-      !Array.isArray(view.inheritedWires) ||
-      !Array.isArray(view.grants)
-    )
+    if (view.kind !== "card" || view.cardId !== cardId || !listed(view))
       return fail("Access to this card is unavailable.");
+    return view;
+  }
+  async function lookupRoom(roomId: RoomId): Promise<Room> {
+    const view = await read({ roomId });
+    if (view.kind !== "room" || view.roomId !== roomId || !listed(view) || !Array.isArray(view.descendants))
+      return fail("Access to this Room is unavailable.");
     return view;
   }
   // The same call for each kind of login: it adds people and Wires, and edits none (docs/internals/access.md).
@@ -392,6 +398,7 @@ export async function access(
     client,
     state: { ...state, wires },
     lookup,
+    lookupRoom,
     show({ op, input, before }) {
       const named = namesOf(state.members);
       line(state.viewerId + " on " + new URL(client.server).origin);
@@ -414,7 +421,7 @@ export async function access(
   };
   if (result.kind === "lookup") {
     line(result.viewerId + " on " + result.server);
-    showCard(result.view, line, namesOf(state.members));
+    showAccess(result.view, line, namesOf(state.members));
     return finish(EXIT.ok);
   }
   if (result.kind === "unchanged") {
@@ -473,7 +480,7 @@ export async function access(
   /** Nobody can show the caller a share with somebody whom they do not see. */
   const unseen = mutation.op === "wire.set" && !state.members?.some(({ id }) => id === mutation.input.who);
   line("Observed access");
-  showCard(observed, line, namesOf(state.members));
+  showAccess(observed, line, namesOf(state.members));
   const changedId = mutation.input.wireId ?? wireId;
   if (!complete && !wireConfirmed && !observed.wires.some((w) => w.id === changedId)) {
     if (unseen) {

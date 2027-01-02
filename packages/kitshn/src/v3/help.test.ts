@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { COMMANDS, EXIT, OPTIONS, SERVER_COMMANDS, runCli } from "./cli.ts";
 import { COMMAND_SPECS, commandNames, flagsOf, specsOf, type FlagSpec } from "./commands.ts";
 import type { CliIo } from "./common.ts";
-import { commandHelp, overview, shellLine, shellQuote, suggest, unknownCommand } from "./help.ts";
+import { LOOKS, commandHelp, overview, shellLine, shellQuote, suggest, unknownCommand } from "./help.ts";
+import { validateCommand } from "./grammar.ts";
 import { SSH_AGENT_OPTIONS } from "./ssh-agent.ts";
 import { fakeKitshn, refuse } from "./testkit.ts";
 
@@ -167,7 +168,12 @@ describe("errors that name the next command", () => {
     ["usage.read", "The plain command for it:\n  kitshn usage"],
     ["asks.list", "The plain command for it:\n  kitshn asks"],
     ["history.list", "Did you mean kitshn op diagnostics.read for recent changes (owners only)?"],
-    ["release.list", "The ops of release: revise, activate."],
+    ["release.revert", "The ops of release: revise, activate."],
+    // Somebody who wants to look reads no list of changes.
+    ["release.list", null],
+    ["card.get", "To look at it:\n  kitshn ls\n  kitshn show <card>"],
+    ["members.list", "To look at it:\n  kitshn ls --kind member"],
+    ["change.read", "Did you mean kitshn op diagnostics.read for recent changes (owners only)?"],
     ["nonsense.x", null],
     // Two letters in each half make another word, and nobody is told to take something away.
     ["devise.remote", null],
@@ -199,6 +205,15 @@ describe("errors that name the next command", () => {
     ];
     expect(err).toEqual([lines.join("\n")]);
   });
+
+  it.each([...LOOKS].flatMap(([word, lines]) => lines.map((line) => [word, line] as const)))(
+    "names a command that exists for a look at %s: %s",
+    (_word, line) => {
+      const words = line.split(" ");
+      expect(commandNames("app")).toContain(words[0]);
+      expect(validateCommand(words, "app")).toBeNull();
+    },
+  );
 
   it("follows a bad argument with the synopsis of that subcommand", async () => {
     const err: string[] = [];

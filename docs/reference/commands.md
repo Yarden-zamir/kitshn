@@ -220,7 +220,7 @@ kitshn deploy [--dir <app>] [--app <key>] [--room <room> | --to <card>]
 ~~~text
 kitshn deploy
 kitshn deploy --app web
-kitshn deploy --app api --wait-for-approval 120
+kitshn deploy --app api --wait-for-approval
 ~~~
 
 ### `redeploy` (npm and daemon)
@@ -327,7 +327,7 @@ kitshn stats my-app-prod --window 24h
 ### `access` (npm and daemon)
 
 ~~~text
-kitshn access <card> [--json]
+kitshn access <card|room> [--json]
 kitshn access grant <card> <address|member|machine:name>... --level <level> (--until <time> | --permanent) [flags]
 kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
@@ -345,6 +345,7 @@ kitshn access revoke <wire-id> [--preview] [--json]
 
 ~~~text
 kitshn access groceries
+kitshn access Family
 kitshn access grant menu dana@example.com --level view --until friday
 kitshn access grant groceries alex --level use --until 2099-01-01T12:00Z --op action.search --preview
 kitshn access edit wire-1 --require-passkey --preview
@@ -402,7 +403,7 @@ kitshn domains [check|add|remove <domain|address>] [--json]
 
 ~~~text
 kitshn domains
-kitshn domains add app.example.com --wait-for-approval 600
+kitshn domains add app.example.com --wait-for-approval
 ~~~
 
 ### `limits` (npm and daemon)
@@ -779,7 +780,7 @@ kitshn asks cancel <askId|link> [--json]
 **Daemon only**  `--as-machine`
 
 - `show` — what it is about, its state and what to do next. One that several people decide: for a week after its end
-- `wait` — wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting
+- `wait` — wait for the answer, however long it takes: no loop needed. Exit 0 approved, 1 denied or expired, 2 no such Ask, 3 no answer yet
 - `cancel` — take back a request that did not run yet
 
 **Examples**
@@ -787,7 +788,7 @@ kitshn asks cancel <askId|link> [--json]
 ~~~text
 kitshn asks
 kitshn asks show ask-123
-kitshn asks wait ask-123 --timeout 300
+kitshn asks wait ask-123
 ~~~
 
 ### `state` (daemon)

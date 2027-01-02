@@ -110,6 +110,29 @@ describe("access dispatch", () => {
     ])
       expect(r.text).toContain(text);
   });
+  it("shows a Room from the same read, and everything in it with --json", async () => {
+    const room = {
+      kind: "room",
+      roomId: "home",
+      name: "Home",
+      ...scope,
+      wires: [inherited],
+      inheritedWires: [],
+      grants: audience.grants,
+      site: null,
+      descendants: [{ target: { targetKind: "card", targetId: "book" }, ...audience }],
+    };
+    const replies = () => [catalog(), ok({ ...state, rooms: [{ id: "home", name: "Home" }] }), ok(room)];
+    const r = await cli("home", replies());
+    expect(r.code).toBe(0);
+    expect(r.calls.at(-1)?.body).toEqual({ _passive: true, roomId: "home" });
+    for (const text of ["Room Home (home)", "parent on room home", "Sam (sam) via", "kitshn access <card>"])
+      expect(r.text).toContain(text);
+    const json = await cli("home --json", replies());
+    expect(JSON.parse(json.text)).toMatchObject({ kind: "lookup", roomId: "home", view: room });
+    const wrong = await cli("home", [...replies().slice(0, 2), ok({ ...room, roomId: "other" })]);
+    expect(wrong.code).toBe(1);
+  });
   it("displays every extended condition on both the Wire and the grant", async () => {
     const policy = {
       defaultAgeMs: 600000,

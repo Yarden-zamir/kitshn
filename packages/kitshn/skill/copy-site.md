@@ -25,9 +25,9 @@ Deploy the new Site with the same Active Site settings. During the copy, nobody 
 
 ```sh
 caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
-kitshn access grant old-card "$caller" --level control --until 1h --wait-for-approval 600 \
+kitshn access grant old-card "$caller" --level control --until 1h --wait-for-approval \
   --op site.export --op site.upload_read
-kitshn access grant new-card "$caller" --level control --until 1h --wait-for-approval 600 \
+kitshn access grant new-card "$caller" --level control --until 1h --wait-for-approval \
   --op site.export --op site.import --op site.upload_add
 ```
 

@@ -102,7 +102,7 @@ Times are Unix milliseconds. `checkedAt` records the evaluation. A null `observe
 
 ## Review card access
 
-Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.
+Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A Room works too, such as `kitshn access Family`: everything in it gets its shares. With `--json`, `descendants` has the access to each card and Room in it. If a card has the same name, use the ID of the Room from `kitshn ls --kind room`. A partial view can omit grants. Check the caller and server before making a change.
 
 For an Active Site, a full access report lists each named query’s required level and whether anonymous readers can run it. Review these separately from collection rules. Older servers may omit query details.
 
@@ -152,8 +152,8 @@ kitshn asks cancel ask-123
 ```
 
 - Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. A command that only reads asks nobody without it: it fails, and prints the same command with `--intent`, ready to copy. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
-- For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. One approval covers the code and its files.
-- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 0 on approval, 1 on denial or expiry, 2 for no such Ask, and 3 while pending or when it cannot read the Ask. It hears of an answer at once. If `ask.read` gives no `holds: true`, such as from an older kitshn, a long wait checks less often instead, at most once a minute. Then [read the next action](local-cli.md#read-the-next-action).
+- For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval`. One approval covers the code and its files.
+- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `kitshn asks wait <askId>` waits until somebody answers, however long it takes, so it needs no loop. It exits 0 on approval, 1 on denial or expiry and 2 for no such Ask. It exits 3 without an answer only after the seconds of `--timeout`, if you give it, or when it cannot read the Ask. It hears of an answer at once. If `ask.read` gives no `holds: true`, such as from an older kitshn, a long wait checks less often instead, at most once a minute. Then [read the next action](local-cli.md#read-the-next-action).
 - To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Replacing an existing Wire still requires you to hold the access yourself. For two approvers or other [conditions of its own](approval-details.md#somebody-shares-something), send `requirements`.
 - For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. For approval, send URI-encoded `x-kitshn-intent`. A read asks nobody without it: the answer then has the code `approval` with `canAsk: true`, and the same call with the header asks. An approval that is there already counts also without it. With `x-kitshn-no-ask: 1` a call asks nobody and uses no approval, and `x-kitshn-no-ask: 0` lets a read ask without a reason, as a press on the map does. On `{ ok: false, askId }`, check `ask.read` before you retry. A visitor who did not sign in cannot ask for approval.
 - One call takes at most 32 MiB of JSON, and at most 1 MiB on `/public/op`, where nobody signs in. A larger one gets 413. A file goes as raw bytes and has its own limit.
@@ -166,7 +166,7 @@ One rule for every command: if it needs an approval, it prints the link at once 
 
 ```sh
 kitshn run my-box --wait-for-approval -- ./deploy.sh        # waits up to 5 minutes, then runs
-kitshn vault set shop TOKEN --wait-for-approval 600 < token
+kitshn vault set shop TOKEN --wait-for-approval 3600 < token   # waits up to an hour
 export KITSHN_WAIT_FOR_APPROVAL=300                         # every command of this shell or agent waits
 ```
 
@@ -332,7 +332,7 @@ kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 
 The temporary card inherits the machine’s Room unless you pass `--room`. Choose a joined machine with `--machine`. Ctrl-C or expiry deletes the card. The public Wire expires on the server even if the CLI dies. In that case, check the map for a leftover card.
 
-Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per step, because each step can ask. If the CLI exits with approval pending or loses the reply, check the Ask, Activity and the card before starting another share. No cleanup timer runs after exit.
+Use `kitshn share 5173 --wait-for-approval` to wait, because each step can ask. If the CLI exits with approval pending or loses the reply, check the Ask, Activity and the card before starting another share. No cleanup timer runs after exit.
 
 ### Address and lifetime
 

@@ -157,19 +157,32 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 
 const RECENT_CHANGES = "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
 
+/** The commands that show something, for somebody who guesses the name of a read, such as member.list. */
+export const LOOKS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["card", ["ls", "show <card>"]],
+  ["site", ["ls --kind site", "show <card>"]],
+  ["file", ["ls --kind page"]],
+  ["room", ["ls --kind room", "access <room>"]],
+  ["member", ["ls --kind member"]],
+  ["map", ["ls"]],
+  ["storage", ["usage"]],
+]);
+
 /** An operation that ends, removes or replaces something. Nobody should read its name as advice. */
 const TAKES_AWAY =
   /(?:^|_)(?:remove|delete|revoke|end|stop|cancel|deny|block|disconnect|teardown|replace|restore|rollback|undo|go_back)(?:_|$)/;
 
 /**
  * The message of an op that kitshn does not have: what to do in place of one that is gone, one of `ops` when at most two
- * letters are wrong or the end is missing, else the plain command for it.
+ * letters are wrong or the end is missing, else the plain command for it. Somebody who wants to look reads only how to look.
  */
 export function unknownOp(name: string, ops: readonly string[], scope: Scope = "app"): string {
   const gone = retiredOp(name);
   if (gone !== null) return gone;
   const [word = "", verb = ""] = name.split(".");
   const command = commandNames("app").find((each) => [word, `${word}s`].includes(each));
+  const looks = ["read", "list", "get", "usage"].includes(verb);
+  const look = looks ? LOOKS.get(word.replace(/s$/, "")) : undefined;
   // Each half on its own, so a guess never names an op that only looks alike, such as release.revise for release.list.
   const kinds = [...new Set(ops.map((op) => op.split(".")[0]!))];
   const kind = kinds.includes(word) ? word : suggest(word, kinds);
@@ -180,15 +193,17 @@ export function unknownOp(name: string, ops: readonly string[], scope: Scope = "
   const close = guess && (guess.startsWith(verb) || wrong + distance(verb, guess) <= 2) ? guess : null;
   return [
     `No op ${name}.`,
-    word === "history" || word === "changes"
+    word === "history" || word === "changes" || (word === "change" && looks)
       ? RECENT_CHANGES
-      : close
-        ? `Did you mean:\n  kitshn op ${kind}.${close}`
-        : command
-          ? `The plain command for it:\n  kitshn ${command}`
-          : wrong === 0 && verbs.length > 0 && verbs.length <= 10
-            ? `The ops of ${kind}: ${verbs.join(", ")}.`
-            : null,
+      : look
+        ? ["To look at it:", ...look.map((each) => `  kitshn ${each}`)].join("\n")
+        : close
+          ? `Did you mean:\n  kitshn op ${kind}.${close}`
+          : command
+            ? `The plain command for it:\n  kitshn ${command}`
+            : !looks && wrong === 0 && verbs.length > 0 && verbs.length <= 10
+              ? `The ops of ${kind}: ${verbs.join(", ")}.`
+              : null,
     scope === "daemon" ? "Run kitshn ops to see all ops." : "Run kitshn tool list to see all ops.",
   ]
     .filter((line) => line !== null)
