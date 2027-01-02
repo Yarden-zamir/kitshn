@@ -494,6 +494,46 @@ it("stops at a check for robots, and leaves the text and a picture of the page",
   rmSync(folder, { recursive: true });
 }, 60_000);
 
+it.each([
+  ["opens a page again when the network changed", "net::ERR_NETWORK_CHANGED", 2, "check for robots", 2],
+  [
+    "gives up when the network changes again and again",
+    "net::ERR_NETWORK_CHANGED",
+    9,
+    "ERR_NETWORK_CHANGED",
+    3,
+  ],
+  ["fails at once for any other error", "net::ERR_CONNECTION_RESET", 1, "ERR_CONNECTION_RESET", 0],
+])(
+  "%s",
+  async (_, code, times, end, told) => {
+    const { login } = await added();
+    // The first page that loads ends the way, so this needs no kitshn.
+    const browser = await browserFor(async () => html("<body>Verify you are human"));
+    let left = times;
+    const moving = {
+      newContext: async () => {
+        const context = await browser.newContext();
+        // Playwright cannot make this error itself, so here it comes in its words.
+        context.on("page", (page) => {
+          const goto = page.goto.bind(page);
+          page.goto = async (url) => {
+            if (left-- > 0) throw new Error(`page.goto: ${code} at ${url}`);
+            return goto(url);
+          };
+        });
+        return context;
+      },
+    };
+    const said: string[] = [];
+    await expect(
+      provesLogin(HOST, login, people, moving, (line) => said.push(line), fetch, 2_000),
+    ).rejects.toThrow(end);
+    expect(said.filter((line) => line.includes("network of this computer changed"))).toHaveLength(told);
+  },
+  60_000,
+);
+
 it("is only for people of example.com who know the key, and only at Access", async () => {
   const { login, config, ask } = await added();
   const come = async (key: string, email: string, redirect_uri = CALLBACK) => {
