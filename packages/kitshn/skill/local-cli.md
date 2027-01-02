@@ -52,6 +52,12 @@ kitshn show groceries
 kitshn show groceries search
 ~~~
 
+**One fact about many cards** needs no read of the whole map: `kitshn ls --json` has the `status`, the live `version`, the `addresses` and `everyone` of each card. `everyone` is true when everybody on the internet can open it. A list has up to 25 matches. If `cursor` is not null, continue with `--cursor`.
+
+~~~sh
+kitshn ls --kind page --json | jq -r '.matches[] | select(.everyone) | .addresses[]'
+~~~
+
 **`kitshn show <card>` answers the everyday questions:** its status, its machine, the live version with its date, the addresses, the Room and who has access. The same works for a machine.
 
 ~~~text

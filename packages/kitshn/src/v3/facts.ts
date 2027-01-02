@@ -309,6 +309,18 @@ export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAcc
   };
 }
 
+/** What `kitshn ls --json` says about each card, all from the one read of the map that `ls` makes anyway. */
+export function listFacts(state: State, card: CardRef) {
+  const { status, version, addresses } = cardFacts(state, card, "unknown");
+  return {
+    status,
+    /** The name alone, as a machine has it here. `show` also has its time and commit. */
+    version: version?.id ?? null,
+    addresses,
+    everyone: card.public,
+  };
+}
+
 /** The lines of `kitshn show <card>`, each fact under its name. */
 export function cardLines(state: State, card: CardRef, facts: CardFacts): string[] {
   const { status, machine, version, addresses, repository, hidden } = facts;

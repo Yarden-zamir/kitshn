@@ -345,10 +345,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "cursor", value: "number", completes: "text", about: "continue from the previous list" },
       JSON_FLAG,
     ],
-    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind page"],
+    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind page --json"],
     notes: [
       "Search reads your visible map, and never opens a request. A match does not grant access.",
       "With --kind machine, each line says whether the machine is online, else since when it is offline, and its version of kitshn. --json has them as online, offlineSince and version.",
+      "--json has for each card: status, version, addresses, and everyone, which is true when everybody on the internet can open it. null means that kitshn does not know it. kitshn show <card> says more about one.",
     ],
   },
   {

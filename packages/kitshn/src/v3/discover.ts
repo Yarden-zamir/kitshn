@@ -5,7 +5,7 @@ import { fail, usage } from "../cli-error.ts";
 import { isOidc, type CallOptions, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { paramHint } from "./completion.ts";
-import { accessFacts, cardFacts, cardLines, machineFacts, machineText } from "./facts.ts";
+import { accessFacts, cardFacts, cardLines, listFacts, machineFacts, machineText } from "./facts.ts";
 import { findCard, isVault, readState, type CardRef } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
@@ -142,9 +142,14 @@ export async function discover(
       const place = machines ? state.places.find((each) => each.placeId === id) : undefined;
       return place && machineFacts(place);
     };
-    if (flags.json)
-      json({ ...page, matches: page.matches.map((match) => ({ ...match, ...facts(match.id) })) });
-    else {
+    if (flags.json) {
+      const cards = new Map(state.cards.map((card) => [card.id, card]));
+      const matches = page.matches.map((match) => {
+        const card = match.kind === "card" ? cards.get(match.id) : undefined;
+        return { ...match, ...(card && listFacts(state, card)), ...facts(match.id) };
+      });
+      json({ ...page, matches });
+    } else {
       for (const item of page.matches) {
         const machine = facts(item.id);
         io.out(summary(item) + (machine ? "  " + machineText(machine) : ""));

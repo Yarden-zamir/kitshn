@@ -377,6 +377,35 @@ describe("scoped Action discovery", () => {
     expect(lines.find((each) => each.includes("Page (page)"))).toContain("Cloudflare edge (place-edge)");
     expect(lines.join("\n")).not.toMatch(/attic-box|:hidden/);
   });
+  it("says with ls --json what show says about each card, from the same one read", async () => {
+    const release = "20261223160652123-0f2c4d5e6f708192a3b4c5";
+    const workload = { config: { driver: "site", hostname: "app.example.com" } };
+    const site = { ...card, look: "site", placeId: PLACE_EDGE_ID, capabilities: { workload } };
+    sites = [
+      { ...site, id: "app", name: "App", release, publicView: true },
+      { ...site, id: "shut", name: "Shut", capabilities: {}, empty: "view", publicView: false },
+    ];
+    const { matches } = JSON.parse((await cli("ls", "--kind", "site", "--json")).out[0]!);
+    // One look at what this kitshn can do and one read of the map, as before, for any number of cards.
+    expect(server.calls.map(({ path }) => path)).toEqual(["/mcp", "/op/state.read"]);
+    expect(matches).toMatchObject([
+      { id: "app", status: "live", version: release, addresses: ["https://app.example.com"], everyone: true },
+      { id: "shut", status: "No file has arrived yet.", version: null, addresses: [], everyone: false },
+    ]);
+    for (const { id, status, version, addresses, everyone } of matches) {
+      const shown = JSON.parse((await cli("show", id, "--json")).out[0]!);
+      expect({ status, version, addresses }).toEqual({
+        status: shown.status,
+        version: shown.version?.id ?? null,
+        addresses: shown.addresses,
+      });
+      expect(everyone).toBe(id === "app");
+    }
+    const rest = JSON.parse((await cli("ls", "--kind", "room", "--json")).out[0]!).matches;
+    expect(rest[0]).toEqual({ kind: "room", id: "home", label: "Home" });
+    const [box] = JSON.parse((await cli("ls", "--kind", "machine", "--json")).out[0]!).matches;
+    expect(box).toMatchObject({ id: "box", status: "offline", online: false, version: null });
+  });
   it("uses only visible machines for ls, show and completion", async () => {
     expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)  offline"]);
     expect((await cli("show", "Kitchen", "--kind", "machine")).code).toBe(EXIT.ok);

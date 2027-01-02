@@ -85,7 +85,7 @@ kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
 ~~~text
 kitshn ls groceries
 kitshn ls --kind machine
-kitshn ls --kind page
+kitshn ls --kind page --json
 ~~~
 
 ### `show` (npm and daemon)

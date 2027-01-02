@@ -27,7 +27,7 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 ## Find the right Card
 
 - Check `kitshn whoami` for the server and Member. Preserve any supplied attestation. Use `--as-machine` only with explicit authority to act as the whole machine.
-- Search with `kitshn ls <query>`. `kitshn show <card>` says the status, machine, live version, addresses and who has access. `kitshn show <card> <action>` has the inputs. Use exact IDs for writes.
+- Search with `kitshn ls <query>`. With `--json`, each card has its `status`, `version`, `addresses` and `everyone` (open to the internet). `kitshn show <card>` says the status, machine, live version, addresses and who has access. `kitshn show <card> <action>` has the inputs. Use exact IDs for writes.
 - **A read asks nobody by itself.** Without the right it fails, says so, and prints the same command with `--intent "<why>"`, which asks. Ask only if you need the answer for your task, and write the real reason: the person reads it. If no such command is printed, nobody can be asked for it. Over MCP the addition is `_intent`. A command that changes something asks as ever.
 
 ## Run on a machine
